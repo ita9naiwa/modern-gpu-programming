@@ -289,6 +289,7 @@ def build_html(strict):
                         ignore=shutil.ignore_patterns("src", "*.py"))
     inject_lab_autosize(HTMLDIR)
     build_pages(whole)
+    write_legacy_chapter_redirects()
     check_html(HTMLDIR)
 
 
@@ -901,6 +902,48 @@ def build_pages(whole):
         page("index.html", "Modern GPU Programming — CuTe Python & Blackwell B300", index_inner, sidebar_chrome("index.html"))
     )
     print("html: %d pages (%d chapters/appendices, %d part pages, 1 index)" % (len(pages) + len(parts_meta) + 1, len(pages), len(parts_meta)))
+
+
+# Keep public chapter URLs already used in links and citations working.
+LEGACY_CHAPTERS = (
+    ("ch04_gemm_optimization_ladder.html", "ch04", "ch04:lab", "Optimizing GEMM"),
+    ("ch07_hopper_tma_mbarrier_pipeline.html", "ch07", "ch07:lab", "Hopper pipeline simulator"),
+    ("ch13_cute_dsl_python.html", "ch13", "", "Integrating CuTe Kernels with PyTorch"),
+)
+
+
+def write_legacy_chapter_redirects():
+    chapter_dir = os.path.join(HTMLDIR, "chapters")
+    pages = {
+        chapter_semantic_id(tex): os.path.splitext(os.path.basename(tex))[0] + ".html"
+        for tex in tex_files() if os.path.basename(tex).startswith("ch")
+    }
+    for old_name, semantic_id, anchor, title in LEGACY_CHAPTERS:
+        new_name = pages.get(semantic_id)
+        if new_name is None or not os.path.isfile(os.path.join(chapter_dir, new_name)):
+            err("html: missing redirect target for " + old_name)
+            continue
+        if anchor:
+            with open(os.path.join(chapter_dir, new_name), encoding="utf-8") as fh:
+                if f'id="{anchor}"' not in fh.read():
+                    err("html: missing redirect anchor " + anchor + " for " + old_name)
+                    continue
+        target = htmlmod.escape(new_name + ("#" + anchor if anchor else ""), quote=True)
+        title = htmlmod.escape(title)
+        with open(os.path.join(chapter_dir, old_name), "w", encoding="utf-8") as fh:
+            fh.write(f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0; url={target}">
+  <link rel="canonical" href="{new_name}">
+  <title>{title} | Modern GPU Programming</title>
+</head>
+<body>
+  <p>This chapter moved. <a href="{target}">Continue to {title}</a>.</p>
+</body>
+</html>
+""")
 
 
 def check_html(htmldir):
