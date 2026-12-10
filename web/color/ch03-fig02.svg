@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 188" role="img" aria-label="Anatomy of a PTX instruction" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="860" height="188" fill="#ffffff"/>
+  <text x="24" y="26" font-size="12.5" fill="#475569">Conditional 16 B vector load: 4 elements × 4 B = 16 B/thread (512 B/warp across 4 cache lines)</text>
+
+  <!-- Instruction tokens -->
+  <g font-family="'JetBrains Mono',Menlo,Consolas,monospace" font-size="15.5" font-weight="600">
+    <text x="46" y="66" text-anchor="middle" fill="#475569">@%p1</text>
+    <text x="102" y="66" text-anchor="middle" fill="#1e40af" font-weight="700">ld</text>
+    <text x="156" y="66" text-anchor="middle" fill="#1e40af">.global</text>
+    <text x="212" y="66" text-anchor="middle" fill="#b45309">.nc</text>
+    <text x="252" y="66" text-anchor="middle" fill="#b45309" font-weight="700">.v4</text>
+    <text x="296" y="66" text-anchor="middle" fill="#15803d" font-weight="700">.f32</text>
+    <text x="438" y="66" text-anchor="middle" fill="#111827">{%f0, %f1, %f2, %f3},</text>
+    <text x="602" y="66" text-anchor="middle" fill="#111827">[%rd1];</text>
+  </g>
+
+  <!-- Summary pill on right -->
+  <rect x="666" y="45" width="170" height="30" rx="6" fill="#f0fdf4" stroke="#15803d" stroke-width="1.2"/>
+  <text x="751" y="64" text-anchor="middle" font-size="11.5" font-weight="700" fill="#15803d">4 × 4 B = 16 B/thread</text>
+
+  <!-- Under-brackets & staggered two-tier callout labels (zero horizontal collisions) -->
+  <g stroke-width="1.3" fill="none">
+    <!-- Row A stems (y=74..98) -->
+    <path d="M26 73 L26 77 L66 77 L66 73" stroke="#64748b"/>
+    <line x1="46" y1="77" x2="46" y2="98" stroke="#64748b"/>
+
+    <path d="M122 73 L122 77 L190 77 L190 73" stroke="#1e40af"/>
+    <line x1="156" y1="77" x2="156" y2="98" stroke="#1e40af"/>
+
+    <path d="M236 73 L236 77 L268 77 L268 73" stroke="#b45309"/>
+    <line x1="252" y1="77" x2="252" y2="98" stroke="#b45309"/>
+
+    <path d="M342 73 L342 77 L534 77 L534 73" stroke="#475569"/>
+    <line x1="438" y1="77" x2="438" y2="98" stroke="#475569"/>
+
+    <!-- Row B stems (y=74..136) -->
+    <path d="M90 73 L90 77 L114 77 L114 73" stroke="#1e40af"/>
+    <line x1="102" y1="77" x2="102" y2="136" stroke="#1e40af"/>
+
+    <path d="M196 73 L196 77 L228 77 L228 73" stroke="#b45309"/>
+    <line x1="212" y1="77" x2="212" y2="136" stroke="#b45309"/>
+
+    <path d="M276 73 L276 77 L316 77 L316 73" stroke="#15803d"/>
+    <line x1="296" y1="77" x2="296" y2="136" stroke="#15803d"/>
+
+    <path d="M568 73 L568 77 L636 77 L636 73" stroke="#475569"/>
+    <line x1="602" y1="77" x2="602" y2="136" stroke="#475569"/>
+  </g>
+
+  <!-- Row A labels (y=114) -->
+  <g font-size="11.5">
+    <text x="46" y="114" text-anchor="middle" fill="#475569">predicate</text>
+    <text x="156" y="114" text-anchor="middle" fill="#1e40af" font-weight="600">state space</text>
+    <text x="252" y="114" text-anchor="middle" fill="#b45309" font-weight="600">vec width (4×)</text>
+    <text x="438" y="114" text-anchor="middle" fill="#334155">dst (4 virtual regs)</text>
+  </g>
+
+  <!-- Row B labels (y=154) -->
+  <g font-size="11.5">
+    <text x="102" y="154" text-anchor="middle" fill="#1e40af" font-weight="600">opcode</text>
+    <text x="212" y="154" text-anchor="middle" fill="#b45309">read-only (.nc)</text>
+    <text x="306" y="154" text-anchor="middle" fill="#15803d" font-weight="600">type (4 B)</text>
+    <text x="602" y="154" text-anchor="middle" fill="#334155">src (64-bit GMEM addr)</text>
+  </g>
+</svg>

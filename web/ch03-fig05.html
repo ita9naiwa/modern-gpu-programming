@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PTX/SASS inspector · proxy fence timeline</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.mini-note { font-size: 13px; color: var(--muted); }
+ .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+ .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+ .lab-box.lab-input { width: 100%; }
+ .lab-box textarea.lab-input { font-family: var(--font-mono); font-size: 12.5px; min-height: 150px; resize: vertical; background: var(--code-bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: 9px; padding: 10px; }
+ .scroll-x { overflow-x: auto; }
+</style>
+</head>
+<body>
+<div id="ch03-fig05"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">PTX/SASS inspector · proxy fence timeline</span></div>
+
+        <div class="lab-sub">(A) PTX inspector: it parses your input</div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="ptx-preset">Preset</label>
+            <select class="lab-select" id="ptx-preset">
+              <option value="vecadd" selected>vec_add</option>
+              <option value="nc4">ld.nc.v4 + fma</option>
+              <option value="cpasync">cp.async 16B ×2</option>
+              <option value="mbar">mbarrier + bulk copy</option>
+            </select>
+          </div>
+        </div>
+        <div class="mini-note" id="ptx-note"></div>
+        <textarea class="lab-input" id="ptx-src" spellcheck="false"></textarea>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="p-count">–</div><div class="stat-label">Instructions (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="p-gbytes">–</div><div class="stat-label">Global traffic per thread (B/thread)</div></div>
+          <div class="stat-card"><div class="stat-value" id="p-flops">–</div><div class="stat-label">FLOP/thread</div></div>
+          <div class="stat-card"><div class="stat-value" id="p-ai">–</div><div class="stat-label">AI (FLOP/B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="p-regs">–</div><div class="stat-label">Virtual register slots (32-bit slots/thread)</div></div>
+          <div class="stat-card"><div class="stat-value" id="p-pred">–</div><div class="stat-label">Predicated instructions (count)</div></div>
+        </div>
+        <div id="p-hist"></div>
+        <div class="lab-sub">Bytes moved per state space</div>
+        <div id="p-spaces"></div>
+        <div class="lab-sub">Classified instruction list (PTX → SM103 SASS)</div>
+        <div id="p-listing" class="scroll-x"></div>
+
+        <div class="lab-sub">(B) Generic / async proxy fence timeline</div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="ops-preset">Preset</label>
+            <select class="lab-select" id="ops-preset">
+              <option value="nofence" selected>Missing fence (unsafe)</option>
+              <option value="good">Correct epilogue</option>
+              <option value="nobar">Fence but no barrier</option>
+              <option value="fenceAfterBar">Fence comes after the barrier (unsafe)</option>
+              <option value="only0">Only T0 writes and issues</option>
+              <option value="load">TMA load → read (no fence needed)</option>
+              <option value="loadbad">Read without waiting (unsafe)</option>
+              <option value="war">Overwrite without wait_group.read</option>
+              <option value="pipeline">load → process → store, one cycle</option>
+            </select>
+          </div>
+        </div>
+        <div class="lab-controls">
+          <button type="button" class="lab-btn" data-op-add="ST all">+ ST all</button>
+          <button type="button" class="lab-btn" data-op-add="FENCE all">+ FENCE all</button>
+          <button type="button" class="lab-btn" data-op-add="BAR">+ BAR</button>
+          <button type="button" class="lab-btn" data-op-add="BULK_STORE">+ BULK_STORE</button>
+          <button type="button" class="lab-btn" data-op-add="BULK_WAIT">+ BULK_WAIT</button>
+          <button type="button" class="lab-btn" data-op-add="BULK_LOAD">+ BULK_LOAD</button>
+          <button type="button" class="lab-btn" data-op-add="MBAR_WAIT">+ MBAR_WAIT</button>
+          <button type="button" class="lab-btn" data-op-add="LD all">+ LD all</button>
+        </div>
+        <div class="mini-note">Put one operation on each line, in the form <code>ST|FENCE|LD all</code> or <code>ST 0</code>. The thread is <code>all</code> or 0 to 3. The other operations are <code>BAR</code>, <code>BULK_STORE</code> (T0 issues it), <code>BULK_WAIT</code> (= wait_group.read), <code>BULK_LOAD</code>, and <code>MBAR_WAIT</code>. Text after <code>#</code> is a comment. If a line has an unknown operation, or a thread number on <code>BAR</code> or <code>MBAR_WAIT</code>, the verdict is "Cannot judge".</div>
+        <textarea class="lab-input" id="ops-src" spellcheck="false"></textarea>
+        <div id="f-svg" class="scroll-x"></div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="f-verdict">–</div><div class="stat-label">Verdict</div></div>
+          <div class="stat-card"><div class="stat-value" id="f-haz">–</div><div class="stat-label">Hazards (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="f-ops">–</div><div class="stat-label">Operations (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="f-fence">–</div><div class="stat-label">fence.proxy.async (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="f-bar">–</div><div class="stat-label">bar.sync (count)</div></div>
+        </div>
+        <div id="f-log"></div>
+
+        <div class="lab-sub">(C) Calculator</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="n-commit">Committed groups C</label><input class="lab-input" type="number" id="n-commit" value="3" min="0" max="16"></div>
+          <div class="control-group"><label for="n-wait">wait_group N</label><input class="lab-input" type="number" id="n-wait" value="2" min="0" max="16"></div>
+          <div class="control-group"><label for="n-rows">Tile rows (count)</label><input class="lab-input" type="number" id="n-rows" value="128" min="1"></div>
+          <div class="control-group"><label for="n-cols">Tile columns (count)</label><input class="lab-input" type="number" id="n-cols" value="64" min="1"></div>
+          <div class="control-group"><label for="n-elem">Element size (B/element)</label><select class="lab-select" id="n-elem"><option value="1">1 (FP8)</option><option value="2" selected>2 (BF16/FP16)</option><option value="4">4 (FP32)</option></select></div>
+          <div class="control-group"><label for="n-loads">Loads on the same barrier</label><input class="lab-input" type="number" id="n-loads" value="2" min="1" max="8"></div>
+        </div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="n-complete">–</div><div class="stat-label">Groups guaranteed done (count, C−N)</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-pending">–</div><div class="stat-label">Max groups in flight (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-tx1">–</div><div class="stat-label">Size of one tile (B/tile)</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-tx">–</div><div class="stat-label">expect_tx total (B/barrier)</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-al">–</div><div class="stat-label">16 B alignment</div></div>
+        </div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  // ======================= Pure logic (one-to-one with the formulas in the text, no DOM) =======================
+  const ARITH = /^(add|sub|mul|mad|fma|mov|setp|selp|cvt|cvta|and|or|xor|not|shl|shr|min|max|neg|abs|rcp|sqrt|rsqrt|ex2|lg2|sin|cos|div|rem|set|slct|prmt|bfe|bfi|popc|clz|brev|lop3|shf|mul24|mad24)$/;
+  const CONTROL = /^(bra|ret|exit|call|brx)$/;
+  const SYNC = /^(bar|barrier|membar|fence|mbarrier|elect|vote|activemask|shfl|match|redux)$/;
+  const REG_WIDTH = { pred: 0, b8: 0.25, u8: 0.25, s8: 0.25, b16: 0.5, u16: 0.5, s16: 0.5, f16: 0.5, bf16: 0.5, b32: 1, u32: 1, s32: 1, f32: 1, b64: 2, u64: 2, s64: 2, f64: 2, b128: 4 };
+  const TYPE_BITS = { b8: 8, u8: 8, s8: 8, b16: 16, u16: 16, s16: 16, f16: 16, bf16: 16, b32: 32, u32: 32, s32: 32, f32: 32, b64: 64, u64: 64, s64: 64, f64: 64, b128: 128 };
+
+  // Read the PTX text line by line and build {decls, instrs}. Skip comments (//) and braces/directives (.visible/.entry/.param headers).
+  function parsePTX(text) {
+    const decls = [], instrs = [];
+    text.split(/\r?\n/).forEach(function (raw) {
+      let line = raw.replace(/\/\/.*$/, "").trim();
+      if (!line) return;
+      line.split(";").forEach(function (stmt) {
+        stmt = stmt.trim();
+        if (!stmt || stmt === "{" || stmt === "}" || /^\.(visible|entry|func|version|target|address_size|maxntid|param|reqntid)/.test(stmt) || /^[)(,]+$/.test(stmt)) return;
+        stmt = stmt.replace(/^\{\s*/, "").replace(/^\}\s*/, "");
+        if (!stmt) return;
+        if (/^[A-Za-z_$][\w$]*:$/.test(stmt)) return;                  // label
+        stmt = stmt.replace(/^[A-Za-z_$][\w$]*:\s*/, "");              // label + instruction
+        const m = stmt.match(/^\.reg\s+\.(\w+)\s+(%?[\w$]+)(?:<(\d+)>)?/);
+        if (m) { decls.push({ type: m[1], name: m[2], count: m[3] ? Number(m[3]) : 1 }); return; }
+        if (stmt[0] === ".") return;
+        let pred = null;
+        const pm = stmt.match(/^@(!?)(%\w+)\s+/);
+        if (pm) { pred = pm[1] + pm[2]; stmt = stmt.slice(pm[0].length); }
+        const sp = stmt.search(/\s/);
+        const head = sp < 0 ? stmt : stmt.slice(0, sp);
+        const rest = sp < 0 ? "" : stmt.slice(sp + 1).trim();
+        const parts = head.split(".");
+        instrs.push({ op: parts[0], mods: parts.slice(1), operands: rest, pred: pred, text: stmt });
+      });
+    });
+    return { decls: decls, instrs: instrs };
+  }
+
+  function spaceOf(i) {
+    const sp = ["global", "shared", "local", "param", "const"].filter(function (s) { return i.mods.some(function (m) { return m === s || m.indexOf(s + "::") === 0; }); });
+    return sp.length ? sp[0] : "generic";
+  }
+  function typeOf(i) {
+    for (let k = i.mods.length - 1; k >= 0; k--) if (TYPE_BITS[i.mods[k]]) return i.mods[k];
+    return null;
+  }
+  function vecWidth(i) {
+    const v = i.mods.find(function (m) { return /^v[248]$/.test(m); });
+    return v ? Number(v.slice(1)) : 1;
+  }
+  function category(i) {
+    if (i.op === "ld") return "load";
+    if (i.op === "st") return "store";
+    if (i.op === "cp") return i.mods[0] === "async" ? "async-copy" : "other";
+    if (CONTROL.test(i.op)) return "control";
+    if (SYNC.test(i.op)) return "sync/fence";
+    if (ARITH.test(i.op)) return "arith";
+    return "other";
+  }
+  // Bytes one instruction moves (ld/st: type width × vector width)
+  function bytesOf(i) {
+    if (i.op === "ld" || i.op === "st") {
+      const t = typeOf(i); return t ? TYPE_BITS[t] / 8 * vecWidth(i) : 0;
+    }
+    return 0;
+  }
+  function isPlainCpAsync(i) { return i.op === "cp" && i.mods[0] === "async" && i.mods.indexOf("bulk") < 0; }
+  // Plain (non-bulk) cp.async: operands [dst], [src], cp-size[, src-size].
+  //   shared write bytes = 3rd operand cp-size.  global read bytes = 4th operand src-size (cp-size if absent). If src-size is a variable it is unknown (null).
+  function cpAsyncBytes(i) {
+    const ops = i.operands.split(",").map(function (s) { return s.trim(); });
+    const cp = Number(ops[2]);
+    const sharedBytes = isFinite(cp) ? cp : 0;
+    if (ops.length < 4) return { shared: sharedBytes, global: sharedBytes };
+    const src = Number(ops[3]);
+    return { shared: sharedBytes, global: (ops[3] !== "" && isFinite(src)) ? src : null };
+  }
+  function flopsOf(i) {
+    const t = typeOf(i);
+    if (t !== "f32" && t !== "f64" && t !== "f16" && t !== "bf16") return 0;
+    if (i.op === "add" || i.op === "sub" || i.op === "mul") return 1;
+    if (i.op === "fma" || i.op === "mad") return 2;
+    return 0;
+  }
+  // Virtual register footprint = sum of count × (width/32).  (ptxas shrinks it by liveness, so real SASS registers are usually fewer)
+  function analyze(text) {
+    const p = parsePTX(text);
+    const hist = {}, spaceBytes = {};
+    let globalBytes = 0, flops = 0, instrCount = 0, predicated = 0, unknownGlobal = 0;
+    p.instrs.forEach(function (i) {
+      const c = category(i);
+      hist[c] = (hist[c] || 0) + 1;
+      instrCount++;
+      if (i.pred) predicated++;
+      if (isPlainCpAsync(i)) {
+        const cb = cpAsyncBytes(i);
+        if (cb.shared) spaceBytes.shared = (spaceBytes.shared || 0) + cb.shared;
+        if (cb.global === null) unknownGlobal++;
+        else if (cb.global) { spaceBytes.global = (spaceBytes.global || 0) + cb.global; globalBytes += cb.global; }
+        return;
+      }
+      const b = bytesOf(i);
+      if (b) {
+        const sp = spaceOf(i);
+        spaceBytes[sp] = (spaceBytes[sp] || 0) + b;
+        if (sp === "global") globalBytes += b;
+      }
+      flops += flopsOf(i);
+    });
+    let regSlots = 0, predRegs = 0;
+    p.decls.forEach(function (d) {
+      if (d.type === "pred") predRegs += d.count; else regSlots += d.count * (REG_WIDTH[d.type] === undefined ? 1 : REG_WIDTH[d.type]);
+    });
+    return { instrCount: instrCount, hist: hist, spaceBytes: spaceBytes, globalBytes: globalBytes, flops: flops, unknownGlobal: unknownGlobal, ai: (globalBytes && !unknownGlobal) ? flops / globalBytes : NaN, regSlots: regSlots, predRegs: predRegs, predicated: predicated, decls: p.decls, instrs: p.instrs };
+  }
+
+  // cp.async: after wait_group N (of C committed groups) at least max(0, C-N) groups are complete and at most min(C,N) are still pending.
+  function cpAsyncGroups(commits, waitN) { return { complete: Math.max(0, commits - waitN), pending: Math.min(commits, waitN) }; }
+  // mbarrier expect_tx bytes = sum of tile bytes.  A cp.async.bulk size must be a multiple of 16 B.
+  function txBytes(rows, cols, elemBytes, nLoads) {
+    const one = rows * cols * elemBytes;
+    return { one: one, total: one * nLoads, aligned16: one % 16 === 0 };
+  }
+
+  // ---------- Generic / async proxy order model (abstracted to 4 threads) ----------
+  const NT = 4;
+  const KNOWN_OPS = ["ST", "FENCE", "LD", "BAR", "BULK_STORE", "BULK_WAIT", "BULK_LOAD", "MBAR_WAIT"];
+  // The thread token is only "all" or an integer 0 to 3. Any other token and any unknown operation makes an invalid row (cannot judge).
+  function parseOps(text) {
+    const ops = [];
+    text.split(/\r?\n/).forEach(function (line) {
+      line = line.replace(/#.*$/, "").trim();
+      if (!line) return;
+      const p = line.split(/\s+/), name = p[0].toUpperCase();
+      if (KNOWN_OPS.indexOf(name) < 0) { ops.push({ name: name, actors: [], raw: line, invalid: "Unknown operation: " + name }); return; }
+      const tok = (p[1] || "all").toLowerCase();
+      if ((name === "BAR" || name === "MBAR_WAIT") && p[1] && tok !== "all") { ops.push({ name: name, actors: [], raw: line, invalid: name + " takes no thread number (this model only accepts " + name + " by all threads): " + p[1] }); return; }
+      if (tok === "all") { ops.push({ name: name, actors: [0, 1, 2, 3], raw: line }); return; }
+      if (/^[0-3]$/.test(tok)) { ops.push({ name: name, actors: [Number(tok)], raw: line }); return; }
+      ops.push({ name: name, actors: [], raw: line, invalid: "The thread must be all or 0 to 3: " + p[1] });
+    });
+    return ops;
+  }
+  function simulate(ops) {
+    const dirty = [false, false, false, false], fenced = [false, false, false, false], published = [false, false, false, false];
+    let asyncLoadPending = false, storeReading = false, waitPending = false, fenceCount = 0, barCount = 0, hazards = 0, invalid = 0;
+    const rows = [];
+    ops.forEach(function (op) {
+      let status = "ok", msg = "";
+      if (op.invalid) {
+        invalid++;
+        rows.push({ name: op.name, actors: op.actors, status: "invalid", msg: op.invalid, state: { dirty: dirty.slice(), fenced: fenced.slice(), published: published.slice() } });
+        return;
+      }
+      function bad(m) { status = "hazard"; msg += (msg ? " / " : "") + m; }
+      function note(m) { if (status === "ok") status = "warn"; msg += (msg ? " / " : "") + m; }
+      switch (op.name) {
+        case "ST":
+          if (asyncLoadPending) bad("cp.async.bulk load is still writing (before complete_tx): WAW");
+          if (storeReading) bad("async proxy is still reading SMEM: overwritten before wait_group.read (WAR)");
+          if (waitPending && op.actors.some(function (t) { return t !== 0; })) bad("Only T0 ran wait_group.read: other threads cannot know the read is done (BAR needed)");
+          op.actors.forEach(function (t) { dirty[t] = true; fenced[t] = false; published[t] = false; });
+          if (!msg) msg = "generic proxy write (not yet visible to the async proxy)";
+          break;
+        case "FENCE":
+          fenceCount++;
+          let any = false;
+          op.actors.forEach(function (t) { if (dirty[t]) { fenced[t] = true; any = true; } });
+          if (any) msg = "fence.proxy.async: this thread's earlier generic writes become visible to the async proxy";
+          else note("no write to fence (no effect)");
+          break;
+        case "BAR":
+          barCount++;
+          waitPending = false;
+          for (let t = 0; t < NT; t++) if (fenced[t]) published[t] = true;
+          msg = "CTA barrier: each thread's fence is ordered before the issuing thread (T0)";
+          break;
+        case "BULK_STORE": {
+          const stale = [];
+          for (let t = 0; t < NT; t++) if (dirty[t] && !(fenced[t] && (published[t] || t === 0))) stale.push(t);
+          if (asyncLoadPending) bad("read before the load finished");
+          if (stale.length) bad("T" + stale.join(",T") + " generic writes are exposed to the async proxy without fence/barrier: a stale value can reach GMEM");
+          if (!msg) msg = "async proxy reads SMEM and writes GMEM (issued by T0)";
+          storeReading = true;
+          break; }
+        case "BULK_WAIT":
+          storeReading = false; waitPending = true;
+          msg = "cp.async.bulk.wait_group.read: T0 knows the async proxy has finished reading SMEM. Other threads need a BAR before they overwrite it"; break;
+        case "BULK_LOAD":
+          if (storeReading) bad("a new load overwrites SMEM that the async proxy still reads (WAR)");
+          asyncLoadPending = true;
+          for (let t = 0; t < NT; t++) { dirty[t] = false; fenced[t] = false; published[t] = false; }
+          if (!msg) msg = "expect_tx registered + cp.async.bulk issued (waiting for complete_tx)";
+          break;
+        case "MBAR_WAIT":
+          if (!asyncLoadPending) note("no load to wait for");
+          else msg = "try_wait.parity succeeded: the async write is visible to generic reads (no extra fence needed)";
+          asyncLoadPending = false; break;
+        case "LD":
+          if (asyncLoadPending) bad("read before the mbarrier wait: the data has not arrived yet");
+          else msg = "generic proxy read";
+          break;
+        default:
+          note("Unknown operation: " + op.name);
+      }
+      if (status === "hazard") hazards++;
+      rows.push({ name: op.name, actors: op.actors, status: status, msg: msg, state: { dirty: dirty.slice(), fenced: fenced.slice(), published: published.slice() } });
+    });
+    return { rows: rows, hazards: hazards, invalid: invalid, fences: fenceCount, bars: barCount };
+  }
+
+  const API = { parsePTX: parsePTX, analyze: analyze, cpAsyncGroups: cpAsyncGroups, txBytes: txBytes, parseOps: parseOps, simulate: simulate };
+  if (typeof document === "undefined") { if (typeof module !== "undefined") module.exports = API; return; }
+
+  // ======================= UI =======================
+  const $ = function (id) { return document.getElementById(id); };
+  const PTX_PRESETS = {
+    vecadd: [`.visible .entry vec_add(.param .u64 param_a, .param .u64 param_b, .param .u64 param_c, .param .u32 param_n)
+{
+  .reg .pred %p<2>;
+  .reg .f32  %f<4>;
+  .reg .b32  %r<6>;
+  .reg .b64  %rd<10>;
+  ld.param.u64 %rd1, [param_a];
+  ld.param.u64 %rd2, [param_b];
+  ld.param.u64 %rd3, [param_c];
+  ld.param.u32 %r1, [param_n];
+  mov.u32 %r2, %ctaid.x;
+  mov.u32 %r3, %ntid.x;
+  mov.u32 %r4, %tid.x;
+  mad.lo.s32 %r5, %r2, %r3, %r4;
+  setp.ge.s32 %p1, %r5, %r1;
+  @%p1 bra EXIT;
+  mul.wide.s32 %rd4, %r5, 4;
+  add.s64 %rd5, %rd1, %rd4;
+  add.s64 %rd6, %rd2, %rd4;
+  add.s64 %rd7, %rd3, %rd4;
+  ld.global.f32 %f1, [%rd5];
+  ld.global.f32 %f2, [%rd6];
+  add.f32 %f3, %f1, %f2;
+  st.global.f32 [%rd7], %f3;
+EXIT:
+  ret;
+}`, "Scalar vec_add PTX (12 B global traffic / 1 FLOP = 0.083 FLOP/B; inspect live output via CUTE_DSL_KEEP=ir,ptx,sass)."],
+    nc4: [`.reg .b64 %rd<4>;
+.reg .f32 %f<8>;
+.reg .pred %p<1>;
+ld.global.nc.v4.f32 {%f0, %f1, %f2, %f3}, [%rd1];
+ld.global.nc.v4.f32 {%f4, %f5, %f6, %f7}, [%rd2];
+fma.rn.f32 %f0, %f0, %f4, %f0;
+fma.rn.f32 %f1, %f1, %f5, %f1;
+fma.rn.f32 %f2, %f2, %f6, %f2;
+fma.rn.f32 %f3, %f3, %f7, %f3;
+st.global.v4.f32 [%rd3], {%f0, %f1, %f2, %f3};`, "Short teaching PTX (as inspected via CUTE_DSL_KEEP=ir,ptx,sass on a 128-bit CopyUniversalOp kernel): two 16 B vector loads (ld.global.nc.v4), four fma, one 16 B store."],
+    cpasync: [`.reg .b32 %r<4>;
+.reg .b64 %rd<2>;
+.reg .f32 %f<1>;
+cp.async.cg.shared.global.L2::128B [%r0], [%rd0], 16;
+cp.async.cg.shared.global.L2::128B [%r1], [%rd1], 16;
+cp.async.commit_group;
+cp.async.wait_group 0;
+bar.sync 0;
+ld.shared.f32 %f0, [%r0];`, "PTX emitted for CuTe Python cpasync.CopyG2SOp (Chapter 7) + arch.cp_async_commit_group() / cp_async_wait_group(0) + arch.sync_threads(): global→shared, 16 B ×2."],
+    mbar: [`.reg .b32 %r<4>;
+.reg .b64 %rd<2>;
+.reg .pred %p<2>;
+mbarrier.init.shared::cta.b64 [%r0], 1;
+fence.mbarrier_init.release.cluster;
+bar.sync 0;
+mbarrier.arrive.expect_tx.shared::cta.b64 _, [%r0], 4096;
+cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%r1], [%rd0], 4096, [%r0];
+WAIT:
+mbarrier.try_wait.parity.shared::cta.b64 %p1, [%r0], 0;
+@!%p1 bra WAIT;
+fence.proxy.async.shared::cta;
+cp.async.bulk.global.shared::cta.bulk_group [%rd1], [%r1], 4096;
+cp.async.bulk.commit_group;
+cp.async.bulk.wait_group.read 0;`, "PTX round-trip for CuTe Python arch.mbarrier_* + cpasync.CopyBulkTensorTileG2SOp / S2GOp (Chapter 8) + arch.fence_view_async_shared() on a 4,096 B tile."]
+  };
+  const OP_PRESETS = {
+    good: "# Correct epilogue: everyone writes, then each thread fences, then barrier, then one thread stores, then wait until the read is done\nST all\nFENCE all\nBAR\nBULK_STORE\nBULK_WAIT",
+    nofence: "# Missing fence: with only a barrier the async proxy can see stale data\nST all\nBAR\nBULK_STORE\nBULK_WAIT",
+    fenceAfterBar: "# The fence comes after the bar: T0 needs a fence too. Here T0 has a fence before its own BULK_STORE, which is fine, but the fences of T1 to T3 come after the issue\nST all\nBAR\nFENCE all\nBULK_STORE\nBULK_WAIT",
+    nobar: "# Fence but no barrier: nothing guarantees that the fences of T1 to T3 come before the issue by T0\nST all\nFENCE all\nBULK_STORE\nBULK_WAIT",
+    only0: "# Only T0 writes and T0 issues: no barrier is needed, only a fence\nST 0\nFENCE 0\nBULK_STORE\nBULK_WAIT",
+    load: "# TMA load: after the mbarrier wait, a generic read sees the data without a fence\nBULK_LOAD\nMBAR_WAIT\nLD all",
+    loadbad: "# Read without waiting\nBULK_LOAD\nLD all\nMBAR_WAIT",
+    war: "# Overwrite without wait_group.read (WAR)\nST all\nFENCE all\nBAR\nBULK_STORE\nST all\nBULK_WAIT",
+    pipeline: "# load → process (generic) → store, one cycle\nBULK_LOAD\nMBAR_WAIT\nLD all\nST all\nFENCE all\nBAR\nBULK_STORE\nBULK_WAIT"
+  };
+  const COLORS = { ok: "var(--green)", warn: "var(--amber)", hazard: "var(--rose)", invalid: "var(--amber)" };
+  const CAT_COLOR = { load: "var(--blue)", store: "var(--cyan)", "async-copy": "var(--purple)", "sync/fence": "var(--amber)", arith: "var(--green)", control: "var(--rose)", other: "var(--subtle)" };
+
+  function fmt(x, d) { return isFinite(x) ? x.toFixed(d === undefined ? 2 : d) : "–"; }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function sassHint(i) {
+    const sp = spaceOf(i), vw = vecWidth(i), b = bytesOf(i), bits = b ? "." + (b * 8) : "";
+    if (i.op === "ld") {
+      if (sp === "param") return "LDC / UR (const/uniform)";
+      if (sp === "shared") return "LDS" + (b > 4 ? bits : "");
+      if (sp === "global") return "LDG.E" + (i.mods.indexOf("nc") >= 0 ? ".CONSTANT" : "") + (vw > 1 ? bits : "");
+      return "LD" + bits;
+    }
+    if (i.op === "st") {
+      if (sp === "shared") return "STS" + (b > 4 ? bits : "");
+      if (sp === "global") return "STG.E" + (vw > 1 ? bits : "");
+      return "ST" + bits;
+    }
+    if (i.op === "cp" && i.mods[0] === "async") {
+      if (i.mods.indexOf("bulk") >= 0) {
+        if (i.mods.indexOf("commit_group") >= 0) return "UTMACMDFLUSH";
+        if (i.mods.indexOf("wait_group") >= 0) return "DEPBAR.LE (bulk read)";
+        return i.mods.indexOf("global") === 2 ? "UTMASTG / UBLKCP.G.S" : "UTMALDG / UBLKCP.S.G";
+      }
+      if (i.mods.indexOf("commit_group") >= 0) return "DEPBAR / LDGDEPBAR";
+      if (i.mods.indexOf("wait_group") >= 0) return "DEPBAR.LE";
+      return "LDGSTS.E.BYPASS.128";
+    }
+    if (i.op === "mbarrier") {
+      if (i.mods[0] === "init") return "SYNCS.EXCH.64";
+      if (i.mods.indexOf("expect_tx") >= 0) return "SYNCS.ARRIVE.TRANS64";
+      if (i.mods.indexOf("try_wait") >= 0) return "SYNCS.PHASECHK.TRANS64.TRYWAIT";
+      return "SYNCS.*";
+    }
+    if (i.op === "fence") return i.mods.indexOf("proxy") >= 0 ? "MEMBAR.ALL.CTA + FENCE.VIEW.ASYNC.S" : "MEMBAR.ALL.CTA";
+    if (i.op === "bar") return "BAR.SYNC";
+    if (i.op === "mov") return /%(tid|ctaid|ntid|laneid)/.test(i.operands) ? "S2R R, SR_*" : "MOV";
+    if (i.op === "mad" || i.op === "mul") return i.mods.indexOf("wide") >= 0 ? "IMAD.WIDE" : "IMAD";
+    if (i.op === "add" || i.op === "sub") return /^f/.test(typeOf(i) || "") ? "FADD" : "IADD3";
+    if (i.op === "fma") return "FFMA";
+    if (i.op === "setp") return "ISETP";
+    if (i.op === "bra") return (i.pred ? "@P " : "") + "BRA / EXIT";
+    if (i.op === "ret" || i.op === "exit") return "EXIT";
+    return i.op.toUpperCase();
+  }
+
+  function renderPTX() {
+    const a = analyze($("ptx-src").value);
+    $("p-count").textContent = a.instrCount;
+    $("p-regs").textContent = fmt(a.regSlots, a.regSlots % 1 ? 2 : 0) + " (+" + a.predRegs + " pred)";
+    $("p-gbytes").textContent = a.globalBytes + " B" + (a.unknownGlobal ? " + ?" : "");
+    $("p-flops").textContent = a.flops;
+    $("p-ai").textContent = fmt(a.ai, 3);
+    $("p-pred").textContent = a.predicated;
+    let max = 1; Object.keys(a.hist).forEach(function (k) { max = Math.max(max, a.hist[k]); });
+    let h = "";
+    Object.keys(a.hist).sort().forEach(function (k) {
+      h += '<div style="display:flex;align-items:center;gap:8px;margin:3px 0;font-size:13px;"><span style="width:92px;color:var(--muted);">' + k + '</span><div style="flex:1;background:var(--surface-2);border-radius:6px;height:14px;overflow:hidden;"><div style="width:' + (a.hist[k] / max * 100) + '%;height:100%;background:' + (CAT_COLOR[k] || "var(--blue)") + ';"></div></div><span style="width:28px;text-align:right;font-family:var(--font-mono);">' + a.hist[k] + '</span></div>';
+    });
+    $("p-hist").innerHTML = h;
+    let sp = ""; Object.keys(a.spaceBytes).forEach(function (k) { sp += '<span class="badge badge-blue" style="margin-right:6px;">' + k + ' ' + a.spaceBytes[k] + ' B/thread</span>'; });
+    $("p-spaces").innerHTML = sp || '<span class="mini-note">no memory instruction</span>';
+    $("p-listing").innerHTML = a.instrs.map(function (i) {
+      const c = category(i);
+      const ptxStr = (i.pred ? i.pred + " " : "") + i.text;
+      return '<div style="display:flex;gap:10px;font-family:var(--font-mono);font-size:12.5px;padding:1px 0;">' +
+        '<span style="flex:0 0 84px;color:' + (CAT_COLOR[c] || "var(--muted)") + ';">' + c + '</span>' +
+        '<span style="flex:1 1 auto;">' + esc(ptxStr) + '</span>' +
+        '<span style="flex:0 0 210px;color:var(--muted);">→ ' + esc(sassHint(i)) + '</span></div>';
+    }).join("");
+  }
+
+  function renderOps() {
+    const ops = parseOps($("ops-src").value);
+    const r = simulate(ops);
+    $("f-ops").textContent = ops.length;
+    $("f-haz").textContent = r.hazards;
+    $("f-haz").style.color = r.hazards ? "var(--rose)" : "var(--green)";
+    $("f-fence").textContent = r.fences;
+    $("f-bar").textContent = r.bars;
+    $("f-verdict").textContent = r.hazards ? "UNSAFE" : r.invalid ? "Cannot judge" : "SAFE";
+    $("f-verdict").style.color = r.hazards ? "var(--rose)" : r.invalid ? "var(--amber)" : "var(--green)";
+    const W = Math.max(560, 80 * r.rows.length + 40), H = 190;
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;max-width:' + W + 'px;color:var(--text);" role="img" aria-label="proxy order timeline">';
+    s += '<text x="6" y="30" font-size="11" fill="var(--blue)">generic</text><text x="6" y="44" font-size="11" fill="var(--blue)">proxy</text><text x="6" y="106" font-size="11" fill="var(--purple)">async</text><text x="6" y="120" font-size="11" fill="var(--purple)">proxy</text>';
+    r.rows.forEach(function (row, i) {
+      const x = 56 + i * 76, isAsync = /^(BULK|MBAR)/.test(row.name) && row.name !== "MBAR_WAIT";
+      const y = isAsync ? 90 : 14;
+      s += '<rect x="' + x + '" y="' + y + '" width="68" height="40" rx="7" fill="color-mix(in srgb, ' + COLORS[row.status] + ' 22%, transparent)" stroke="' + COLORS[row.status] + '" stroke-width="1.6"><title>' + esc(row.msg) + '</title></rect>';
+      s += '<text x="' + (x + 34) + '" y="' + (y + 17) + '" text-anchor="middle" font-size="10.5" font-weight="700" fill="currentColor">' + row.name.replace("_", " ") + '</text>';
+      s += '<text x="' + (x + 34) + '" y="' + (y + 31) + '" text-anchor="middle" font-size="9.5" fill="var(--muted)">' + (row.actors.length === 4 ? "all" : row.actors.length ? "T" + row.actors[0] : "?") + '</text>';
+      for (let t = 0; t < 4; t++) {
+        const st = row.state, col = st.published[t] ? "var(--green)" : st.fenced[t] ? "var(--amber)" : st.dirty[t] ? "var(--rose)" : "var(--surface-2)";
+        s += '<rect x="' + (x + 6 + t * 15) + '" y="152" width="12" height="12" rx="2" fill="' + col + '" stroke="var(--border-strong)" stroke-width="0.6"/>';
+      }
+    });
+    s += '<text x="6" y="162" font-size="10" fill="var(--muted)">T0..T3</text>';
+    s += '<text x="56" y="182" font-size="10" fill="var(--muted)">Squares: Red = generic only, Yellow = fenced, Green = published, Gray = clean</text></svg>';
+    $("f-svg").innerHTML = s;
+    $("f-log").innerHTML = r.rows.map(function (row, i) {
+      return '<div style="font-size:13px;margin:2px 0;"><strong style="color:' + COLORS[row.status] + ';">' + (i + 1) + '. ' + row.name + (row.actors.length === 4 || !row.actors.length ? "" : " T" + row.actors[0]) + '</strong> — ' + esc(row.msg || "") + '</div>';
+    }).join("");
+  }
+
+  function renderNums() {
+    const g = cpAsyncGroups(Number($("n-commit").value), Number($("n-wait").value));
+    $("n-complete").textContent = g.complete;
+    $("n-pending").textContent = g.pending;
+    const t = txBytes(Number($("n-rows").value), Number($("n-cols").value), Number($("n-elem").value), Number($("n-loads").value));
+    $("n-tx1").textContent = t.one + " B";
+    $("n-tx").textContent = t.total + " B";
+    $("n-al").textContent = t.aligned16 ? "multiple of 16 B ✓" : "not a multiple of 16 B ✗";
+    $("n-al").style.color = t.aligned16 ? "var(--green)" : "var(--rose)";
+  }
+
+  $("ptx-preset").addEventListener("change", function () { const p = PTX_PRESETS[$("ptx-preset").value]; $("ptx-src").value = p[0]; $("ptx-note").textContent = p[1]; renderPTX(); });
+  $("ptx-src").addEventListener("input", renderPTX);
+  $("ops-preset").addEventListener("change", function () { $("ops-src").value = OP_PRESETS[$("ops-preset").value]; renderOps(); });
+  $("ops-src").addEventListener("input", renderOps);
+  document.querySelectorAll("[data-op-add]").forEach(function (b) {
+    b.addEventListener("click", function () { const el = $("ops-src"); el.value = el.value.replace(/\s*$/, "\n") + b.getAttribute("data-op-add"); renderOps(); });
+  });
+  ["n-commit", "n-wait", "n-rows", "n-cols", "n-elem", "n-loads"].forEach(function (id) { $(id).addEventListener("input", renderNums); $(id).addEventListener("change", renderNums); });
+  $("ptx-src").value = PTX_PRESETS.vecadd[0]; $("ptx-note").textContent = PTX_PRESETS.vecadd[1];
+  $("ops-src").value = OP_PRESETS.nofence;
+  renderPTX(); renderOps(); renderNums();
+})();
+
+
+</script>
+</body>
+</html>

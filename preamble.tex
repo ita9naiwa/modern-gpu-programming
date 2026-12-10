@@ -1,0 +1,473 @@
+% preamble.tex -- the ONE place where the book's macros and environments are defined (PDF target).
+% Engine: tectonic (XeTeX), no shell-escape, no minted.
+% Pandoc (EPUB/HTML) cannot run TeX code. Its counterparts:
+%   * commands with arguments -> html/pandoc-macros.tex (same names, simplified bodies)
+%   * environments            -> scripts/pandoc_filter.lua (class of the Div = environment name)
+% Chapter files may use ONLY what is defined here. Do not define macros in a chapter.
+
+% ---------------------------------------------------------------- packages, fonts
+\usepackage{fontspec}
+\setmainfont{texgyretermes-regular.otf}[Extension=.otf,UprightFont=texgyretermes-regular,BoldFont=texgyretermes-bold,ItalicFont=texgyretermes-italic,BoldItalicFont=texgyretermes-bolditalic,Ligatures=TeX]
+\setsansfont{texgyreheros-regular.otf}[Extension=.otf,UprightFont=texgyreheros-regular,BoldFont=texgyreheros-bold,ItalicFont=texgyreheros-italic,BoldItalicFont=texgyreheros-bolditalic,Scale=MatchLowercase,Ligatures=TeX]
+\setmonofont{lmmono10-regular.otf}[Extension=.otf,UprightFont=lmmono10-regular,BoldFont=lmmonolt10-bold,ItalicFont=lmmono10-italic,BoldItalicFont=lmmonolt10-boldoblique,Scale=MatchLowercase]
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{booktabs,array,adjustbox}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{etoolbox}
+\usepackage{framed}
+\usepackage{listings}
+\usepackage{newunicodechar}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tocloft}
+\usepackage[fit]{truncate}
+
+\setlist{itemsep=2pt,topsep=4pt,parsep=0pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em plus 0.15em}
+\linespread{1.06}
+\widowpenalty=10000 \clubpenalty=10000
+
+\emergencystretch=3em
+\tolerance=1500
+
+% Line breaking inside long tokens (identifiers, file names, calls).  XeTeX inter-character tokens, active everywhere.
+% Class bibbrk: _ / : = -   Class bibcom: . ,   Class bibbrkb: ( ) [ ] + * ; < > ' "   lc/uc: letters   bibdig: digits
+% Rules: bibbrk and bibcom break before an ordinary character (so "3.14" and "1,024" stay whole: no break before a digit);
+% in monospace text, and inside the tables that are broken across pages (\bibbrkalltrue), every pair of these classes
+% and break-before-digit after bibbrk is allowed; camelCase breaks only in monospace text.
+\newXeTeXintercharclass\bibbrk \newXeTeXintercharclass\bibcom \newXeTeXintercharclass\bibbrkb
+\newXeTeXintercharclass\bibhy \newXeTeXintercharclass\bibopen
+\newXeTeXintercharclass\bibdig \newXeTeXintercharclass\biblc \newXeTeXintercharclass\bibuc
+\XeTeXcharclass`\_ \bibbrk \XeTeXcharclass`\/ \bibbrk \XeTeXcharclass`\: \bibbrk \XeTeXcharclass`\= \bibbrk
+\XeTeXcharclass`\- \bibhy% own class: no token between two hyphens, or the TeX ligatures -- and --- would not form
+\XeTeXcharclass`\. \bibcom \XeTeXcharclass`\, \bibcom
+\XeTeXcharclass`\( \bibopen \XeTeXcharclass`\[ \bibopen% no break after an opening bracket except in monospace text
+\XeTeXcharclass`\) \bibbrkb \XeTeXcharclass`\] \bibbrkb
+\XeTeXcharclass`\' \bibbrkb \XeTeXcharclass`\" \bibbrkb \XeTeXcharclass`\+ \bibbrkb \XeTeXcharclass`\* \bibbrkb
+\XeTeXcharclass`\; \bibbrkb \XeTeXcharclass`\< \bibbrkb \XeTeXcharclass`\> \bibbrkb
+\count255=`0 \loop\XeTeXcharclass\count255 \bibdig \advance\count255 by 1 \ifnum\count255<`:\repeat
+\count255=`a \loop\XeTeXcharclass\count255 \biblc \advance\count255 by 1 \ifnum\count255<`\{\repeat
+\count255=`A \loop\XeTeXcharclass\count255 \bibuc \advance\count255 by 1 \ifnum\count255<`\[\repeat
+\newif\ifbibbrkall
+\makeatletter
+\def\bibbrkok{\ifbibbrkall\penalty0 \else\ifx\f@family\ttdefault\penalty0 \fi\fi}
+\def\bibbrkmono{\ifx\f@family\ttdefault\penalty0 \fi}
+\makeatother
+% break before an ordinary character (letter or other): unconditional
+\XeTeXinterchartoks\bibbrk 0 {\penalty0 }\XeTeXinterchartoks\bibbrk\biblc {\penalty0 }\XeTeXinterchartoks\bibbrk\bibuc {\penalty0 }
+\XeTeXinterchartoks\bibhy 0 {\penalty0 }\XeTeXinterchartoks\bibhy\biblc {\penalty0 }\XeTeXinterchartoks\bibhy\bibuc {\penalty0 }
+\XeTeXinterchartoks\bibcom 0 {\penalty0 }\XeTeXinterchartoks\bibcom\biblc {\penalty0 }\XeTeXinterchartoks\bibcom\bibuc {\penalty0 }
+% before a digit: monospace or broken tables (not after . and , : 3.14, 1,024)
+\XeTeXinterchartoks\bibbrk\bibdig {\bibbrkok}\XeTeXinterchartoks\bibhy\bibdig {\bibbrkok}
+\XeTeXinterchartoks\bibcom\bibdig {\bibbrkmono}
+\XeTeXinterchartoks\biblc\bibuc {\bibbrkmono}
+% after a closing bracket or quote
+\XeTeXinterchartoks\bibbrkb 0 {\bibbrkok}\XeTeXinterchartoks\bibbrkb\biblc {\bibbrkok}\XeTeXinterchartoks\bibbrkb\bibuc {\bibbrkok}\XeTeXinterchartoks\bibbrkb\bibdig {\bibbrkok}
+% after an opening bracket: monospace only
+\XeTeXinterchartoks\bibopen 0 {\bibbrkmono}\XeTeXinterchartoks\bibopen\biblc {\bibbrkmono}\XeTeXinterchartoks\bibopen\bibuc {\bibbrkmono}\XeTeXinterchartoks\bibopen\bibdig {\bibbrkmono}
+% between two break characters (never between two hyphens)
+\def\bibpairs#1#2{\XeTeXinterchartoks#1#2 {\bibbrkok}\XeTeXinterchartoks#2#1 {\bibbrkok}}
+\bibpairs\bibbrk\bibbrkb \bibpairs\bibbrk\bibcom \bibpairs\bibbrk\bibhy \bibpairs\bibbrk\bibopen
+\bibpairs\bibcom\bibbrkb \bibpairs\bibcom\bibhy \bibpairs\bibcom\bibopen
+\bibpairs\bibhy\bibbrkb \bibpairs\bibhy\bibopen \bibpairs\bibbrkb\bibopen
+\XeTeXinterchartoks\bibbrk\bibbrk {\bibbrkok}\XeTeXinterchartoks\bibbrkb\bibbrkb {\bibbrkok}\XeTeXinterchartoks\bibopen\bibopen {\bibbrkmono}
+\XeTeXinterchartoks\bibcom\bibcom {\bibbrkmono}
+\AtBeginDocument{\XeTeXinterchartokenstate=1 }
+
+% Glyphs missing from the text fonts are drawn from the math fonts.
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{≪}{\ensuremath{\ll}}
+\newunicodechar{≫}{\ensuremath{\gg}}
+\newunicodechar{≠}{\ensuremath{\neq}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{⌊}{\ensuremath{\lfloor}}
+\newunicodechar{⌋}{\ensuremath{\rfloor}}
+\newunicodechar{⌈}{\ensuremath{\lceil}}
+\newunicodechar{⌉}{\ensuremath{\rceil}}
+\newunicodechar{√}{\ensuremath{\surd}}
+\newunicodechar{★}{\ensuremath{\bigstar}}
+\newunicodechar{−}{\ensuremath{-}}
+
+
+% ---------------------------------------------------------------- glyph coverage (text, \texttt, lstlisting)
+% Neither text font has these glyphs.  XeTeX has no font fallback, so every code point is mapped:
+% newunicodechar for running text and \texttt, listings needs nothing extra (its own literate option would redefine these chars and breaks toc writes).  \bibsymdef draws the glyph
+% from DejaVu Sans Mono (system font; if absent, the build reports missing glyphs and fails).
+% To add a glyph: append \bibsymdef{<char>} below (it must exist in DejaVu Sans Mono).
+\IfFontExistsTF{DejaVu Sans Mono}{\newfontfamily\bibsymfont{DejaVu Sans Mono}[Scale=MatchLowercase]}{%
+  \newfontfamily\bibsymfont{lmmono10-regular.otf}[Extension=.otf,Scale=MatchLowercase]}
+\makeatletter
+\newcommand{\bibsym}[1]{{\bibsymfont\char`#1}}
+\newcommand{\bibsymdef}[1]{\newunicodechar{#1}{\bibsym{#1}}}
+% in the serif font these exist, in the monospace font they do not: switch font only inside \texttt/listings
+\newcommand{\bibmonofix}[1]{{\ifx\f@family\ttdefault\bibsymfont\fi\char`#1}}
+\newcommand{\bibmonofixdef}[1]{\newunicodechar{#1}{\bibmonofix{#1}}}
+\makeatother
+\newcommand{\bibcirc}[1]{\textcircled{\ifnum#1>9\fontsize{5}{5}\selectfont\else\footnotesize\fi #1}}
+\newunicodechar{ℓ}{\ensuremath{\ell}}
+\newunicodechar{①}{\bibcirc{1}}
+\newunicodechar{②}{\bibcirc{2}}
+\newunicodechar{③}{\bibcirc{3}}
+\newunicodechar{④}{\bibcirc{4}}
+\newunicodechar{⑤}{\bibcirc{5}}
+\newunicodechar{⑥}{\bibcirc{6}}
+\newunicodechar{⑦}{\bibcirc{7}}
+\newunicodechar{⑧}{\bibcirc{8}}
+\newunicodechar{⑨}{\bibcirc{9}}
+\newunicodechar{⑩}{\bibcirc{10}}
+\newunicodechar{⑪}{\bibcirc{11}}
+\newunicodechar{⑫}{\bibcirc{12}}
+\newunicodechar{⑬}{\bibcirc{13}}
+\bibmonofixdef{α}\bibmonofixdef{β}\bibmonofixdef{δ}\bibmonofixdef{ε}\bibmonofixdef{θ}\bibmonofixdef{κ}\bibmonofixdef{μ}\bibmonofixdef{σ}\bibmonofixdef{τ}\bibmonofixdef{φ}\bibmonofixdef{∂}
+\bibsymdef{ᵀ}\bibsymdef{ᵏ}\bibsymdef{ᵢ}\bibsymdef{Ṽ}\bibsymdef{′}\bibsymdef{⁰}\bibsymdef{⁴}\bibsymdef{⁵}
+\bibsymdef{⁶}\bibsymdef{⁷}\bibsymdef{⁸}\bibsymdef{⁹}\bibsymdef{⁻}\bibsymdef{⁽}\bibsymdef{⁾}\bibsymdef{ⁿ}
+\bibsymdef{₀}\bibsymdef{₁}\bibsymdef{₂}\bibsymdef{₃}\bibsymdef{₄}\bibsymdef{₅}\bibsymdef{₆}\bibsymdef{₇}
+\bibsymdef{₈}\bibsymdef{₉}\bibsymdef{ℤ}\bibsymdef{↔}\bibsymdef{↦}\bibsymdef{⇒}\bibsymdef{⇔}\bibsymdef{∈}
+\bibsymdef{∘}\bibsymdef{∪}\bibsymdef{⊃}\bibsymdef{⊕}\bibsymdef{⊗}\bibsymdef{⊘}\bibsymdef{⊙}\bibsymdef{─}
+\bibsymdef{━}\bibsymdef{│}\bibsymdef{┃}\bibsymdef{┄}\bibsymdef{┅}\bibsymdef{┆}\bibsymdef{┇}\bibsymdef{┈}
+\bibsymdef{┉}\bibsymdef{┊}\bibsymdef{┋}\bibsymdef{┌}\bibsymdef{┍}\bibsymdef{┎}\bibsymdef{┏}\bibsymdef{┐}
+\bibsymdef{┑}\bibsymdef{┒}\bibsymdef{┓}\bibsymdef{└}\bibsymdef{┕}\bibsymdef{┖}\bibsymdef{┗}\bibsymdef{┘}
+\bibsymdef{┙}\bibsymdef{┚}\bibsymdef{┛}\bibsymdef{├}\bibsymdef{┝}\bibsymdef{┞}\bibsymdef{┟}\bibsymdef{┠}
+\bibsymdef{┡}\bibsymdef{┢}\bibsymdef{┣}\bibsymdef{┤}\bibsymdef{┥}\bibsymdef{┦}\bibsymdef{┧}\bibsymdef{┨}
+\bibsymdef{┩}\bibsymdef{┪}\bibsymdef{┫}\bibsymdef{┬}\bibsymdef{┭}\bibsymdef{┮}\bibsymdef{┯}\bibsymdef{┰}
+\bibsymdef{┱}\bibsymdef{┲}\bibsymdef{┳}\bibsymdef{┴}\bibsymdef{┵}\bibsymdef{┶}\bibsymdef{┷}\bibsymdef{┸}
+\bibsymdef{┹}\bibsymdef{┺}\bibsymdef{┻}\bibsymdef{┼}\bibsymdef{┽}\bibsymdef{┾}\bibsymdef{┿}\bibsymdef{╀}
+\bibsymdef{╁}\bibsymdef{╂}\bibsymdef{╃}\bibsymdef{╄}\bibsymdef{╅}\bibsymdef{╆}\bibsymdef{╇}\bibsymdef{╈}
+\bibsymdef{╉}\bibsymdef{╊}\bibsymdef{╋}\bibsymdef{╌}\bibsymdef{╍}\bibsymdef{╎}\bibsymdef{╏}\bibsymdef{═}
+\bibsymdef{║}\bibsymdef{╒}\bibsymdef{╓}\bibsymdef{╔}\bibsymdef{╕}\bibsymdef{╖}\bibsymdef{╗}\bibsymdef{╘}
+\bibsymdef{╙}\bibsymdef{╚}\bibsymdef{╛}\bibsymdef{╜}\bibsymdef{╝}\bibsymdef{╞}\bibsymdef{╟}\bibsymdef{╠}
+\bibsymdef{╡}\bibsymdef{╢}\bibsymdef{╣}\bibsymdef{╤}\bibsymdef{╥}\bibsymdef{╦}\bibsymdef{╧}\bibsymdef{╨}
+\bibsymdef{╩}\bibsymdef{╪}\bibsymdef{╫}\bibsymdef{╬}\bibsymdef{╭}\bibsymdef{╮}\bibsymdef{╯}\bibsymdef{╰}
+\bibsymdef{╱}\bibsymdef{╲}\bibsymdef{╳}\bibsymdef{╴}\bibsymdef{╵}\bibsymdef{╶}\bibsymdef{╷}\bibsymdef{╸}
+\bibsymdef{╹}\bibsymdef{╺}\bibsymdef{╻}\bibsymdef{╼}\bibsymdef{╽}\bibsymdef{╾}\bibsymdef{╿}\bibsymdef{■}
+\bibsymdef{▶}\bibsymdef{◀}\bibsymdef{●}\bibsymdef{⚠}\bibsymdef{✓}\bibsymdef{✗}\bibsymdef{❚}\bibsymdef{ⱼ}
+
+\let\bibcheckmarkmath\checkmark
+\renewcommand{\checkmark}{\ensuremath{\bibcheckmarkmath}}% usable in text and math mode
+
+% ---------------------------------------------------------------- page
+\usepackage[paperwidth=7.5in,paperheight=9.25in,inner=0.95in,outer=0.8in,top=0.85in,bottom=0.9in,headheight=14pt]{geometry}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\footrulewidth}{0pt}
+\fancyhead[LE]{\small\textsf{\thepage}}
+\fancyhead[RO]{\small\textsf{\thepage}}
+\fancyhead[RE]{\small\textsf{\truncate{0.88\headwidth}{\nouppercase{\leftmark}}}}% one line; a long title ends in "..."
+\fancyhead[LO]{\small\textsf{\truncate{0.88\headwidth}{\nouppercase{\rightmark}}}}
+\fancypagestyle{plain}{\fancyhf{}\renewcommand{\headrulewidth}{0pt}\fancyfoot[C]{\small\textsf{\thepage}}}
+
+% ---------------------------------------------------------------- headings (serif, hairline rules)
+\renewcommand{\thesection}{\arabic{section}}% chapter prefix dropped: "section 4" means section 4 of this chapter
+\renewcommand{\thefigure}{\arabic{figure}}% "Figure 3" means figure 3 of this chapter
+\renewcommand{\thesubsection}{\arabic{section}.\arabic{subsection}}
+\titleformat{\chapter}[display]
+  {\normalfont\bfseries}
+  {\small\textsf{\MakeUppercase{\chaptertitlename}\ \thechapter}\vspace{0.4em}\titlerule\vspace{0.8em}}
+  {0pt}
+  {\Huge\bfseries}
+  [\vspace{0.6em}\titlerule]
+\titlespacing*{\chapter}{0pt}{0pt}{1.6em}
+\titleformat{\section}{\normalfont\Large\bfseries\filright\hyphenpenalty=10000 }{\thesection.}{0.6em}{}[\vspace{-0.3em}{\titlerule[0.3pt]}]
+\titlespacing*{\section}{0pt}{2.2em plus 0.4em}{0.9em}
+\titleformat{\subsection}{\normalfont\large\bfseries\filright\hyphenpenalty=10000 }{}{0pt}{}
+\titlespacing*{\subsection}{0pt}{1.6em plus 0.3em}{0.5em}
+\titleformat{\subsubsection}{\normalfont\normalsize\bfseries\itshape\filright\hyphenpenalty=10000 }{}{0pt}{}
+\titlespacing*{\subsubsection}{0pt}{1.1em plus 0.2em}{0.3em}
+% In unnumbered subsections the number is part of the heading text (as in the source).
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+
+% ---------------------------------------------------------------- table of contents (minimal)
+\renewcommand{\cftchapfont}{\bfseries}
+\renewcommand{\cftchappagefont}{\bfseries}
+\renewcommand{\cftchapleader}{\hfill}
+\renewcommand{\cftsecleader}{\hfill}
+\renewcommand{\cftsubsecleader}{\hfill}
+\setlength{\cftbeforechapskip}{0.6em}
+\setlength{\cftbeforesecskip}{0pt}
+\renewcommand{\cftchappresnum}{}
+\setlength{\cftchapnumwidth}{2em}
+\setlength{\cftsecindent}{2em}
+\setlength{\cftsecnumwidth}{1.6em}
+\renewcommand{\cftsecfont}{\small}
+\renewcommand{\cftsecpagefont}{\small}
+
+% ---------------------------------------------------------------- hyperref (last)
+\usepackage[hidelinks,bookmarksnumbered=true,pdfusetitle=false,unicode=true]{hyperref}
+\hypersetup{pdftitle={Modern GPU Programming},pdfauthor={},pdfcreator={tectonic}}
+
+% ---------------------------------------------------------------- code blocks (the only code environment)
+% Usage: \begin{lstlisting}[language=C++,title={name.cu · CUDA C++ for B300}] ... \end{lstlisting}
+% language: C++ (also for .cu), Python, bash; omit for plain text output.
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\bfseries,
+  commentstyle=\itshape,
+  stringstyle=\relax,
+  showstringspaces=false,
+  columns=fixed,keepspaces=true,basewidth=0.525em,% the advance width of Latin Modern Mono: natural spacing
+  breaklines=true,breakindent=1em,
+  postbreak=\mbox{\ensuremath{\hookrightarrow}},
+  frame=tb,framerule=0.3pt,rulecolor=\color{black!60},
+  framesep=4pt,xleftmargin=0pt,xrightmargin=0pt,
+  aboveskip=0.8em,belowskip=0.8em,
+  captionpos=t,
+}
+\makeatletter
+\AtBeginDocument{\def\lst@maketitle#1{\par\noindent{\small\textsf{#1}}\par\nobreak\vskip 2pt}}
+\makeatother
+\lstdefinelanguage{bash}{keywords={if,then,else,fi,for,do,done,export,echo,cd},sensitive=true,comment=[l]{\#}}
+
+% ---------------------------------------------------------------- dual-target figure / lab (ruling 7)
+% \dualfigure{chNN-figKK}{caption}
+%   PDF/EPUB: static image figures/chNN-figKK.pdf or .png.
+%   HTML: replaced by the animated GIF or interactive lab named in web/manifest.json.
+%   A missing static file prints a boxed placeholder and writes PENDING-FIGURE to the log;
+%   scripts/build_all.py fails the final build on it (not the standalone chapter build).
+\newcommand{\dualfigure}[2]{%
+  \begin{figure}[tbp]\centering
+    \IfFileExists{figures/#1.pdf}{%
+      \adjustbox{max width=\linewidth,max height=0.55\textheight}{\includegraphics{figures/#1.pdf}}}{%
+    \IfFileExists{figures/#1.png}{%
+      \adjustbox{max width=\linewidth,max height=0.55\textheight}{\includegraphics{figures/#1.png}}}{%
+      \fbox{\parbox{0.8\linewidth}{\centering\small\textsf{Figure #1 is pending.}}}%
+      \typeout{PENDING-FIGURE #1}}}%
+    \caption{#2}\label{#1}%
+  \end{figure}}
+
+% \dualfigureunnumbered{chNN-figKK}{caption}: same as \dualfigure, but the caption has no number and the
+% figure counter is not advanced (the source gives this figure no "Figure N." label).
+\newcommand{\dualfigureunnumbered}[2]{%
+  \begin{figure}[tbp]\centering
+    \IfFileExists{figures/#1.pdf}{%
+      \adjustbox{max width=\linewidth,max height=0.55\textheight}{\includegraphics{figures/#1.pdf}}}{%
+    \IfFileExists{figures/#1.png}{%
+      \adjustbox{max width=\linewidth,max height=0.55\textheight}{\includegraphics{figures/#1.png}}}{%
+      \fbox{\parbox{0.8\linewidth}{\centering\small\textsf{Figure #1 is pending.}}}%
+      \typeout{PENDING-FIGURE #1}}}%
+    \par\medskip{\centering\small #2\par}% no \caption: it would advance the figure counter
+  \end{figure}}
+
+% \duallab{chNN-figKK}{caption}: same, for an interactive lab; PDF/EPUB show a static view of its default state.
+\newcommand{\duallab}[2]{\dualfigure{#1}{#2 (static view of the default state; the interactive version is in the HTML edition)}}
+
+% ---------------------------------------------------------------- cross references
+% \xref{label}{text}: link to a label that may live in another chapter file.
+\newcommand{\xref}[2]{\hyperref[#1]{#2}}
+% \stars{n}: difficulty marks (1 to 5)
+\newcommand{\stars}[1]{\ifcase#1\or★\or★★\or★★★\or★★★★\or★★★★★\fi}
+
+% ---------------------------------------------------------------- chapter front matter
+% chaptermeta: RETIRED for chapter headers (T185). Still defined only because chapters/ch04.tex and ch15.tex use it;
+% delete this line once those two files no longer contain \begin{chaptermeta}.
+\newenvironment{chaptermeta}{\par\small\textsf\bgroup\color{black!70}}{\egroup\par}
+% cardmeta: small per-card label inside the cheat sheet (e.g. "Ch01 · Part I · Foundations").
+\newenvironment{cardmeta}{\par\small\textsf\bgroup\color{black!70}}{\egroup\par}
+\newenvironment{chapterlead}{\par\large\itshape}{\par\medskip}
+\newenvironment{objectives}{\par\medskip\noindent\rule{\linewidth}{0.3pt}\par\vspace{-0.2em}\begin{minipage}{\linewidth}}{\end{minipage}\par\noindent\rule{\linewidth}{0.3pt}\par\medskip}
+
+% ---------------------------------------------------------------- keep a title with what follows
+% \bibkeepnext: after a run-in title (Solution, callout title), no page break before the next line, even when a list
+% follows (a list start is otherwise a break point).  A mininote right after a heading passes the heading's no-break on.
+\makeatletter
+\def\bibkeepnext{\par\nobreak\@afterheading}
+\def\bibkeepifheading{\if@nobreak\let\bibkeepend\bibkeepnext\else\let\bibkeepend\relax\fi}
+\makeatother
+
+% ---------------------------------------------------------------- callouts (hairline left rule, no colour)
+\setlength\FrameRule{0.6pt}
+% framed's leftbar is a 3 pt bar; the book uses a hairline (ruling 2)
+\renewenvironment{leftbar}{\def\FrameCommand{\vrule width 0.8pt \hspace{10pt}}\MakeFramed{\advance\hsize-\width \FrameRestore}}{\endMakeFramed}
+\definecolor{shadecolor}{gray}{1}
+\newenvironment{callout}[1]{\begin{leftbar}\noindent\textsf{\textbf{#1}}\bibkeepnext}{\end{leftbar}}
+\newenvironment{workedexample}[1]{\begin{leftbar}\noindent\textsf{\textbf{Worked example: #1}}\bibkeepnext}{\end{leftbar}}
+\newenvironment{mininote}{\bibkeepifheading\begin{minipage}{\linewidth}\small\color{black!75}}{\end{minipage}\par\bibkeepend}
+\newenvironment{formula}{\begin{center}\begin{minipage}{0.92\linewidth}\centering}{\end{minipage}\end{center}}
+
+% ---------------------------------------------------------------- tables: use booktabs tabular inside tablewrap
+% A table that fits on one page (after scaling to the text width) is a scaled box.  A taller table cannot be a box:
+% it is typeset again as a longtable, which breaks across pages; if it is also wider than the text, as an
+% xltabular whose l/c/r columns share the width left by the p columns.  Needs: exactly one tabular, no verbatim.
+\usepackage{longtable,xltabular}
+\usepackage{environ}
+% ---- spec rewriting for the wide-and-tall case.  \bibspec{<spec>} walks the column specification of the tabular and
+% builds \bibnewspec.  Mode m (measure): each l/c/r column j records its natural width in \bibw<j>.
+% Mode f (final): a column whose natural width is at most 0.14 of the text width stays natural; wider ones become X
+% columns weighted by their natural width, so short columns are never squeezed.
+\long\def\bibtab#1{\begin{tabular}{#1}}\long\def\bibxltab#1{\begin{xltabular}{\linewidth}{#1}}\long\def\bibtabx#1{\begin{tabularx}{\linewidth}{#1}}
+\newdimen\biblw \newcount\bibj \newcount\bibn \newdimen\bibsum \newdimen\bibcellw
+\newsavebox{\bibcellbox}
+\def\bibcs{\setbox\bibcellbox\hbox\bgroup}
+\def\bibce#1{\egroup\bibcellw=\wd\bibcellbox
+  \expandafter\ifdim\bibcellw>\csname bibw#1\endcsname\relax\expandafter\xdef\csname bibw#1\endcsname{\the\bibcellw}\fi}
+\long\def\bibspec#1#2{\bibj=0 \def\bibnewspec{}\bibmode=#1 \bibloop#2\bibstop}
+\newcount\bibmode
+\def\bibadd#1{\xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}#1}}
+\long\def\bibloop#1{%
+  \ifx\bibstop#1\let\bibnext\relax
+  \else
+    \if#1l\let\bibnext\bibcol\else\if#1c\let\bibnext\bibcol\else\if#1r\let\bibnext\bibcol\else
+    \if#1p\let\bibnext\bibpcol\else\if#1m\let\bibnext\bibgrab\else\if#1b\let\bibnext\bibgrab\else
+    \if#1>\let\bibnext\bibgrab\else\if#1<\let\bibnext\bibgrab\else\if#1@\let\bibnext\bibgrab\else\if#1!\let\bibnext\bibgrab\else
+    \let\bibnext\bibplain\fi\fi\fi\fi\fi\fi\fi\fi\fi\fi
+    \def\bibtype{#1}%
+  \fi\bibnext}
+\long\def\bibgrab#1{\xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}\bibtype{\unexpanded{#1}}}\bibloop}
+\long\def\bibpcol#1{\advance\bibj by 1
+  \ifcase\bibmode
+    \expandafter\xdef\csname bibw\the\bibj\endcsname{\the\dimexpr#1\relax}%
+    \expandafter\gdef\csname bibt\the\bibj\endcsname{p}%
+    \xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec} p{\unexpanded{#1}}}%
+  \or
+    \expandafter\ifdim\csname bibw\the\bibj\endcsname>0.08\biblw
+      \xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}>{\noexpand\bibxfactor{\the\bibj}}X}%
+    \else\xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec} p{\unexpanded{#1}}}\fi
+  \fi
+  \bibloop}
+\def\bibplain{\xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}\bibtype}\bibloop}
+\def\bibcol{%
+  \advance\bibj by 1
+  \ifcase\bibmode
+    \xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}>{\noexpand\bibcs}\bibtype<{\noexpand\bibce{\the\bibj}}}%
+  \or
+    \expandafter\ifdim\csname bibw\the\bibj\endcsname>\bibxl\biblw
+      \xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}>{\noexpand\bibxfactor{\the\bibj}\ifx\bibtype c\noexpand\centering\else\ifx\bibtype r\noexpand\raggedleft\else\noexpand\raggedright\fi\fi\noexpand\arraybackslash}X}%
+    \else\xdef\bibnewspec{\unexpanded\expandafter{\bibnewspec}\bibtype}\fi
+  \fi
+  \bibloop}
+\def\bibxfactor#1{\setlength\hsize{\dimexpr\hsize*\numexpr\bibcap{#1}*(1000*\bibn)/\bibsum\relax/1000\relax}}
+\def\bibcap#1{\ifdim\csname bibw#1\endcsname>0.2\biblw\dimexpr0.2\biblw\relax\else\ifdim\csname bibw#1\endcsname<\bibxl\biblw\dimexpr\bibxl\biblw\relax\else\dimexpr\csname bibw#1\endcsname\relax\fi\fi}
+\def\bibxthr{\if p\csname bibt\the\bibj\endcsname 0.08\else\bibxl\fi}
+\def\bibxl{0.14}% an l/c/r column wider than this share of the text width becomes an X column
+% \bibfixw: width of what stays fixed = measuring box (column gaps and p columns; l/c/r cells are measured, not set)
+% - p columns that become X + l/c/r columns that stay natural.
+\newdimen\bibfixw
+\def\bibwidths{\bibsum=0pt \bibn=0 \bibfixw=\wd\bibxbox
+  \bibj=1 \loop\ifnum\bibj<31 \expandafter\ifdim\csname bibw\the\bibj\endcsname>\bibxthr\biblw
+    \advance\bibsum by \bibcap{\the\bibj} \advance\bibn by 1
+    \if p\csname bibt\the\bibj\endcsname \advance\bibfixw by -\csname bibw\the\bibj\endcsname\relax\fi
+    \else \if p\csname bibt\the\bibj\endcsname\else \advance\bibfixw by \csname bibw\the\bibj\endcsname\relax\fi\fi
+    \advance\bibj by 1 \repeat}
+\long\def\bibsplit#1#2#3\bibsplitend{\def\bibspecorig{#2}\long\def\bibrows{#3}}
+\long\def\bibprep#1\begin#2\end#3\bibend{\long\def\bibpre{#1}\bibsplit#2\bibsplitend}
+\newcommand\bibzero{\bibj=1 \loop\ifnum\bibj<31 \expandafter\xdef\csname bibw\the\bibj\endcsname{0pt}\expandafter\gdef\csname bibt\the\bibj\endcsname{l}\advance\bibj by 1 \repeat}
+\newsavebox{\bibtablebox}\newdimen\bibtableh\newsavebox{\bibxbox}\newdimen\bibxw
+% \bibrewrite: parse \BODY, measure the natural column widths (into \bibxbox) and build the weighted X spec in \bibnewspec.
+\def\bibrewrite{%
+  \scriptsize \setlength{\tabcolsep}{2.5pt}\biblw=\linewidth
+  \expandafter\bibprep\BODY\bibend
+  \bibzero
+  \expandafter\bibspec\expandafter0\expandafter{\bibspecorig}%
+  \sbox{\bibxbox}{\expandafter\bibtab\expandafter{\bibnewspec}\bibrows\end{tabular}}%
+  \bibwidths
+  \expandafter\bibspec\expandafter1\expandafter{\bibspecorig}}
+\def\bibscaledbox#1{\begin{center}\begin{adjustbox}{max width=\linewidth}\usebox{#1}\end{adjustbox}\end{center}}
+\NewEnviron{tablewrap}{%
+  \par\begingroup\footnotesize\setlength{\tabcolsep}{4pt}%
+  \sbox{\bibtablebox}{\BODY}%
+  \bibtableh=\dimexpr\ht\bibtablebox+\dp\bibtablebox\relax
+  \ifdim\wd\bibtablebox>\linewidth \bibtableh=\dimexpr\numexpr\bibtableh*\linewidth/\wd\bibtablebox\relax sp\relax\fi
+  \ifdim\bibtableh>0.8\textheight
+    \setlength{\LTpre}{0.5em}\setlength{\LTpost}{0.5em}\bibbrkalltrue
+    \ifdim\wd\bibtablebox>\linewidth
+      \bibrewrite
+      \bibpre\expandafter\bibxltab\expandafter{\bibnewspec}\bibrows\end{xltabular}%
+    \else
+      \let\tabular\longtable \let\endtabular\endlongtable
+      \BODY
+    \fi
+  \else\ifdim\wd\bibtablebox>1.25\linewidth
+    % A short table that would shrink below 80 %: wrap its wide columns instead (tabularx, same rule as above).
+    % Keep the result if its type ends up larger than the shrunk original; if it grows taller than 0.8 of the page,
+    % set it as a breakable xltabular.
+    % Tried only if the columns that stay natural leave each X column at least 0.05 of the text width.
+    \bibrewrite\bibbrkalltrue
+    % second chance for a table of many mid-width columns: let columns over 0.06 of the text width wrap too
+    \ifdim\dimexpr\bibfixw+\bibn\dimexpr0.05\linewidth\relax\relax<\linewidth\else\def\bibxl{0.06}\bibrewrite\fi
+    \ifdim\dimexpr\bibfixw+\bibn\dimexpr0.05\linewidth\relax\relax<\linewidth
+      \sbox{\bibxbox}{\bibpre\expandafter\bibtabx\expandafter{\bibnewspec}\bibrows\end{tabularx}}%
+      \bibxw=\ifdim\wd\bibxbox>\linewidth\wd\bibxbox\else\linewidth\fi
+    \else\bibxw=\wd\bibtablebox\fi
+    \ifdim\dimexpr7\wd\bibtablebox\relax>\dimexpr8\bibxw\relax
+      \ifdim\dimexpr\ht\bibxbox+\dp\bibxbox\relax>0.8\textheight
+        \setlength{\LTpre}{0.5em}\setlength{\LTpost}{0.5em}%
+        \bibpre\expandafter\bibxltab\expandafter{\bibnewspec}\bibrows\end{xltabular}%
+      \else\bibscaledbox\bibxbox\fi
+    \else\bibscaledbox\bibtablebox\fi
+  \else
+    \bibscaledbox\bibtablebox
+  \fi\fi
+  \endgroup\par}
+
+% ---------------------------------------------------------------- practice problems and solutions
+\newcounter{practice}[chapter]
+\renewcommand\theHpractice{\thechapter.\arabic{practice}}% unique hyperref anchors across chapters
+% Context flag: \ifgbe@endsec is true inside the chapter-end "Practice problems" section and in the appendices; there a
+% practice block keeps the full-width ruled style.  In a normal chapter section (flag false) the same environment
+% renders as a compact "Quick Drill" (inline drill).  The flag is set by a starred \section{Practice problems},
+% cleared by \chapter and by any other \section, and set by \appendix.
+\makeatletter
+\newif\ifgbe@endsec
+\newif\ifgbe@inapp
+\def\gbe@clear{\ifgbe@inapp\else\gbe@endsecfalse\fi}
+\AtBeginDocument{%
+  \let\gbe@section\section
+  \def\section{\@ifstar\gbe@starsection\gbe@plainsection}%
+  \def\gbe@plainsection#1{\gbe@clear\def\gbe@t{#1}\def\gbe@pp{Practice problems}\def\gbe@ppc{Practice Problems}\ifx\gbe@t\gbe@pp\gbe@endsectrue\fi\ifx\gbe@t\gbe@ppc\gbe@endsectrue\fi\gbe@section{#1}}%
+  \def\gbe@starsection#1{\gbe@clear\def\gbe@t{#1}\def\gbe@pp{Practice problems}\def\gbe@ppc{Practice Problems}\ifx\gbe@t\gbe@pp\gbe@endsectrue\fi\ifx\gbe@t\gbe@ppc\gbe@endsectrue\fi\gbe@section*{#1}}%
+  \pretocmd{\chapter}{\gbe@clear}{}{}%
+  \pretocmd{\appendix}{\gbe@endsectrue\gbe@inapptrue}{}{}%
+}
+\makeatother
+\makeatletter
+\newenvironment{practice}[2]{%
+  \refstepcounter{practice}%
+  \ifgbe@endsec
+    \par\addvspace{1.2em}\noindent\rule{\linewidth}{0.3pt}\par\nobreak\vspace{0.2em}
+    \noindent\textsf{\textbf{Practice \thepractice{} · \stars{#1}}}\quad\textbf{#2}\par\nobreak
+  \else
+    \par\addvspace{0.9em}\begin{leftbar}\noindent\textsf{\textbf{\textsc{Quick Drill} \thepractice{} · \stars{#1}}}\quad\textbf{#2}\par\nobreak\smallskip
+  \fi}{%
+  \ifgbe@endsec\par\noindent\rule{\linewidth}{0.3pt}\par\addvspace{1em}\else\end{leftbar}\par\addvspace{0.6em}\fi}
+\makeatother
+% \begin{practiceletter}{A}{stars}{title}: a practice problem whose source label is a letter ("Practice A");
+% the counter is not advanced.  (pandoc drops an optional argument of an unknown environment, hence a second name.)
+\newenvironment{practiceletter}[3]{%
+  \par\addvspace{1.2em}\noindent\rule{\linewidth}{0.3pt}\par\nobreak\vspace{0.2em}
+  \noindent\textsf{\textbf{Practice #1 · \stars{#2}}}\quad\textbf{#3}\par\nobreak}{%
+  \par\noindent\rule{\linewidth}{0.3pt}\par\addvspace{1em}}
+% \begin{practicelabel}{Label · title}: a workbook card whose source shows only its label ("Hand calc 1"):
+% no practice number, no stars, and the counter is not advanced.
+\newenvironment{practicelabel}[1]{%
+  \par\addvspace{1.2em}\noindent\rule{\linewidth}{0.3pt}\par\nobreak\vspace{0.2em}
+  \noindent\textsf{\textbf{#1}}\par\nobreak}{%
+  \par\noindent\rule{\linewidth}{0.3pt}\par\addvspace{1em}}
+\newenvironment{solution}{%
+  \par\smallskip\noindent\textsf{\textbf{Solution}}\bibkeepnext\begin{list}{}{\setlength\leftmargin{1.2em}\setlength\topsep{2pt}\setlength\parsep{\parskip}}\item[]}{%
+  \end{list}}
+
+% ---------------------------------------------------------------- self-check quiz
+% \begin{quiz}{Question}  \correct{option}{explanation} \incorrect{option}{explanation} ... \end{quiz}
+\newenvironment{quiz}[1]{\par\medskip\noindent\textbf{#1}\begin{enumerate}[label=(\alph*),itemsep=3pt]}{\end{enumerate}\par}
+\newcommand{\correct}[2]{\item #1\par\noindent\textit{Correct.} #2}
+\newcommand{\incorrect}[2]{\item #1\par\noindent\textit{Not correct.} #2}
+
+% ---------------------------------------------------------------- further reading
+% \refcard{url}{organisation}{title}{description}
+\newenvironment{refcards}{\par\begin{list}{}{\setlength\leftmargin{0pt}\setlength\itemsep{0.6em}}}{\end{list}\par}
+\newcommand{\refcard}[4]{\item \href{#1}{\textbf{#3}} --- \textsf{\small #2}\par #4}
+
+% ---------------------------------------------------------------- front matter helpers (book.tex only)
+\newcommand{\bookfrontispiece}{%
+  \begin{titlepage}\centering\vspace*{0.22\textheight}
+    {\Huge\bfseries Modern GPU Programming\par}\vspace{1em}
+    \rule{0.5\linewidth}{0.4pt}\par\vspace{1em}
+    {\large\itshape From GPU hardware to Python-native CUDA\par}
+  \end{titlepage}}

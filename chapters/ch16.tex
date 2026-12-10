@@ -1,0 +1,691 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (written lean; de-slop pass verified, 0 forced analogies).
+\chapter{Megakernels \& Persistent Scheduling on Blackwell}\label{ch16}
+
+\begin{chapterlead}
+Chapter 15 fused MoE routing, SwiGLU, and NVFP4 grouped GEMMs inside an expert block, yet discrete kernel launches and even CUDA Graphs still leave pipeline bubbles, bulk-synchronous straggler drains, and wiped shared memory between consecutive operators in a Transformer decode step.
+On NVIDIA B300 (\texttt{sm\_103a}, 148 SMs, 126 MiB L2), Blackwell’s hardware Cluster Launch Control (CLC) unifies persistent execution, dynamic work stealing, and stream preemption in one instruction (\texttt{UGETNEXTWORKID.BROADCAST}).
+Combining persistent scheduling with GPU-scope release--acquire counters, 256 KiB/SM Tensor Memory (TMEM), and asymmetric \texttt{setmaxnreg} turns a multi-kernel decoder layer into a single zero-bubble persistent megakernel.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Classify the five GPU tile schedulers (Non-Persistent, Static Persistent, Atomic Queue, Blackwell CLC, and Stream-K) by wave quantization, ragged-$K$ load balance, and multi-stream preemption turnaround.
+\item Write and audit SM103 Cluster Launch Control (\texttt{clusterlaunchcontrol.try\_cancel} / \texttt{query\_cancel}) inline PTX, decode raw 128-bit \texttt{UGETNEXTWORKID.BROADCAST} responses, and enforce the proxy fence and both undefined-behavior rules.
+\item Prove the co-residency invariant for cross-CTA spinning, trace FlashInfer’s reset-free \texttt{0x80000000u} sense-reversing L2 barrier across epochs, and pair \texttt{red.release.gpu} with \texttt{ld.global.acquire.gpu} (\texttt{CCTL.IVALL}) to prevent stale-L1 reads.
+\item Budget B300’s 227 KiB opt-in shared memory, 126 MiB L2 cache (with TMA \texttt{EVICT\_FIRST} and persisting windows), 256 KiB/SM TMEM, and 65,536 registers/SM (\texttt{setmaxnreg.dec}/\texttt{.inc}) inside a 640-thread Transformer megakernel.
+\item Quantify the batch-size crossover $B^*$ where CUDA Graphs calling Tensor Core cuBLASLt/CUTLASS kernels overtake a persistent megakernel.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Earlier chapters this chapter builds on}
+This chapter combines Chapter 1’s memory hierarchy and SM occupancy (\xref{ch01:memory-hierarchy}{sections 3–4}), Chapter 4’s \texttt{mbarrier} phases and async-proxy fences (\xref{ch03:mbarrier}{sections 7–8}), Chapter 8’s TMA pipelines, warp specialization, and persistent kernels (\xref{ch07:tma}{Chapter 8, sections 4–8}), Chapter 9’s \texttt{tcgen05} and 256 KiB/SM TMEM (\xref{ch08:tcgen05}{Chapter 9, sections 2–3}), Chapter 5’s bit-exact deterministic reductions (\xref{ch11:determinism}{Chapter 5, section 7}), Chapter 14’s KV-cache serving and CUDA Graphs (\xref{ch12:inference}{Chapter 14, section 6}), Chapter 12’s \texttt{@cute.struct} shared-storage packing (\xref{ch13:advanced-patterns}{Chapter 12, section 7.6}), and Chapter 15’s MoE routing and \texttt{NVFP4} weight footprints (\xref{ch15:routing}{Chapter 15, sections 2 \& 4}).
+\end{callout}
+
+\section{Why Kernel Boundaries Hurt: Launch Bubbles, Stragglers, and the Pre-Blackwell Dilemma}\label{ch16:why-persistent}
+
+A single Transformer decode layer executes seven to nine distinct operators: \texttt{RMSNorm1}, \texttt{QKV + RoPE + KV-Append}, \texttt{Split-KV GQA Decode}, \texttt{O-Proj + Residual}, \texttt{RMSNorm2}, \texttt{Gate/Up + SwiGLU}, and \texttt{Down-Proj + Residual}.
+Running each operator as a separate kernel forces all 148 SMs on B300 to drain to zero active CTAs at every boundary, discarding on-chip shared memory and flushing register-resident activations back to global memory or L2.
+
+\subsection{Anatomy of an inter-kernel bubble: Eager vs CUDA Graphs vs PDL}\label{ch16:inter-kernel-bubbles}
+
+Between two consecutive kernels $k$ and $k+1$, total wall-clock latency is the sum of compute/memory service time $t_{\text{work},k}$, the straggler drain tail $t_{\text{tail},k}$ while early SMs wait for the slowest SM, and the launch gap $t_{\text{gap},k}$:
+
+\begin{equation}
+t_{\text{layer}} = \sum_{k=1}^{L} \big(t_{\text{work},k} + t_{\text{tail},k} + t_{\text{gap},k}\big).
+\end{equation}
+
+On B300 (\texttt{labs/ch16/logs/exp2\_cross\_cta\_sync.log}), eager stream launches cost $4.097\ \mu\text{s}$ per 64.0 KiB L2 handoff across 148 SMs, CUDA Graph replay cuts the transition to $1.351\ \mu\text{s}$ per node, and Programmatic Dependent Launch (PDL, via \texttt{griddepcontrol.launch\_dependents} and \texttt{.wait}) trims it further to $1.171\ \mu\text{s}$ by overlapping the dependent kernel’s weight prefetch with the producer’s epilogue.
+PDL still cannot pass partial output chunks between SMs mid-kernel or keep SMEM/TMEM live across operators, because the dependent grid cannot read producer outputs until the producer finishes its grid-wide work.
+
+\dualfigure{ch16-fig01}{Timeline comparison across 148 B300 SMs: eager launches pay CPU dispatch gaps and bulk-synchronous straggler drains, CUDA Graphs with PDL trim node gaps to 1.2--1.4 $\mu$s while still draining between operators, and a persistent 148-CTA megakernel pipelines chunks across L2 with zero launch gaps.}
+
+Three quick cases for $L = 9$ nodes per layer ($t_{\text{work}} = 65.0\ \mu\text{s}$ cold HBM floor, ignoring stragglers):
+\begin{itemize}
+\item Eager ($t_{\text{gap}} = 4.10\ \mu\text{s}$): $9 \times 4.10 = 36.9\ \mu\text{s}$ overhead ($36.2\%$ of total $101.9\ \mu\text{s}$).
+\item CUDA Graph ($t_{\text{gap}} = 1.35\ \mu\text{s}$): $9 \times 1.35 = 12.2\ \mu\text{s}$ overhead ($15.8\%$ of total $77.2\ \mu\text{s}$).
+\item Persistent megakernel ($6$ chunk handoffs at $0.15\ \mu\text{s}$): $0.9\ \mu\text{s}$ overhead ($1.4\%$ of total $65.9\ \mu\text{s}$).
+\end{itemize}
+
+\subsection{The three-way tension before Blackwell: prologue amortization, load balance, and preemption}\label{ch16:three-way-dilemma}
+
+Before Blackwell, every GPU tile scheduler forced a three-way tradeoff across prologue amortization, dynamic load balance, and multi-stream preemption (\xref{ch07:persistent}{Chapter 8, section 8}):
+
+\begin{itemize}
+\item \textbf{Non-Persistent grids} launch one CTA per output tile ($G = T$). They balance ragged work and yield SMs naturally between tiles, but every CTA re-runs TMA descriptor setup, \texttt{mbarrier} initialization, and TMEM allocation (\texttt{tcgen05.alloc}) on every tile.
+\item \textbf{Static Persistent grids} launch $G = N_{\text{SM}} = 148$ CTAs that stride over tiles (\texttt{tile\_id += cute.arch.grid\_dim()[0]}). They amortize setup once per SM, but if a high-priority stream preempts 28 SMs or tile $K$-depths vary, delayed CTAs still own their statically assigned tiles and stall the entire kernel.
+\item \textbf{Atomic Dynamic Queues} launch $G = 148$ CTAs that pull tiles via \texttt{cute.arch.atomic\_add(counter.iterator, cutlass.Int32(1))}. They fix ragged-$K$ load balance, but require a per-launch counter reset (\texttt{counter.zero\_()}, adding $\approx 60\ \mu\text{s}$ host/device overhead when ungraphed in \texttt{labs/ch16/logs/exp1\_schedulers.log}) and hold all 148 SMs hostage until the queue empties, blocking mid-grid preemption.
+\end{itemize}
+
+\section{Blackwell Cluster Launch Control (CLC): Hardware Work Stealing in PTX and SASS}\label{ch16:clc}
+
+Blackwell (\texttt{sm\_100a} / \texttt{sm\_103a}) breaks the pre-Blackwell dilemma by moving the persistent work queue into the hardware grid scheduler via \textbf{Cluster Launch Control (CLC)}.
+
+\subsection{Launching the full logical grid and stealing unlaunched clusters}\label{ch16:clc-model}
+
+With CLC, the host launches the \emph{full logical grid} of $T$ clusters, as in a Non-Persistent kernel.
+The first wave of resident clusters executes its initial hardware-assigned \texttt{bx, by, bz = cute.arch.block\_idx()} coordinates at zero scheduler cost.
+Before exiting, an elected thread in CTA 0 of a running cluster issues an asynchronous \texttt{clusterlaunchcontrol.try\_cancel} instruction asking the hardware launch unit to cancel one pending (not-yet-launched) cluster from the grid queue and return its starting coordinates in a 16-byte shared-memory response.
+If the hardware grants the request, the running cluster reuses its already-allocated TMEM, \texttt{mbarrier}s, and register state to execute the stolen cluster’s tile; if the queue is empty or a higher-priority stream needs the SM, the hardware declines (\texttt{is\_canceled == 0}) and the cluster exits cleanly, yielding the SM immediately.
+
+\dualfigure{ch16-fig02}{Blackwell 2-CTA Cluster Launch Control (CLC) work-stealing and preemption flow on SM103: both CTAs arm \texttt{expect\_tx(16)} while CTA 0 issues \texttt{UGETNEXTWORKID.BROADCAST [UR4], [UR5]} to multicast a stolen 16-byte cluster response across the cluster, and high-priority stream arrival returns \texttt{is\_canceled = 0} so victim clusters yield cleanly.}
+
+\subsection{SM103 PTX-to-SASS correspondence and the two undefined-behavior rules}\label{ch16:clc-ptx-sass}
+
+Verified against \texttt{nvcc 13.4.92 -arch=sm\_103a} in \texttt{labs/ch16/logs/exp1\_schedulers.log}, the cluster-multicast PTX instruction \texttt{clusterlaunchcontrol.try\_cancel.async.shared::cta.mbarrier::complete\_tx::bytes.multicast::cluster::all.b128} compiles to \texttt{UGETNEXTWORKID.BROADCAST [UR4], [UR5]}.
+The hardware writes 16 bytes (\texttt{\{R4, R5, R6, R7\}}) into shared memory across every CTA in the cluster and signals the arrival \texttt{mbarrier} with \texttt{complete\_tx = 16} bytes (\xref{ch03:mbarrier}{Chapter 4, section 7}).
+Decoding the 128-bit response extracts:
+
+\begin{equation}
+\text{is\_canceled} = (R_{6} \mathbin{\&} 1), \qquad
+(\text{first\_x},\ \text{first\_y},\ \text{first\_z}) = \big(R_{4},\ R_{5} \mathbin{\&} \texttt{0xffff},\ (R_{5} \gg 16) \mathbin{\&} \texttt{0xffff}\big).
+\end{equation}
+
+Each peer CTA at cluster coordinate $(c_x, c_y, c_z)$ adds its rank inside the cluster to obtain its logical tile coordinate $(\text{first\_x} + c_x,\ \text{first\_y} + c_y,\ \text{first\_z} + c_z)$.
+Before recycling the shared-memory response buffer for the next \texttt{try\_cancel}, every thread reading the response must execute \texttt{fence.proxy.async.shared::cta} (SM103 SASS: \texttt{FENCE.VIEW.ASYNC.S}, \xref{ch03:proxy}{Chapter 4, section 8}) prior to arriving on the empty \texttt{mbarrier}, because \texttt{UGETNEXTWORKID.BROADCAST} writes through the async proxy while \texttt{query\_cancel} reads through the generic proxy.
+In CuTe Python (\texttt{nvidia-cutlass-dsl 4.9.0}), \texttt{cute.arch.issue\_clc\_query(mbar\_ptr, resp\_ptr, multicast=True)} issues the hardware work-stealing request and \texttt{cute.arch.clc\_response(resp\_ptr)} decodes \texttt{(m\_idx, n\_idx, l\_idx, is\_valid)} from the 16-byte shared-memory response.
+Paired with \texttt{cute.arch.fence\_view\_async\_shared()}, our 2-CTA multicast \texttt{@cute.kernel} in \texttt{labs/ch16/ch16\_cute\_companions\_b300.py} executes 592 tiles across 148 B300 SMs in $39.55\ \mu\text{s}$ (\texttt{max\_err = 0.0}, emitting \texttt{UGETNEXTWORKID.BROADCAST} and \texttt{FENCE.VIEW.ASYNC.S} in \texttt{labs/ch16/logs/ch16\_cute\_companions\_b300.log}):
+
+\begin{lstlisting}[language=Python,caption={Low-level 2-CTA multicast CLC work-stealing loop in CuTe Python (labs/ch16/ch16\_cute\_companions\_b300.py).}]
+# Both CTAs in the 2-CTA cluster arm local mbarrier expect_tx(16) convergently
+if warp_idx == 0:
+    with cute.arch.elect_one():
+        cute.arch.mbarrier_arrive_and_expect_tx(mbar_ptr, 16)
+cute.arch.cluster_arrive()
+cute.arch.cluster_wait()
+if cta_rank == 0 and warp_idx == 0:
+    with cute.arch.elect_one():
+        cute.arch.issue_clc_query(mbar_ptr, resp_ptr, multicast=True)
+
+cute.arch.mbarrier_wait(mbar_ptr, phase)
+phase = phase ^ cutlass.Int32(1)
+m_idx, _, _, is_valid = cute.arch.clc_response(resp_ptr)
+cute.arch.fence_view_async_shared()   # generic -> async proxy fence (FENCE.VIEW.ASYNC.S)
+cute.arch.cluster_arrive()
+cute.arch.cluster_wait()
+cur_tile = m_idx + cta_rank
+keep_going = is_valid
+\end{lstlisting}
+
+Because \texttt{cute.arch.clc\_response} encapsulates the 128-bit register unpack in NVVM intrinsics, we inspect the 6-line PTX sequence directly to see the \texttt{@p\_ok} predicate guard required by PTX ISA 9.5:
+
+\begin{lstlisting}[caption={PTX predicate guard underlying CLC query\_cancel (PTX ISA 9.5 UB Rule 1).}]
+ld.shared.v4.b32 resp, [smem_resp];
+clusterlaunchcontrol.query_cancel.is_canceled.pred.b128 p_ok, resp;
+@p_ok clusterlaunchcontrol.query_cancel.get_first_ctaid::x.b32.b128 nx, resp;
+fence.proxy.async.shared::cta;
+\end{lstlisting}
+
+PTX ISA 9.5 enforces two strict undefined-behavior (UB) rules on CLC:
+\begin{enumerate}
+\item \textbf{UB Rule 1}: Never execute \texttt{query\_cancel.get\_first\_ctaid} on a response where \texttt{is\_canceled} is false; predicate the query with \texttt{@p\_ok}.
+\item \textbf{UB Rule 2}: Never issue a \emph{new} \texttt{try\_cancel} after any thread in the CTA has observed \texttt{is\_canceled == false}. Requests already in flight in a pipelined ring remain legal to wait on and drain.
+\end{enumerate}
+
+\begin{practice}{2}{Decoding a Raw 128-Bit SM103 CLC Response}\label{ch16:practice-3}
+After \texttt{UGETNEXTWORKID.BROADCAST} completes inside a $2 \times 2 \times 1$ cluster, threads read four 32-bit shared-memory words $\{R_4, R_5, R_6, R_7\} = \{\texttt{0x0000001c},\ \texttt{0x0003000a},\ \texttt{0x00000001},\ \texttt{0x00000000}\}$.
+Determine \texttt{is\_canceled} and compute the logical $(\text{ctaid.x}, \text{ctaid.y}, \text{ctaid.z})$ coordinates executed by all four peer CTAs.
+\end{practice}
+\begin{solution}
+Check bit 0 of $R_6$: $\texttt{0x00000001} \mathbin{\&} 1 = 1$, so \texttt{is\_canceled = true} and calling \texttt{get\_first\_ctaid} is legal (UB Rule 1 satisfied).
+Decode the anchor CTA coordinate:
+\[
+\text{first\_x} = \texttt{0x0000001c} = 28, \quad
+\text{first\_y} = \texttt{0x0003000a} \mathbin{\&} \texttt{0xffff} = 10, \quad
+\text{first\_z} = (\texttt{0x0003000a} \gg 16) = 3.
+\]
+Adding each peer CTA’s cluster rank $(c_x, c_y, 0) \in \{0,1\} \times \{0,1\} \times \{0\}$ gives the four logical coordinates: $(28, 10, 3)$, $(29, 10, 3)$, $(28, 11, 3)$, and $(29, 11, 3)$.
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p3\_decode\_clc\_2x2}).
+\end{solution}
+
+\subsection{PipelineCLCFetchAsync, CLCThrottlePipeline, and Green-Context preemption}\label{ch16:clc-pipeline}
+
+If a scheduler warp issues \texttt{try\_cancel} in an unthrottled loop, one fast SM can drain the hardware queue far ahead of its own Tensor Core consumption, starving peer SMs that just finished a tile.
+CUTLASS’s \texttt{PipelineCLCFetchAsync} pairs with \texttt{CLCThrottlePipeline} so the scheduler warp advances at most $S_{\text{clc}}$ tiles ahead of the TMA load warp, keeping work in the hardware queue for both peer SMs and incoming high-priority Green Context streams.
+In CuTe Python (packing shared barriers and the 16-byte response buffer with \texttt{@cute.struct}, \xref{ch13:advanced-patterns}{Chapter 12, section 7.6}), \texttt{arch.clock64()} and \texttt{arch.smid()} read hardware cycle counters and SM IDs for persistent-kernel telemetry, while \texttt{cutlass.utils.ClcDynamicPersistentTileScheduler} wraps Blackwell’s Cluster Launch Control (\texttt{clusterlaunchcontrol.try\_cancel}) work-stealing loop together with the generic-to-async proxy fence.
+In \texttt{labs/ch16/logs/exp1\_schedulers.log}, \texttt{CuTeDSL-CLC-1CTA-128x256} reaches $1{,}597.8\text{ TFLOP/s}$ at $T = 592$ on B300 ($95.0\%$ of PyTorch cuBLASLt’s $1{,}682.0\text{ TFLOP/s}$), while Triton exposes the same hardware path via \texttt{clc=True} in persistent matmul kernels.
+
+\begin{lstlisting}[language=Python,caption={CuTe Python CLC dynamic persistent scheduler with PipelineClcFetchAsync, arch.clock64(), and arch.smid() telemetry (labs/ch16/ch16\_clc\_scheduler\_cute\_b300.py).}]
+@cute.struct
+class ClcSharedStorage:
+    clc_mbar: cute.struct.MemRange[cutlass.Int64, 2]
+    clc_resp: cute.struct.Align[cute.struct.MemRange[cutlass.Int32, 4], 16]
+    tile_buf: cute.struct.Align[cute.struct.MemRange[cutlass.Int8, 120 * 1024], 128]
+
+@cute.kernel
+def clc_dynamic_telemetry_kernel(
+    g_out: cute.Tensor, g_iters: cute.Tensor, g_sm: cute.Tensor,
+    g_cycles: cute.Tensor, g_steal: cute.Tensor, g_visit: cute.Tensor,
+    sched_params: utils.ClcDynamicPersistentTileSchedulerParams,
+):
+    tidx, _, _ = cute.arch.thread_idx()
+    warp_idx = cute.arch.make_warp_uniform(cute.arch.warp_idx())
+    storage = memory.SmemAllocator().allocate(ClcSharedStorage)
+    clc_pipe = pipeline.PipelineClcFetchAsync.create(
+        barrier_storage=storage.clc_mbar.data_ptr(), num_stages=1,
+        producer_group=pipeline.CooperativeGroup(pipeline.Agent.Thread),
+        consumer_group=pipeline.CooperativeGroup(pipeline.Agent.Thread, 128),
+        tx_count=16, cta_layout_vmnk=cute.make_layout((1, 1, 1, 1)),
+    )
+    prod_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Producer, 1)
+    cons_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Consumer, 1)
+    sched = utils.ClcDynamicPersistentTileScheduler.create(
+        sched_params, cute.arch.block_idx(), cute.arch.grid_dim(),
+        storage.clc_resp.data_ptr(),
+    )
+    work = sched.initial_work_tile_info()
+    step = cutlass.Int32(0)
+    while work.is_valid_tile:
+        tile_id = work.tile_idx[0]
+        t0 = cute.arch.clock64()
+        sm = cute.arch.smid()
+        # ... execute variable-work tile_id (g_iters[tile_id] steps) ...
+        t1 = cute.arch.clock64()
+        if tidx == 0:
+            g_sm[tile_id], g_cycles[tile_id], g_steal[tile_id] = sm, t1 - t0, step
+            g_visit[tile_id] = g_visit[tile_id] + cutlass.Int32(1)
+        if warp_idx == 0:
+            clc_pipe.producer_acquire(prod_state)
+            sched.advance_to_next_work(clc_pipe.producer_get_barrier(prod_state))
+        prod_state.advance()
+        clc_pipe.consumer_wait(cons_state)
+        work = sched.get_current_work()        # decodes 128b response + proxy fence
+        clc_pipe.consumer_release(cons_state)
+        cons_state.advance()
+        step = step + cutlass.Int32(1)
+\end{lstlisting}
+
+On B300 (\texttt{labs/ch16/logs/ch16\_clc\_scheduler\_cute\_b300.log}), running this kernel on 512 clustered ragged tiles (120 KiB SMEM/CTA $\Rightarrow$ 1 resident CTA/SM across all 148 SMs) matches the static persistent CuTe Python baseline with $0.0$ max error and visits every tile once: 148 tiles execute in the initial wave, 364 tiles are dynamically stolen by CLC (\texttt{arch.clock64()} medians $3{,}133$ vs $36{,}899$ cycles for short vs straggler tiles), and median latency drops from $78.14\ \mu\text{s}$ (static persistent) to $55.42\ \mu\text{s}$ ($1.41\times$ speedup).
+
+\begin{practice}{2}{Spot Two Undefined-Behavior Bugs in Inline CLC PTX}\label{ch16:practice-4}
+A 2-stage pipelined CLC loop issues request 0 at step 0, request 1 at step 1, observes \texttt{is\_canceled = true} for request 0 at step 2, observes \texttt{is\_canceled = false} for request 1 at step 4 (while unconditionally executing \texttt{get\_first\_ctaid} without \texttt{@p\_ok}), and then issues request 2 at step 5.
+Identify both UB violations and the missing proxy fence if \texttt{clc\_resp} is reused without \texttt{fence.proxy.async.shared::cta}.
+\end{practice}
+\begin{solution}
+\begin{enumerate}
+\item \textbf{UB Rule 1 violation (request 1)}: calling \texttt{get\_first\_ctaid} at step 4 after observing \texttt{is\_canceled = false} is undefined behavior; guard it with \texttt{@p\_ok}.
+\item \textbf{UB Rule 2 violation (request 2)}: issuing a new \texttt{try\_cancel} at step 5 \emph{after} observing \texttt{is\_canceled = false} at step 4 violates UB Rule 2. (Had request 2 been issued at step 3, before step 4’s observation, draining it would remain legal.)
+\item \textbf{Proxy race}: without \texttt{fence.proxy.async.shared::cta} (\texttt{FENCE.VIEW.ASYNC.S}) between generic \texttt{ld.shared.v4} and signaling the empty \texttt{mbarrier}, the async hardware write of the next \texttt{try\_cancel} can overwrite \texttt{clc\_resp} before generic reads complete.
+\end{enumerate}
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p4\_audit\_buggy\_clc\_ptx}).
+\end{solution}
+
+\section{Orthogonal Load Balancing: Whole-Tile CLC vs Reduction-Split Stream-K}\label{ch16:stream-k}
+
+CLC dynamically assigns \emph{whole} output tiles to SMs.
+When total output tiles $T$ are not an integer multiple of $N_{\text{SM}} = 148$, whole-tile work stealing cannot eliminate the final fractional wave.
+
+\subsection{Why whole-tile work stealing cannot fix fractional waves}\label{ch16:wave-quantization}
+
+For $T$ homogeneous output tiles on $N_{\text{SM}} = 148$ SMs, any whole-tile scheduler (Non-Persistent, Static Persistent, Atomic Queue, or pure CLC) requires $W = \lceil T / N_{\text{SM}} \rceil$ waves, leaving $W \cdot N_{\text{SM}} - T$ SMs idle in the final wave and capping SM utilization at:
+
+\begin{equation}
+\eta_{\text{whole}}(T, N_{\text{SM}}) = \frac{T}{N_{\text{SM}}\,\lceil T / N_{\text{SM}} \rceil}.
+\end{equation}
+
+Three quick cases on B300 ($N_{\text{SM}} = 148$):
+\begin{itemize}
+\item $T = 148$: $W = 1$, $0$ idle SMs, $\eta_{\text{whole}} = 100.0\%$.
+\item $T = 160$: $W = 2$, $136$ idle SMs in Wave 2, $\eta_{\text{whole}} = 160 / 296 = 54.05\%$.
+\item $T = 308$: $W = 3$, $136$ idle SMs in Wave 3, $\eta_{\text{whole}} = 308 / 444 = 69.37\%$.
+\end{itemize}
+
+\subsection{Decomposing $K$-iterations across SMs and composing Stream-K with CLC}\label{ch16:stream-k-clc}
+
+\textbf{Two-phase Stream-K} eliminates fractional-wave waste by splitting the reduction dimension $K$ across all 148 SMs.
+Phase 1 runs $T_{\text{dp}} = \lfloor T / N_{\text{SM}} \rfloor \cdot N_{\text{SM}}$ full data-parallel tiles with zero cross-SM synchronization.
+Phase 2 divides the remaining $T_{\text{rem}} = T \bmod N_{\text{SM}}$ tiles ($T_{\text{rem}} \cdot K_{\text{iters}}$ total $K$-slices) evenly across all $N_{\text{SM}}$ SMs, giving each SM at most $\lceil T_{\text{rem}} K_{\text{iters}} / N_{\text{SM}} \rceil$ extra $K$-iterations:
+
+\begin{equation}
+K_{\max}^{\text{SK}} = \left\lfloor \frac{T}{N_{\text{SM}}} \right\rfloor K_{\text{iters}} + \left\lceil \frac{(T \bmod N_{\text{SM}})\,K_{\text{iters}}}{N_{\text{SM}}} \right\rceil, \qquad
+\text{Speedup}_{\text{ideal}} = \frac{\lceil T / N_{\text{SM}} \rceil K_{\text{iters}}}{K_{\max}^{\text{SK}}}.
+\end{equation}
+
+To keep Stream-K \textbf{bit-exact deterministic} (\xref{ch11:determinism}{Chapter 5, section 7}), every non-final CTA (\texttt{bidx, \_, \_ = cute.arch.block\_idx()}) writes its FP32 partial tile to its own L2 workspace slot \texttt{ws[bidx]} with zero waiting and signals \texttt{sk\_locks[sk\_slot]} via \texttt{cute.arch.atomic\_add(..., sem="release", scope="gpu")} (\texttt{red.release.gpu.global.add.u32}).
+Only the single final CTA for each remainder tile waits once until all peer slices arrive, sums partials in fixed ordinal order $c_0, c_0 + 1, \dots, \texttt{bidx} - 1$, and writes BF16 to \texttt{D}.
+When a CTA spans two remainder tiles (finishing tile $s$ and starting tile $s+1$), executing the non-final slice $s+1$ \emph{first} publishes its partial before waiting on tile $s$, eliminating any cross-tile daisy chain.
+
+\dualfigure{ch16-fig03}{Orthogonal load balancing on 148 B300 SMs at $T = 160$ tiles, $K_{\text{iters}} = 128$: whole-tile CLC needs two waves and leaves 136 SMs idle in Wave 2 (54.05\% SM utilization), whereas two-phase Stream-K splits the 1,536 remaining $K$-slices across all 148 SMs (138--139 $K$-iterations per SM, 99.55\% SM utilization, 1.84$\times$ speedup ceiling before fixup; animated step-by-step in the HTML edition).}
+
+\begin{workedexample}{Wave quantization vs CLC vs Stream-K on 148 B300 SMs}
+Consider $M = 2560, N = 2048, K = 8192$ BF16 GEMM with $128 \times 256 \times 64$ tiles ($T = 20 \times 8 = 160$ tiles, $K_{\text{iters}} = 128$, total $20{,}480$ $K$-iterations).
+
+\textbf{Idle GPU (148 SMs free).}
+Whole-tile CLC takes $2$ waves ($256$ $K$-iters on 12 SMs, $128$ on 136 SMs, $\eta = 54.05\%$).
+Two-phase Stream-K runs 148 full tiles ($128$ $K$-iters/SM) and splits the 12 remainder tiles ($1{,}536$ $K$-iters) into $\lceil 1{,}536 / 148 \rceil = 11$ $K$-iters/SM ($139$ max $K$-iters/SM), lifting utilization to $20{,}480 / (148 \times 139) = \mathbf{99.55\%}$ ($256 / 139 = \mathbf{1.84\times}$ ideal speedup ceiling).
+
+\textbf{Busy-SM skew ($T = 592 = 4 \times 148$, 28 SMs held for $2.0\ t_{\text{tile}}$).}
+Static Persistent (\texttt{grid = 148}, 4 tiles/CTA) delays 28 CTAs by $2.0\ t_{\text{tile}}$, finishing at $2.0 + 4.0 = \mathbf{6.00\ t_{\text{tile}}}$.
+Pure whole-tile CLC finishes $2 \times 120 = 240$ tiles on the 120 free SMs during the busy window and runs the remaining $352$ tiles across all 148 SMs in $\lceil 352 / 148 \rceil = 3$ waves: $2.0 + 3.0 = \mathbf{5.00\ t_{\text{tile}}}$.
+Composing CLC with Stream-K splits those 352 tiles across all 148 SMs in $\lceil 352 \times 128 / 148 \rceil / 128 = 2.38$ tile-equivalents, finishing at $\mathbf{4.38\ t_{\text{tile}}}$.
+\end{workedexample}
+
+\begin{practice}{1}{Wave Quantization vs Stream-K Speedup Ceiling}\label{ch16:practice-1}
+Compute whole-tile wave efficiency (\%) and ideal two-phase Stream-K speedup on B300 ($N_{\text{SM}} = 148$) for $T \in \{148, 149, 222, 296, 300\}$ homogeneous output tiles at $K_{\text{iters}} = 64$.
+\end{practice}
+\begin{solution}
+Apply $\eta_{\text{whole}} = T / (148\,\lceil T / 148 \rceil)$ and $K_{\max}^{\text{SK}} = \lfloor T/148 \rfloor \cdot 64 + \lceil (T \bmod 148)\cdot 64 / 148 \rceil$:
+\begin{itemize}
+\item $T = 148$: 1 wave, $\eta_{\text{whole}} = 100.00\%$, $K_{\max}^{\text{SK}} = 64$, ideal speedup $= 1.00\times$.
+\item $T = 149$: 2 waves (147 idle), $\eta_{\text{whole}} = 50.34\%$, $K_{\max}^{\text{SK}} = 64 + \lceil 64/148 \rceil = 65$, $\eta_{\text{SK}} = 99.13\%$, speedup $= 128 / 65 = \mathbf{1.97\times}$.
+\item $T = 222$: 2 waves (74 idle), $\eta_{\text{whole}} = 75.00\%$, $K_{\max}^{\text{SK}} = 64 + \lceil 4736/148 \rceil = 96$, $\eta_{\text{SK}} = 100.00\%$, speedup $= 128 / 96 = \mathbf{1.33\times}$.
+\item $T = 296$: 2 waves (0 idle), $\eta_{\text{whole}} = 100.00\%$, $K_{\max}^{\text{SK}} = 128$, speedup $= 1.00\times$.
+\item $T = 300$: 3 waves (144 idle), $\eta_{\text{whole}} = 67.57\%$, $K_{\max}^{\text{SK}} = 128 + \lceil 256/148 \rceil = 130$, $\eta_{\text{SK}} = 99.79\%$, speedup $= 192 / 130 = \mathbf{1.48\times}$.
+\end{itemize}
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p1\_wave\_quantization\_sweep}).
+\end{solution}
+
+\section{Cross-CTA Synchronization and GPU-Scope Memory Consistency in L2}\label{ch16:cross-cta-sync}
+
+Once a kernel spans multiple dependent stages across all 148 SMs without returning to the host, CTAs must synchronize and exchange activations directly through B300’s 126 MiB L2 cache.
+
+\subsection{Cooperative launch vs manual persistent grids and the co-residency deadlock rule}\label{ch16:co-residency}
+
+If CTA $A$ waits on a signal from CTA $B$, CTA $B$ must be simultaneously resident on an SM; otherwise CTA $A$ occupies its SM forever and CTA $B$ can never launch, causing a permanent GPU hang.
+Let $b_{\text{SM}}$ be the maximum resident CTAs per SM given the kernel’s thread count, register allocation, and dynamic SMEM (computed from B300’s occupancy limits or queried via \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor} in the CUDA Runtime).
+Cross-CTA waiting is deadlock-free if and only if the launched grid satisfies the \textbf{co-residency invariant}:
+
+\begin{equation}
+G_{\text{grid}} \le b_{\text{SM}} \cdot N_{\text{SM}}.
+\end{equation}
+
+Legacy \texttt{cudaLaunchCooperativeKernel} checks this invariant automatically but cannot be captured inside a CUDA Graph; modern CUDA 13 uses \texttt{cudaLaunchKernelEx} with \texttt{cudaLaunchAttributeCooperative}, which \emph{is} CUDA-Graph capturable.
+
+\begin{practice}{3}{Co-Residency Deadlock Analysis}\label{ch16:practice-9}
+A persistent DAG kernel launches $G = 296$ CTAs (256 threads, 96 regs/thread) on B300 (148 SMs, 65,536 regs/SM, 228 KiB/SM SMEM).
+CTA 10 signals \texttt{event\_A} in L2 and spins waiting for CTA 200’s \texttt{event\_B}.
+Prove why 96 KiB dynamic SMEM/CTA finishes cleanly while 128 KiB dynamic SMEM/CTA deadlocks forever.
+\end{practice}
+\begin{solution}
+Register limit per SM: $\lfloor 65{,}536 / (256 \times 96) \rfloor = \lfloor 2.667 \rfloor = 2$ CTAs/SM.
+\begin{itemize}
+\item At 96 KiB SMEM/CTA: SMEM allows $\lfloor 228 / 96 \rfloor = 2$ CTAs/SM, so $b_{\text{SM}} = \min(2, 2) = 2$ and $b_{\text{SM}} \cdot 148 = 296 \ge G$. All 296 CTAs (including CTA 200) launch in Wave 0; no deadlock.
+\item At 128 KiB SMEM/CTA: SMEM allows $\lfloor 228 / 128 \rfloor = 1$ CTA/SM, so $b_{\text{SM}} = 1$ and only 148 CTAs reside concurrently. CTA 10 holds an SM in Wave 0 waiting for CTA 200, which sits in the unlaunched queue waiting for a Wave-0 CTA to exit: permanent deadlock.
+\end{itemize}
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p9\_coresidency\_deadlock\_check}).
+\end{solution}
+
+\subsection{Single-word sense-reversing full-grid barrier in 4 bytes of L2}\label{ch16:sense-barrier}
+
+FlashInfer’s reset-free full-grid barrier synchronizes all $N_{\text{SM}} = 148$ CTAs using one 32-bit word \texttt{*bar} in L2 initialized once to \texttt{0x00000000u}.
+Define the sign-bit tag $T_{\text{tag}} = \texttt{0x80000000u} = 2^{31}$.
+On every barrier epoch, CTA 0 atomically adds $\Delta_0 = 2^{31} - (N_{\text{SM}} - 1)$, while each follower CTA $i \in \{1, \dots, N_{\text{SM}} - 1\}$ atomically adds $\Delta_i = 1$:
+
+\begin{equation}
+\Delta_0 + \sum_{i=1}^{N_{\text{SM}}-1} \Delta_i = \big(2^{31} - (N_{\text{SM}} - 1)\big) + (N_{\text{SM}} - 1) = 2^{31} \equiv \texttt{0x80000000u} \pmod{2^{32}}.
+\end{equation}
+
+Because unsigned 32-bit addition is commutative and associative modulo $2^{32}$, the partial sum after any strict subset of arrivals has bit 31 unchanged; only the $N_{\text{SM}}$-th arrival flips bit 31 and simultaneously wraps bits $30\dots 0$ back to zero, requiring zero host or device reset across infinite epochs.
+
+\begin{workedexample}{Proving the 32-bit sense-reversing barrier on 148 B300 SMs}
+For $N_{\text{SM}} = 148$, $\Delta_0 = 2^{31} - 147 = 2{,}147{,}483{,}501 = \texttt{0x7FFFFF6Du}$ and $\Delta_{i > 0} = 1$.
+\begin{itemize}
+\item \textbf{Epoch 0} (start \texttt{0x00000000}, target bit 31 = 1): If CTA 0 arrives first and 146 followers follow, the word reaches $\texttt{0x7FFFFF6D} + 146 = \texttt{0x7FFFFFFF}$ (bit 31 still 0). The 148th arrival adds 1, wrapping to \texttt{0x80000000} (bit 31 flips $0 \to 1$, low 31 bits reset to 0).
+\item \textbf{Epoch 1} (start \texttt{0x80000000}, target bit 31 = 0): After 147 arrivals, the word reaches \texttt{0xFFFFFFFF}; the 148th arrival wraps modulo $2^{32}$ back to \texttt{0x00000000}.
+\end{itemize}
+In \texttt{labs/ch16/logs/exp2\_cross\_cta\_sync.log}, 1,000 back-to-back epochs across 148 SMs measure $1{,}348.9\text{ ns/step}$ ($2{,}738.7\text{ cycles/step}$) with \texttt{nanosleep.u32 20} (beating cooperative \texttt{this\_grid().sync()} at $1{,}836.3\text{ ns/step}$) and finish at \texttt{final\_bar = 0x00000000}.
+\end{workedexample}
+
+\begin{practice}{2}{Sense-Reversing Full-Grid Barrier Trace}\label{ch16:practice-5}
+Trace the exact 32-bit hex values of \texttt{*bar} across 3 consecutive epochs for $N_{\text{SM}} = 4$ ($\Delta_0 = \texttt{0x7FFFFFFDu}$) and $N_{\text{SM}} = 148$, comparing CTA 0 arriving first vs arriving last, and prove why neither order causes a premature phase flip.
+\end{practice}
+\begin{solution}
+For $N_{\text{SM}} = 4$:
+\begin{itemize}
+\item \textbf{CTA 0 first}: Epoch 0 goes $\texttt{0x00000000} \to \texttt{0x7FFFFFFD} \to \texttt{0x7FFFFFFE} \to \texttt{0x7FFFFFFF} \to \texttt{0x80000000}$; Epoch 1 goes $\texttt{0x80000000} \to \dots \to \texttt{0xFFFFFFFF} \to \texttt{0x00000000}$; Epoch 2 returns to \texttt{0x80000000}.
+\item \textbf{CTA 0 last}: Epoch 0 goes $\texttt{0x00000000} \to \texttt{0x00000001} \to \texttt{0x00000002} \to \texttt{0x00000003} \to \texttt{0x80000000}$.
+\end{itemize}
+For $N_{\text{SM}} = 148$: CTA 0 first reaches \texttt{0x7FFFFFFF} after 147 arrivals before flipping to \texttt{0x80000000}; CTA 0 last reaches \texttt{0x00000093} ($147$) before CTA 0 adds \texttt{0x7FFFFF6D} to land on \texttt{0x80000000}.
+Because every proper subset sums to strictly less than $2^{31}$, bit 31 never flips until all $N_{\text{SM}}$ CTAs arrive.
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p5\_sense\_barrier\_traces}).
+\end{solution}
+
+\subsection{Fine-grained producer-consumer chunk counters and GPU-scope release-acquire PTX}\label{ch16:release-acquire}
+
+Each SM has a private, non-coherent L1 data cache.
+If producer CTA $P$ writes activations to global memory and signals a counter with a relaxed \texttt{cute.arch.atomic\_add(..., sem="relaxed")}, while consumer CTA $C$ polls with a relaxed or L1-cached load, two bugs strike simultaneously: (1) relaxed atomics do not order prior stores to L2, and (2) consumer SM’s L1 retains stale cache lines from the previous step.
+
+In \texttt{labs/ch16/logs/exp2\_cross\_cta\_sync.log}, our 100,000-iteration litmus test across 74 B300 SM pairs ($236{,}800{,}000$ lane reads) measured \textbf{100.0000\% stale/corrupt reads} under relaxed \texttt{atom.add} + L1 \texttt{.ca} loads, and \textbf{0 / 236,800,000 corrupt reads} under GPU-scope release--acquire ordering.
+In \texttt{nvidia-cutlass-dsl 4.9.0}, \texttt{cute.arch.atomic\_add} and \texttt{cute.arch.load} expose \texttt{sem="release"}/\texttt{"acquire", scope="gpu"} directly alongside \texttt{cute.arch.cp\_async\_bulk\_wait\_group(0)} and \texttt{cute.arch.nanosleep(sleep\_time=20)} (verified across 50 back-to-back B300 runs with $\text{max\_err} = 9.54 \times 10^{-7}$ in \texttt{labs/ch16/logs/ch16\_cute\_companions\_b300.log}):
+
+\begin{lstlisting}[language=Python,caption={Cross-CTA GPU-scope release/acquire handoff and nanosleep backoff in CuTe Python (labs/ch16/ch16\_cute\_companions\_b300.py).}]
+# Producer CTA: drain TMA/CTA stores, then publish chunk completion with GPU release
+cute.arch.cp_async_bulk_wait_group(0)
+cute.arch.sync_threads()
+if tidx == 0:
+    cute.arch.atomic_add(
+        g_chunk_ctr.iterator + chunk_id, cutlass.Uint32(1), sem="release", scope="gpu"
+    )
+
+# Consumer CTA: acquire-poll chunk counter in L2 with nanosleep backoff
+if tidx == 0:
+    ready = cute.arch.load(
+        g_chunk_ctr.iterator + q, cutlass.Uint32, sem="acquire", scope="gpu"
+    )
+    while ready < cutlass.Uint32(ctas_per_chunk):
+        cute.arch.nanosleep(sleep_time=20)
+        ready = cute.arch.load(
+            g_chunk_ctr.iterator + q, cutlass.Uint32, sem="acquire", scope="gpu"
+        )
+cute.arch.sync_threads()
+\end{lstlisting}
+
+We name the lowered PTX and SM103 SASS instructions here to expose the hardware cache protocol (\texttt{labs/ch16/logs/exp2\_cross\_cta\_sync.log}): \texttt{sem="release", scope="gpu"} lowers to \texttt{red.release.gpu.global.add.u32} (\texttt{MEMBAR.ALL.GPU} + \texttt{REDG.E.ADD.STRONG.GPU}), and \texttt{sem="acquire", scope="gpu"} lowers to \texttt{ld.global.acquire.gpu.u32} (\texttt{LDG.E.STRONG.GPU} + \texttt{CCTL.IVALL}, invalidating consumer SM’s L1 lines so subsequent activation loads fetch fresh data from L2).
+
+\begin{practice}{3}{Diagnosing a Stale-L1 Megakernel Bug}\label{ch16:practice-6}
+Explain why a producer CTA calling \texttt{cute.arch.atomic\_add(ready.iterator, 1)} (default relaxed) after 128-bit global stores and a consumer CTA polling \texttt{ready} without \texttt{sem="acquire", scope="gpu"} read stale activations on B300, and give the minimal sound CuTe Python / PTX fix for both generic stores and async TMA stores (\texttt{wait\_group(0)} vs \texttt{read=True}).
+\end{practice}
+\begin{solution}
+Default \texttt{atomic\_add} compiles to a relaxed atomic without \texttt{MEMBAR.ALL.GPU}, and a non-acquire poll (even bypassing L1 for \texttt{ready} itself) never emits \texttt{CCTL.IVALL}, so subsequent reads of the activation buffer hit stale L1 cache lines from earlier steps.
+\begin{itemize}
+\item \textbf{Generic stores}: call \texttt{cute.arch.atomic\_add(..., sem="release", scope="gpu")} (\texttt{red.release.gpu.global.add.u32}) and poll with \texttt{cute.arch.load(..., sem="acquire", scope="gpu")} (\texttt{ld.global.acquire.gpu.u32}) plus \texttt{cute.arch.nanosleep(sleep\_time=20)}.
+\item \textbf{Async TMA stores}: \texttt{cp\_async\_bulk\_wait\_group(0, read=True)} (\texttt{wait\_group.read 0}) only guarantees that TMA has finished \emph{reading} SMEM, not that global memory writes are visible; you must execute \texttt{cute.arch.cp\_async\_bulk\_wait\_group(0)} (\texttt{cp.async.bulk.wait\_group 0}, full completion to L2) before the GPU-scope release atomic.
+\end{itemize}
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p6\_memory\_ordering\_litmus\_model}).
+\end{solution}
+
+\section{Architecting a Transformer Layer Megakernel on B300}\label{ch16:megakernel-arch}
+
+With cross-SM release--acquire handoffs in place, an entire GQA decoder layer can execute inside a single 148-CTA persistent launch.
+
+\subsection{Homogeneous bytecode interpreter vs SM-partitioned task-graph runtime}\label{ch16:interpreter-vs-dag}
+
+Production megakernel systems use two contrasting scheduling architectures:
+\begin{itemize}
+\item \textbf{Homogeneous bytecode interpreter} (Hazy Research’s Llama-1B megakernel): all 148 SMs run the same 640-thread warp-specialized CTA (16 consumer warps + 4 system warps: \texttt{controller}, \texttt{loader}, \texttt{storer}, \texttt{launcher}) executing an ahead-of-time instruction tape from global memory with a $13 \times 16\text{ KiB}$ paged shared-memory allocator. Zero SMs are sacrificed to scheduling, but dynamic control flow (such as variable MoE token counts) requires padded static tapes.
+\item \textbf{SM-partitioned task-graph runtime} (CMU Mirage MPK): dedicates a small subset of SMs (e.g., 16 scheduler SMs) to dispatch tasks dynamically to the remaining 132 worker SMs over L2 queues. It handles dynamic DAGs without padding waste at the cost of $16/148 = 10.8\%$ fewer compute SMs and a 2-hop queue latency ($\approx 1.2\ \mu\text{s}$).
+\end{itemize}
+
+\dualfigure{ch16-fig04}{Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300: 16 consumer warps (104 regs) and 4 system warps (64 regs) total 61,440 registers ($\le 65{,}536$), paired with $13 \times 16\text{ KiB}$ paged SMEM + 19 KiB static state (227 KiB opt-in limit), 256 KiB TMEM, and a persisting L2 activation/barrier window.}
+
+\begin{workedexample}{Paged 227 KiB shared-memory layout on B300}
+B300 provides $228\text{ KiB/SM}$ physical SMEM, of which CUDA reserves $1\text{ KiB}$ for driver state, leaving an opt-in ceiling of $227\text{ KiB} = 232{,}448\text{ B}$ per CTA (\xref{ch01:occupancy}{Chapter 1, section 4}).
+Allocating $13$ uniform $16\text{ KiB}$ pages occupies $13 \times 16{,}384 = 212{,}992\text{ B} = 208.0\text{ KiB}$, leaving exactly $232{,}448 - 212{,}992 = \mathbf{19{,}456\text{ B}\ (19.0\text{ KiB})}$ for static state (instruction ring, 32 \texttt{mbarrier}s, and reduction scratch).
+Increasing static state by just $512\text{ B}$ to $19.5\text{ KiB}$ ($19{,}968\text{ B}$) pushes total SMEM to $232{,}960\text{ B} > 232{,}448\text{ B}$ and fails \texttt{cudaFuncSetAttribute}.
+\end{workedexample}
+
+\begin{practice}{3}{Paged 227 KiB SMEM Allocator Budget}\label{ch16:practice-7}
+Inside B300’s $232{,}448\text{ B}$ opt-in SMEM limit with $19.0\text{ KiB}$ static state ($13$ pages of $16\text{ KiB}$), design a zero-fragmentation page assignment where \texttt{storer} drains \texttt{KV-Append} (2 pages), \texttt{consumer} finishes \texttt{GQA Softmax} (5 pages), and \texttt{loader} prefetches \texttt{O-Proj} weights (6 pages) concurrently.
+\end{practice}
+\begin{solution}
+Total concurrent pages: $2\ (\text{storer}) + 5\ (\text{consumer}) + 6\ (\text{loader}) = 13$ pages $= 208.0\text{ KiB}$.
+Adding $19.0\text{ KiB}$ static state yields $208.0 + 19.0 = 227.0\text{ KiB} = 232{,}448\text{ B}$ (0 B slack, 0 B fragmentation).
+As soon as \texttt{storer} completes \texttt{cp.async.bulk.wait\_group.read 0}, its 2 pages return immediately to the free-page bitmap for \texttt{loader}’s next \texttt{MLP} prefetch without waiting for \texttt{consumer}.
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p7\_paged\_smem\_schedule}).
+\end{solution}
+
+\subsection{Pipelining a full GQA decoder layer without grid barriers}\label{ch16:layer-pipeline}
+
+Instead of inserting six full-grid barriers across a GQA decoder layer, our persistent CuTe Python operator fusion companion (\texttt{labs/ch16/ch16\_cute\_companions\_b300.py}, reaching $9.12\ \mu\text{s}$ inside a \texttt{CUDAGraph} vs $75.52\ \mu\text{s}$ PyTorch Eager on $D = 2048, N = 4096$, $8.28\times$ faster at $\text{max\_err} = 9.54 \times 10^{-7}$) and full-layer reference (\texttt{labs/ch16/exp4\_transformer\_layer\_megakernel\_b300.cu}) partition intermediate work across all 148 SMs—splitting the SwiGLU MLP dimension $I$ into 4 chunks (37 SMs per chunk).
+As each chunk finishes \texttt{SiLU(gate) * up}, its 37 SMs increment \texttt{chunk\_ctrs[c]} with \texttt{red.release.gpu.global.add.u32}; Down-Proj CTAs spin on \texttt{chunk\_ctrs[c] == 37} with \texttt{ld.global.acquire.gpu.u32} and start multiplying chunk $c$ immediately while peer SMs are still computing chunk $c+1$.
+Verified in \texttt{labs/ch16/logs/exp4\_layer\_megakernel.log} against an FP32 PyTorch oracle at $B = 4, S_{\text{kv}} = 512$, the fused persistent megakernel matches to within 1 BF16 ULP ($\text{max\_abs\_err} = 0.007943$, $\text{mean\_abs\_err} = 0.001025$ on Llama-3.2-1B; $\text{rel\_err} = 0.003814$ on Llama-3.1-8B).
+
+\subsection{B300 126 MiB L2 cache residency and TMA eviction policies}\label{ch16:l2-residency}
+
+For a GQA decoder layer with hidden size $D$, $H_q$ query heads, $H_{kv}$ KV heads, head dimension $d_h$, and MLP intermediate size $I$, the linear projection parameter count is:
+
+\begin{equation}
+P_{\text{lin}} = D\,(H_q d_h + 2 H_{kv} d_h) + (H_q d_h)\,D + 3 D I.
+\end{equation}
+
+Comparing $P_{\text{lin}}$ bytes against B300’s $126\text{ MiB}$ L2 cache (\xref{ch01:memory-hierarchy}{Chapter 1, section 3}) and $6{,}720.7\text{ GB/s}$ measured HBM bandwidth determines whether layer weights stay warm in L2 or thrash it:
+
+\begin{workedexample}{Single-layer L2 residency budget on B300 (126 MiB L2)}
+\begin{itemize}
+\item \textbf{Llama-3.2-1B} ($D=2048, H_q=32, H_{kv}=8, d_h=64, I=8192$): $P_{\text{lin}} = 60{,}817{,}408$ params $= \mathbf{116.00\text{ MiB}}$ in BF16 ($92.1\%$ of 126 MiB L2; cold HBM floor $18.10\ \mu\text{s}$).
+\item \textbf{Llama-3.1-8B} ($D=4096, H_q=32, H_{kv}=8, d_h=128, I=14336$): $P_{\text{lin}} = 218{,}103{,}808$ params $= \mathbf{416.00\text{ MiB}}$ in BF16 ($330.2\%$ of L2; cold HBM floor $64.91\ \mu\text{s}$) vs $\mathbf{117.00\text{ MiB}}$ in NVFP4 ($0.5625\text{ B/param}$, $92.9\%$ of L2, cold floor $18.25\ \mu\text{s}$).
+\end{itemize}
+At $B = 1$, live intermediate activations ($x_{\text{norm}}, q, k, v, o, \text{mlp\_act}$) occupy only $56.0\text{ KiB}$ plus $48.0\text{ KiB}$ of barrier counters ($104.0\text{ KiB}$ total).
+Under default LRU on 8B BF16, streaming $416.0\text{ MiB}$ of weights sweeps L2 $3.30\times$ per layer and evicts those $104.0\text{ KiB}$ of hot activations unless weights use \texttt{EVICT\_FIRST} and activations/barriers sit in a \texttt{cudaAccessPropertyPersisting} L2 window (up to B300’s $79.1\text{ MiB}$ persisting cap).
+\end{workedexample}
+
+In CuTe Python, scalar/vector loads set L1 eviction hints via \texttt{cute.arch.load(..., level1\_eviction\_priority="evict\_first")} or \texttt{"evict\_last"} (\texttt{labs/ch16/ch16\_cute\_companions\_b300.py}), while TMA descriptors and CUDA Runtime \texttt{cudaAccessPropertyPersisting} windows govern L2 residency.
+Measured on B300 in \texttt{labs/ch16/logs/exp5\_l2\_residency.log} across 32 persistent steps, L2 \texttt{EVICT\_FIRST} weights + \texttt{EVICT\_LAST} activations speeds up $B = 1$ decode by $1.054\times$ on Llama-3.2-1B ($110.55 \to 104.85\ \mu\text{s}$) and $1.069\times$ on Llama-3.1-8B at $S_{\text{kv}} = 4096$ ($366.20 \to 342.56\ \mu\text{s}$).
+At $B = 4$ and $B = 16$, however, \texttt{EVICT\_FIRST} on weights \emph{slows} execution ($571.55 \to 620.06\ \mu\text{s}$ on 8B at $B = 16$, $0.922\times$; \texttt{Persist16MiB} $619.19\ \mu\text{s}$, $0.923\times$) because multi-token weight reuse across warps is lost under premature eviction.
+
+\begin{practice}{1}{Single-Layer Weight Residency in B300’s 126 MiB L2}\label{ch16:practice-2}
+For a Qwen-style GQA layer ($D = 3584, H_q = 28, H_{kv} = 4, d_h = 128, I = 18944$), compute exact linear-projection weight MiB and cold HBM floor ($\mu$s at $6{,}720.7\text{ GB/s}$) in BF16 ($2\text{ B}$), FP8 ($1\text{ B}$), and NVFP4 ($0.5625\text{ B}$), and state which precisions fit inside B300’s 126 MiB L2.
+\end{practice}
+\begin{solution}
+Linear parameters: $P_{\text{lin}} = 3584(3584 + 1024) + 3584^2 + 3(3584)(18944) = 233{,}046{,}016$.
+\begin{itemize}
+\item \textbf{BF16}: $466{,}092{,}032\text{ B} = \mathbf{444.50\text{ MiB}}$ ($352.8\%$ of L2, does not fit), cold floor $= 69.35\ \mu\text{s}$.
+\item \textbf{FP8}: $233{,}046{,}016\text{ B} = \mathbf{222.25\text{ MiB}}$ ($176.4\%$ of L2, does not fit), cold floor $= 34.68\ \mu\text{s}$.
+\item \textbf{NVFP4}: $131{,}088{,}384\text{ B} = \mathbf{125.02\text{ MiB}}$ ($99.2\%$ of L2, \textbf{fits in L2}), cold floor $= 19.51\ \mu\text{s}$.
+\end{itemize}
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p2\_qwen\_layer\_l2\_residency}).
+\end{solution}
+
+\section{Defeating the Megakernel Register Cliff: TMEM and Asymmetric \texttt{setmaxnreg}}\label{ch16:register-cliff}
+
+Fusing RMSNorm, RoPE, GQA softmax, and SwiGLU into one persistent kernel creates an acute register-file hazard: the compiler allocates registers for the single worst-case branch across every thread in the CTA.
+
+\subsection{Why naive \texttt{switch(op)} fusion collapses occupancy or spills to local memory}\label{ch16:switch-cliff}
+
+B300 provides $65{,}536$ 32-bit registers ($256\text{ KiB}$) per SM.
+For a 640-thread (20-warp) CTA, uniform allocation caps every thread at $\lfloor 65{,}536 / 640 \rfloor = 102$ registers (rounded down to $96$ at 8-register warp granularity).
+In \texttt{labs/ch16/logs/exp3\_register\_cliff.log}, our unconstrained fused kernel (Variant A) compiled to $109$ registers/thread ($640 \times 109 = 69{,}760 > 65{,}536$), setting \texttt{maxThreadsPerBlock = 512} and failing a 640-thread launch with \texttt{cudaErrorLaunchOutOfResources} (status \texttt{701}).
+Uniformly capping every thread at $96$ registers via PTX \texttt{.maxnreg 96} (Variant B) let the 640-thread CTA launch, but forced \texttt{ptxas} to spill $40\text{ B}$ stack frame ($16\text{ B}$ spill stores, $16\text{ B}$ spill loads per thread) into local memory, slowing 100 steps to $3{,}273.98\ \mu\text{s}$.
+
+\subsection{Blackwell’s two hardware rescues: 256 KiB/SM TMEM and dynamic \texttt{setmaxnreg}}\label{ch16:tmem-setmaxnreg}
+
+Blackwell solves the register cliff with two hardware mechanisms (\xref{ch08:tmem}{Chapter 9, section 3}):
+\begin{enumerate}
+\item \textbf{256 KiB/SM Tensor Memory (TMEM)}: keeps \texttt{tcgen05.mma} FP32 accumulators completely out of the general-purpose register file so the MMA launcher warp needs only $\approx 36$ registers.
+\item \textbf{Asymmetric \texttt{setmaxnreg}}: in CuTe Python, $W_{\text{sys}}$ system warps shed registers via \texttt{cute.arch.setmaxregister\_decrease($R_{\text{sys}}$)} (PTX \texttt{setmaxnreg.dec.sync.aligned.u32}) and $W_{\text{cons}}$ consumer warps claim them via \texttt{cute.arch.setmaxregister\_increase($R_{\text{cons}}$)} (PTX \texttt{setmaxnreg.inc.sync.aligned.u32}), subject to 8-register warp granularity, a 24-register SM103 floor, and:
+\end{enumerate}
+
+\begin{equation}
+32\,(W_{\text{sys}}\,R_{\text{sys}} + W_{\text{cons}}\,R_{\text{cons}}) \le 65{,}536.
+\end{equation}
+
+\begin{workedexample}{Asymmetric \texttt{setmaxnreg} budget for 640 threads on B300}
+With $W_{\text{sys}} = 4$ warps (128 threads) at $R_{\text{sys}} = 64$ and $W_{\text{cons}} = 16$ warps (512 threads) at $R_{\text{cons}} = 104$:
+\[
+128 \times 64 + 512 \times 104 = 8{,}192 + 53{,}248 = \mathbf{61{,}440} \le 65{,}536\text{ registers/SM}\ (93.75\%\text{ RF utilization, }4{,}096\text{ spare}).
+\]
+In \texttt{labs/ch16/ch16\_cute\_companions\_b300.py} (\texttt{ch16\_cute\_companions\_b300.log}), a 640-thread \texttt{@cute.kernel} calling \texttt{setmaxregister\_decrease(64)} on warps $16\dots 19$ and \texttt{setmaxregister\_increase(104)} on warps $0\dots 15$ runs in $38.02\ \mu\text{s}$ with 0 spills ($\text{max\_err} = 7.63 \times 10^{-6}$); in the 100-step fused cliff sweep (\texttt{labs/ch16/logs/exp3\_register\_cliff.log}), Variant C (\texttt{setmaxnreg} 64/104) drops stack/spills from $40\text{ B}$ to \textbf{0 B} and cuts latency from $3{,}273.98\ \mu\text{s}$ to $2{,}983.17\ \mu\text{s}$ (\textbf{1.10$\times$ speedup}, \texttt{max\_abs\_diff = 0.000e+00}).
+Variant D adds TMEM scratch, lowering compiled registers to 80 and lifting \texttt{maxThreadsPerBlock} to 768, while confirming at $4{,}970.27\ \mu\text{s}$ that TMEM should hold persistent MMA accumulators rather than scalar round-trip scratch.
+\end{workedexample}
+
+\begin{practice}{3}{Asymmetric \texttt{setmaxnreg} Allocation Under B300’s 65,536-Register Ceiling}\label{ch16:practice-8}
+Given $W_{\text{sys}} = 4$ system warps needing $R_{\text{sys}} \ge 48$ and $W_{\text{cons}} = 16$ consumer warps needing $R_{\text{cons}} \ge 104$ (both multiples of 8), enumerate all 10 legal $(R_{\text{sys}}, R_{\text{cons}})$ pairs fitting 1 CTA/SM on B300.
+\end{practice}
+\begin{solution}
+The constraint is $128\,R_{\text{sys}} + 512\,R_{\text{cons}} \le 65{,}536 \Leftrightarrow R_{\text{sys}} + 4\,R_{\text{cons}} \le 512$.
+\begin{itemize}
+\item For $R_{\text{cons}} = 104$: $R_{\text{sys}} \le 512 - 416 = 96$, giving 7 pairs: $(48, 104)$, $(56, 104)$, $(64, 104)$, $(72, 104)$, $(80, 104)$, $(88, 104)$, $(96, 104)$ (totals $59{,}392$ to $65{,}536$).
+\item For $R_{\text{cons}} = 112$: $R_{\text{sys}} \le 512 - 448 = 64$, giving 3 pairs: $(48, 112)$, $(56, 112)$, $(64, 112)$ (totals $63{,}488$ to $65{,}536$).
+\item For $R_{\text{cons}} = 120$: $R_{\text{sys}} \le 32 < 48$ (infeasible).
+\end{itemize}
+Total: \textbf{10 legal pairs}, with maximum $R_{\text{cons}} = 112$.
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p8\_valid\_setmaxnreg\_pairs}).
+\end{solution}
+
+\section{When Not to Write a Megakernel: Batch Crossover, Maintainability, and Failure Modes}\label{ch16:pitfalls}
+
+Megakernels win in the latency-bound, small-batch decode regime where inter-kernel bubbles and L2 traffic dominate.
+As batch size $B$ grows, arithmetic intensity crosses into the Tensor Core compute roof (\xref{ch12:inference}{Chapter 14, section 6}).
+If a CUDA Graph calling vendor-tuned cuBLASLt/CUTLASS kernels achieves Tensor Core efficiency $\eta_{\text{CG}} \approx 0.95$ with graph overhead $t_{\text{CG}}$, while a fused megakernel achieves $\eta_{\text{MK}} \approx 0.85$ with barrier overhead $t_{\text{MK}}$, the analytical crossover batch size $B^*$ occurs where the compute-efficiency gap equals the saved launch overhead:
+
+\begin{equation}
+B^* = \frac{(t_{\text{CG}} - t_{\text{MK}})\cdot P_{\text{peak}}}{F_{\text{layer}}\left(\frac{1}{\eta_{\text{MK}}} - \frac{1}{\eta_{\text{CG}}}\right)}.
+\end{equation}
+
+Experiment 4 on B300 (\texttt{labs/ch16/logs/exp4\_layer\_megakernel.log}) shows a sharper rule: \emph{fusing without Tensor Cores loses to CUDA Graphs immediately}.
+On L2-resident Llama-3.2-1B ($116.0\text{ MiB}$, $S_{\text{kv}} = 512$), our SIMT persistent megakernel beats PyTorch Eager across $B \le 4$ ($225.18\ \mu\text{s}$ vs $305.25\ \mu\text{s}$ at $B = 1$, $1.36\times$ faster; Eager also suffers a $692.86\ \mu\text{s}$ cuBLASLt heuristic-selection spike at $B = 2$), yet \texttt{torch.compile} + CUDA Graph hits $63.49\ \mu\text{s}$.
+On Llama-3.1-8B ($416.0\text{ MiB}$), streaming weights via SIMT loads at $784\text{ GB/s}$ loses even at $B = 1$ ($558.94\ \mu\text{s}$ vs $308.86\ \mu\text{s}$ Eager and $117.70\ \mu\text{s}$ Inductor + CUDA Graph).
+A production megakernel must pair persistent scheduling with \texttt{tcgen05} + TMA matmuls to beat CUDA Graphs below $B^*$.
+
+\dualfigure{ch16-fig05}{Measured B300 single-layer GQA decode latency across batch sizes $B = 1\dots 64$ ($S_{\text{kv}} = 512$) from \texttt{labs/ch16/logs/exp4\_layer\_megakernel.log}: SIMT fusion beats Eager at $B \le 4$ on L2-resident Llama-3.2-1B ($116.0\text{ MiB}$, left) but loses even at $B = 1$ on 416.0 MiB Llama-3.1-8B (right) without TMA + Tensor Core weight streaming.}
+
+\textbf{Four production failure modes to audit before shipping a megakernel:}
+\begin{enumerate}
+\item \textbf{L2 polling storms}: tight spin loops without \texttt{nanosleep.u32 20} saturate L2 tag pipelines ($1{,}403.8$ vs $1{,}348.9\text{ ns/step}$ in Exp 2).
+\item \textbf{Stale L1 reads}: omitting \texttt{.acquire.gpu} drops \texttt{CCTL.IVALL} (100\% corruption in Exp 2 litmus test).
+\item \textbf{Premature TMA release}: using \texttt{cp.async.bulk.wait\_group.read 0} instead of \texttt{wait\_group 0} before \texttt{red.release.gpu} races with in-flight L2 writes.
+\item \textbf{Co-residency deadlock}: launching $G > b_{\text{SM}} \cdot 148$ when CTAs spin on peer CTAs hangs the GPU permanently.
+\end{enumerate}
+
+\begin{practice}{3}{Megakernel vs CUDA Graph Crossover Modeling}\label{ch16:practice-10}
+For a Llama-3.1-8B BF16 layer ($F_{\text{layer}} = 2 \times 218{,}103{,}808\text{ FLOP/token}$, B300 measured BF16 peak $P_{\text{peak}} = 1{,}770.6\text{ TFLOP/s}$, and HBM efficiency $\eta_{\text{bw}} = 85\%$ at $6{,}720.7\text{ GB/s}$), suppose a 9-node CUDA Graph pays $9 \times 1.4 = 12.6\ \mu\text{s}$ overhead at $\eta_{\text{CG}} = 95\%$, while a Tensor-Core megakernel pays $8 \times 0.15 = 1.2\ \mu\text{s}$ barrier overhead at $\eta_{\text{MK}} = 85\%$.
+Compute the saved overhead and the analytical crossover batch size $B^*$.
+\end{practice}
+\begin{solution}
+Saved overhead: $t_{\text{CG}} - t_{\text{MK}} = 12.6 - 1.2 = 11.4\ \mu\text{s}$.
+At $B = 1$ (cold weight HBM time $64.91 / 0.85 = 76.36\ \mu\text{s}$, ignoring small $B=1$ KV bytes), the megakernel saves the full $11.4\ \mu\text{s}$ ($77.56\ \mu\text{s}$ vs $88.96\ \mu\text{s}$).
+In the compute-bound regime:
+\[
+B^* = \frac{11.4 \times 10^{-6} \times 1.7706 \times 10^{15}}{436{,}207{,}616 \times \left(\frac{1}{0.85} - \frac{1}{0.95}\right)} = \frac{2.0185 \times 10^{10}}{5.402 \times 10^{7}} \approx \mathbf{373.7} \Rightarrow B^* = 374\text{ tokens}.
+\]
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p10\_llama8b\_crossover}).
+\end{solution}
+
+\section{Interactive Lab: CLC, Stream-K, and Megakernel Pipeline Simulator}\label{ch16:lab}
+
+Explore wave quantization, busy-SM preemption, L2 weight residency, and analytical batch-size crossover ($B^* = 374$ on Llama-3.1-8B BF16) across $B = 1\dots 1024$ on B300’s 148 SMs:
+
+\duallab{ch16-fig06}{Interactive CLC, Stream-K \& Transformer Megakernel Schedule Explorer}
+
+\section{Self-Check}\label{ch16:quiz}
+
+\begin{quiz}{Q1. Why does Blackwell CLC (\texttt{UGETNEXTWORKID.BROADCAST}) cut high-priority stream turnaround from $217.4\ \mu\text{s}$ (Static Persistent) to $100.4\ \mu\text{s}$ on B300?}
+\incorrect{CLC disables L2 caching for low-priority streams.}{CLC controls pending cluster assignment in the hardware grid scheduler, not L2 caching.}
+\correct{CLC launches the full logical grid; when a high-priority stream needs SMs, \texttt{try\_cancel} returns \texttt{is\_canceled = 0} so victim clusters exit cleanly at the next tile boundary instead of holding SMs until the entire grid finishes.}{Static Persistent and Atomic Queue CTAs hold their SMs until the entire workload drains, whereas CLC clusters exit as soon as the hardware declines cancellation.}
+\incorrect{CLC forces all 148 SMs into a single hardware barrier after every tile.}{Each cluster steals work independently without any cross-SM barrier.}
+\incorrect{CLC moves tile scheduling onto the host CPU.}{\texttt{UGETNEXTWORKID.BROADCAST} executes entirely inside the GPU hardware launch unit.}
+\end{quiz}
+
+\begin{quiz}{Q2. In a 2-stage pipelined CLC loop, thread 0 observes \texttt{is\_canceled == 0} for request $k$ while request $k+1$ is already in flight. Which action is legal under PTX ISA 9.5?}
+\incorrect{Call \texttt{query\_cancel.get\_first\_ctaid} on request $k$ anyway and discard the result.}{Calling \texttt{get\_first\_ctaid} when \texttt{is\_canceled == 0} violates UB Rule 1.}
+\incorrect{Issue request $k+2$ to double-check the queue.}{Issuing a new \texttt{try\_cancel} after observing \texttt{is\_canceled == 0} violates UB Rule 2.}
+\correct{Skip \texttt{get\_first\_ctaid} on request $k$, wait for in-flight request $k+1$ to complete (also skipping \texttt{get\_first\_ctaid} if false), and exit without issuing any new \texttt{try\_cancel}.}{In-flight pipelined requests remain legal to drain provided \texttt{get\_first\_ctaid} is predicated and no new \texttt{try\_cancel} is issued.}
+\incorrect{Reuse \texttt{clc\_resp} without \texttt{fence.proxy.async.shared::cta}.}{Omitting \texttt{fence.proxy.async.shared::cta} violates generic-to-async shared-memory proxy ordering.}
+\end{quiz}
+
+\begin{quiz}{Q3. Why did \texttt{EVICT\_FIRST} on weights speed up B300 Llama-3.1-8B decode at $B = 1$ ($1.069\times$) yet slow it down at $B = 16$ ($0.922\times$)?}
+\incorrect{\texttt{EVICT\_FIRST} disables TMA hardware on B300 for $B > 1$.}{TMA supports L2 eviction-priority hints at all batch sizes.}
+\correct{At $B = 1$, weights have zero intra-step reuse so \texttt{EVICT\_FIRST} protects the 104 KiB activation/barrier arena in L2; at $B = 16$, multiple tokens reuse each weight row, so \texttt{EVICT\_FIRST} evicts weights prematurely.}{Cache-eviction hints must match the actual reuse distance of the tensor at the target batch size.}
+\incorrect{B300’s L2 shrinks from 126 MiB to 16 MiB at $B = 16$.}{B300’s physical 126 MiB L2 capacity is fixed across batch sizes.}
+\incorrect{\texttt{EVICT\_FIRST} forces FP32 accumulation instead of BF16.}{L2 cache eviction policies do not change Tensor Core accumulation precision.}
+\end{quiz}
+
+\begin{quiz}{Q4. A 640-thread persistent megakernel compiles to 109 registers/thread on B300. What happens on launch, and how does \texttt{setmaxnreg} fix it without spilling?}
+\incorrect{Launch succeeds at 50\% occupancy with zero spills.}{Even a single 640-thread CTA needs $69{,}760 > 65{,}536$ registers, so 0 CTAs fit on an SM.}
+\correct{Launch fails with \texttt{cudaErrorLaunchOutOfResources} ($640 \times 109 = 69{,}760 > 65{,}536$); lowering 4 system warps to 64 regs and raising 16 consumer warps to 104 regs totals $61{,}440 \le 65{,}536$ regs with 0 B spills.}{Asymmetric \texttt{setmaxnreg} reallocates registers from lightweight system warps to compute-heavy consumer warps inside the 65,536-register SM ceiling.}
+\incorrect{Hardware automatically spills 13 registers per thread into TMEM.}{Hardware never spills general-purpose registers automatically into TMEM.}
+\incorrect{Forcing 2 resident CTAs/SM via PTX \texttt{.maxnreg 48} eliminates all spills automatically.}{2 CTAs of 640 threads ($1{,}280$ threads) cap each thread at $\lfloor 65{,}536 / 1{,}280 \rfloor = 48$ registers, causing severe \texttt{.local} spills.}
+\end{quiz}
+
+\section{Labs \& B300 Measurements}\label{ch16:labs-drills}
+
+All Chapter 16 sources, runners, CPU scheduler oracles, and kept logs live under \texttt{labs/ch16/}.
+To reproduce the CPU unit tests and scheduler oracle locally:
+\begin{lstlisting}[language=bash]
+python3 -m pytest -q exercises/test_practice_ch16.py
+python3 labs/ch16/ch16_scheduler_oracle_cpu.py
+\end{lstlisting}
+To reproduce all five B300 experiments on a single NVIDIA B300 GPU:
+\begin{lstlisting}[language=bash]
+python3 labs/ch16/ch16_cute_companions_b300.py     # CuTe Python @cute.kernel Exp 1..5 companions
+python3 labs/ch16/ch16_clc_scheduler_cute_b300.py  # CuTe Python PipelineClcFetchAsync + clock64/smid
+bash labs/ch16/run_ch16_b300_part_a.sh             # Full PTX/SASS & ncu sweep (Exp 1..3)
+bash labs/ch16/run_ch16_b300_part_b.sh             # Full layer & 32-step L2 sweep (Exp 4..5)
+\end{lstlisting}
+
+\subsection{Measured on NVIDIA B300}\label{ch16:b300-measured}
+
+All measurements below were captured on a single \textbf{NVIDIA B300 SXM6 PC} (\texttt{sm\_103a}, 148 SMs, 268.6 GiB HBM3e, 126.5 MiB L2, 79.1 MiB persisting L2 cap, driver \texttt{580.178.04}, \texttt{nvcc 13.4.92}, \texttt{cuobjdump 13.5}, PyTorch \texttt{2.13.0+cu130}, Triton \texttt{3.7.1}, \texttt{nvidia-cutlass-dsl 4.9.0}, \texttt{flashinfer 0.7.6.post1}; \texttt{labs/ch16/logs/env\_ch16.log}).
+
+\textbf{Table 1. Experiment 1: Tile schedulers, Blackwell CLC, and Python DSLs on B300 (\texttt{labs/ch16/logs/exp1\_schedulers.log}).}\par
+\begin{tablewrap}
+\begin{tabular}{llrrr}
+\toprule
+Workload & Scheduler / Backend & Med ($\mu$s) & p99 ($\mu$s) & TFLOP/s \\
+\midrule
+$T=148$ ($4736\times 1024\times 8192$) & CLC-1CTA (PTX ref) & 67.39 & 68.42 & 1179.0 \\
+$T=148$ ($4736\times 1024\times 8192$) & CuTeDSL-CLC-1CTA & 54.14 & 64.00 & 1467.5 \\
+$T=148$ ($4736\times 1024\times 8192$) & Triton-3.7-TMA-Persistent & 76.06 & 97.98 & 1044.6 \\
+$T=148$ ($4736\times 1024\times 8192$) & PyTorch-cuBLASLt & 51.81 & 69.25 & 1533.7 \\
+$T=160$ ($2560\times 2048\times 8192$) & CuTeDSL-CLC-1CTA-128$\times$256 & 92.22 & 102.53 & 931.4 \\
+$T=160$ ($2560\times 2048\times 8192$) & CuTeDSL-CLC-2CTA-256$\times$128 & 70.43 & 79.10 & 1219.6 \\
+$T=592$ ($4736\times 4096\times 8192$) & CuTeDSL-CLC-1CTA & 198.91 & 205.57 & 1597.8 \\
+$T=592$ ($4736\times 4096\times 8192$) & PyTorch-cuBLASLt & 188.96 & 192.74 & 1682.0 \\
+Ragged-$K$ (512 tiles, 98.85 GFLOP) & Static-Persistent & 241.50 & 246.37 & 409.3 \\
+Ragged-$K$ (512 tiles, 98.85 GFLOP) & CLC-1CTA (1.79$\times$ vs Static) & 134.94 & 138.91 & 732.5 \\
+Busy-SM ($T=592$, 28 SMs held) & Static-Persistent & 361.38 & 364.38 & 879.5 \\
+Busy-SM ($T=592$, 28 SMs held) & CLC-1CTA & 301.06 & 303.30 & 1055.7 \\
+HP Stream Turnaround & Static / Atomic / CLC-1CTA & 217.38 / 268.93 / \textbf{100.38} & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Table 2. Experiments 2, 3, and 5 summary on B300 (\texttt{exp2\_cross\_cta\_sync.log}, \texttt{exp3\_register\_cliff.log}, \texttt{exp5\_l2\_residency.log}).}\par
+\begin{tablewrap}
+\begin{tabular}{llrr}
+\toprule
+Experiment & Configuration & Measured Metric & Outcome \\
+\midrule
+Exp 2 (1,000-step 64 KiB sync) & Eager / CUDA Graph / Graph+PDL & 4097.2 / 1350.7 / 1170.7 ns/step & --- \\
+Exp 2 (1,000-step 64 KiB sync) & Coop \texttt{this\_grid().sync()} & 1836.3 ns/step (3721.8 cyc) & --- \\
+Exp 2 (1,000-step 64 KiB sync) & \texttt{0x80000000u} Sense (+sleep) & 1348.9 ns/step (2738.7 cyc) & \texttt{final=0x0} \\
+Exp 2 (236.8M-read litmus) & Relaxed vs \texttt{.release/.acquire.gpu} & 100.0\% vs 0.0\% corrupt & PASS \\
+Exp 3 (640-thr register cliff) & VarA (109 regs, unconstrained) & Launch status 701 & OOR fail \\
+Exp 3 (640-thr register cliff) & VarB (\texttt{maxrreg 96}, 40 B spill) & 3273.98 $\mu$s ($B=1$) & Spills \\
+Exp 3 (640-thr register cliff) & VarC (\texttt{setmaxnreg 64/104}, 0 B) & 2983.17 $\mu$s ($B=1$) & \textbf{1.10$\times$} \\
+Exp 5 (32-step L2 hints, $B=1$) & 1B / 8B ($S=4096$) LRU $\to$ EvictHints & 111.96$\to$105.45 / 366.20$\to$342.56 $\mu$s & \textbf{1.069$\times$} \\
+Exp 5 (32-step L2 hints, $B=16$) & 8B ($S=512$) LRU $\to$ EvictHints & 571.55 $\to$ 620.06 $\mu$s & 0.922$\times$ \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\section{Practice Problems}\label{ch16:practice}
+
+Single-concept drills (Quick Drills 1--10 across sections~\ref{ch16:clc}--\ref{ch16:pitfalls}) appear inline under their respective sections above.
+Work the two integrative problems below—combining cross-CTA release--acquire pipelining and system-level SM partitioning—on paper before opening each solution.
+
+\begin{practice}{4}{Coding: Pipelined Producer-Consumer Chunk Handoff}\label{ch16:practice-11}
+Design and verify a single-launch persistent 148-CTA kernel pair computing $y = W_2\,\big(\operatorname{SiLU}(W_{\text{gate}} x) \odot (W_{\text{up}} x)\big)$ across 4 intermediate chunks ($I = 14{,}336 \Rightarrow 3{,}584$ elements/chunk, 37 SMs per chunk) using \texttt{.release.gpu} / \texttt{.acquire.gpu} chunk counters with no full-grid barrier.
+Verify numerical parity against an FP32 reference.
+\end{practice}
+\begin{solution}
+With \texttt{bidx, \_, \_ = cute.arch.block\_idx()}, partition the 148 CTAs into 4 disjoint chunk groups $c = \texttt{bidx // 37} \in \{0, 1, 2, 3\}$.
+Each CTA in group $c$ computes its slice of $\text{act}[c] = \operatorname{SiLU}(W_{\text{gate}} x) \odot (W_{\text{up}} x)$, writes it to the L2 workspace, and signals \texttt{cute.arch.atomic\_add(chunk\_ctr.iterator + c, cutlass.Uint32(1), sem="release", scope="gpu")} (\texttt{red.release.gpu.global.add.u32}).
+In Stage 2, every CTA loops over $c \in \{0, 1, 2, 3\}$, polling \texttt{cute.arch.load(chunk\_ctr.iterator + c, cutlass.Uint32, sem="acquire", scope="gpu") == 37} with \texttt{cute.arch.nanosleep(sleep\_time=20)} before accumulating its assigned output rows of $W_2[:, c] \cdot \text{act}[c]$.
+All 4 chunk counters reach $[37, 37, 37, 37]$ independently, allowing Stage 2 to overlap with Stage 1 without any full-grid barrier; our CPU reference in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p11\_chunked\_swiglu\_downproj\_cpu}) matches FP32 to $\text{max\_abs\_err} = 2.68 \times 10^{-7}$.
+\end{solution}
+
+\begin{practice}{4}{Architecture Tradeoff: Homogeneous Interpreter vs Mirage Worker/Scheduler Split}\label{ch16:practice-12}
+A dynamic Top-8 MoE layer has $t_{\text{useful}} = 40.0\ \mu\text{s}$ of useful compute across all 148 B300 SMs.
+Compare (a) a homogeneous 148-SM static bytecode interpreter with padding overhead fraction $w$ ($t_{\text{hom}} = 40.0\,(1 + w)$) against (b) dedicating 16 SMs to runtime DAG schedulers (132 worker SMs, $1.2\ \mu\text{s}$ 2-hop queue latency, zero padding waste).
+Evaluate both at $w = 20\%$ and derive the exact padding-overhead threshold $w^*$ where runtime SM scheduling wins.
+\end{practice}
+\begin{solution}
+At $w = 20\%$ padding overhead, the homogeneous interpreter takes $t_{\text{hom}} = 40.0 \times (1 + 0.20) = \mathbf{48.00\ \mu\text{s}}$.
+Partitioning 16 SMs to runtime DAG schedulers leaves 132 worker SMs:
+\[
+t_{\text{part}} = 40.0 \times \frac{148}{132} + 1.2 = 44.8485 + 1.2 = \mathbf{46.05\ \mu\text{s}} < 48.00\ \mu\text{s}.
+\]
+Setting $t_{\text{hom}}(w^*) = t_{\text{part}}$ gives the break-even threshold:
+\[
+w^* = \frac{16}{132} + \frac{1.2}{40.0} = 0.1212 + 0.0300 = \mathbf{15.12\%}.
+\]
+Whenever dynamic routing padding overhead exceeds $15.12\%$, dedicating 16 SMs to runtime DAG scheduling beats a homogeneous static bytecode tape.
+Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p12\_moe\_megakernel\_sm\_split}).
+\end{solution}
+
+\section{Summary and Bridge to Chapter 17}\label{ch16:summary}
+
+Persistent scheduling on B300 closes the gap between hardware capability and low-latency LLM serving: Blackwell CLC (\texttt{UGETNEXTWORKID.BROADCAST}) resolves the pre-Blackwell tradeoff between prologue amortization, load balance, and stream preemption; Stream-K eliminates fractional-wave waste orthogonally; GPU-scope release--acquire counters and reset-free \texttt{0x80000000u} barriers turn B300’s 126 MiB L2 into a cross-SM dataflow fabric; and TMEM + asymmetric \texttt{setmaxnreg} prevent the megakernel register cliff.
+Hand-authoring these PTX sequences, register budgets, and tiled pipelines reveals why modern GPU compilers matter—in Chapter 17 we go inside the MLIR, Triton, and NVPTX compiler stack that lowers high-level tile IR into the exact SM103 SASS we just measured.
+
+\section{Further Reading}\label{ch16:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html}{NVIDIA}{PTX ISA 9.5}{§8.6 Memory Consistency \& Proxies; §9.7.15.18--19 \texttt{clusterlaunchcontrol.try\_cancel} and \texttt{query\_cancel}; \texttt{setmaxnreg}.}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cluster-launch-control.html}{NVIDIA}{CUDA C++ Programming Guide v13.5}{§4.14 Work Stealing with Cluster Launch Control; §4.5 Programmatic Dependent Launch; L2 Persisting Access Policy Window.}
+\refcard{https://github.com/NVIDIA/cutlass}{NVIDIA}{CUTLASS CuTe Python CLC \& Stream-K}{CuTe Python \texttt{ClcDynamicPersistentTileScheduler}, \texttt{PipelineClcFetchAsync}, \texttt{dense\_gemm\_persistent.py}, and SM100/SM103 Stream-K scheduler references.}
+\refcard{https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles}{Hazy Research (2025)}{Look Ma, No Bubbles! Designing a Low-Latency Megakernel for Llama-1B}{640-thread warp-specialized bytecode interpreter and paged SMEM allocator.}
+\refcard{https://github.com/mirage-project/mirage/tree/mpk}{CMU Catalyst (2025)}{Mirage Persistent Kernel (MPK)}{Compiling LLMs into a MegaKernel via SM-partitioned worker/scheduler task graphs.}
+\refcard{https://arxiv.org/abs/2301.03598}{Osama et al. (PPoPP 2023)}{Stream-K}{Work-Centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the GPU.}
+\end{refcards}

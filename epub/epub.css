@@ -1,0 +1,31 @@
+/* epub/epub.css -- restrained e-reader stylesheet: black ink, serif headings, hairline rules. */
+body { font-family: serif; line-height: 1.5; margin: 0 4%; color: #000; }
+h1, h2, h3, h4 { font-family: "Latin Modern Roman", serif; font-weight: bold; page-break-after: avoid; }
+h1 { font-size: 1.7em; border-top: 2px solid #000; padding-top: 0.5em; margin: 1.5em 0 0.8em; }
+h1 .chapter-number { display: block; font-family: sans-serif; font-size: 0.5em; letter-spacing: 0.08em; text-transform: uppercase; font-weight: normal; margin-bottom: 0.6em; }
+h2 { font-size: 1.3em; border-bottom: 1px solid #999; padding-bottom: 0.2em; margin: 1.6em 0 0.6em; }
+h3 { font-size: 1.1em; margin: 1.2em 0 0.4em; }
+p { margin: 0 0 0.8em; }
+code, pre { font-family: monospace; font-size: 0.85em; }
+pre { white-space: pre-wrap; margin: 0; padding: 0.4em 0; }
+div.code-block { border-top: 1px solid #777; border-bottom: 1px solid #777; margin: 1em 0; }
+div.code-title { font-family: sans-serif; font-size: 0.75em; border-bottom: 1px solid #ccc; }
+div.code-title p { margin: 0; }
+div.callout, div.workedexample { border-left: 2px solid #000; padding-left: 0.8em; margin: 1em 0; }
+div.chaptermeta { font-family: sans-serif; font-size: 0.7em; text-transform: uppercase; color: #444; }
+div.chapterlead { font-style: italic; }
+div.objectives { border-top: 1px solid #999; border-bottom: 1px solid #999; padding: 0.5em 0; margin: 1em 0; }
+div.mininote { font-size: 0.85em; color: #333; }
+div.formula { text-align: center; margin: 1em 0; border-top: 1px solid #ccc; border-bottom: 1px solid #ccc; }
+table { border-collapse: collapse; border-top: 2px solid #000; border-bottom: 2px solid #000; font-size: 0.8em; margin: 1em 0; }
+thead th { border-bottom: 1px solid #000; text-align: left; }
+th, td { padding: 0.2em 0.5em; vertical-align: top; }
+figure { margin: 1em 0; text-align: center; }
+img { max-width: 100%; }
+figcaption { font-size: 0.85em; text-align: left; }
+div.practice { border-top: 1px solid #777; margin-top: 1.5em; padding-top: 0.4em; }
+div.practice-title p { font-family: sans-serif; }
+div.practice.quickdrill { border: 1px solid #999; border-left: 3px solid #555; padding: 0.4em 0.8em; margin-top: 1.2em; }
+details.solution > summary { font-family: sans-serif; font-weight: bold; }
+div.solution { border-left: 1px solid #777; padding-left: 0.8em; }
+div.quiz-option { margin: 0.4em 0 0.4em 1em; }

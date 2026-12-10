@@ -1,0 +1,8 @@
+# Python packages for the figure generators and the exercise tests.
+# make html / pdf / epub / check need only the standard library (plus tectonic, pandoc, node: see README.md).
+pillow==12.3.0       # scripts/make_*gifs.py, make_figures.py (needs DejaVu fonts)
+reportlab==5.0.1     # scripts/make_ch05_hierarchy_fig.py
+numpy==2.2.6         # labs/ and exercises/ CPU parts
+pytest==9.2.0        # exercises/
+# Only for scripts/make_figures.py (needs libcairo.so.2):
+cairosvg==2.9.1

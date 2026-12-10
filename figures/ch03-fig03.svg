@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 312" role="img" aria-label="Generic proxy and async proxy sharing a Shared Memory tile" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <defs>
+    <marker id="arr-b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#1e40af"/>
+    </marker>
+    <marker id="arr-g" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#15803d"/>
+    </marker>
+  </defs>
+  <rect width="820" height="312" fill="#ffffff"/>
+  <text x="18" y="26" font-size="12.5" fill="#475569">Same physical SMEM tile, two separate memory paths — cross-proxy visibility requires explicit ordering</text>
+
+  <!-- Left: Generic proxy -->
+  <rect x="18" y="72" width="184" height="134" rx="10" fill="#eff6ff" stroke="#1e40af" stroke-width="1.6"/>
+  <text x="110" y="102" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1e40af">Threads (SIMT)</text>
+  <text x="110" y="122" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">generic proxy</text>
+  <text x="110" y="148" text-anchor="middle" font-size="11" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#334155">ld.shared / st.shared</text>
+  <text x="110" y="170" text-anchor="middle" font-size="11" fill="#475569">per-thread LSU path</text>
+
+  <!-- Center: Shared Memory tile (236 px wide so subtitle has >=24 px side padding) -->
+  <rect x="292" y="54" width="236" height="170" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.6"/>
+  <text x="410" y="80" text-anchor="middle" font-size="13.5" font-weight="700" fill="#111827">Shared Memory tile</text>
+  <g stroke="#cbd5e1" stroke-width="1.1">
+    <rect x="338" y="96" width="36" height="32" fill="#f8fafc"/>
+    <rect x="374" y="96" width="36" height="32" fill="#f8fafc"/>
+    <rect x="410" y="96" width="36" height="32" fill="#f8fafc"/>
+    <rect x="446" y="96" width="36" height="32" fill="#f8fafc"/>
+    <rect x="338" y="128" width="36" height="32" fill="#f8fafc"/>
+    <rect x="374" y="128" width="36" height="32" fill="#f8fafc"/>
+    <rect x="410" y="128" width="36" height="32" fill="#f8fafc"/>
+    <rect x="446" y="128" width="36" height="32" fill="#f8fafc"/>
+  </g>
+  <text x="410" y="186" text-anchor="middle" font-size="11" fill="#475569">Both proxies see the same bytes</text>
+  <text x="410" y="204" text-anchor="middle" font-size="10.5" fill="#64748b">(4,096 B tile in SMEM)</text>
+
+  <!-- Right: Async proxy -->
+  <rect x="618" y="72" width="184" height="134" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.6"/>
+  <text x="710" y="102" text-anchor="middle" font-size="13.5" font-weight="700" fill="#15803d">Copy Engine (TMA)</text>
+  <text x="710" y="122" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">async proxy</text>
+  <text x="710" y="148" text-anchor="middle" font-size="11" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#334155">cp.async.bulk</text>
+  <text x="710" y="170" text-anchor="middle" font-size="11" fill="#475569">TMA load / TMA store</text>
+
+  <!-- Top directional track: async -> generic (TMA load into SMEM, then generic ld.shared) -->
+  <line x1="616" y1="112" x2="530" y2="112" stroke="#15803d" stroke-width="2" marker-end="url(#arr-g)"/>
+  <text x="573" y="103" text-anchor="middle" font-size="10.5" font-weight="600" fill="#15803d">TMA load</text>
+  <line x1="290" y1="112" x2="204" y2="112" stroke="#15803d" stroke-width="2" marker-end="url(#arr-g)"/>
+  <text x="247" y="103" text-anchor="middle" font-size="10.5" font-weight="600" fill="#15803d">ld.shared</text>
+
+  <!-- Bottom directional track: generic -> async (generic st.shared, then TMA store out) -->
+  <line x1="204" y1="168" x2="290" y2="168" stroke="#1e40af" stroke-width="2" marker-end="url(#arr-b)"/>
+  <text x="247" y="159" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1e40af">st.shared</text>
+  <line x1="530" y1="168" x2="616" y2="168" stroke="#1e40af" stroke-width="2" marker-end="url(#arr-b)"/>
+  <text x="573" y="159" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1e40af">TMA store</text>
+
+  <!-- Ordering gate summary card -->
+  <rect x="140" y="234" width="540" height="68" rx="9" fill="#fffbeb" stroke="#b45309" stroke-width="1.5"/>
+  <text x="410" y="253" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">Directional cross-proxy ordering rules</text>
+  <text x="410" y="272" text-anchor="middle" font-size="11" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#15803d">async → generic:  mbarrier(complete_tx) + try_wait.parity</text>
+  <text x="410" y="290" text-anchor="middle" font-size="11" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#1e40af">generic → async:  fence.proxy.async.shared::cta + bar.sync</text>
+</svg>

@@ -1,0 +1,15 @@
+ch14 lab: fused add + RMSNorm reference (NumPy) and tool chooser
+OK spine: M=4 D=4096: h is bf16, rstd definition error < 1e-6, y relative error 3.87e-03 < 2^-7
+OK spine: M=4 D=4000: h is bf16, rstd definition error < 1e-6, y relative error 3.88e-03 < 2^-7
+OK spine: D=4000, tile 4096: padding with 0 values does not change the sum; with divisor 4096, rstd is 1.01193 times larger (1.19 %)
+OK chooser: Default preset #1 Helion 36 of 42 points; Hopper preset #1 cuda.core + CUDA C++ 36 of 42 points; Ampere with TMA: rejected before scoring, no tool ranked (all match the hand calculation)
+OK k2p: K2P defaults: 134.24 MB per call; Triton 5590 GB/s, 6 CTAs, 37.5 %; cuTile 1854 GB/s, 1 CTA, 12.5 % (match Panel C)
+GPU translations (only when the packages and a GPU are present):
+OK CuTe DSL: h matches bit for bit, max absolute error of y 3.906e-03 (M=64, D=4096, bf16)
+OK Triton: h matches bit for bit, max absolute error of y 3.906e-03 (M=64, D=4096, bf16)
+OK cuTile: h matches bit for bit, max absolute error of y 3.906e-03 (M=64, D=4096, bf16)
+SKIP Helion: the torch or helion package is missing (chapter: helion 1.6.1). The B300 measured results are in the chapter (sections 2, 3, 4, 6, 7, 8).
+SKIP TileLang: the torch or tilelang package is missing (chapter: tilelang 0.1.12). The B300 measured results are in the chapter (sections 2, 3, 4, 6, 7, 8).
+OK cuda.core + CUDA C++: h matches bit for bit, max absolute error of y 3.906e-03 (M=64, D=4096, bf16)
+Done: the reference function properties and the hand-calculated tool chooser checks all passed. GPU translations run 4 / 6 (the rest are SKIP).
+ALL CHECKS PASSED

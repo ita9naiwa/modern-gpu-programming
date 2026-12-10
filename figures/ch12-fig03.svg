@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 205" role="img" aria-label="Diagram of the PagedAttention block table mapping logical blocks L0, L1, L2 to physical KV blocks P7, P1, P3" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <text x="14" y="20" fill="#475569" font-size="12.5" font-weight="600">Logical KV blocks of request A (16 tokens/block, 40 tokens = 3 blocks)</text>
+  <g font-size="12.5" text-anchor="middle" fill="#111827">
+    <rect x="14" y="30" width="72" height="36" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="50" y="53" font-weight="700">L0 (16)</text>
+    <rect x="92" y="30" width="72" height="36" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="128" y="53" font-weight="700">L1 (16)</text>
+    <rect x="170" y="30" width="72" height="36" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="206" y="53" font-weight="700">L2 (8/16)</text>
+
+    <rect x="262" y="30" width="364" height="36" rx="4" fill="#f8fafc" stroke="#dfe1e6" stroke-width="1"/>
+    <text x="444" y="53" fill="#d97706" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">Block table (A):  L0 → P7,  L1 → P1,  L2 → P3</text>
+  </g>
+
+  <text x="14" y="104" fill="#475569" font-size="12.5" font-weight="600">Physical HBM KV block pool (interleaved with request B; non-contiguous)</text>
+  <g font-size="12" text-anchor="middle" fill="#111827">
+    <rect x="14" y="114" width="72" height="38" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/><text x="50" y="138">P0 · B</text>
+    <rect x="91" y="114" width="72" height="38" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/><text x="127" y="138" font-weight="700">P1 · A (L1)</text>
+    <rect x="168" y="114" width="72" height="38" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/><text x="204" y="138">P2 · B</text>
+    <rect x="245" y="114" width="72" height="38" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/><text x="281" y="138" font-weight="700">P3 · A (L2)</text>
+    <rect x="322" y="114" width="72" height="38" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/><text x="358" y="138" fill="#64748b">P4 · free</text>
+    <rect x="399" y="114" width="72" height="38" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/><text x="435" y="138" fill="#64748b">P5 · free</text>
+    <rect x="476" y="114" width="72" height="38" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/><text x="512" y="138">P6 · B</text>
+    <rect x="553" y="114" width="72" height="38" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/><text x="589" y="138" font-weight="700">P7 · A (L0)</text>
+  </g>
+  <text x="14" y="182" fill="#475569" font-size="11.5">Fixed 16-token blocks eliminate external gaps; only the final block has unused slots (8/16 on L2 → P3).</text>
+</svg>

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 190" role="img" aria-label="complement(4:2, 24) = (2,3):(1,8): six copies of 4:2 fill [0,24)" style="color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<defs><rect id="c5k" width="28" height="50" rx="3"/></defs>
+<text x="10" y="20" font-size="10" fill="currentColor" font-family="'JetBrains Mono',Menlo,Consolas,monospace">A = 4:2 (1 color = 1 copy) · A* = complement(4:2,24) = (2,3):(1,8) · (A,A*) = (4,(2,3)):(2,(1,8))</text>
+<g>
+<use href="#c5k" x="20" y="40" fill="#1e40af" stroke="#1e40af" fill-opacity="0.55"/>
+<use href="#c5k" x="50" y="40" fill="#15803d" stroke="#15803d" fill-opacity="0.55"/>
+<use href="#c5k" x="80" y="40" fill="#1e40af" stroke="#1e40af" fill-opacity="0.20"/>
+<use href="#c5k" x="110" y="40" fill="#15803d" stroke="#15803d" fill-opacity="0.20"/>
+<use href="#c5k" x="140" y="40" fill="#1e40af" stroke="#1e40af" fill-opacity="0.20"/>
+<use href="#c5k" x="170" y="40" fill="#15803d" stroke="#15803d" fill-opacity="0.20"/>
+<use href="#c5k" x="200" y="40" fill="#1e40af" stroke="#1e40af" fill-opacity="0.20"/>
+<use href="#c5k" x="230" y="40" fill="#15803d" stroke="#15803d" fill-opacity="0.20"/>
+<use href="#c5k" x="260" y="40" fill="#b45309" stroke="#b45309" fill-opacity="0.55"/>
+<use href="#c5k" x="290" y="40" fill="#5b21b6" stroke="#5b21b6" fill-opacity="0.55"/>
+<use href="#c5k" x="320" y="40" fill="#b45309" stroke="#b45309" fill-opacity="0.20"/>
+<use href="#c5k" x="350" y="40" fill="#5b21b6" stroke="#5b21b6" fill-opacity="0.20"/>
+<use href="#c5k" x="380" y="40" fill="#b45309" stroke="#b45309" fill-opacity="0.20"/>
+<use href="#c5k" x="410" y="40" fill="#5b21b6" stroke="#5b21b6" fill-opacity="0.20"/>
+<use href="#c5k" x="440" y="40" fill="#b45309" stroke="#b45309" fill-opacity="0.20"/>
+<use href="#c5k" x="470" y="40" fill="#5b21b6" stroke="#5b21b6" fill-opacity="0.20"/>
+<use href="#c5k" x="500" y="40" fill="#be123c" stroke="#be123c" fill-opacity="0.55"/>
+<use href="#c5k" x="530" y="40" fill="#0f766e" stroke="#0f766e" fill-opacity="0.55"/>
+<use href="#c5k" x="560" y="40" fill="#be123c" stroke="#be123c" fill-opacity="0.20"/>
+<use href="#c5k" x="590" y="40" fill="#0f766e" stroke="#0f766e" fill-opacity="0.20"/>
+<use href="#c5k" x="620" y="40" fill="#be123c" stroke="#be123c" fill-opacity="0.20"/>
+<use href="#c5k" x="650" y="40" fill="#0f766e" stroke="#0f766e" fill-opacity="0.20"/>
+<use href="#c5k" x="680" y="40" fill="#be123c" stroke="#be123c" fill-opacity="0.20"/>
+<use href="#c5k" x="710" y="40" fill="#0f766e" stroke="#0f766e" fill-opacity="0.20"/>
+</g><g text-anchor="middle" fill="currentColor" font-family="'JetBrains Mono',Menlo,Consolas,monospace">
+<text x="34" y="60" font-size="11" font-weight="700">0</text>
+<text x="34" y="80" font-size="9">a0</text>
+<text x="64" y="60" font-size="11" font-weight="700">1</text>
+<text x="64" y="80" font-size="9">a0</text>
+<text x="94" y="60" font-size="11" font-weight="700">2</text>
+<text x="94" y="80" font-size="9">a1</text>
+<text x="124" y="60" font-size="11" font-weight="700">3</text>
+<text x="124" y="80" font-size="9">a1</text>
+<text x="154" y="60" font-size="11" font-weight="700">4</text>
+<text x="154" y="80" font-size="9">a2</text>
+<text x="184" y="60" font-size="11" font-weight="700">5</text>
+<text x="184" y="80" font-size="9">a2</text>
+<text x="214" y="60" font-size="11" font-weight="700">6</text>
+<text x="214" y="80" font-size="9">a3</text>
+<text x="244" y="60" font-size="11" font-weight="700">7</text>
+<text x="244" y="80" font-size="9">a3</text>
+<text x="274" y="60" font-size="11" font-weight="700">8</text>
+<text x="274" y="80" font-size="9">a0</text>
+<text x="304" y="60" font-size="11" font-weight="700">9</text>
+<text x="304" y="80" font-size="9">a0</text>
+<text x="334" y="60" font-size="11" font-weight="700">10</text>
+<text x="334" y="80" font-size="9">a1</text>
+<text x="364" y="60" font-size="11" font-weight="700">11</text>
+<text x="364" y="80" font-size="9">a1</text>
+<text x="394" y="60" font-size="11" font-weight="700">12</text>
+<text x="394" y="80" font-size="9">a2</text>
+<text x="424" y="60" font-size="11" font-weight="700">13</text>
+<text x="424" y="80" font-size="9">a2</text>
+<text x="454" y="60" font-size="11" font-weight="700">14</text>
+<text x="454" y="80" font-size="9">a3</text>
+<text x="484" y="60" font-size="11" font-weight="700">15</text>
+<text x="484" y="80" font-size="9">a3</text>
+<text x="514" y="60" font-size="11" font-weight="700">16</text>
+<text x="514" y="80" font-size="9">a0</text>
+<text x="544" y="60" font-size="11" font-weight="700">17</text>
+<text x="544" y="80" font-size="9">a0</text>
+<text x="574" y="60" font-size="11" font-weight="700">18</text>
+<text x="574" y="80" font-size="9">a1</text>
+<text x="604" y="60" font-size="11" font-weight="700">19</text>
+<text x="604" y="80" font-size="9">a1</text>
+<text x="634" y="60" font-size="11" font-weight="700">20</text>
+<text x="634" y="80" font-size="9">a2</text>
+<text x="664" y="60" font-size="11" font-weight="700">21</text>
+<text x="664" y="80" font-size="9">a2</text>
+<text x="694" y="60" font-size="11" font-weight="700">22</text>
+<text x="694" y="80" font-size="9">a3</text>
+<text x="724" y="60" font-size="11" font-weight="700">23</text>
+<text x="724" y="80" font-size="9">a3</text>
+</g>
+<g font-size="12" fill="currentColor">
+<text x="20" y="118" font-family="'JetBrains Mono',Menlo,Consolas,monospace">Dark cells = start of each copy = A*(j), j = 0..5 → 0, 1, 8, 9, 16, 17</text>
+<text x="20" y="142" fill="#4b5563">The 1-D index j of A* in colex is (j%2, j//2): stride 1 fills the holes, stride 8 moves to the next group</text>
+<text x="20" y="166" fill="#4b5563" font-family="'JetBrains Mono',Menlo,Consolas,monospace">Check: the image of (A, A*) covers [0, 24) exactly once → True (injective and surjective)</text>
+</g></svg>

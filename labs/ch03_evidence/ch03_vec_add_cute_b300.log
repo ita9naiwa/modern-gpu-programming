@@ -1,0 +1,99 @@
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04
+device: NVIDIA B300 SXM6 PC (cc 10.3)
+cutlass-dsl: 4.9.0, torch: 2.13.0+cu130
+[1] arch_guard_cute (sm_103a): ran=1 max|err|=0.0 PASS
+[2] vec_add_cute (N=1048576): max|err|=0.0 PASS
+[3] mbarrier_proxy_demo_cute (32 lanes): max|err|=0.0 PASS
+[4] dumped artifacts in /tmp/ch03_b300_dump_ODRV3S: mlir=3, ptx=3, sass=3
+    vec_add PTX:  cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761_.sm_103a.ptx (60 lines), ops=['ld.global', 'add.f32', 'st.global']
+    vec_add SASS: cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761_.sass (65 lines), ops=['LDG', 'FADD', 'STG']
+    c11 PTX:      cutlass_launch_mbarrier_proxy_demo_Tensorgmemo321_Tensorgmemo321.sm_103a.ptx (92 lines), ops=['mbarrier.init', 'fence.proxy.async.shared::cta', 'cp.async.commit_group', 'cp.async.wait_group', 'mbarrier.arrive', 'mbarrier.try_wait.parity']
+    c11 SASS:     cutlass_launch_mbarrier_proxy_demo_Tensorgmemo321_Tensorgmemo321.sass (100 lines)
+ALL CHECKS PASSED
+--- DUMP FILES ---
+total 248
+drwx------    2 hyunsungl hyunsungl   4096 Dec  9 21:16 .
+drwxrwxrwx 2565 root      root      110592 Dec  9 21:16 ..
+-rw-r--r--    1 hyunsungl hyunsungl   4325 Dec  9 21:16 cute_dsl_cutlass_launch_arch_guard_Tensorgmemo321_Tensorgmemo11_clean.mlir
+-rw-r--r--    1 hyunsungl hyunsungl   7143 Dec  9 21:16 cute_dsl_cutlass_launch_mbarrier_proxy_demo_Tensorgmemo321_Tensorgmemo321_clean.mlir
+-rw-r--r--    1 hyunsungl hyunsungl   5036 Dec  9 21:16 cute_dsl_cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761__clean.mlir
+-rw-r--r--    1 hyunsungl hyunsungl   3375 Dec  9 21:16 cutlass_launch_arch_guard_Tensorgmemo321_Tensorgmemo11.sass
+-rw-r--r--    1 hyunsungl hyunsungl   8936 Dec  9 21:16 cutlass_launch_arch_guard_Tensorgmemo321_Tensorgmemo11.sm_103a.cubin
+-rw-r--r--    1 hyunsungl hyunsungl   1316 Dec  9 21:16 cutlass_launch_arch_guard_Tensorgmemo321_Tensorgmemo11.sm_103a.ptx
+-rw-r--r--    1 hyunsungl hyunsungl   7010 Dec  9 21:16 cutlass_launch_mbarrier_proxy_demo_Tensorgmemo321_Tensorgmemo321.sass
+-rw-r--r--    1 hyunsungl hyunsungl  12240 Dec  9 21:16 cutlass_launch_mbarrier_proxy_demo_Tensorgmemo321_Tensorgmemo321.sm_103a.cubin
+-rw-r--r--    1 hyunsungl hyunsungl   2485 Dec  9 21:16 cutlass_launch_mbarrier_proxy_demo_Tensorgmemo321_Tensorgmemo321.sm_103a.ptx
+-rw-r--r--    1 hyunsungl hyunsungl   4247 Dec  9 21:16 cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761_.sass
+-rw-r--r--    1 hyunsungl hyunsungl  10600 Dec  9 21:16 cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761_.sm_103a.cubin
+-rw-r--r--    1 hyunsungl hyunsungl   2324 Dec  9 21:16 cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761_.sm_103a.ptx
+--- VEC_ADD MLIR EXCERPT (87 lines) ---
+1:!memref_gmem_f32 = !cute.memref<f32, gmem, "(1048576):(1)">
+12:    lir.func public @kernel_cutlass_vec_add_kernel_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761__0(%arg0: !memref_gmem_f32 loc("-":4:133), %arg1: !memref_gmem_f32 loc("-":4:158), %arg2: !memref_gmem_f32 loc("-":4:183), %arg3: i32 loc("-":4:208)) attributes {cc_attr = #core.compute_capability<arch = sm_103>, cu_attrs = {max_dynamic_shared_size_bytes = #cuda.dev_max_shared_memory_optin, non_portable_cluster_size_allowed = 1 : i32}, cute.kernel, cutlass_launch_facts = {cluster_launch = false, cooperative_launch = false, exact_block_dim = array<i64: 256, 1, 1>, schema_version = 1 : i64}, gpu.kernel, nvvm.reqntid = array<i32: 256, 1, 1>, smem.hint_smem_base_uniform, smem.partition_num = 2 : i32} {
+20:        %coord = cute.make_coord(%4) : (i32) -> !cute.coord<"?"> loc(#loc14)
+21:        %6 = cute.memref.load(%arg0, %coord) : (!memref_gmem_f32, !cute.coord<"?">) -> f32 loc(#loc15)
+22:        %7 = cute.memref.load(%arg1, %coord) : (!memref_gmem_f32, !cute.coord<"?">) -> f32 loc(#loc16)
+23:        %8 = arith.addf %6, %7 : f32 loc(#loc17)
+24:        cute.memref.store(%arg2, %coord, %8) : (!memref_gmem_f32, !cute.coord<"?">, f32) -> () loc(#loc18)
+29:  func.func @cutlass_launch_vec_add_Tensorgmemo10485761_Tensorgmemo10485761_Tensorgmemo10485761_(%arg0: !memref_gmem_f32 loc("-":42:98), %arg1: !memref_gmem_f32 loc("-":42:123), %arg2: !memref_gmem_f32 loc("-":42:148), %arg3: i32 loc("-":42:173)) -> i32 attributes {llvm.emit_c_interface} {
+38:    %2 = cute.kernel_smem_size @kernels::@kernel_cutlass_vec_add_kernel_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761__0 : i64 loc(#loc30)
+41:      cute.print("\0AError: kernel '@kernels::@kernel_cutlass_vec_add_kernel_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761__0' launch shared memory exceeds current GPU arch sm_103a allowed. Allocated: {} bytes. Max: 232448 bytes.\0A\0A", %2) : i64 loc(#loc33)
+47:    %6 = cuda.launch_ex @kernels::@kernel_cutlass_vec_add_kernel_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761_tensorptrf32gmemo10485761__0<%5> (%arg0, %arg1, %arg2, %arg3) {assume_kernel_attr = #cuda.assume_kernel_attr<true>} : !cuda.launch_cfg<max_attrs = 16>, (!memref_gmem_f32, !memref_gmem_f32, !memref_gmem_f32, i32) -> !cuda.result loc(#loc38)
+--- VEC_ADD PTX EXCERPT (60 lines) ---
+26:	.loc	1 37 0
+32:	.loc	1 41 17
+34:	.loc	1 42 17
+36:	.loc	1 44 8
+39:	.loc	1 45 7
+40:	setp.ge.s32 	%p1, %r1, %r2;
+41:	.loc	1 49 0
+43:	.loc	1 46 16
+44:	mul.wide.s32 	%rd4, %r1, 4;
+46:	ld.global.b32 	%r6, [%rd5];
+47:	.loc	1 46 24
+49:	ld.global.b32 	%r7, [%rd6];
+50:	.loc	1 46 16
+51:	add.f32 	%r8, %r6, %r7;
+52:	.loc	1 46 8
+54:	st.global.b32 	[%rd7], %r8;
+56:	.loc	1 49 0
+--- VEC_ADD SASS EXCERPT (65 lines) ---
+18:        /*0010*/                   S2R R9, SR_TID.X ;
+22:        /*0030*/                   S2R R0, SR_CTAID.X ;
+26:        /*0050*/                   ISETP.GE.AND P0, PT, R9, UR4, PT ;
+29:        /*0060*/               @P0 EXIT ;
+35:        /*00b0*/                   IMAD.WIDE R2, R9, 0x4, R2 ;
+36:        /*00c0*/                   LDG.E R2, desc[UR4][R2.64] ;
+37:        /*00d0*/                   IMAD.WIDE R4, R9, 0x4, R4 ;
+38:        /*00e0*/                   LDG.E R5, desc[UR4][R4.64] ;
+39:        /*00f0*/                   IMAD.WIDE R6, R9, 0x4, R6 ;
+40:        /*0100*/                   FADD R9, R2, R5 ;
+41:        /*0110*/                   STG.E desc[UR4][R6.64], R9 ;
+44:        /*0120*/                   EXIT ;
+--- C11 MLIR EXCERPT (128 lines) ---
+30:        nvvm.mbarrier.init %9, %c32_i32 : !llvm.ptr<3>, i32 loc(#loc21)
+32:      nvvm.fence.mbarrier.init loc(#loc22)
+38:      nvvm.fence.proxy {kind = #nvvm.proxy_kind<async.shared>, space = #nvvm.shared_space<cta>} loc(#loc28)
+39:      nvvm.cp.async.commit.group loc(#loc29)
+40:      nvvm.cp.async.wait.group 0 loc(#loc30)
+42:      %5 = nvvm.mbarrier.arrive %4, %c1_i32 : !llvm.ptr<3> -> i64 loc(#loc32)
+43:      nvvm.mbarrier.try_wait.parity %4, %c0_i32, %c10000000_i32 : !llvm.ptr<3>, i32, i32 loc(#loc33)
+--- C11 PTX EXCERPT (92 lines) ---
+40:	mbarrier.init.shared.b64 	[%r4], %r3;
+43:	fence.mbarrier_init.release.cluster;
+56:	fence.proxy.async.shared::cta;
+58:	cp.async.commit_group;
+60:	cp.async.wait_group 	0;
+63:	mbarrier.arrive.shared.b64 %rd5, [%r4], %r9;
+71:	mbarrier.try_wait.parity.shared.b64 P1, [%r4], 0, 10000000; 
+--- C11 SASS EXCERPT (100 lines) ---
+40:        /*00e0*/                   @!UP0 SYNCS.EXCH.64 URZ, [UR6], UR4 ;
+44:        /*0100*/                   BAR.SYNC.DEFER_BLOCKING 0x0 ;
+52:        /*0150*/                   STS [R5+0x10], R0 ;
+55:        /*0170*/                   FENCE.VIEW.ASYNC.S ;
+57:        /*0180*/                   LDGDEPBAR ;
+59:        /*0190*/                   DEPBAR.LE SB0, 0x0 ;
+62:        /*01a0*/                   SYNCS.ARRIVE.TRANS64.A1T0 RZ, [UR6], RZ ;
+67:        /*01c0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R3+URZ], R4 ;
+68:        /*01d0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+69:        /*01e0*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R3+URZ], R4 ;
+76:        /*0230*/                   LDS R5, [R0+UR6+0x10] ;

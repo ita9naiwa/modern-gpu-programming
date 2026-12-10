@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 388" role="img" aria-label="Default state of CuTe DSL Layout and Launch Explorer: Part A shows (4,8):(8,1) at index 13 = (1,3) -&gt; offset 11 and local_tile (2,4) at (1,1); Part B shows K2a GEMM tile budget (6 stages, 213,120 B SMEM, 128 TMEM cols, 1 CTA/SM)" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <rect x="8" y="8" width="824" height="372" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+
+  <!-- Part A -->
+  <text x="24" y="34" font-size="13.5" font-weight="700" fill="#111827">(A) Layout Explorer — Default: <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">(4,8):(8,1)</tspan>, index <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">13</tspan>, <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">local_tile((2,4), (1,1))</tspan></text>
+  <rect x="24" y="48" width="424" height="138" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <g font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5" fill="#111827">
+    <text x="36" y="70">Python  layout = cute.make_layout((4, 8), stride=(8, 1))</text>
+    <text x="36" y="90" fill="#2563eb">MLIR    !cute.layout&lt;"(4,8):(8,1)"&gt;  (size 32, cosize 32)</text>
+    <text x="36" y="112">Python  t = cute.local_tile(tensor, (2, 4), (1, 1))</text>
+    <text x="36" y="132" fill="#d97706">zipped  ((2,4),(2,2)):((8,1),(16,4)) → start offset 20</text>
+    <text x="36" y="156" font-weight="700" fill="#2563eb">idx 13 → crd (1, 3) [13 mod 4 = 1, 13 ÷ 4 = 3] → offset 11</text>
+  </g>
+  <g>
+    <rect x="468" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="487" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">0</text>
+    <rect x="510" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="529" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">1</text>
+    <rect x="552" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="571" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">2</text>
+    <rect x="594" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="613" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">3</text>
+    <rect x="636" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="655" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">4</text>
+    <rect x="678" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="697" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">5</text>
+    <rect x="720" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="739" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">6</text>
+    <rect x="762" y="56" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="781" y="73" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">7</text>
+    <rect x="468" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="487" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">8</text>
+    <rect x="510" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="529" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">9</text>
+    <rect x="552" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="571" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">10</text>
+    <rect x="594" y="86" width="38" height="26" rx="4" fill="#eff6ff" stroke="#2563eb" stroke-width="2.0"/>
+    <text x="613" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" font-weight="700" fill="#111827">11</text>
+    <rect x="636" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="655" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">12</text>
+    <rect x="678" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="697" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">13</text>
+    <rect x="720" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="739" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">14</text>
+    <rect x="762" y="86" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="781" y="103" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">15</text>
+    <rect x="468" y="116" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="487" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">16</text>
+    <rect x="510" y="116" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="529" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">17</text>
+    <rect x="552" y="116" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="571" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">18</text>
+    <rect x="594" y="116" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="613" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">19</text>
+    <rect x="636" y="116" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="655" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">20</text>
+    <rect x="678" y="116" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="697" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">21</text>
+    <rect x="720" y="116" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="739" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">22</text>
+    <rect x="762" y="116" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="781" y="133" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">23</text>
+    <rect x="468" y="146" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="487" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">24</text>
+    <rect x="510" y="146" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="529" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">25</text>
+    <rect x="552" y="146" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="571" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">26</text>
+    <rect x="594" y="146" width="38" height="26" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.0"/>
+    <text x="613" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">27</text>
+    <rect x="636" y="146" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="655" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">28</text>
+    <rect x="678" y="146" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="697" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">29</text>
+    <rect x="720" y="146" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="739" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">30</text>
+    <rect x="762" y="146" width="38" height="26" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="2.0"/>
+    <text x="781" y="163" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11" fill="#111827">31</text>
+  </g>
+  <text x="634" y="188" text-anchor="middle" font-size="10.5" fill="#4b5563">Blue = idx 13 → (1,3) = 11 · Amber = local_tile (2,4) @ (1,1)</text>
+
+  <line x1="24" y1="204" x2="816" y2="204" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+
+  <!-- Part B -->
+  <text x="24" y="228" font-size="13.5" font-weight="700" fill="#111827">(B) GEMM Tile Budget — Default Preset <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">K2a</tspan>: 128×128×64 FP16, 1-CTA, TMA store</text>
+
+  <!-- 4 stat cards -->
+  <g>
+    <rect x="24" y="242" width="186" height="68" rx="7" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
+    <text x="117" y="268" text-anchor="middle" font-size="16" font-weight="700" fill="#059669">213,120 B</text>
+    <text x="117" y="287" text-anchor="middle" font-size="10.5" fill="#111827">SMEM bytes per CTA</text>
+    <text x="117" y="302" text-anchor="middle" font-size="9.5" fill="#4b5563">≤ 232,448 B limit ✓</text>
+
+    <rect x="226" y="242" width="186" height="68" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="319" y="268" text-anchor="middle" font-size="16" font-weight="700" fill="#111827">6 stages</text>
+    <text x="319" y="287" text-anchor="middle" font-size="10.5" fill="#111827">A/B stage count (auto)</text>
+    <text x="319" y="302" text-anchor="middle" font-size="9.5" fill="#4b5563">expect_tx = 32,768 B</text>
+
+    <rect x="428" y="242" width="186" height="68" rx="7" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
+    <text x="521" y="268" text-anchor="middle" font-size="16" font-weight="700" fill="#059669">128 / 512</text>
+    <text x="521" y="287" text-anchor="middle" font-size="10.5" fill="#111827">TMEM columns per CTA</text>
+    <text x="521" y="302" text-anchor="middle" font-size="9.5" fill="#4b5563">1 acc stage × 128 cols</text>
+
+    <rect x="630" y="242" width="186" height="68" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="723" y="268" text-anchor="middle" font-size="16" font-weight="700" fill="#111827">1 CTA / SM</text>
+    <text x="723" y="287" text-anchor="middle" font-size="10.5" fill="#111827">min(SMEM 1, TMEM 4)</text>
+    <text x="723" y="302" text-anchor="middle" font-size="9.5" fill="#4b5563">SMEM FLOP/B = 64.0</text>
+  </g>
+
+  <!-- Segmented bar -->
+  <rect x="24" y="324" width="10" height="24" fill="#d97706" fill-opacity="0.75"/>
+  <rect x="34" y="324" width="56" height="24" fill="#fffbeb" stroke="#d97706"/>
+  <text x="62" y="340" text-anchor="middle" font-size="10" font-weight="700" fill="#d97706">C 16 KiB</text>
+  <rect x="90" y="324" width="330" height="24" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="255" y="340" text-anchor="middle" font-size="10.5" font-weight="700" fill="#2563eb">A: 6 × 16,384 B = 98,304 B</text>
+  <rect x="420" y="324" width="330" height="24" fill="#ecfdf5" stroke="#059669"/>
+  <text x="585" y="340" text-anchor="middle" font-size="10.5" font-weight="700" fill="#059669">B: 6 × 16,384 B = 98,304 B</text>
+  <rect x="750" y="324" width="66" height="24" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="3 3"/>
+  <text x="783" y="340" text-anchor="middle" font-size="9.5" fill="#4b5563">free 19 KiB</text>
+
+  <text x="420" y="368" text-anchor="middle" font-size="11" fill="#4b5563">Total = 128 B barrier + 16,384 B C + 6 × 32,768 B (A+B) = 213,120 B (matches ncu 213.12 Kbyte on B300)</text>
+</svg>

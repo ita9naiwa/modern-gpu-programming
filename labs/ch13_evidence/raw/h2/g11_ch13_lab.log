@@ -1,0 +1,83 @@
+name, compute_cap
+NVIDIA B300 SXM6 PC, 10.3
+ch13 CuTe DSL lab: Part 1 is pure Python on CPU, Part 2 runs only when a GPU is present
+[Part 1-A] layout functions vs the K7 log
+  ok   (4,8):(8,1): index 13 → coordinate (1,3) → offset 1·8 + 3·1 = 11
+  ok   local_tile((2,4), (1,1)) start offset 20, zipped_divide ((2,4),(2,2)):((8,1),(16,4))
+  ok   The omitted stride of (4,8) defaults to colex (1,4)
+  ok   K7 base (32,32):(32,1): coordinate (5,7) = index 229 → word 167 (= 668 B)
+  ok   S<5,0,5>(167) = 32·5 + (7 xor 5) = 160 + 2 = 162
+  ok   S<5,0,5> ∘ (32,32):(32,1) gives 32r + (c xor r) for every (r,c)
+  ok   K7 local_tile((16,16),(1,0)) = (16,16):(32,1), start word 512
+  ok   K7 zipped_divide = ((16,16),(2,2)):((32,1),(512,16))
+  ok   composition((32,32):(32,1), (8,4):(4,1)) = (8,4):(128,32), all 32 coordinates match
+  ok   K1 tv_layout: thread (t0,t1), value (v0,v1) → row 4·t1+v1, column 4·t0+v0 (all 2,048)
+  ok   K1 block = 32×4 = 128 threads, grid = 256 × 32 = 8,192 CTAs
+  ok   K1: 4 contiguous elements per thread = 16 B, so 4 .v4 loads are enough instead of 16 scalar loads
+[Part 1-B] count the K7 ncu numbers again with the bank model (ncu/k7_layout_swizzle_{noswz,swz}.txt)
+  ok   No swizzle, read column 0: one bank, 32-way → wavefront 32
+  ok   Read column 0 with S<5,0,5>: 32 banks → wavefront 1
+  ok   noswz: 8 LDS.128 × 32 wavefronts = 256 (ncu 256)
+  ok   noswz conflict = 256 − minimum 8 × 4 = 224 (ncu 224)
+  ok   swz: 32 LDS × 1 wavefront = 32, conflict 0 (ncu 32, 0)
+[Part 1-C] GEMM SMEM/TMEM budget vs B300 measured (PTX constants, ncu Dynamic Shared Memory)
+  ok   K2a stage = 32,768 B = the expect_tx constant at PTX line 214
+  ok   K2a stage 6 = PTX line 218 setp.eq … 6
+  ok   K2a SMEM 213,120 B = ncu 213.12 Kbyte
+  ok   K2a TMEM 128 columns (PTX line 157), 1 CTA per SM
+  ok   K2a SMEM FLOP/B per K tile = 2,097,152 / 32,768 = 64
+  ok   K2b per-CTA stage 24,576 B, expect_tx 49,152 (PTX line 257)
+  ok   K2b stage 8 (PTX line 261), SMEM 213,248 B = ncu 213.25 Kbyte
+  ok   K2b SMEM FLOP/B = 2,097,152 / 24,576 = 85.3
+  ok   K4 stage 7 (PTX line 261), SMEM 229,632 B = ncu 229.63 Kbyte
+  ok   K4 accumulator with 2 stages → TMEM 256 columns (PTX line 987)
+  ok   With the TMA store on K4, stage 7 → 6 (Q5)
+  ok   128×256×128 fp16 with 4 stages: 409,728 B, over the limit, TMEM 512 columns
+  ok   N=192 accumulator with 1 stage needs 192 columns, 256 allocated
+  ok   K5b stage = A 16,384 + B 16,384 (the PTX expect_tx of 32,768 B at line 311) + scale 4,096 B = 36,864 B; 6 stages (PTX wrap 6)
+  ok   K5b TMEM: 2 acc stages × 128 + 32 scale-factor columns (SFA 16 + SFB 16) = 288 → 512 allocated (PTX line 2004), 1 CTA per SM
+  ok   K5b SMEM model 221,440 B vs measured 226,304 B (ncu 226.30 Kbyte): gap 4,864 B = 2.1 %, not modelled (scale-factor ring and helpers)
+  ok   K6 measured: 512 TMEM columns (PTX line 3815), 1 CTA per SM (512 threads × 128 registers, TMEM 512 / 512)
+       budget table (M,N,K,cg,epi,acc → stage, SMEM B, TMEM col):
+       K2a: stage 6, SMEM 213,120 B, TMEM 128 col, CTAs per SM 1, expect_tx 32,768 B
+       K2b: stage 8, SMEM 213,248 B, TMEM 128 col, CTAs per SM 1, expect_tx 49,152 B
+       K4: stage 7, SMEM 229,632 B, TMEM 256 col, CTAs per SM 1, expect_tx 32,768 B
+       K5b: stage 6, SMEM 221,440 B, TMEM 512 col, CTAs per SM 1, expect_tx 32,768 B
+       K6: measured SMEM 100,350 B, TMEM 512 col, CTAs per SM 1 (FMHA, not modelled)
+[Part 1-D] Roofline position (measured median, results.md)
+  ok   K1 AI = 16,777,216 FLOP / 201,326,592 B = 0.083 FLOP/B
+  ok   K1 5,412 GB/s = 201,326,592 B / 37.20 µs
+  ok   K1 = 80.5 % of the measured bandwidth of 6,720.7 GB/s
+  ok   K1 time lower bound = 29.96 µs
+  ok   GEMM 4096³ fp16 AI = 1.374e11 / 100,663,296 B = 1,365.3
+  ok   K2a: 115.36 µs → 1191.4 TFLOP/s = 53.0 % of the vendor FP16/BF16 peak 2,250
+  ok   K2b: 94.25 µs → 1458.2 TFLOP/s = 64.8 % of the vendor FP16/BF16 peak 2,250
+  ok   K4: 207.81 µs → 661.4 TFLOP/s = 29.4 % of the vendor FP16/BF16 peak 2,250
+  ok   K2a = 67.3 % of the measured BF16 1,770.6 TFLOP/s
+  ok   K5b (FP4 E2M1 data, E8M0 scale per 16; not NVFP4): AI 2,621.44 FLOP/B, 4,190.2 TFLOP/s = 31.0 % of the vendor 13,500 (27.9 % of 15,000)
+  ok   K6 FMHA FLOP 8,589,934,592, AI 512 FLOP/B
+  ok   K6 67.38 µs → 127.5 TFLOP/s
+  ok   K6 128 tiles → grid 128, 0.86 wave (ncu 0.86)
+  ok   K6 512 threads × 128 registers = 65,536 → 1 CTA per SM, occupancy 25 %
+  ok   Smallest S that gives every SM work = 1,280 (160 tiles)
+  ok   K2a 1,024 CTAs / 148 SMs = 6.92 waves, last wave 136 CTAs
+[Part 1-E] GEMM skeleton (K2a excerpt): the calls that must be present, and their original line numbers
+  ok   K2a excerpt 176 lines (host setup, TMA atom, pipeline, MMA loop, epilogue)
+  ok   The excerpt has all 18 key calls (TMA atom → pipeline → tcgen05 → fence → TMA store)
+  ok   line 781 cute.gemm( (→ PTX 379 tcgen05.mma), line 694 tmem.allocate (→ PTX 158 tcgen05.alloc)
+  ok   The 176 excerpt lines match the same line numbers of the evidence file character for character (k2_dense_gemm_1cta.py)
+[Part 2] GPU kernels (K7 swz/noswz, K1 512×512)
+base layout        : (32,32):(32,1)
+swizzled layout    : S<5,0,5> o 0 o (32,32):(32,1)
+local_tile (16,16) (1,0): tensor<ptr<f32, gmem> o (16,16):(32,1)>
+composition        : (8,4):(128,32)
+  ok   GPU K7 swz: transpose result equals x.T (max abs err 0.0)
+base layout        : (32,32):(32,1)
+swizzled layout    : S<5,0,5> o 0 o (32,32):(32,1)
+local_tile (16,16) (1,0): tensor<ptr<f32, gmem> o (16,16):(32,1)>
+composition        : (8,4):(128,32)
+  ok   GPU K7 noswz: transpose result equals x.T (max abs err 0.0)
+[DSL INFO]   tiler_mn = (16, 128), tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+  ok   GPU K1: c == a + b (512×512 fp32)
+  Full K2a run: python dense_gemm.py --ab_dtype Float16 --c_dtype Float16 --acc_dtype Float32 --mma_tiler_mn 128,128 --cluster_shape_mn 1,1 --mnkl 4096,4096,4096,1 --use_tma_store (CUTLASS examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/, needs a sm_100a/sm_103a GPU)
+Checks run: 57. ALL CHECKS PASSED

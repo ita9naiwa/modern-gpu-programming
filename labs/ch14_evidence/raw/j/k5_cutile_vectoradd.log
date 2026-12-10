@@ -1,0 +1,5 @@
+$ $T/v/bin/python tools/runwithdump.py k5_cutile_vectoradd kernels/official/cutile_VectorAdd_quickstart.py
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+✓ vector_add_example passed!
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k5_cutile_vectoradd.cubin']
+[exit=0]

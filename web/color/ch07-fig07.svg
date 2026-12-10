@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 236" style="background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827">
+<rect width="760" height="236" fill="#ffffff"/>
+<text x="18" y="22" font-size="13.5" font-weight="700" fill="#111827">Register Budget (warpgroup_reg_dealloc/alloc) &amp; B300 Wave Quantization — Default State</text>
+<rect x="18" y="36" width="354" height="182" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="32" y="58" font-size="12" font-weight="700" fill="#1d4ed8">(1) CTA Register Budget (384 threads)</text>
+<text x="32" y="80" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">Producer WG0: 128 ×  40 =  5,120 regs</text>
+<text x="32" y="98" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">Consumer WG1: 128 × 232 = 29,696 regs</text>
+<text x="32" y="116" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">Consumer WG2: 128 × 232 = 29,696 regs</text>
+<rect x="32" y="130" width="326" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<rect x="32" y="130" width="26" height="22" fill="#93c5fd"/>
+<rect x="58" y="130" width="148" height="22" fill="#ddd6fe"/>
+<rect x="206" y="130" width="147" height="22" fill="#c4b5fd"/>
+<text x="32" y="172" font-size="11.2" font-weight="700" fill="#059669">✓ 64,512 / 65,536 regs/SM (1,024 free)</text>
+<text x="32" y="192" font-size="10.2" fill="#64748b">All counts ∈ [24, 256] and multiples of 8</text>
+<rect x="388" y="36" width="354" height="182" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="402" y="58" font-size="12" font-weight="700" fill="#5b21b6">(2) Persistent Wave Quantization (B300)</text>
+<text x="402" y="80" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">M = 4096, N = 4096 · tile 128 × 256</text>
+<text x="402" y="98" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">Tiles = 32 × 16 = 512 · SMs = 148</text>
+<rect x="402" y="114" width="76" height="24" rx="3" fill="#dbeafe" stroke="#2563eb"/><text x="440" y="130" text-anchor="middle" font-size="10" font-weight="600" fill="#1e3a8a">W1: 148</text>
+<rect x="484" y="114" width="76" height="24" rx="3" fill="#dbeafe" stroke="#2563eb"/><text x="522" y="130" text-anchor="middle" font-size="10" font-weight="600" fill="#1e3a8a">W2: 148</text>
+<rect x="566" y="114" width="76" height="24" rx="3" fill="#dbeafe" stroke="#2563eb"/><text x="604" y="130" text-anchor="middle" font-size="10" font-weight="600" fill="#1e3a8a">W3: 148</text>
+<rect x="648" y="114" width="76" height="24" rx="3" fill="#fee2e2" stroke="#dc2626"/><text x="686" y="130" text-anchor="middle" font-size="10" font-weight="600" fill="#991b1b">W4: 68</text>
+<text x="402" y="164" font-size="11.2" font-weight="700" fill="#111827">Waves = ⌈512 / 148⌉ = 4 (last wave: 68 CTAs)</text>
+<text x="402" y="186" font-size="11.2" font-weight="700" fill="#2563eb">Wave efficiency = 512 / 592 = 86.5%</text>
+</svg>

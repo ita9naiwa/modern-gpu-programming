@@ -1,0 +1,15 @@
+% pandoc-macros.tex -- pandoc's view of preamble.tex (EPUB and HTML targets only; never read by tectonic).
+% Same command names as preamble.tex, bodies reduced to what pandoc's LaTeX reader understands.
+% Environments need no definition here: pandoc turns an unknown \begin{name}...\end{name} into a
+% div of class "name"; scripts/pandoc_filter.lua gives each class its HTML/EPUB form.
+% Keep this file in step with preamble.tex: scripts/check_macros.py compares the two name lists.
+\newcommand{\xref}[2]{\hyperref[#1]{#2}}
+\newcommand{\dualfigure}[2]{\begin{figure}\includegraphics{figures/#1.png}\caption{#2}\label{#1}\end{figure}}
+\newcommand{\correct}[2]{\begin{quizcorrect}#1\par #2\end{quizcorrect}}
+\newcommand{\incorrect}[2]{\begin{quizwrong}#1\par #2\end{quizwrong}}
+\newcommand{\refcard}[4]{\begin{refentry}\href{#1}{\textbf{#3}} (#2)\par #4\end{refentry}}
+\newcommand{\duallab}[2]{\dualfigure{#1}{#2}}
+\newcommand{\dualfigureunnumbered}[2]{\begin{figure}\includegraphics{figures/#1.png}\caption*{#2}\end{figure}}
+\newcommand{\checkmark}{✓}
+\providecommand{\raggedright}{}
+\providecommand{\arraybackslash}{}

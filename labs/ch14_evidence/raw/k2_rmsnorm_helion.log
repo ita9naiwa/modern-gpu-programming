@@ -1,0 +1,18 @@
+$ (cd .; python ~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2_rmsnorm_helion.py)
+$T/v/lib/python3.13/site-packages/helion/_compiler/backend_registry.py:249: UserWarning: For better performance on NVIDIA B200/B300 GPUs, set HELION_BACKEND=cute (or @helion.kernel(backend='cute')). The CuTe backend requires PyTorch built with CUDA 13 or later and Helion's CuTe dependencies; see https://helionlang.com/backends.html.
+  warn_once(recommendation)
+WARNING[FastMathUnused]: This kernel computes rsqrt, which the fast_math setting lowers to faster approximate forms (div.approx fp32 division and reciprocal, ex2.approx exponentials, approximate erf/rsqrt, on CuTe also approximate sqrt, log, log2, sin, cos and tanh, and on Triton approximate sigmoid and max/min without NaN propagation) that typically change results by a few ulp, flush denormals or drop NaNs; without it the more accurate forms are used (fp32 division is then within 2 ulp). If the kernel's consumers tolerate that, set @helion.kernel(fast_math=True) or HELION_FAST_MATH=1. Silence with ignore_warnings=[helion.exc.FastMathUnused].
+While processing:
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2_rmsnorm_helion.py", line 10, in add_rmsnorm
+    def add_rmsnorm(x: torch.Tensor, r: torch.Tensor, w: torch.Tensor, eps: float = 1e-6):
+
+Using implicit config: @helion.kernel(config=helion.Config(atomic_indexing=[], block_sizes=[1], host_tensor_descriptors=False, indexing=['pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer'], load_eviction_policies=['', '', '', '', '', '', '', ''], num_stages=1, num_warps=4, pid_type='flat', range_flattens=[None], range_multi_buffers=[None], range_num_stages=[0], range_unroll_factors=[0], range_warp_specializes=[None], reduction_loops=[None]), static_shapes=True)
+helion config used: Config(atomic_indexing=[], block_sizes=[1], host_tensor_descriptors=False, indexing=['pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer'], load_eviction_policies=['', '', '', '', '', '', '', ''], num_stages=1, num_warps=4, pid_type='flat', range_flattens=[None], range_multi_buffers=[None], range_num_stages=[0], range_unroll_factors=[0], range_warp_specializes=[None], reduction_loops=[None])
+config object: Config(atomic_indexing=[], block_sizes=[1], host_tensor_descriptors=False, indexing=['pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer'], load_eviction_policies=['', '', '', '', '', '', '', ''], num_stages=1, num_warps=4, pid_type='flat', range_flattens=[None], range_multi_buffers=[None], range_num_stages=[0], range_unroll_factors=[0], range_warp_specializes=[None], reduction_loops=[None])
+k2_rmsnorm_helion: M=4096 D=4096 bf16, eps 1e-6
+check y vs reference (float32 math, bf16 h): max abs 3.125e-02, rel(max|ref|) 2.110e-03; h: max abs 0.000e+00
+time: median 25.672 us [min 25.594, max 26.002] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+traffic model 134.2 MB (x,r read + y,h written, bf16) -> effective 5228 GB/s; ~101 MFLOP (6 FLOP/element, counted by hand) -> arithmetic intensity 0.75 FLOP/B
+triton cache ptx/cubin: $T/tc6_k2_rmsnorm_helion/UKGUEGL2CBZVXHFLM6ZF4O4FPYVAKSPHYJL7JXEAISKL2AM6GOMQ/_helion_add_rmsnorm.ptx $T/tc6_k2_rmsnorm_helion/UKGUEGL2CBZVXHFLM6ZF4O4FPYVAKSPHYJL7JXEAISKL2AM6GOMQ/_helion_add_rmsnorm.cubin
+dump: ['ptx saved', 'sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k2_rmsnorm_helion.cubin']
+[exit=0]

@@ -1,0 +1,73 @@
+$ $T/v/bin/python kernels/official/cutile_AttentionFMHA.py
+--- Running cuTile Fused Multi-Head Attention (FMHA) Sample ---
+  Configuration:
+  Batch Size: 2
+  Number of Heads: 8
+  Query Sequence Length: 128
+  KV Sequence Length: 128
+  Head Dimension (D_k): 64
+  Value Dimension (D_v): 64
+  Data Type: torch.float16
+Input Q shape: torch.Size([2, 8, 128, 64])
+Input K shape: torch.Size([2, 8, 128, 64])
+Input V shape: torch.Size([2, 8, 128, 64])
+
+--- Test 1: Non-Causal Attention ---
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.t78a_djh.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.8zs8djtz.tileir
+cuTile FMHA Output shape (Non-Causal):torch.Size([2, 8, 128, 64]),
+        dtype:torch.float16
+Correctness check disabled
+
+--- Test 2: Causal Attention ---
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.ga4r0428.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.ay802jec.tileir
+cuTile FMHA Output shape (Causal): torch.Size([2, 8, 128, 64]),
+            dtype: torch.float16
+Correctness check disabled
+
+--- Test 3: Causal Attention with autotuning and performance benchmarking ---
+New Configuration:
+Input Q shape: torch.Size([8, 16, 1024, 64])
+Input K shape: torch.Size([8, 16, 1024, 64])
+Input V shape: torch.Size([8, 16, 1024, 64])
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.97zb5a8k.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.ijfk6pq2.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.krldgcam.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.zdy7cn_3.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.iin3f5dt.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.9kxcz3_m.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.1zm2w_3u.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.qr4li6rk.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.u1t91iws.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.rjd_5iyd.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.dk4jskl1.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.ua6vsouj.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.ezal4gpl.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.cv7z3t8x.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.vjatav6e.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.hhqgzb_7.tileir
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.l444s2ei.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.fo58xktg.tileir
+9 succeeded, 0 failed
+* namespace(TILE_M=128, TILE_N=128, num_ctas=1, occupancy=2):   41.0±0.0 us ( 5 samples)
+  namespace(TILE_M=64, TILE_N=64, num_ctas=1, occupancy=4)  :   53.0±0.4 us ( 5 samples)
+  namespace(TILE_M=128, TILE_N=128, num_ctas=1, occupancy=1):   57.8±0.5 us ( 5 samples)
+  namespace(TILE_M=256, TILE_N=32, num_ctas=2, occupancy=2) :   66.7±0.5 us (15 samples)
+  namespace(TILE_M=128, TILE_N=128, num_ctas=2, occupancy=2):   67.3±0.5 us ( 5 samples)
+  namespace(TILE_M=64, TILE_N=32, num_ctas=1, occupancy=2)  :   75.2±0.7 us (10 samples)
+  namespace(TILE_M=256, TILE_N=128, num_ctas=1, occupancy=2):   79.1±0.6 us (10 samples)
+  namespace(TILE_M=32, TILE_N=32, num_ctas=1, occupancy=1)  :  292.7±0.4 us ( 5 samples)
+  namespace(TILE_M=64, TILE_N=64, num_ctas=2, occupancy=1)  : 1100.8±0.9 us ( 5 samples)
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.b95_m4qq.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k4_cutile_attention/fmha_kernel.cutile_AttentionFMHA.ln26.1vxv45zv.tileir
+cuTile FMHA Output shape (Causal): torch.Size([8, 16, 1024, 64]),
+            dtype: torch.float16
+Correctness check disabled
+Benchmark results:
+  cuTile FMHA with tuned parameters: 0.03568 ms
+  torch FMHA: 0.03686 ms
+Speedup with autotuned parameters: 1.033x
+
+--- cuTile Fused Multi-Head Attention (FMHA) Sample execution complete ---
+[exit=0]

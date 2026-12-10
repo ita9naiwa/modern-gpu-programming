@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hierarchical layouts: the six (4,8) layouts of Cecka, Figure 3</title>
+<link rel="stylesheet" href="book.css">
+<style>
+/* page-local styles; the native palette comes from book.css (variables only) */
+body { background: transparent; line-height: 1.5; }
+.lab-box { margin: 0; }
+.h5-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 0; border: 0; }
+.h5-presets legend { font-size: 12.5px; font-weight: 700; color: var(--muted); padding: 0; margin-bottom: 6px; }
+.h5-btn { font: 600 13px var(--font-sans); padding: 7px 12px; border-radius: 8px; cursor: pointer; text-align: left;
+  background: var(--surface-2); color: var(--text-strong); border: 1px solid var(--border-strong); line-height: 1.25; }
+.h5-btn small { display: block; font: 500 11.5px var(--font-mono); color: var(--muted); margin-top: 2px; }
+.h5-btn:hover { background: var(--surface-hover); }
+.h5-btn[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
+.h5-btn[aria-pressed="true"] small { color: #dbe4ff; }
+.h5-btn:focus-visible, .h5-cell:focus-visible, .h5-slot:focus-visible, #h5-i:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+.h5-stats { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13.5px; margin: 0 0 14px; }
+.h5-stats code, .h5-eq code { font-family: var(--font-mono); }
+.h5-slider { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; }
+.h5-slider label { font-size: 12.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.h5-slider input { flex: 1 1 auto; min-width: 0; accent-color: var(--blue); }
+.h5-slider output { font: 700 14px var(--font-mono); min-width: 2.2em; text-align: right; color: var(--text-strong); }
+.h5-cap { font-size: 12.5px; color: var(--muted); margin: 14px 0 6px; }
+.h5-gridwrap { display: grid; grid-template-columns: auto 1fr; gap: 4px 6px; align-items: center; }
+.h5-colhead { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; text-align: center; font: 11px var(--font-mono); color: var(--muted); }
+.h5-rowhead { display: grid; grid-template-rows: repeat(4, 1fr); gap: 4px; font: 11px var(--font-mono); color: var(--muted); align-self: stretch; }
+.h5-rowhead span { display: flex; align-items: center; }
+.h5-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.h5-cell, .h5-slot { font-family: var(--font-mono); cursor: pointer; color: var(--text-strong); padding: 0;
+  border: 1px solid color-mix(in srgb, var(--blue) 55%, transparent);
+  background: color-mix(in srgb, var(--blue) 12%, var(--surface)); border-radius: 5px; }
+.h5-cell { min-height: 44px; font-size: 14px; font-weight: 700; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
+.h5-cell span { font-size: 9.5px; font-weight: 500; color: var(--muted); }
+.h5-slot { min-height: 32px; font-size: 11.5px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+.h5-slot span { font-size: 9px; color: var(--muted); }
+.h5-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(27px, 1fr)); gap: 3px; }
+.h5-hole { background: transparent; border: 1px dashed var(--border-strong); color: var(--muted); cursor: default; font-size: 10.5px; }
+.h5-peer { box-shadow: inset 0 0 0 2px var(--rose); background: color-mix(in srgb, var(--rose) 14%, var(--surface)); }
+.h5-sel { outline: 3px solid var(--amber); outline-offset: 1px; position: relative; z-index: 1; background: color-mix(in srgb, var(--amber) 22%, var(--surface)); }
+.h5-eq { margin: 16px 0 0; padding: 12px 14px; background: var(--surface-2); border-left: 3px solid var(--blue); border-radius: var(--radius-sm);
+  font-size: 13.5px; line-height: 1.75; overflow-wrap: anywhere; }
+.h5-eq div { margin: 0 0 4px; }
+.h5-eq b { color: var(--blue); }
+.h5-eq .res { color: var(--amber); font-weight: 700; }
+.h5-note { margin-top: 8px; font-size: 13px; color: var(--muted); min-height: 1.5em; }
+@media (max-width: 520px) {
+  .lab-box { padding: 14px 12px; }
+  .h5-btn { padding: 6px 9px; font-size: 12.5px; }
+  .h5-cell { min-height: 38px; font-size: 12.5px; }
+}
+</style>
+<style>/* same rules as LAB_FIX in scripts/build_all.py; inlined because this file name does not match web/ch*-fig*.html */
+body { overflow-x: hidden; }
+.lab-box { overflow-x: auto; }
+.lab-select, .lab-input, select, input { max-width: 100%; }
+.stat-value, .stat-label, .stat-sub { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<div id="ch05-hierarchy"><div class="lab-box" id="h5-lab">
+  <div class="lab-header"><span class="lab-title">The six (4,8) layouts of Cecka, Figure 3: click a cell, read the hierarchy</span></div>
+
+  <fieldset class="h5-presets" id="h5-presets"><legend>Layout (Shape:Stride)</legend></fieldset>
+  <div class="h5-stats" id="h5-stats" aria-live="polite"></div>
+
+  <div class="h5-slider">
+    <label for="h5-i">index i</label>
+    <input type="range" id="h5-i" min="0" max="31" value="17" step="1">
+    <output id="h5-iout" for="h5-i">17</output>
+  </div>
+
+  <div class="h5-cap">Logical coordinates: rows m = 0..3, columns n = 0..7; each cell shows its offset (small: index i = m + 4n, colex). Arrow keys move between cells.</div>
+  <div class="h5-gridwrap">
+    <div></div>
+    <div class="h5-colhead" id="h5-colhead"></div>
+    <div class="h5-rowhead" id="h5-rowhead"></div>
+    <div class="h5-grid" id="h5-grid" role="grid" aria-label="4 by 8 logical grid"></div>
+  </div>
+
+  <div class="h5-cap" id="h5-strip-cap">Memory strip</div>
+  <div class="h5-strip" id="h5-strip"></div>
+
+  <div class="h5-eq" id="h5-eq" aria-live="polite"></div>
+  <div class="h5-note" id="h5-note"></div>
+</div></div>
+
+<script>
+/* PURE-BEGIN: layout arithmetic (tested against labs/ch05_hierarchy_oracle.json by scripts/check_hierarchy.js) */
+var H5_LAYOUTS = [
+  { name: "Col-Major",            shape: [4, 8],        stride: [1, 4] },
+  { name: "Row-Major",            shape: [4, 8],        stride: [8, 1] },
+  { name: "Col-Major Padded",     shape: [4, 8],        stride: [1, 5] },
+  { name: "Col-Major Interleave", shape: [4, [4, 2]],   stride: [4, [1, 16]] },
+  { name: "Mixed",                shape: [[2, 2], [4, 2]], stride: [[1, 8], [2, 16]] },
+  { name: "Blocked Broadcast",    shape: [[2, 2], [2, 4]], stride: [[0, 2], [0, 4]] }
+];
+function h5Size(s) { if (typeof s === "number") return s; var p = 1; for (var k = 0; k < s.length; k++) p *= h5Size(s[k]); return p; }
+/* CuTe idx2crd: colexicographic, the first mode varies fastest; the last mode takes the rest */
+function h5Idx2Crd(i, shape) {
+  if (typeof shape === "number") return i;
+  var out = [];
+  for (var k = 0; k < shape.length; k++) {
+    var sz = h5Size(shape[k]);
+    if (k === shape.length - 1) out.push(h5Idx2Crd(i, shape[k]));
+    else { out.push(h5Idx2Crd(i % sz, shape[k])); i = Math.floor(i / sz); }
+  }
+  return out;
+}
+/* crd2idx: inner product of the natural coordinate with the nested stride */
+function h5Crd2Idx(c, d) {
+  if (typeof c === "number") return c * d;
+  var s = 0; for (var k = 0; k < c.length; k++) s += h5Crd2Idx(c[k], d[k]); return s;
+}
+function h5Eval(L, i) {
+  var sm = h5Size(L.shape[0]), m = i % sm, n = Math.floor(i / sm);
+  var coord = [h5Idx2Crd(m, L.shape[0]), h5Idx2Crd(n, L.shape[1])];
+  return { i: i, m: m, n: n, coord: coord, offset: h5Crd2Idx(coord, L.stride) };
+}
+function h5Table(L) { var t = [], i; for (i = 0; i < h5Size(L.shape); i++) t.push(h5Eval(L, i)); return t; }
+function h5Cosize(L) { var mx = 0; h5Table(L).forEach(function (r) { if (r.offset > mx) mx = r.offset; }); return mx + 1; }
+function h5Str(t) { return typeof t === "number" ? String(t) : "(" + t.map(h5Str).join(",") + ")"; }
+/* the arithmetic of the offset, nested like the stride: 1*4 + (0*1 + 1*16) */
+function h5Expr(c, d, top) {
+  if (typeof c === "number") return c + "*" + d;
+  var parts = c.map(function (x, k) { return h5Expr(x, d[k], false); });
+  var s = parts.join(" + ");
+  return top ? s : "(" + s + ")";
+}
+/* how x is split into the digits of a (sub)shape, with the numbers filled in */
+function h5Split(x, shape) {
+  if (typeof shape === "number") return String(x);
+  var sizes = shape.map(h5Size), digits = [], k, div = 1;
+  for (k = 0; k < shape.length; k++) {
+    var d = k === 0 ? x + " mod " + sizes[0] : (k === shape.length - 1 ? x + " div " + div : x + " div " + div + " mod " + sizes[k]);
+    if (k === 0 && shape.length === 1) d = String(x);
+    digits.push(d); div *= sizes[k];
+  }
+  return "(" + digits.join(", ") + ")";
+}
+/* PURE-END */
+
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var cur = 0, sel = 17, hov = -1;
+  var tables = H5_LAYOUTS.map(h5Table);
+
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  function shapeStr(L) { return h5Str(L.shape) + ":" + h5Str(L.stride); }
+
+  // preset bar
+  var bar = $("h5-presets");
+  H5_LAYOUTS.forEach(function (L, k) {
+    var b = el("button", "h5-btn", L.name + "<small>" + shapeStr(L) + "</small>");
+    b.type = "button"; b.setAttribute("aria-pressed", k === 0 ? "true" : "false");
+    b.addEventListener("click", function () { cur = k; hov = -1; render(); });
+    bar.appendChild(b);
+  });
+  // grid headers and cells (fixed 4 x 8 skeleton, filled by render)
+  var i, m, n, cells = [];
+  for (n = 0; n < 8; n++) $("h5-colhead").appendChild(el("span", "", "n=" + n));
+  for (m = 0; m < 4; m++) $("h5-rowhead").appendChild(el("span", "", "m=" + m));
+  for (m = 0; m < 4; m++) for (n = 0; n < 8; n++) {
+    (function (m, n) {
+      var c = el("button", "h5-cell"); c.type = "button"; c.setAttribute("role", "gridcell");
+      c.dataset.i = String(m + 4 * n); c.tabIndex = -1;
+      c.addEventListener("click", function () { sel = m + 4 * n; render(); });
+      c.addEventListener("keydown", function (e) {
+        var dm = 0, dn = 0;
+        if (e.key === "ArrowLeft") dn = -1; else if (e.key === "ArrowRight") dn = 1;
+        else if (e.key === "ArrowUp") dm = -1; else if (e.key === "ArrowDown") dm = 1; else return;
+        e.preventDefault();
+        var mm = Math.min(3, Math.max(0, m + dm)), nn = Math.min(7, Math.max(0, n + dn));
+        sel = mm + 4 * nn; render(); cells[sel].focus();
+      });
+      cells[m + 4 * n] = c;
+    })(m, n);
+  }
+  var grid = $("h5-grid");
+  for (m = 0; m < 4; m++) for (n = 0; n < 8; n++) grid.appendChild(cells[m + 4 * n]);
+  // the grid is placed by rows: the DOM order above is row-major (m, then n), the index is i = m + 4n
+
+  $("h5-i").addEventListener("input", function () { sel = parseInt(this.value, 10); render(); });
+
+  function render() {
+    var L = H5_LAYOUTS[cur], T = tables[cur], cosize = h5Cosize(L), r = T[sel];
+    // preset buttons
+    Array.prototype.forEach.call(bar.querySelectorAll("button"), function (b, k) { b.setAttribute("aria-pressed", k === cur ? "true" : "false"); });
+    var holes = 0, byOff = {};
+    T.forEach(function (x) { (byOff[x.offset] = byOff[x.offset] || []).push(x.i); });
+    holes = cosize - Object.keys(byOff).length;
+    $("h5-stats").innerHTML = "<span><b>" + L.name + "</b> <code>" + shapeStr(L) + "</code></span>" +
+      "<span>size = <code>" + h5Size(L.shape) + "</code></span><span>cosize = <code>" + cosize + "</code></span>" +
+      (holes ? "<span>holes: <code>" + holes + "</code></span>" : "") +
+      (Object.keys(byOff).length < T.length ? "<span>shared offsets: <code>" + Object.keys(byOff).filter(function (o) { return byOff[o].length > 1; }).length + "</code> (up to <code>" + Math.max.apply(null, Object.keys(byOff).map(function (o) { return byOff[o].length; })) + "</code> cells each)</span>" : "");
+    $("h5-i").value = sel; $("h5-iout").textContent = sel;
+    var focusOff = hov >= 0 ? hov : r.offset;
+    // grid
+    cells.forEach(function (c, ii) {
+      var x = T[ii], cls = "h5-cell";
+      if (ii === sel) cls += " h5-sel"; else if (x.offset === focusOff) cls += " h5-peer";
+      c.className = cls; c.tabIndex = ii === sel ? 0 : -1;
+      c.innerHTML = x.offset + "<span>i=" + ii + "</span>";
+      c.setAttribute("aria-label", "m=" + x.m + ", n=" + x.n + ", i=" + ii + ", offset " + x.offset);
+      c.setAttribute("aria-selected", ii === sel ? "true" : "false");
+    });
+    // memory strip
+    var strip = $("h5-strip"); strip.innerHTML = "";
+    for (var o = 0; o < cosize; o++) {
+      var cnt = byOff[o] ? byOff[o].length : 0, s;
+      if (!cnt) { s = el("div", "h5-slot h5-hole", String(o)); s.title = "offset " + o + ": hole (no coordinate maps here)"; }
+      else {
+        s = el("button", "h5-slot" + (o === r.offset ? " h5-sel" : (o === focusOff ? " h5-peer" : "")), o + (cnt > 1 ? "<span>×" + cnt + "</span>" : ""));
+        s.type = "button"; s.title = "offset " + o + (cnt > 1 ? ": shared by " + cnt + " cells" : "");
+        s.setAttribute("aria-label", "offset " + o + (cnt > 1 ? ", shared by " + cnt + " cells" : ""));
+        (function (o) {
+          s.addEventListener("click", function () { hov = -1; sel = byOff[o][0]; render(); });
+          s.addEventListener("mouseenter", function () { hov = o; paintPeers(); });
+          s.addEventListener("mouseleave", function () { hov = -1; paintPeers(); });
+        })(o);
+      }
+      strip.appendChild(s);
+    }
+    $("h5-strip-cap").textContent = "Memory: offsets 0.." + (cosize - 1) + " (cosize " + cosize + "). Dashed = hole, ×k = k cells share the offset. Hover or click a slot to find its cells.";
+    // the two-step hierarchical split, written out
+    var sm = h5Size(L.shape[0]);
+    var eq = "";
+    eq += "<div><b>1.</b> index to 2-D coordinate: <code>i = " + r.i + " → (m, n) = (" + r.i + " mod " + sm + ", " + r.i + " div " + sm + ") = (" + r.m + ", " + r.n + ")</code></div>";
+    eq += "<div><b>2.</b> split each mode by its nested shape (colex, first digit fastest): <code>m = " + r.m + " in " + h5Str(L.shape[0]) + " → " + h5Split(r.m, L.shape[0]) +
+          " = " + h5Str(r.coord[0]) + "</code>; <code>n = " + r.n + " in " + h5Str(L.shape[1]) + " → " + h5Split(r.n, L.shape[1]) + " = " + h5Str(r.coord[1]) + "</code>" +
+          "<br>natural coordinate: <code>" + h5Str(r.coord) + "</code> in shape <code>" + h5Str(L.shape) + "</code></div>";
+    eq += "<div><b>3.</b> offset = coordinate · stride <code>" + h5Str(L.stride) + "</code>: <code>" + h5Expr(r.coord, L.stride, true) + " = <span class=\"res\">" + r.offset + "</span></code></div>";
+    $("h5-eq").innerHTML = eq;
+    var peers = byOff[r.offset];
+    $("h5-note").textContent = peers.length > 1
+      ? "Offset " + r.offset + " is shared: i = " + peers.join(", ") + " all write to this memory cell (broadcast: a stride of 0 ignores that digit)."
+      : "Offset " + r.offset + " belongs to this coordinate alone.";
+  }
+  function paintPeers() {
+    var T = tables[cur], r = T[sel], f = hov >= 0 ? hov : r.offset;
+    cells.forEach(function (c, ii) { c.className = "h5-cell" + (ii === sel ? " h5-sel" : (T[ii].offset === f ? " h5-peer" : "")); });
+    Array.prototype.forEach.call($("h5-strip").querySelectorAll("button"), function (b) {
+      var o = parseInt(b.textContent, 10); b.className = "h5-slot" + (o === r.offset ? " h5-sel" : (o === f ? " h5-peer" : ""));
+    });
+  }
+  render();
+})();
+</script>
+<script>/* same as LAB_AUTOSIZE in scripts/build_all.py: report the content height to the chapter page (html/nav.js) */
+(function () {
+  if (window.parent === window) return;
+  var last = -1;
+  function post() {
+    var h = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (h !== last) { last = h; window.parent.postMessage({ gpuLabHeight: h }, '*'); }
+  }
+  if (window.ResizeObserver) new ResizeObserver(post).observe(document.documentElement);
+  window.addEventListener('load', post); window.addEventListener('resize', post);
+  document.addEventListener('DOMContentLoaded', post); post();
+})();
+</script>
+</body>
+</html>

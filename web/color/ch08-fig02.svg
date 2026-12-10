@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c8-svg" viewBox="0 0 780 308" role="img" aria-label="TMEM per SM layout of 128 lanes and 512 columns, warp_id mod 4 quadrants, and two accumulator stages" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:#ffffff;">
+  <rect x="0" y="0" width="780" height="308" fill="#ffffff"/>
+  <text x="410" y="22" text-anchor="middle" fill="#111827" font-size="13.8" font-weight="700">TMEM per SM: 128 lanes × 512 columns × 32 bit (4 B) = 256 KiB/SM (max 512 cols/CTA)</text>
+  <rect x="156" y="42" width="600" height="200" fill="#ede9fe" stroke="none"/>
+  <rect x="456" y="42" width="300" height="200" fill="#d1fae5" stroke="none"/>
+  <rect x="156" y="42" width="600" height="200" fill="none" stroke="#334155" stroke-width="1.6"/>
+  <line x1="456" y1="42" x2="456" y2="242" stroke="#475569" stroke-width="1.4"/>
+  <line x1="156" y1="92" x2="756" y2="92" stroke="#94a3b8" stroke-dasharray="5 4"/>
+  <line x1="156" y1="142" x2="756" y2="142" stroke="#94a3b8" stroke-dasharray="5 4"/>
+  <line x1="156" y1="192" x2="756" y2="192" stroke="#94a3b8" stroke-dasharray="5 4"/>
+
+  <text x="306" y="172" text-anchor="middle" fill="#4c1d95" font-size="12.5" font-weight="700">acc stage 0 · 128×256 FP32 (128 KiB)</text>
+  <text x="606" y="172" text-anchor="middle" fill="#065f46" font-size="12.5" font-weight="700">acc stage 1 · 128×256 FP32 (128 KiB)</text>
+
+  <text text-anchor="end" fill="#111827" font-size="10.8"><tspan x="146" y="63" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">warp_id % 4 == 0</tspan><tspan x="146" y="79" fill="#475569">lanes 0..31 (q=0)</tspan></text>
+  <text text-anchor="end" fill="#111827" font-size="10.8"><tspan x="146" y="113" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">warp_id % 4 == 1</tspan><tspan x="146" y="129" fill="#475569">lanes 32..63 (q=1)</tspan></text>
+  <text text-anchor="end" fill="#111827" font-size="10.8"><tspan x="146" y="163" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">warp_id % 4 == 2</tspan><tspan x="146" y="179" fill="#475569">lanes 64..95 (q=2)</tspan></text>
+  <text text-anchor="end" fill="#111827" font-size="10.8"><tspan x="146" y="213" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">warp_id % 4 == 3</tspan><tspan x="146" y="229" fill="#475569">lanes 96..127 (q=3)</tspan></text>
+
+  <text x="156" y="260" text-anchor="start" fill="#475569" font-size="11">col 0</text>
+  <text x="456" y="260" text-anchor="middle" fill="#475569" font-size="11">col 256</text>
+  <text x="756" y="260" text-anchor="end" fill="#475569" font-size="11">col 511</text>
+
+  <rect x="472" y="98" width="42" height="38" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="522" y="113" fill="#92400e" font-size="11" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">Ld32x32bOp(x8) · tcgen05.ld</text>
+  <text x="522" y="129" fill="#334155" font-size="10.2">q=1 warp: 32 lanes × 8 cols → 8 regs/thread</text>
+
+  <rect x="18" y="274" width="744" height="24" rx="4" fill="#f8fafc" stroke="#dfe1e6"/>
+  <text x="390" y="290" text-anchor="middle" fill="#334155" font-size="10.6">taddr = base + (lane &lt;&lt; 16) + col · Shared across co-resident CTAs on the SM · nCols ∈ {32, 64, 128, 256, 512}</text>
+</svg>

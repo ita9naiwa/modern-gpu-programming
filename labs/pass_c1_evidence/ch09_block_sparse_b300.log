@@ -1,0 +1,16 @@
+Python 3.13.5, PyTorch 2.13.0+cu130, GPU NVIDIA B300 SXM6 PC
+
+=== N=8192 (B=2, H=16, d=128, BF16) | Dense SDPA: 0.614 ms (1791.6 TFLOP/s) ===
+  win= 8192  kept= 50.8%  time= 1.152 ms  speedup_vs_dense= 0.53x  eff_TFLOP/s=  954.8  real_TFLOP/s= 484.9
+  win= 4096  kept= 39.4%  time= 0.839 ms  speedup_vs_dense= 0.73x  eff_TFLOP/s= 1310.5  real_TFLOP/s= 516.7
+  win= 2048  kept= 24.4%  time= 0.571 ms  speedup_vs_dense= 1.07x  eff_TFLOP/s= 1926.0  real_TFLOP/s= 469.7
+  win= 1024  kept= 14.5%  time= 0.396 ms  speedup_vs_dense= 1.55x  eff_TFLOP/s= 2775.2  real_TFLOP/s= 403.1
+  win=  512  kept=  9.0%  time= 0.300 ms  speedup_vs_dense= 2.04x  eff_TFLOP/s= 3659.6  real_TFLOP/s= 329.7
+
+=== N=16384 (B=2, H=16, d=128, BF16) | Dense SDPA: 2.392 ms (1838.5 TFLOP/s) ===
+  win=16384  kept= 50.4%  time= 5.267 ms  speedup_vs_dense= 0.45x  eff_TFLOP/s=  835.1  real_TFLOP/s= 420.8
+  win= 8192  kept= 38.5%  time= 4.063 ms  speedup_vs_dense= 0.59x  eff_TFLOP/s= 1082.4  real_TFLOP/s= 416.4
+  win= 4096  kept= 23.1%  time= 2.576 ms  speedup_vs_dense= 0.93x  eff_TFLOP/s= 1707.5  real_TFLOP/s= 395.1
+  win= 2048  kept= 13.1%  time= 1.617 ms  speedup_vs_dense= 1.48x  eff_TFLOP/s= 2719.7  real_TFLOP/s= 357.1
+  win= 1024  kept=  7.5%  time= 1.086 ms  speedup_vs_dense= 2.20x  eff_TFLOP/s= 4050.9  real_TFLOP/s= 305.4
+CH09 BLOCK-SPARSE PASS

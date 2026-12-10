@@ -1,0 +1,19 @@
+ptx: ['cutlass_launch_add_rmsnorm_cute_Tensorgmemoi641_Tensorgmemoi641_Tensorgmemo1_Tensorgmemoi641_Tensorgmemoi641____CUstream0x0.sm_103a.ptx'] sass: ['cutlass_launch_add_rmsnorm_cute_Tensorgmemoi641_Tensorgmemoi641_Tensorgmemo1_Tensorgmemoi641_Tensorgmemoi641____CUstream0x0.sass'] cubin: ['cutlass_launch_add_rmsnorm_cute_Tensorgmemoi641_Tensorgmemoi641_Tensorgmemo1_Tensorgmemoi641_Tensorgmemoi641____CUstream0x0.sm_103a.cubin']
+PTX counts:
+  ld.global : 48
+  st.global : 32
+  shfl      : 7
+  bar.sync  : 1
+  cp.async.bulk.tensor: 0
+  mbarrier  : 0
+  ld.shared : 2
+  st.shared : 1
+SASS counts:
+  LDG       : 48
+  STG       : 32
+  SHFL      : 5
+  BAR.SYNC  : 1
+  UTMA      : 0
+  SYNCS     : 0
+  LDS       : 2
+  STS       : 1

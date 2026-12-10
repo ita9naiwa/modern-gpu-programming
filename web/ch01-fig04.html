@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roofline · Occupancy · Latency-Hiding simulator</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.hw-table td,.hw-table th { white-space: nowrap; }
+ .hw-table td:first-child { white-space: normal; }
+ .mini-note { font-size: 13px; color: var(--muted); }
+ .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+ .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+ .lab-box.lab-input { width: 100%; }
+</style>
+</head>
+<body>
+<div id="ch01-fig04"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Roofline · Occupancy · Latency-Hiding simulator</span></div>
+        <div class="lab-controls">
+          <button type="button" class="lab-btn" data-lab-preset="decode">decode GEMV (B300)</button>
+          <button type="button" class="lab-btn" data-lab-preset="train">training GEMM (B300)</button>
+          <button type="button" class="lab-btn" data-lab-preset="vec">vector add (B300)</button>
+          <button type="button" class="lab-btn" data-lab-preset="regs">registers 160 (B300)</button>
+          <button type="button" class="lab-btn" data-lab-preset="b300">big GEMM (B300)</button>
+        </div>
+        <div class="mini-note" id="lab-preset-note"></div>
+        <p class="mini-note" id="lab-warn" style="display:none;color:var(--rose);">Input error: a value is outside the hardware limit for this GPU.</p>
+
+        <div class="lab-sub">① Roofline</div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="lab-gpu">GPU</label>
+            <select class="lab-select" id="lab-gpu"><option value="A100">A100</option><option value="H100">H100</option><option value="B300" selected>B300</option></select>
+          </div>
+          <div class="control-group">
+            <label for="lab-kind">Kernel</label>
+            <select class="lab-select" id="lab-kind">
+              <option value="vecadd">vector add (FP32)</option>
+              <option value="rmsnorm">RMSNorm (BF16)</option>
+              <option value="gemv" selected>GEMV (BF16, n×n)</option>
+              <option value="gemm">GEMM (BF16, n³)</option>
+              <option value="custom">custom input (AI)</option>
+            </select>
+          </div>
+          <div class="control-group" id="lab-n-wrap">
+            <label for="lab-n">Size n (number of elements, or side length of the matrix)</label>
+            <input class="lab-input" type="number" id="lab-n" value="4096" min="64" step="64">
+          </div>
+          <div class="control-group" id="lab-ai-wrap" style="display:none;">
+            <label for="lab-ai">AI (FLOP/B)</label>
+            <input class="lab-input" type="number" id="lab-ai" value="64" min="0.01" step="0.5">
+          </div>
+          <div class="control-group">
+            <label for="lab-prec">Compute roof</label>
+            <select class="lab-select" id="lab-prec"><option value="fp32">FP32 CUDA core</option><option value="bf16" selected>BF16 Tensor (dense)</option></select>
+          </div>
+        </div>
+        <div id="lab-svg"></div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="r-ridge">–</div><div class="stat-label">ridge (FLOP/B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-ai">–</div><div class="stat-label">kernel AI (FLOP/B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-bound">–</div><div class="stat-label">verdict</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-att">–</div><div class="stat-label">attainable (TFLOP/s, per GPU)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-pct">–</div><div class="stat-label">share of the compute roof (%)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-time">–</div><div class="stat-label">time lower bound (theoretical bandwidth)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-time-eff">–</div><div class="stat-label">time lower bound (effective bandwidth)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-flops">–</div><div class="stat-label">work (FLOP, a count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="r-bytes">–</div><div class="stat-label">traffic (B)</div></div>
+        </div>
+        <p class="mini-note" id="lab-hint">The line under the chart gives the verdict for your current inputs.</p>
+
+        <div class="lab-sub">② Occupancy (uses the same GPU choice)</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="lab-thr">threads / CTA</label><input class="lab-input" type="number" id="lab-thr" value="128" min="32" max="1024" step="32"></div>
+          <div class="control-group"><label for="lab-regs">regs / thread</label><input class="lab-input" type="number" id="lab-regs" value="64" min="16" max="255" step="1"></div>
+          <div class="control-group"><label for="lab-smem">smem / CTA (KiB, 1 KiB = 1024 B)</label><input class="lab-input" type="number" id="lab-smem" value="0" min="0" max="227" step="1"></div>
+        </div>
+        <div id="o-bars"></div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="o-blocks">–</div><div class="stat-label">CTAs / SM</div></div>
+          <div class="stat-card"><div class="stat-value" id="o-occ">–</div><div class="stat-label">occupancy (%)</div></div>
+          <div class="stat-card"><div class="stat-value" id="o-lim">–</div><div class="stat-label">limiting resource (all, if equal)</div></div>
+          <div class="stat-card"><div class="stat-value" id="o-warps">–</div><div class="stat-label">resident warps / maximum (/SM)</div></div>
+        </div>
+
+        <div class="lab-sub">③ Latency hiding (Little's law)</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="lab-bpl">load size per thread (B/load)</label><select class="lab-select" id="lab-bpl"><option value="4">4 B (Float32)</option><option value="8">8 B (64-bit, 2×Float32)</option><option value="16" selected>16 B (128-bit, 4×Float32)</option></select></div>
+          <div class="control-group"><label for="lab-lif">loads in flight per thread</label><input class="lab-input" type="number" id="lab-lif" value="1" min="1" max="16" step="1"></div>
+          <div class="control-group"><label for="lab-lat">memory latency (cycles, assumed)</label><input class="lab-input" type="number" id="lab-lat" value="600" min="100" max="2000" step="50"></div>
+          <div class="control-group"><label for="lab-c">independent instructions c between loads</label><input class="lab-input" type="number" id="lab-c" value="8" min="1" max="64" step="1"></div>
+        </div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="m-lat">–</div><div class="stat-label">latency (ns = cycles ÷ GHz)</div></div>
+          <div class="stat-card"><div class="stat-value" id="m-need">–</div><div class="stat-label">needed in flight (/SM, bandwidth × latency / SMs, 1 KiB = 1024 B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="m-have">–</div><div class="stat-label">held in flight (/SM, 1 KiB = 1024 B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="m-util">–</div><div class="stat-label">upper bound of bandwidth use (%)</div></div>
+          <div class="stat-card"><div class="stat-value" id="m-bw">–</div><div class="stat-label">effective bandwidth (GB/s, per GPU)</div></div>
+          <div class="stat-card"><div class="stat-value" id="m-issue">–</div><div class="stat-label">scheduler issue utilization (%)</div></div>
+        </div>
+
+        <div class="lab-sub">④ Warp divergence</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="lab-paths">number of different paths in a warp P (lane % P)</label><input class="lab-input" type="range" id="lab-paths" min="1" max="32" value="2"></div>
+        </div>
+        <div id="d-lanes"></div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="d-pass">–</div><div class="stat-label">serial passes (/warp)</div></div>
+          <div class="stat-card"><div class="stat-value" id="d-eff">–</div><div class="stat-label">compute efficiency 1/P (%, when the paths have equal length)</div></div>
+        </div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  // ---------- data: bw, bf16, sms, regs, smem and clock match GPU_SPECS in labs/ch01_roofline_bench.py (fp32 and optKB are chapter-only values; see the tables of the text for the [DS]/[TG]/[EST] tags) ----------
+  // units: bw GB/s (/GPU), fp32 and bf16 TFLOP/s (/GPU), sms count/GPU, regs count/SM, maxThr count/SM, maxBlk count/SM, smemKB KiB/SM, optKB KiB/CTA opt-in maximum (1 KiB = 1024 B), clock GHz
+  const GPUS = {
+    A100: { name: "A100 SXM4 80GB", bw: 2039, fp32: 19.5, bf16: 312, sms: 108, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 164, optKB: 163, clock: 1.41 },
+    H100: { name: "H100 SXM5 80GB", bw: 3350, fp32: 67, bf16: 989, sms: 132, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 228, optKB: 227, clock: 1.98 },
+    B300: { name: "B300 SXM6 (148 SMs, clock = measured maximum SM clock)", bw: 8000, fp32: 75, bf16: 2250, sms: 148, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 228, optKB: 227, clock: 2.032 }
+  };
+  const SCHED_PER_SM = 4;          // warp schedulers (sub-partitions) per SM
+  const REG_ALLOC_UNIT = 256;      // register allocation unit per warp (number of registers)
+  const SMEM_RESERVED = 1024;      // shared memory that the system reserves for each block (bytes)
+  const SMEM_ALLOC_UNIT = 128;     // shared memory allocation unit (bytes)
+
+  // ---------- pure functions (one to one with the formulas of the text) ----------
+  // units: bw[GB/s], peak[TFLOP/s], ai[FLOP/byte]
+  function ridge(peak, bw) { return peak * 1000 / bw; }                       // I* = Π/β
+  function attainable(ai, peak, bw) { return Math.min(peak, bw * ai / 1000); } // min(Π, β·I)  [TFLOP/s]
+  function kernelStats(kind, n) {                                              // → {flops, bytes}
+    switch (kind) {
+      case "vecadd": return { flops: n, bytes: 12 * n };                       // fp32: read 8 B + write 4 B per element
+      case "rmsnorm": return { flops: 4 * n, bytes: 4 * n };                   // bf16: read 2 B + write 2 B per element, 4 FLOP per element
+      case "gemv": return { flops: 2 * n * n, bytes: 2 * (n * n + 2 * n) };    // bf16, W[n,n]·x[n]
+      case "gemm": return { flops: 2 * n * n * n, bytes: 6 * n * n };          // bf16, ideal minimum traffic 3·n²·2B
+      default: return null;
+    }
+  }
+  function timeSec(flops, bytes, peak, bw) {                                   // T ≥ max(F/Π, Q/β)
+    return Math.max(flops / (peak * 1e12), bytes / (bw * 1e9));
+  }
+  // input ranges: 32 to 1024 threads per block, 1 to 255 registers per thread, 0 KiB up to the GPU's opt-in maximum of smem per block (227 KiB on B300, 163 KiB on A100). Outside the range it returns a list of errors.
+  function validate(s, g) {
+    const errs = [];
+    function isInt(x) { return Number.isFinite(x) && Math.floor(x) === x; }
+    if (!isInt(s.thr) || s.thr < 32 || s.thr > 1024) errs.push("threads/block must be an integer between 32 and 1024.");
+    if (!isInt(s.regs) || s.regs < 1 || s.regs > 255) errs.push("regs/thread must be an integer between 1 and 255 (hardware limit 255).");
+    if (!Number.isFinite(s.smem) || s.smem < 0 || s.smem > g.optKB * 1024) errs.push("smem/block must be between 0 and " + g.optKB + " KiB (opt-in maximum per block on this GPU).");
+    if (s.kind !== "custom" && (!isInt(s.n) || s.n < 1)) errs.push("The size n must be an integer of at least 1.");
+    if (s.kind === "custom" && (!Number.isFinite(s.customAI) || s.customAI <= 0)) errs.push("AI must be larger than 0.");
+    if (!isInt(s.lif) || s.lif < 1 || s.lif > 16) errs.push("The number of loads in flight per thread must be an integer between 1 and 16.");
+    if (!isInt(s.lat) || s.lat < 1) errs.push("The memory latency must be an integer number of cycles, at least 1.");
+    if (!isInt(s.c) || s.c < 1) errs.push("The number of independent instructions c must be an integer of at least 1.");
+    return errs;
+  }
+  function occupancy(g, threads, regs, smemBytes) {
+    const warpsPerBlock = Math.ceil(threads / 32);
+    const regsPerWarp = Math.ceil(regs * 32 / REG_ALLOC_UNIT) * REG_ALLOC_UNIT;
+    const byRegs = Math.floor(g.regs / (regsPerWarp * warpsPerBlock));
+    // The 1 KiB reservation is added only to blocks that use shared memory (same as the Python lab). Without shared memory this limit does not exist.
+    const smemPerBlock = smemBytes > 0 ? Math.ceil((smemBytes + SMEM_RESERVED) / SMEM_ALLOC_UNIT) * SMEM_ALLOC_UNIT : 0;
+    const bySmem = smemPerBlock > 0 ? Math.floor(g.smemKB * 1024 / smemPerBlock) : Infinity;
+    const byThreads = Math.floor(g.maxThr / (warpsPerBlock * 32));
+    const byBlocks = g.maxBlk;
+    const lim = [["Registers", byRegs], ["Shared memory", bySmem], ["Threads", byThreads], ["Block limit", byBlocks]];
+    const blocks = Math.min(byRegs, bySmem, byThreads, byBlocks);
+    const limiters = lim.filter(function (p) { return p[1] === blocks; }).map(function (p) { return p[0]; });
+    const maxWarps = g.maxThr / 32;
+    return {
+      warpsPerBlock: warpsPerBlock, byRegs: byRegs, bySmem: bySmem, byThreads: byThreads, byBlocks: byBlocks,
+      blocks: blocks, limiters: limiters, limiter: limiters.join(" = "), residentThreads: blocks * threads,
+      residentWarps: blocks * warpsPerBlock, occ: blocks * warpsPerBlock / maxWarps
+    };
+  }
+  // To fill the bandwidth (Little's law) the needed in-flight bytes = β·L. Needed per SM versus held per SM.
+  function memoryLevel(g, residentThreads, bytesPerLoad, loadsInFlight, latCycles) {
+    const latNs = latCycles / g.clock;
+    const requiredPerSM = g.bw * latNs / g.sms;          // GB/s × ns = byte
+    const inflightPerSM = residentThreads * bytesPerLoad * loadsInFlight;
+    return { latNs: latNs, requiredPerSM: requiredPerSM, inflightPerSM: inflightPerSM, util: Math.min(1, inflightPerSM / requiredPerSM) };
+  }
+  // scheduler utilization when a warp issues c independent instructions between loads and waits L cycles
+  function issueUtil(residentWarps, c, latCycles) {
+    const wps = residentWarps / SCHED_PER_SM;
+    return Math.min(1, wps * c / (c + latCycles));
+  }
+  function divergence(paths) { return { passes: paths, efficiency: 1 / paths }; }
+
+  const API = { GPUS, ridge, attainable, kernelStats, timeSec, validate, occupancy, memoryLevel, issueUtil, divergence };
+  if (typeof document === "undefined") { if (typeof module !== "undefined") module.exports = API; return; }
+
+  // ---------- UI ----------
+  const $ = function (id) { return document.getElementById(id); };
+  function fmt(x, d) {
+    if (!isFinite(x)) return "–";
+    const a = Math.abs(x);
+    if (a !== 0 && (a >= 1e6 || a < 1e-3)) return x.toExponential(2);
+    return x.toFixed(d === undefined ? (a >= 100 ? 0 : a >= 10 ? 1 : 2) : d);
+  }
+  function fmtTime(s) {
+    if (!isFinite(s)) return "impossible";
+    return s < 1e-6 ? (s * 1e9).toFixed(1) + " ns" : s < 1e-3 ? (s * 1e6).toFixed(1) + " µs" : (s * 1e3).toFixed(2) + " ms";
+  }
+
+  // rmsnorm default 2^25 = 4096 tokens × 8192 hidden (the example of section 6.2, kernel 2, B300 lower bound 16.8 µs)
+  const KIND_DEFAULT = { vecadd: [1 << 26, "fp32"], rmsnorm: [1 << 25, "bf16"], gemv: [4096, "bf16"], gemm: [4096, "bf16"], custom: [0, "bf16"] };
+  const PRESETS = {
+    "decode": { gpu: "B300", kind: "gemv", n: 4096, thr: 128, regs: 64, smem: 0, bpl: 16, lif: 1, lat: 600, c: 8, note: "decode GEMV: memory-bound, it reads each weight once" },
+    "train": { gpu: "B300", kind: "gemm", n: 4096, thr: 256, regs: 128, smem: 48, bpl: 16, lif: 4, lat: 600, c: 16, note: "training or prefill GEMM: on the compute-bound side" },
+    "vec": { gpu: "B300", kind: "vecadd", n: 1 << 26, thr: 256, regs: 32, smem: 0, bpl: 4, lif: 1, lat: 600, c: 4, note: "vector add: memory-bound on every GPU" },
+    "regs": { gpu: "B300", kind: "vecadd", n: 1 << 26, thr: 256, regs: 160, smem: 0, bpl: 16, lif: 1, lat: 600, c: 4, note: "occupancy cut by 160 registers per thread" },
+    "b300": { gpu: "B300", kind: "gemm", n: 8192, thr: 256, regs: 168, smem: 64, bpl: 16, lif: 4, lat: 700, c: 16, note: "a big GEMM on the B300" }
+  };
+
+  function readState() {
+    return {
+      gpu: $("lab-gpu").value, kind: $("lab-kind").value, n: Number($("lab-n").value), prec: $("lab-prec").value,
+      customAI: Number($("lab-ai").value), thr: Number($("lab-thr").value), regs: Number($("lab-regs").value),
+      smem: Number($("lab-smem").value) * 1024, bpl: Number($("lab-bpl").value), lif: Number($("lab-lif").value),
+      lat: Number($("lab-lat").value), c: Number($("lab-c").value), paths: Number($("lab-paths").value)
+    };
+  }
+
+  function drawRoofline(s, peak, bw, aiPt, effBw, yAch) {
+    const W = 560, H = 300, L = 54, R = 14, T = 14, B = 38;
+    const xmin = Math.log2(1 / 16), xmax = Math.log2(8192), ymin = Math.log10(0.01), ymax = Math.log10(4000);
+    const X = function (ai) { return L + (Math.log2(ai) - xmin) / (xmax - xmin) * (W - L - R); };
+    const Y = function (t) { return T + (ymax - Math.log10(Math.max(t, 0.01))) / (ymax - ymin) * (H - T - B); };
+    let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Roofline" style="width:100%;max-width:640px;color:var(--text);">';
+    for (let e = -4; e <= 13; e += 1) {
+      const x = X(Math.pow(2, e));
+      svg += '<line x1="' + x + '" y1="' + T + '" x2="' + x + '" y2="' + (H - B) + '" stroke="var(--border)" stroke-width="0.6"/>';
+      if (e % 2 === 0) svg += '<text x="' + x + '" y="' + (H - B + 14) + '" text-anchor="middle" font-size="10" fill="var(--muted)">' + (e >= 0 ? Math.pow(2, e) : "1/" + Math.pow(2, -e)) + '</text>';
+    }
+    [0.01, 0.1, 1, 10, 100, 1000].forEach(function (t) {
+      const y = Y(t);
+      svg += '<line x1="' + L + '" y1="' + y + '" x2="' + (W - R) + '" y2="' + y + '" stroke="var(--border)" stroke-width="0.6"/>' +
+        '<text x="' + (L - 5) + '" y="' + (y + 3) + '" text-anchor="end" font-size="10" fill="var(--muted)">' + t + '</text>';
+    });
+    function roofPath(pk, b, col, w, dash) {
+      const r = ridge(pk, b), a0 = 1 / 16, a1 = 8192;
+      return '<polyline fill="none" stroke="' + col + '" stroke-width="' + w + '"' + (dash ? ' stroke-dasharray="5 4"' : '') + ' points="' +
+        X(a0) + ',' + Y(attainable(a0, pk, b)) + ' ' + X(r) + ',' + Y(pk) + ' ' + X(a1) + ',' + Y(pk) + '"/>';
+    }
+    // A roof with the same (peak, bandwidth) is drawn once and its names share one label
+    const others = {};
+    Object.keys(GPUS).forEach(function (k) {
+      if (k === s.gpu) return;
+      const pk = s.prec === "fp32" ? GPUS[k].fp32 : GPUS[k].bf16, key = pk + ":" + GPUS[k].bw;
+      (others[key] = others[key] || { pk: pk, bw: GPUS[k].bw, names: [] }).names.push(k);
+    });
+    Object.keys(others).forEach(function (key) {
+      const o = others[key];
+      svg += roofPath(o.pk, o.bw, "var(--subtle)", 1, true) +
+        '<text x="' + (W - R - 2) + '" y="' + (Y(o.pk) - 3) + '" text-anchor="end" font-size="9" fill="var(--subtle)">' + o.names.join(" · ") + '</text>';
+    });
+    const showEff = effBw > 0 && effBw < bw * 0.999;
+    if (showEff) svg += roofPath(peak, effBw, "var(--amber)", 1.5, true);
+    svg += roofPath(peak, bw, "var(--blue)", 2.5, false);
+    const rp = ridge(peak, bw);
+    svg += '<line x1="' + X(rp) + '" y1="' + Y(peak) + '" x2="' + X(rp) + '" y2="' + (H - B) + '" stroke="var(--green)" stroke-width="1" stroke-dasharray="3 3"/>' +
+      '<text x="' + X(rp) + '" y="' + (H - B - 4) + '" text-anchor="middle" font-size="10" fill="var(--green)">ridge ' + fmt(rp) + ' FLOP/B</text>';
+    const px = X(Math.min(Math.max(aiPt, 1 / 16), 8192));
+    svg += '<circle cx="' + px + '" cy="' + Y(attainable(aiPt, peak, bw)) + '" r="6" fill="var(--rose)" stroke="var(--bg)" stroke-width="1.5"/>';
+    if (showEff) svg += '<rect x="' + (px - 5) + '" y="' + (Y(yAch) - 5) + '" width="10" height="10" transform="rotate(45 ' + px + ' ' + Y(yAch) + ')" fill="var(--amber)" stroke="var(--bg)" stroke-width="1.5"/>';
+    svg += '<text x="' + (L + (W - L - R) / 2) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="11" fill="var(--muted)">Arithmetic Intensity (FLOP/B, log₂)</text>' +
+      '<text x="12" y="' + (T + (H - T - B) / 2) + '" text-anchor="middle" font-size="11" fill="var(--muted)" transform="rotate(-90 12 ' + (T + (H - T - B) / 2) + ')">TFLOP/s per GPU (log)</text></svg>';
+    return svg;
+  }
+
+  function drawOcc(o, g) {
+    const items = [["Registers", o.byRegs], ["Shared memory", o.bySmem], ["Threads", o.byThreads], ["Block limit", o.byBlocks]];
+    const mx = Math.max(1, Math.min(g.maxBlk, Math.max.apply(null, items.map(function (i) { return isFinite(i[1]) ? i[1] : 0; }))));
+    let h = "";
+    items.forEach(function (it) {
+      const v = it[1], w = isFinite(v) ? Math.min(100, v / mx * 100) : 100, win = o.limiters.indexOf(it[0]) >= 0;
+      h += '<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px;"><span style="width:110px;color:var(--muted);">' + it[0] + '</span>' +
+        '<div style="flex:1;background:var(--surface-2);border-radius:6px;height:14px;overflow:hidden;"><div style="width:' + w + '%;height:100%;background:' + (win ? 'var(--rose)' : 'var(--blue)') + ';"></div></div>' +
+        '<span style="width:64px;text-align:right;font-family:var(--font-mono);">' + (isFinite(v) ? v + ' blk/SM' : 'no limit') + '</span></div>';
+    });
+    return h;
+  }
+
+  function drawLanes(paths) {
+    const cols = ["var(--blue)", "var(--green)", "var(--amber)", "var(--rose)", "var(--purple)", "var(--cyan)", "var(--subtle)", "var(--muted)"];
+    let h = '<div style="display:grid;grid-template-columns:repeat(16,1fr);gap:3px;max-width:480px;">';
+    for (let l = 0; l < 32; l++) h += '<div style="height:22px;border-radius:4px;background:' + cols[(l % paths) % cols.length] + ';opacity:' + (paths > cols.length && Math.floor((l % paths) / cols.length) % 2 ? 0.55 : 1) + ';font-size:10px;text-align:center;line-height:22px;color:var(--bg);">' + l + '</div>';
+    return h + '</div>';
+  }
+
+  const OUT_IDS = ["r-ridge", "r-ai", "r-att", "r-bound", "r-pct", "r-time", "r-time-eff", "r-flops", "r-bytes",
+    "o-blocks", "o-occ", "o-lim", "o-warps", "m-need", "m-have", "m-util", "m-bw", "m-lat", "m-issue"];
+  function showInvalid(errs) {
+    $("lab-warn").textContent = "Input error: " + errs.join(" ");
+    $("lab-warn").style.display = "";
+    $("lab-svg").innerHTML = '<p class="mini-note" style="color:var(--rose);">Fix the input and the picture is drawn again.</p>';
+    $("o-bars").innerHTML = "";
+    OUT_IDS.forEach(function (id) { $(id).textContent = "–"; });
+    $("lab-hint").textContent = "";
+  }
+
+  function update() {
+    const s = readState(), g = GPUS[s.gpu];
+    const isCustom = s.kind === "custom";
+    $("lab-ai-wrap").style.display = isCustom ? "" : "none";
+    $("lab-n-wrap").style.display = isCustom ? "none" : "";
+    const errs = validate(s, g);
+    if (errs.length) { showInvalid(errs); return; }
+    $("lab-warn").style.display = "none";
+    s.prec = $("lab-prec").value;
+    const peak = s.prec === "fp32" ? g.fp32 : g.bf16;
+    let flops, bytes, ai;
+    if (isCustom) { ai = Math.max(s.customAI, 1e-6); flops = ai * 1e9; bytes = 1e9; }
+    else { const k = kernelStats(s.kind, s.n); flops = k.flops; bytes = k.bytes; ai = flops / bytes; }
+    const o = occupancy(g, s.thr, s.regs, s.smem);
+    const ml = memoryLevel(g, o.blocks > 0 ? o.residentThreads : 0, s.bpl, s.lif, s.lat);
+    const iu = issueUtil(o.residentWarps, s.c, s.lat);
+    const effBw = g.bw * ml.util;
+    const rp = ridge(peak, g.bw), att = attainable(ai, peak, g.bw);
+    const memBound = ai < rp;
+    const attEff = attainable(ai, peak, effBw);
+    const t = timeSec(flops, bytes, peak, g.bw), tEff = timeSec(flops, bytes, peak, effBw);
+    $("r-ridge").textContent = fmt(rp);
+    $("r-ai").textContent = fmt(ai);
+    $("r-att").textContent = fmt(att);
+    $("r-bound").textContent = memBound ? "memory-bound" : "compute-bound";
+    $("r-bound").style.color = memBound ? "var(--rose)" : "var(--green)";
+    $("r-pct").textContent = fmt(att / peak * 100, 1) + " %";
+    $("r-time").textContent = fmtTime(t);
+    $("r-time-eff").textContent = fmtTime(tEff);
+    $("r-flops").textContent = fmt(flops);
+    $("r-bytes").textContent = fmt(bytes);
+    $("lab-svg").innerHTML = drawRoofline(s, peak, g.bw, ai, effBw, attEff);
+    $("o-blocks").textContent = o.blocks > 0 ? o.blocks : "0 (impossible)";
+    $("o-occ").textContent = fmt(o.occ * 100, 1) + " %";
+    $("o-lim").textContent = o.blocks > 0 ? o.limiter : "impossible: " + o.limiter;
+    $("o-warps").textContent = o.residentWarps + " / " + (g.maxThr / 32);
+    $("o-bars").innerHTML = drawOcc(o, g);
+    $("m-need").textContent = fmt(ml.requiredPerSM / 1024, 1) + " KiB";
+    $("m-have").textContent = fmt(ml.inflightPerSM / 1024, 1) + " KiB";
+    $("m-util").textContent = fmt(ml.util * 100, 1) + " %";
+    $("m-bw").textContent = fmt(effBw, 0) + " GB/s";
+    $("m-lat").textContent = fmt(ml.latNs, 0) + " ns";
+    $("m-issue").textContent = fmt(iu * 100, 1) + " %";
+    const dv = divergence(s.paths);
+    $("d-eff").textContent = fmt(dv.efficiency * 100, 1) + " %";
+    $("d-pass").textContent = dv.passes + "×";
+    $("d-lanes").innerHTML = drawLanes(s.paths);
+    $("lab-hint").textContent = memBound
+      ? "AI " + fmt(ai) + " FLOP/B < ridge " + fmt(rp) + " FLOP/B: the roof is on the bandwidth slope. A bigger compute unit leaves the lower bound unchanged. Move fewer bytes, or, if the measured bandwidth is below the roof, change how the kernel accesses memory."
+      : "AI " + fmt(ai) + " FLOP/B ≥ ridge " + fmt(rp) + " FLOP/B: the kernel can reach the compute roof. Now the Tensor Core utilization and the pipeline are the problem.";
+  }
+
+  function applyPreset(key) {
+    const p = PRESETS[key];
+    $("lab-gpu").value = p.gpu; $("lab-kind").value = p.kind; $("lab-n").value = p.n;
+    $("lab-prec").value = KIND_DEFAULT[p.kind][1];
+    $("lab-thr").value = p.thr; $("lab-regs").value = p.regs; $("lab-smem").value = p.smem;
+    $("lab-bpl").value = p.bpl; $("lab-lif").value = p.lif; $("lab-lat").value = p.lat; $("lab-c").value = p.c;
+    $("lab-preset-note").textContent = p.note;
+    update();
+  }
+
+  ["lab-gpu", "lab-prec", "lab-n", "lab-ai", "lab-thr", "lab-regs", "lab-smem", "lab-bpl", "lab-lif", "lab-lat", "lab-c", "lab-paths"].forEach(function (id) {
+    $(id).addEventListener("input", update);
+    $(id).addEventListener("change", update);
+  });
+  $("lab-kind").addEventListener("change", function () {
+    const d = KIND_DEFAULT[$("lab-kind").value];
+    if (d[0]) $("lab-n").value = d[0];
+    $("lab-prec").value = d[1];
+    update();
+  });
+  document.querySelectorAll("[data-lab-preset]").forEach(function (b) {
+    b.addEventListener("click", function () { applyPreset(b.getAttribute("data-lab-preset")); });
+  });
+  applyPreset("decode");
+})();
+
+
+</script>
+</body>
+</html>

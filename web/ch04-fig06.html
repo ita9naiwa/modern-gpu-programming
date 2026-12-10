@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEMM Tile · Register · SMEM · Arithmetic Intensity Explorer</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.lab-box { background: #ffffff; border: 1px solid #dfe1e6; border-radius: 8px; padding: 18px 20px; color: #111827; }
+.stat-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; }
+.lab-btn-primary { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
+.lab-btn-primary:hover { background: #1e40af; border-color: #1e40af; color: #ffffff; }
+.f{stroke:var(--border);fill-opacity:.45}.t{fill:currentColor;font-size:11px;font-weight:700;text-anchor:middle}.l{fill:var(--muted);font-size:10px}.h0{fill:hsl(0,65%,55%)}.h1{fill:hsl(45,65%,55%)}.h2{fill:hsl(90,65%,55%)}.h3{fill:hsl(135,65%,55%)}.h4{fill:hsl(180,65%,55%)}.h5{fill:hsl(225,65%,55%)}.h6{fill:hsl(270,65%,55%)}.h7{fill:hsl(315,65%,55%)}
+</style>
+</head>
+<body>
+<div id="ch04-fig06"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">GEMM Tile · Register · SMEM · Arithmetic Intensity Explorer</span></div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="ch4-gpu">GPU</label>
+            <select class="lab-select" id="ch4-gpu">
+              <option value="b300" selected>B300 (SM103, CC 10.3)</option>
+              <option value="a6000">A6000 (CC 8.6)</option>
+              <option value="a100">A100 SXM4 (CC 8.0)</option>
+              <option value="h100">H100 SXM (CC 9.0)</option>
+            </select></div>
+          <div class="control-group"><label for="ch4-mode">Compute mode</label>
+            <select class="lab-select" id="ch4-mode">
+              <option value="cuda">SIMT core (thread tile TM×TN)</option>
+              <option value="tc">Tensor Core wgmma (Hopper SM90 warpgroup)</option>
+              <option value="tcgen05">Tensor Core tcgen05 + TMEM (B300 SM103)</option>
+            </select></div>
+          <div class="control-group"><label for="ch4-bytes">Element size</label>
+            <select class="lab-select" id="ch4-bytes">
+              <option value="4">FP32 (4 B)</option>
+              <option value="2">BF16/FP16 (2 B)</option>
+              <option value="1">FP8 (1 B)</option>
+            </select></div>
+          <div class="control-group"><label for="ch4-size">M=N=K</label>
+            <select class="lab-select" id="ch4-size">
+              <option value="1024">1024</option>
+              <option value="2048">2048</option>
+              <option value="4000">4000 (not a multiple of 128)</option>
+              <option value="4096" selected>4096</option>
+              <option value="8192">8192</option>
+            </select></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="ch4-bm">BM</label>
+            <select class="lab-select" id="ch4-bm"><option>16</option><option>32</option><option>64</option><option selected>128</option><option>256</option></select></div>
+          <div class="control-group"><label for="ch4-bn">BN</label>
+            <select class="lab-select" id="ch4-bn"><option>16</option><option>32</option><option>64</option><option selected>128</option><option>256</option></select></div>
+          <div class="control-group"><label for="ch4-bk">BK</label>
+            <select class="lab-select" id="ch4-bk"><option>4</option><option selected>8</option><option>16</option><option>32</option><option>64</option></select></div>
+          <div class="control-group"><label for="ch4-tm">TM</label>
+            <select class="lab-select" id="ch4-tm"><option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option></select></div>
+          <div class="control-group"><label for="ch4-tn">TN</label>
+            <select class="lab-select" id="ch4-tn"><option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option></select></div>
+          <div class="control-group"><label for="ch4-st">SMEM stages</label>
+            <select class="lab-select" id="ch4-st"><option selected>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
+          <div class="control-group"><label for="ch4-wg">consumer WG</label>
+            <select class="lab-select" id="ch4-wg"><option>1</option><option selected>2</option><option>3</option></select></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="ch4-peak">Peak TFLOP/s (editable)</label>
+            <input class="lab-input" type="number" id="ch4-peak" min="1" step="0.1" value="75"></div>
+          <div class="control-group"><label for="ch4-bw">Bandwidth GB/s (editable)</label>
+            <input class="lab-input" type="number" id="ch4-bw" min="1" step="1" value="8000"></div>
+          <div class="control-group"><label>Presets (steps in the text)</label>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="lab-btn" data-ch4-preset="smem">3 SMEM 32×32</button>
+              <button type="button" class="lab-btn" data-ch4-preset="d1">4 1D (64,64,8,8×1)</button>
+              <button type="button" class="lab-btn lab-btn-primary" data-ch4-preset="d2">5 2D (128,128,8,8×8)</button>
+              <button type="button" class="lab-btn" data-ch4-preset="dbuf">8 2D + 2-stage</button>
+              <button type="button" class="lab-btn" data-ch4-preset="tuneA6000">Boehm A6000 best</button>
+              <button type="button" class="lab-btn" data-ch4-preset="tuneA100">Boehm A100 best</button>
+              <button type="button" class="lab-btn" data-ch4-preset="wgmma">9 wgmma 128×256 (Hopper style)</button>
+              <button type="button" class="lab-btn" data-ch4-preset="tcgen05">10 tcgen05 128×256×64 (4-stage, TMEM)</button>
+            </div></div>
+        </div>
+
+        <div id="ch4-warn" style="margin:8px 0;min-height:22px;font-size:14px;"></div>
+        <svg id="ch4-svg" viewBox="0 0 760 300" role="img" aria-label="CTA tile split and resource usage bars" style="width:100%;max-width:820px;color:var(--text);display:block;margin:6px auto;"></svg>
+
+        <div class="grid-3">
+          <div class="stat-card"><div class="stat-value" id="ch4-o-thr">–</div><div class="stat-label">Threads per CTA (threads/CTA, warps)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-reg">–</div><div class="stat-label">Registers per thread (registers/thread, estimate)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-smem">–</div><div class="stat-label">SMEM per CTA (KiB/CTA)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-blk">–</div><div class="stat-label">CTAs per SM (CTAs/SM, limiting resource)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-occ">–</div><div class="stat-label">Theoretical occupancy (%)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-ai">–</div><div class="stat-label">Tile arithmetic intensity (FLOP/B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-ridge">–</div><div class="stat-label">Ridge point (FLOP/B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-cap">–</div><div class="stat-label">Roofline bound / peak (TFLOP/s, L2 reuse ignored)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-gm">–</div><div class="stat-label">GMEM loads per result element (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-sm">–</div><div class="stat-label">SMEM loads per result element (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-fma">–</div><div class="stat-label">FMA count / SMEM load count (ratio)</div></div>
+          <div class="stat-card"><div class="stat-value" id="ch4-o-wave">–</div><div class="stat-label">CTAs · waves · total fill / last-wave fill (%)</div></div>
+        </div>
+        <div class="stat-card" style="margin-top:10px;"><div class="stat-value" id="ch4-o-quant" style="font-size:20px;">–</div><div class="stat-label">Tile quantization efficiency = M·N / (⌈M/BM⌉·BM · ⌈N/BN⌉·BN)</div></div>
+        <p style="font-size:13px;color:var(--muted);margin-top:10px;">The single-CTA roofline bound assumes every GMEM → SMEM tile load misses in L2. Production kernels lift effective DRAM arithmetic intensity via CTA-group L2 swizzling and 2-CTA TMA multicast.</p>
+        <p style="font-size:13px;color:var(--muted);margin-top:10px;">In SIMT mode, <code>128-bit TiledCopy</code> stages tiles into <code>SmemAllocator</code> tensors with register estimate <code>acc + TM + TN + 24</code>; Hopper <code>wgmma</code> uses <code>acc + 40</code> (128 + 40 = 168 GPRs/thread), whereas B300 <code>tcgen05 + TMEM</code> keeps the FP32 accumulator in <code>256 KiB/SM</code> TMEM at <code>~39</code> GPRs/thread.</p>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+
+  /* ------------------------------------------------------------------
+     GEMM tile explorer. Every formula matches the citing prose:
+       threads        = BM*BN/(TM*TN)      (SIMT) | 128*(consumerWG+1) (wgmma) | 128 (tcgen05 1-CTA)
+       acc registers  = TM*TN              (SIMT) | BM*BN/(128*wg)     (wgmma) | 0 (in 256 KiB/SM TMEM)
+       regs estimate  = acc + TM + TN + 24 (SIMT) | acc + 40           (wgmma) | 39 (ncu B300 tcgen05)
+       SMEM / block   = stages * (BM*BK + BK*BN) * bytes
+       GMEM load/result = K*(BM+BN)/(BM*BN)
+       SMEM load/result = K*(TM+TN)/(TM*TN)                (SIMT)
+       AI_tile        = 2*BM*BN / ((BM+BN)*bytes)
+       blocks/SM      = min(regs, smem, threads, blocks limits)
+     ------------------------------------------------------------------ */
+  var GPUS = {
+    b300:  { name: "B300", sms: 148, regs: 65536, smemSM: 233472, smemBlock: 232448, tmemSM: 262144, maxThr: 2048, maxBlk: 32, peak: 75, bw: 8000, peakTC: 2250 },
+    a6000: { name: "A6000", sms: 84, regs: 65536, smemSM: 102400, smemBlock: 101376, tmemSM: 0, maxThr: 1536, maxBlk: 16, peak: 38.7, bw: 768, peakTC: null },
+    a100:  { name: "A100", sms: 108, regs: 65536, smemSM: 167936, smemBlock: 166912, tmemSM: 0, maxThr: 2048, maxBlk: 32, peak: 19.5, bw: 2039, peakTC: 312 },
+    h100:  { name: "H100 SXM", sms: 132, regs: 65536, smemSM: 233472, smemBlock: 232448, tmemSM: 0, maxThr: 2048, maxBlk: 32, peak: 67, bw: 3350, peakTC: 989 }
+  };
+  var SMEM_RESERVED = 1024;      // driver reserves 1 KiB of SMEM per resident CTA
+  var REG_ALLOC_UNIT = 8;        // registers are allocated per warp in units of 256 => 8 per thread
+  var MAX_REGS_THREAD = 255;
+
+  function ceilDiv(a, b) { return Math.ceil(a / b); }
+
+  function calc(p) {
+    var g = p.gpu, wgmma = p.mode === "tc", umma = p.mode === "tcgen05", isTC = wgmma || umma;
+    var r = { warns: [], tmemBytes: 0, tmemSM: g.tmemSM || 0 };
+    if (umma) {
+      r.threads = 128;
+      r.acc = 0;
+      r.tmemBytes = p.BM * p.BN * 4;
+      r.regsEst = 39;
+    } else if (wgmma) {
+      r.threads = 128 * (p.wg + 1);
+      r.acc = p.BM * p.BN / (128 * p.wg);
+      r.regsEst = r.acc + 40;
+    } else {
+      r.threads = p.BM * p.BN / (p.TM * p.TN);
+      r.acc = p.TM * p.TN;
+      r.regsEst = r.acc + p.TM + p.TN + 24;
+    }
+    r.valid = true;
+    if (!isTC && (r.threads !== Math.floor(r.threads) || r.threads < 1)) { r.valid = false; r.warns.push("BM·BN is not divisible by TM·TN."); }
+    if (r.valid && r.threads > 1024) { r.valid = false; r.warns.push("Threads per CTA " + r.threads + " > 1,024 (per-CTA hardware limit): this tile layout is not valid."); }
+    r.warps = Math.ceil(r.threads / 32);
+    r.spill = r.regsEst > MAX_REGS_THREAD;
+    if (r.spill) r.warns.push("Estimated registers " + r.regsEst + " per thread > 255 per thread: risk of register spill to local memory (with wgmma, the MMA work is serialized).");
+    r.regsAlloc = Math.ceil(r.regsEst / REG_ALLOC_UNIT) * REG_ALLOC_UNIT;
+    r.smemBlock = p.stages * (p.BM * p.BK + p.BK * p.BN) * p.bytes;
+    if (r.smemBlock > g.smemBlock) { r.valid = false; r.warns.push("SMEM per CTA " + Math.round(r.smemBlock / 1024) + " KiB is over the per-CTA limit of " + Math.floor(g.smemBlock / 1024) + " KiB on this GPU."); }
+    else if (r.smemBlock > 48 * 1024) r.warns.push("SMEM per CTA exceeds 48 KiB: allocate via cutlass.memory.SmemAllocator and pass .launch(..., smem=smem_bytes) to opt in up to " + Math.floor(g.smemBlock / 1024) + " KiB/CTA.");
+    if (wgmma && p.gpu !== GPUS.h100) r.warns.push("wgmma targets Hopper (sm_90a) only and does not assemble on B300 (sm_103a); select 'Tensor Core tcgen05 + TMEM (B300 SM103)' for the B300 path.");
+    if (umma && !g.tmemSM) { r.valid = false; r.warns.push("tcgen05 + TMEM requires Blackwell SM100/SM103 (B300); this GPU has no Tensor Memory (TMEM)."); }
+    if (umma && p.BM > 128) r.warns.push("1-CTA tcgen05 accumulator height BM=" + p.BM + " exceeds 128 TMEM lanes; use 2-CTA cluster mode or BM ≤ 128.");
+    if (umma && g.tmemSM && r.tmemBytes > g.tmemSM) { r.valid = false; r.warns.push("TMEM accumulator " + Math.round(r.tmemBytes / 1024) + " KiB exceeds 256 KiB/SM TMEM capacity."); }
+    if (isTC && p.bytes === 4) r.warns.push("The Tensor Core peak in this mode is the dense BF16 value (2,250 TFLOP/s on B300), so select BF16/FP16 (2 B) for matched precision.");
+    if (isTC && !g.peakTC) r.warns.push("This GPU entry has no BF16 Tensor Core peak configured; FP32 peak is shown for reference.");
+    if (wgmma && p.BM % (64 * p.wg) !== 0) r.warns.push("Consumer warpgroups cannot divide BM=" + p.BM + " evenly across " + p.wg + " warpgroup(s) because wgmma requires M multiples of 64.");
+
+    var lim = {};
+    var thrAlloc = r.warps * 32;                          // registers are charged per whole warp
+    lim["registers"] = (thrAlloc * r.regsAlloc > g.regs) ? 0 : Math.floor(g.regs / (thrAlloc * r.regsAlloc));
+    lim["SMEM"] = Math.floor(g.smemSM / (r.smemBlock + SMEM_RESERVED));
+    lim["threads"] = Math.floor(g.maxThr / r.threads);
+    lim["blocks"] = g.maxBlk;
+    var keys = ["registers", "SMEM", "threads", "blocks"];
+    if (umma) {
+      lim["TMEM"] = g.tmemSM ? Math.floor(g.tmemSM / r.tmemBytes) : 0;
+      keys.push("TMEM");
+    }
+    var best = null;
+    keys.forEach(function (k) { if (best === null || lim[k] < lim[best]) best = k; });
+    r.limits = lim; r.limiter = best; r.blocksSM = r.valid ? lim[best] : 0;
+    r.occ = r.blocksSM * r.warps / (g.maxThr / 32);
+    if (r.valid && r.blocksSM === 0) r.warns.push("No CTA fits on an SM (the " + best + " limit is exceeded).");
+
+    r.ai = 2 * p.BM * p.BN / ((p.BM + p.BN) * p.bytes);
+    r.aiReuse2x = 2 * r.ai;
+    r.ridge = p.peak * 1000 / p.bw;                       // TFLOP/s * 1e12 / (GB/s * 1e9)
+    r.capTF = Math.min(p.peak, r.ai * p.bw / 1000);
+    r.memBound = r.ai < r.ridge;
+    r.gmemPer = p.K * (p.BM + p.BN) / (p.BM * p.BN);
+    r.gmemDiv = p.BM * p.BN / (p.BM + p.BN);
+    if (!isTC) {
+      r.smemPer = p.K * (p.TM + p.TN) / (p.TM * p.TN);
+      r.fmaPerLoad = p.TM * p.TN / (p.TM + p.TN);
+    } else { r.smemPer = null; r.fmaPerLoad = null; }
+    r.bx = ceilDiv(p.N, p.BN); r.by = ceilDiv(p.M, p.BM);
+    r.blocks = r.bx * r.by;
+    r.resident = g.sms * r.blocksSM;
+    if (r.resident > 0) {
+      r.waves = ceilDiv(r.blocks, r.resident);
+      r.lastFill = r.blocks / (r.waves * r.resident);                          // whole-run fill (average over waves)
+      r.lastWave = (r.blocks - (r.waves - 1) * r.resident) / r.resident;       // fill of the last wave alone
+    } else { r.waves = null; r.lastFill = null; r.lastWave = null; }
+    r.quant = (p.M * p.N) / (r.by * p.BM * r.bx * p.BN);
+    return r;
+  }
+
+  var PRESETS = {
+    smem:      { mode: "cuda", bytes: 4, BM: 32, BN: 32, BK: 32, TM: 1, TN: 1, stages: 1, wg: 2, gpu: "b300" },
+    d1:        { mode: "cuda", bytes: 4, BM: 64, BN: 64, BK: 8, TM: 8, TN: 1, stages: 1, wg: 2, gpu: "b300" },
+    d2:        { mode: "cuda", bytes: 4, BM: 128, BN: 128, BK: 8, TM: 8, TN: 8, stages: 1, wg: 2, gpu: "b300" },
+    dbuf:      { mode: "cuda", bytes: 4, BM: 128, BN: 128, BK: 8, TM: 8, TN: 8, stages: 2, wg: 2, gpu: "b300" },
+    tuneA6000: { mode: "cuda", bytes: 4, BM: 128, BN: 128, BK: 16, TM: 8, TN: 8, stages: 1, wg: 2, gpu: "a6000" },
+    tuneA100:  { mode: "cuda", bytes: 4, BM: 64, BN: 64, BK: 16, TM: 4, TN: 4, stages: 1, wg: 2, gpu: "a100" },
+    wgmma:     { mode: "tc", bytes: 2, BM: 128, BN: 256, BK: 64, TM: 8, TN: 8, stages: 3, wg: 2, gpu: "h100" },
+    tcgen05:   { mode: "tcgen05", bytes: 2, BM: 128, BN: 256, BK: 64, TM: 8, TN: 8, stages: 4, wg: 1, gpu: "b300" }
+  };
+
+  /* ---- mma.sync m16n8k16 fragment mapping (PTX ISA, f16 inputs, f32 accumulate) ---- */
+  function fragMap(lane) {
+    var g = lane >> 2, t = lane & 3, out = { A: [], B: [], C: [], g: g, t: t };
+    var i;
+    for (i = 0; i < 2; i++) {
+      out.A.push({ r: g, c: 2 * t + i, reg: 0, e: i });
+      out.A.push({ r: g + 8, c: 2 * t + i, reg: 1, e: i });
+      out.A.push({ r: g, c: 2 * t + 8 + i, reg: 2, e: i });
+      out.A.push({ r: g + 8, c: 2 * t + 8 + i, reg: 3, e: i });
+      out.B.push({ k: 2 * t + i, n: g, reg: 0, e: i });
+      out.B.push({ k: 2 * t + 8 + i, n: g, reg: 1, e: i });
+      out.C.push({ r: g, c: 2 * t + i, idx: i });
+      out.C.push({ r: g + 8, c: 2 * t + i, idx: 2 + i });
+    }
+    return out;
+  }
+  function fragCoverageOk() {            // every A/B/C element is owned by exactly one lane (self-check)
+    var a = {}, b = {}, c = {}, lane, ok = true;
+    for (lane = 0; lane < 32; lane++) {
+      var m = fragMap(lane);
+      m.A.forEach(function (e) { var k = e.r + "," + e.c; a[k] = (a[k] || 0) + 1; });
+      m.B.forEach(function (e) { var k = e.k + "," + e.n; b[k] = (b[k] || 0) + 1; });
+      m.C.forEach(function (e) { var k = e.r + "," + e.c; c[k] = (c[k] || 0) + 1; });
+    }
+    ok = Object.keys(a).length === 256 && Object.keys(b).length === 128 && Object.keys(c).length === 128;
+    [a, b, c].forEach(function (d) { Object.keys(d).forEach(function (k) { if (d[k] !== 1) ok = false; }); });
+    return ok;
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { calc: calc, fragMap: fragMap, fragCoverageOk: fragCoverageOk, GPUS: GPUS, PRESETS: PRESETS };
+  }
+  if (typeof document === "undefined") return;
+
+  /* ------------------------------ DOM glue ------------------------------ */
+  var $ = function (id) { return document.getElementById(id); };
+  var NS = "http://www.w3.org/2000/svg";
+
+  function fmt(x, d) { return (Math.round(x * Math.pow(10, d)) / Math.pow(10, d)).toString(); }
+  function kb(b) { return (b / 1024).toFixed(b % 1024 === 0 ? 0 : 1) + " KiB"; }
+
+  function readParams() {
+    var gk = $("ch4-gpu").value;
+    return {
+      gpuKey: gk, gpu: GPUS[gk], mode: $("ch4-mode").value, bytes: +$("ch4-bytes").value,
+      BM: +$("ch4-bm").value, BN: +$("ch4-bn").value, BK: +$("ch4-bk").value, TM: +$("ch4-tm").value, TN: +$("ch4-tn").value,
+      stages: +$("ch4-st").value, wg: +$("ch4-wg").value, M: +$("ch4-size").value, N: +$("ch4-size").value, K: +$("ch4-size").value,
+      peak: +$("ch4-peak").value, bw: +$("ch4-bw").value
+    };
+  }
+
+  function bar(svg, x, y, w, ratio, label, valueText, colOverride) {
+    var col = colOverride || (ratio > 1 ? "var(--rose)" : (ratio > 0.8 ? "var(--amber)" : "var(--green)"));
+    svg.push('<text x="' + x + '" y="' + (y - 6) + '" fill="currentColor" font-size="12">' + label + '</text>');
+    svg.push('<rect x="' + x + '" y="' + y + '" width="' + w + '" height="16" rx="4" fill="none" stroke="var(--border)"/>');
+    svg.push('<rect x="' + x + '" y="' + y + '" width="' + Math.max(2, Math.min(1, ratio) * w) + '" height="16" rx="4" fill="' + col + '" opacity="0.85"/>');
+    svg.push('<text x="' + (x + w + 8) + '" y="' + (y + 13) + '" fill="var(--muted)" font-size="11">' + valueText + '</text>');
+  }
+
+  function draw(p, r) {
+    var s = [];
+    // left: CTA tile split into thread tiles (SIMT), warpgroups (wgmma), or TMEM quadrants (tcgen05)
+    var X0 = 20, Y0 = 34, W = 300, H = 230;
+    var modeTag = p.mode === "tcgen05" ? " (TMEM accumulator)" : (p.mode === "tc" ? " (warpgroup split)" : " (thread tile " + p.TM + "×" + p.TN + ")");
+    s.push('<text x="' + X0 + '" y="20" fill="currentColor" font-size="13" font-weight="700">CTA tile ' + p.BM + '×' + p.BN + modeTag + '</text>');
+    var scale = Math.min(W / p.BN, H / p.BM);
+    var bw = p.BN * scale, bh = p.BM * scale;
+    s.push('<rect x="' + X0 + '" y="' + Y0 + '" width="' + bw + '" height="' + bh + '" fill="none" stroke="var(--blue)" stroke-width="2"/>');
+    if (p.mode === "tcgen05") {
+      var qH = bh / 4, q;
+      for (q = 0; q < 4; q++) {
+        s.push('<rect x="' + X0 + '" y="' + (Y0 + q * qH) + '" width="' + bw + '" height="' + qH + '" fill="var(--green)" opacity="' + (0.16 + 0.1 * (q % 2)) + '" stroke="var(--green)"/>');
+        s.push('<text x="' + (X0 + bw / 2) + '" y="' + (Y0 + q * qH + qH / 2 + 4) + '" text-anchor="middle" fill="currentColor" font-size="11">TMEM warp ' + q + ' (' + fmt(p.BM / 4, 0) + '×' + p.BN + ' FP32)</text>');
+      }
+      s.push('<text x="' + X0 + '" y="' + (Y0 + bh + 18) + '" fill="var(--muted)" font-size="11">TMEM: ' + kb(r.tmemBytes) + ' / 256 KiB SM · ~39 GPRs/thread</text>');
+    } else if (p.mode === "tc") {
+      var bandH = bh / p.wg, i;
+      for (i = 0; i < p.wg; i++) {
+        s.push('<rect x="' + X0 + '" y="' + (Y0 + i * bandH) + '" width="' + bw + '" height="' + bandH + '" fill="var(--purple)" opacity="' + (0.18 + 0.12 * (i % 2)) + '" stroke="var(--purple)"/>');
+        s.push('<text x="' + (X0 + bw / 2) + '" y="' + (Y0 + i * bandH + bandH / 2 + 4) + '" text-anchor="middle" fill="currentColor" font-size="12">consumer WG ' + i + ' (' + (p.BM % (64 * p.wg) === 0 ? 'even split' : 'virtual even split') + ' ' + fmt(p.BM / p.wg, 1) + '×' + p.BN + ', register accumulator)</text>');
+      }
+    } else if (r.valid) {
+      var cols = p.BN / p.TN, rows = p.BM / p.TM, cw = bw / cols, ch = bh / rows;
+      for (var rr = 0; rr < rows; rr++) for (var cc = 0; cc < cols; cc++) {
+        var hl = (rr === 0 && cc === 0);
+        s.push('<rect x="' + (X0 + cc * cw) + '" y="' + (Y0 + rr * ch) + '" width="' + cw + '" height="' + ch + '" fill="' + (hl ? "var(--amber)" : "none") + '" fill-opacity="0.5" stroke="var(--border)" stroke-width="' + (cols * rows > 400 ? 0.3 : 0.8) + '"/>');
+      }
+      s.push('<text x="' + X0 + '" y="' + (Y0 + bh + 16) + '" fill="var(--muted)" font-size="11">' + cols + '×' + rows + ' = ' + r.threads + ' threads · amber = rmem acc (' + p.TM + ', ' + p.TN + ')</text>');
+    }
+    // right: resource bars
+    var BX = 360, BWD = 260;
+    bar(s, BX, 50, BWD, r.regsEst / 255, "Registers per thread (estimate) / 255", fmt(r.regsEst, 0) + " / 255");
+    bar(s, BX, 100, BWD, r.smemBlock / p.gpu.smemBlock, "SMEM per CTA / CTA limit", kb(r.smemBlock) + " / " + Math.floor(p.gpu.smemBlock / 1024) + " KiB");
+    if (p.mode === "tcgen05" && r.tmemSM > 0) {
+      bar(s, BX, 150, BWD, r.tmemBytes / r.tmemSM, "TMEM accumulator / 256 KiB SM", kb(r.tmemBytes) + " / 256 KiB", "var(--green)");
+    } else {
+      bar(s, BX, 150, BWD, r.occ, "Theoretical occupancy (active warps / max warps)", fmt(r.occ * 100, 0) + "% (" + r.blocksSM + " CTAs/SM)", "var(--blue)");
+    }
+    bar(s, BX, 200, BWD, r.ai / r.ridge, "Tile arithmetic intensity / ridge point", fmt(r.ai, 1) + " / " + fmt(r.ridge, 1) + " FLOP/B");
+    s.push('<text x="' + BX + '" y="248" fill="' + (r.memBound ? "var(--amber)" : "var(--green)") + '" font-size="12" font-weight="700">' +
+      (r.memBound ? "1-CTA Tile AI &lt; ridge: relies on L2 / 2-CTA reuse" : "Tile AI ≥ ridge: compute-bound") + '</text>');
+    s.push('<text x="' + BX + '" y="268" fill="var(--muted)" font-size="9.5">Occupancy is a means, not a goal — low occupancy with</text>');
+    s.push('<text x="' + BX + '" y="282" fill="var(--muted)" font-size="9.5">high ILP or async TMEM still saturates compute.</text>');
+    $("ch4-svg").innerHTML = s.join("");
+  }
+
+  function render() {
+    var p = readParams();
+    var r = calc(p);
+    var wgmma = p.mode === "tc", umma = p.mode === "tcgen05", isTC = wgmma || umma;
+    $("ch4-o-thr").textContent = r.valid || r.threads ? fmt(r.threads, 0) + " (" + r.warps + " warp)" : "–";
+    $("ch4-o-reg").textContent = umma ? "~" + fmt(r.regsEst, 0) + " (TMEM " + kb(r.tmemBytes) + " / 256 KiB SM)" : fmt(r.regsEst, 0) + " (accumulators " + fmt(r.acc, 0) + ")";
+    $("ch4-o-smem").textContent = kb(r.smemBlock) + (p.stages > 1 ? " (" + p.stages + "-stage)" : "");
+    $("ch4-o-blk").textContent = r.blocksSM + " (" + r.limiter + ")";
+    $("ch4-o-occ").textContent = fmt(r.occ * 100, 0) + " %";
+    $("ch4-o-ai").textContent = umma ? fmt(r.ai, 1) + " FLOP/B (" + fmt(r.aiReuse2x, 1) + " w/ 2× reuse)" : fmt(r.ai, 1) + " FLOP/B";
+    $("ch4-o-ridge").textContent = fmt(r.ridge, 1) + " FLOP/B";
+    $("ch4-o-cap").textContent = fmt(r.capTF, 1) + " / " + fmt(p.peak, 1) + " TFLOP/s";
+    $("ch4-o-gm").textContent = "K/" + fmt(r.gmemDiv, 1) + " = " + fmt(r.gmemPer, 0);
+    $("ch4-o-sm").textContent = umma ? "0 (async TMA → SMEM → tcgen05)" : (wgmma ? "0 (wgmma reads SMEM directly)" : "K·" + fmt((p.TM + p.TN) / (p.TM * p.TN), 3) + " = " + fmt(r.smemPer, 0));
+    $("ch4-o-fma").textContent = isTC ? "n/a (Tensor Core MMA)" : fmt(r.fmaPerLoad, 2);
+    $("ch4-o-wave").textContent = r.waves === null ? r.blocks + " CTAs · wave – · fill –" :
+      r.blocks + " CTAs · " + r.waves + " wave · whole run " + fmt(r.lastFill * 100, 0) + "% · last wave " + fmt(r.lastWave * 100, 1) + "%";
+    $("ch4-o-quant").textContent = fmt(r.quant * 100, 2) + " %" + (r.quant < 0.999 ? "  (edge-CTA waste)" : "");
+    $("ch4-warn").innerHTML = r.warns.length ? r.warns.map(function (w) { return '<span style="color:var(--amber);">⚠ ' + w + "</span>"; }).join("<br>") : '<span style="color:var(--green);">No constraint is violated</span>';
+    draw(p, r);
+  }
+
+  function setPeakDefaults() {
+    var m = $("ch4-mode").value, g = GPUS[$("ch4-gpu").value], tc = m === "tc" || m === "tcgen05";
+    $("ch4-peak").value = tc ? (g.peakTC || g.peak) : g.peak;
+    $("ch4-bw").value = g.bw;
+  }
+
+  function applyPreset(name) {
+    var pr = PRESETS[name];
+    if (pr.gpu) $("ch4-gpu").value = pr.gpu;
+    $("ch4-mode").value = pr.mode; $("ch4-bytes").value = pr.bytes;
+    $("ch4-bm").value = pr.BM; $("ch4-bn").value = pr.BN; $("ch4-bk").value = pr.BK;
+    $("ch4-tm").value = pr.TM; $("ch4-tn").value = pr.TN; $("ch4-st").value = pr.stages; $("ch4-wg").value = pr.wg;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-ch4-preset]"), function (b) {
+      b.classList.toggle("lab-btn-primary", b.getAttribute("data-ch4-preset") === name);
+    });
+    setPeakDefaults();
+    render();
+  }
+
+  ["ch4-mode", "ch4-gpu"].forEach(function (id) { $(id).addEventListener("change", function () { setPeakDefaults(); render(); }); });
+  ["ch4-bytes", "ch4-size", "ch4-bm", "ch4-bn", "ch4-bk", "ch4-tm", "ch4-tn", "ch4-st", "ch4-wg"].forEach(function (id) { $(id).addEventListener("change", render); });
+  ["ch4-peak", "ch4-bw"].forEach(function (id) { $(id).addEventListener("input", render); });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-ch4-preset]"), function (b) {
+    b.addEventListener("click", function () { applyPreset(b.getAttribute("data-ch4-preset")); });
+  });
+
+  applyPreset("d2");
+})();
+
+</script>
+</body>
+</html>

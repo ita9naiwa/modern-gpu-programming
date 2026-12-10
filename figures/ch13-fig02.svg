@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c13-svg" viewBox="0 0 920 304" role="img" aria-label="CuTe DSL five-stage compile path from Python source through AST preprocessing, meta-stage tracing, MLIR cute dialect, NVVM and PTX, and ptxas SASS cubin, with K7 B300 trace" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <defs>
+    <marker id="c13a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+  </defs>
+
+  <!-- 6 pipeline boxes (source + 5 stages), w=136, gap=16 -->
+  <g font-size="11.5">
+    <rect x="12" y="20" width="136" height="72" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+    <text x="80" y="43" text-anchor="middle" font-weight="700">Python source</text>
+    <text x="80" y="62" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10" fill="#4b5563">@cute.jit</text>
+    <text x="80" y="78" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10" fill="#4b5563">@cute.kernel</text>
+
+    <rect x="164" y="20" width="136" height="72" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+    <text x="232" y="43" text-anchor="middle" font-weight="700">① AST preprocess</text>
+    <text x="232" y="62" text-anchor="middle" font-size="10.5" fill="#4b5563">if / for → IR calls</text>
+    <text x="232" y="78" text-anchor="middle" font-size="10.5" fill="#4b5563">(pre-staging)</text>
+
+    <rect x="316" y="20" width="136" height="72" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="384" y="43" text-anchor="middle" font-weight="700">② Meta-stage</text>
+    <text x="384" y="62" text-anchor="middle" font-size="10.5" fill="#4b5563">proxy value trace</text>
+    <text x="384" y="78" text-anchor="middle" font-size="10.5" fill="#4b5563">print() runs here</text>
+
+    <rect x="468" y="20" width="136" height="72" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="536" y="43" text-anchor="middle" font-weight="700">③ MLIR (cute)</text>
+    <text x="536" y="62" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#4b5563">!cute.layout&lt;</text>
+    <text x="536" y="78" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#4b5563">"(32,32):(32,1)"&gt;</text>
+
+    <rect x="620" y="20" width="136" height="72" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+    <text x="688" y="43" text-anchor="middle" font-weight="700">④ NVVM → PTX</text>
+    <text x="688" y="62" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#4b5563">.loc 1 &lt;ln&gt; &lt;col&gt;</text>
+    <text x="688" y="78" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#4b5563">.target sm_103a</text>
+
+    <rect x="772" y="20" width="136" height="72" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+    <text x="840" y="43" text-anchor="middle" font-weight="700">⑤ ptxas → SASS</text>
+    <text x="840" y="62" text-anchor="middle" font-size="10.5" fill="#4b5563">cubin → driver</text>
+    <text x="840" y="78" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#4b5563">.launch(grid, block)</text>
+  </g>
+
+  <g stroke="#4b5563" stroke-width="1.6">
+    <line x1="149" y1="56" x2="161" y2="56" marker-end="url(#c13a2)"/>
+    <line x1="301" y1="56" x2="313" y2="56" marker-end="url(#c13a2)"/>
+    <line x1="453" y1="56" x2="465" y2="56" marker-end="url(#c13a2)"/>
+    <line x1="605" y1="56" x2="617" y2="56" marker-end="url(#c13a2)"/>
+    <line x1="757" y1="56" x2="769" y2="56" marker-end="url(#c13a2)"/>
+  </g>
+
+  <g font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10">
+    <line x1="536" y1="94" x2="536" y2="112" stroke="#2563eb" stroke-dasharray="3 3"/>
+    <text x="536" y="126" text-anchor="middle" fill="#2563eb">CUTE_DSL_KEEP=ir → .mlir</text>
+
+    <line x1="688" y1="94" x2="688" y2="112" stroke="#d97706" stroke-dasharray="3 3"/>
+    <text x="688" y="126" text-anchor="middle" fill="#d97706">CUTE_DSL_KEEP=ptx → .ptx</text>
+
+    <line x1="840" y1="94" x2="840" y2="112" stroke="#059669" stroke-dasharray="3 3"/>
+    <text x="840" y="126" text-anchor="middle" fill="#059669">=cubin,sass → .sass</text>
+  </g>
+
+  <!-- Bottom aligned B300 trace card -->
+  <rect x="12" y="148" width="896" height="142" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="28" y="173" font-size="12.5" font-weight="700" fill="#111827">Measured on B300 · one K7 SMEM store traced across stages (kernels/k7_layout_swizzle_swz.py:16)</text>
+
+  <g font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11.5">
+    <text x="28" y="200" font-weight="700" fill="#059669">Python</text>
+    <text x="98" y="200" fill="#111827">sX[(r, lane)] = gIn[(r, lane)]</text>
+
+    <text x="28" y="224" font-weight="700" fill="#2563eb">MLIR</text>
+    <text x="98" y="224" fill="#111827">cute.memref.store(%view, %coord_2, %3) : (!memref_smem_f32, !cute.coord&lt;"(1,?)"&gt;, f32)</text>
+
+    <text x="28" y="248" font-weight="700" fill="#d97706">PTX</text>
+    <text x="98" y="248" fill="#111827">.loc 1 15 8 · or.b32 %r8, %r5, 128 · xor.b32 %r9, %r8, 4 · st.shared.b32 [%r10], %r7</text>
+
+    <text x="28" y="272" font-weight="700" fill="#059669">SASS</text>
+    <text x="98" y="272" fill="#111827">//## File "…k7_layout_swizzle.py", line 15 · STS [R26], R25</text>
+  </g>
+</svg>

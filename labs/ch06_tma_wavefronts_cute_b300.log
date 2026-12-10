@@ -1,0 +1,46 @@
+
+[B] CuTe Python LdMatrix8x8x16bOp(x4) on 128x64 fp16 tile (128 B row), 65536 iters/warp, 1184 blocks x 1 warp
+  ldmatrix none          median   4.1706 ms   min   4.1492   max   4.2229   mismatches=0
+  ldmatrix swz(3,3,3)    median   0.5318 ms   min   0.5294   max   0.5374   mismatches=0
+  ldmatrix none / swz(3,3,3) time ratio = 7.84
+ALL CH06 WAVEFRONT & LDMATRIX CHECKS PASSED
+--- MODE: stride_1 ---
+RAN stride_1
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                   303104
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_2 ---
+RAN stride_2
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                   606208
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_3 ---
+RAN stride_3
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                   303104
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_4 ---
+RAN stride_4
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                  1212416
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_8 ---
+RAN stride_8
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                  2424832
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_16 ---
+RAN stride_16
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                  4849664
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_17 ---
+RAN stride_17
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                   303104
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_32 ---
+RAN stride_32
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                  9699328
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: stride_33 ---
+RAN stride_33
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                   303104
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104
+--- MODE: broadcast ---
+RAN broadcast
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                   303104
+    smsp__inst_executed_op_shared_ld.sum                        inst       303104

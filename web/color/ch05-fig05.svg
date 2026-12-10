@@ -1,0 +1,417 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 300" role="img" aria-label="8x24 column-major matrix cut into 4x8 tiles by zipped_divide" style="color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<defs><rect id="c5d" width="26" height="20" rx="3"/></defs>
+<text x="20" y="20" font-size="12" fill="currentColor" font-family="'JetBrains Mono',Menlo,Consolas,monospace">A = (8,24):(1,8) (column-major)   cute.zipped_divide(A, (4, 8)) = ((4,8),(2,3)):((1,8),(4,64))</text>
+<g fill="#1e40af" stroke="#1e40af" fill-opacity="0.2">
+<use href="#c5d" x="21" y="41"/>
+<use href="#c5d" x="49" y="41"/>
+<use href="#c5d" x="77" y="41"/>
+<use href="#c5d" x="105" y="41"/>
+<use href="#c5d" x="133" y="41"/>
+<use href="#c5d" x="161" y="41"/>
+<use href="#c5d" x="189" y="41"/>
+<use href="#c5d" x="217" y="41"/>
+<use href="#c5d" x="21" y="63"/>
+<use href="#c5d" x="49" y="63"/>
+<use href="#c5d" x="77" y="63"/>
+<use href="#c5d" x="105" y="63"/>
+<use href="#c5d" x="133" y="63"/>
+<use href="#c5d" x="161" y="63"/>
+<use href="#c5d" x="189" y="63"/>
+<use href="#c5d" x="217" y="63"/>
+<use href="#c5d" x="21" y="85"/>
+<use href="#c5d" x="49" y="85"/>
+<use href="#c5d" x="77" y="85"/>
+<use href="#c5d" x="105" y="85"/>
+<use href="#c5d" x="133" y="85"/>
+<use href="#c5d" x="161" y="85"/>
+<use href="#c5d" x="189" y="85"/>
+<use href="#c5d" x="217" y="85"/>
+<use href="#c5d" x="21" y="107"/>
+<use href="#c5d" x="49" y="107"/>
+<use href="#c5d" x="77" y="107"/>
+<use href="#c5d" x="105" y="107"/>
+<use href="#c5d" x="133" y="107"/>
+<use href="#c5d" x="161" y="107"/>
+<use href="#c5d" x="189" y="107"/>
+<use href="#c5d" x="217" y="107"/>
+</g>
+<g fill="#15803d" stroke="#15803d" fill-opacity="0.2">
+<use href="#c5d" x="21" y="129"/>
+<use href="#c5d" x="49" y="129"/>
+<use href="#c5d" x="77" y="129"/>
+<use href="#c5d" x="105" y="129"/>
+<use href="#c5d" x="133" y="129"/>
+<use href="#c5d" x="161" y="129"/>
+<use href="#c5d" x="189" y="129"/>
+<use href="#c5d" x="217" y="129"/>
+<use href="#c5d" x="21" y="151"/>
+<use href="#c5d" x="49" y="151"/>
+<use href="#c5d" x="77" y="151"/>
+<use href="#c5d" x="105" y="151"/>
+<use href="#c5d" x="133" y="151"/>
+<use href="#c5d" x="161" y="151"/>
+<use href="#c5d" x="189" y="151"/>
+<use href="#c5d" x="217" y="151"/>
+<use href="#c5d" x="21" y="173"/>
+<use href="#c5d" x="49" y="173"/>
+<use href="#c5d" x="77" y="173"/>
+<use href="#c5d" x="105" y="173"/>
+<use href="#c5d" x="133" y="173"/>
+<use href="#c5d" x="161" y="173"/>
+<use href="#c5d" x="189" y="173"/>
+<use href="#c5d" x="217" y="173"/>
+<use href="#c5d" x="21" y="195"/>
+<use href="#c5d" x="49" y="195"/>
+<use href="#c5d" x="77" y="195"/>
+<use href="#c5d" x="105" y="195"/>
+<use href="#c5d" x="133" y="195"/>
+<use href="#c5d" x="161" y="195"/>
+<use href="#c5d" x="189" y="195"/>
+<use href="#c5d" x="217" y="195"/>
+</g>
+<g fill="#b45309" stroke="#b45309" fill-opacity="0.2">
+<use href="#c5d" x="245" y="41"/>
+<use href="#c5d" x="273" y="41"/>
+<use href="#c5d" x="301" y="41"/>
+<use href="#c5d" x="329" y="41"/>
+<use href="#c5d" x="357" y="41"/>
+<use href="#c5d" x="385" y="41"/>
+<use href="#c5d" x="413" y="41"/>
+<use href="#c5d" x="441" y="41"/>
+<use href="#c5d" x="245" y="63"/>
+<use href="#c5d" x="273" y="63"/>
+<use href="#c5d" x="301" y="63"/>
+<use href="#c5d" x="329" y="63"/>
+<use href="#c5d" x="357" y="63"/>
+<use href="#c5d" x="385" y="63"/>
+<use href="#c5d" x="413" y="63"/>
+<use href="#c5d" x="441" y="63"/>
+<use href="#c5d" x="245" y="85"/>
+<use href="#c5d" x="273" y="85"/>
+<use href="#c5d" x="301" y="85"/>
+<use href="#c5d" x="329" y="85"/>
+<use href="#c5d" x="357" y="85"/>
+<use href="#c5d" x="385" y="85"/>
+<use href="#c5d" x="413" y="85"/>
+<use href="#c5d" x="441" y="85"/>
+<use href="#c5d" x="245" y="107"/>
+<use href="#c5d" x="273" y="107"/>
+<use href="#c5d" x="301" y="107"/>
+<use href="#c5d" x="329" y="107"/>
+<use href="#c5d" x="357" y="107"/>
+<use href="#c5d" x="385" y="107"/>
+<use href="#c5d" x="413" y="107"/>
+<use href="#c5d" x="441" y="107"/>
+</g>
+<g fill="#5b21b6" stroke="#5b21b6" fill-opacity="0.2">
+<use href="#c5d" x="245" y="129"/>
+<use href="#c5d" x="273" y="129"/>
+<use href="#c5d" x="301" y="129"/>
+<use href="#c5d" x="329" y="129"/>
+<use href="#c5d" x="357" y="129"/>
+<use href="#c5d" x="385" y="129"/>
+<use href="#c5d" x="413" y="129"/>
+<use href="#c5d" x="441" y="129"/>
+<use href="#c5d" x="245" y="151"/>
+<use href="#c5d" x="273" y="151"/>
+<use href="#c5d" x="301" y="151"/>
+<use href="#c5d" x="329" y="151"/>
+<use href="#c5d" x="357" y="151"/>
+<use href="#c5d" x="385" y="151"/>
+<use href="#c5d" x="413" y="151"/>
+<use href="#c5d" x="441" y="151"/>
+<use href="#c5d" x="245" y="173"/>
+<use href="#c5d" x="273" y="173"/>
+<use href="#c5d" x="301" y="173"/>
+<use href="#c5d" x="329" y="173"/>
+<use href="#c5d" x="357" y="173"/>
+<use href="#c5d" x="385" y="173"/>
+<use href="#c5d" x="413" y="173"/>
+<use href="#c5d" x="441" y="173"/>
+<use href="#c5d" x="245" y="195"/>
+<use href="#c5d" x="273" y="195"/>
+<use href="#c5d" x="301" y="195"/>
+<use href="#c5d" x="329" y="195"/>
+<use href="#c5d" x="357" y="195"/>
+<use href="#c5d" x="385" y="195"/>
+<use href="#c5d" x="413" y="195"/>
+<use href="#c5d" x="441" y="195"/>
+</g>
+<g fill="#be123c" stroke="#be123c" fill-opacity="0.2">
+<use href="#c5d" x="469" y="41"/>
+<use href="#c5d" x="497" y="41"/>
+<use href="#c5d" x="525" y="41"/>
+<use href="#c5d" x="553" y="41"/>
+<use href="#c5d" x="581" y="41"/>
+<use href="#c5d" x="609" y="41"/>
+<use href="#c5d" x="637" y="41"/>
+<use href="#c5d" x="665" y="41"/>
+<use href="#c5d" x="469" y="63"/>
+<use href="#c5d" x="497" y="63"/>
+<use href="#c5d" x="525" y="63"/>
+<use href="#c5d" x="553" y="63"/>
+<use href="#c5d" x="581" y="63"/>
+<use href="#c5d" x="609" y="63"/>
+<use href="#c5d" x="637" y="63"/>
+<use href="#c5d" x="665" y="63"/>
+<use href="#c5d" x="469" y="85"/>
+<use href="#c5d" x="497" y="85"/>
+<use href="#c5d" x="525" y="85"/>
+<use href="#c5d" x="553" y="85"/>
+<use href="#c5d" x="581" y="85"/>
+<use href="#c5d" x="609" y="85"/>
+<use href="#c5d" x="637" y="85"/>
+<use href="#c5d" x="665" y="85"/>
+<use href="#c5d" x="469" y="107"/>
+<use href="#c5d" x="497" y="107"/>
+<use href="#c5d" x="525" y="107"/>
+<use href="#c5d" x="553" y="107"/>
+<use href="#c5d" x="581" y="107"/>
+<use href="#c5d" x="609" y="107"/>
+<use href="#c5d" x="637" y="107"/>
+<use href="#c5d" x="665" y="107"/>
+</g>
+<g fill="#0f766e" stroke="#0f766e" fill-opacity="0.2">
+<use href="#c5d" x="469" y="129"/>
+<use href="#c5d" x="497" y="129"/>
+<use href="#c5d" x="525" y="129"/>
+<use href="#c5d" x="553" y="129"/>
+<use href="#c5d" x="581" y="129"/>
+<use href="#c5d" x="609" y="129"/>
+<use href="#c5d" x="637" y="129"/>
+<use href="#c5d" x="665" y="129"/>
+<use href="#c5d" x="469" y="151"/>
+<use href="#c5d" x="497" y="151"/>
+<use href="#c5d" x="525" y="151"/>
+<use href="#c5d" x="553" y="151"/>
+<use href="#c5d" x="581" y="151"/>
+<use href="#c5d" x="609" y="151"/>
+<use href="#c5d" x="637" y="151"/>
+<use href="#c5d" x="665" y="151"/>
+<use href="#c5d" x="469" y="173"/>
+<use href="#c5d" x="497" y="173"/>
+<use href="#c5d" x="525" y="173"/>
+<use href="#c5d" x="553" y="173"/>
+<use href="#c5d" x="581" y="173"/>
+<use href="#c5d" x="609" y="173"/>
+<use href="#c5d" x="637" y="173"/>
+<use href="#c5d" x="665" y="173"/>
+<use href="#c5d" x="469" y="195"/>
+<use href="#c5d" x="497" y="195"/>
+<use href="#c5d" x="525" y="195"/>
+<use href="#c5d" x="553" y="195"/>
+<use href="#c5d" x="581" y="195"/>
+<use href="#c5d" x="609" y="195"/>
+<use href="#c5d" x="637" y="195"/>
+<use href="#c5d" x="665" y="195"/>
+</g>
+<g text-anchor="middle" fill="currentColor" font-size="9" font-family="'JetBrains Mono',Menlo,Consolas,monospace">
+<text x="34" y="55">0</text>
+<text x="62" y="55">8</text>
+<text x="90" y="55">16</text>
+<text x="118" y="55">24</text>
+<text x="146" y="55">32</text>
+<text x="174" y="55">40</text>
+<text x="202" y="55">48</text>
+<text x="230" y="55">56</text>
+<text x="258" y="55">64</text>
+<text x="286" y="55">72</text>
+<text x="314" y="55">80</text>
+<text x="342" y="55">88</text>
+<text x="370" y="55">96</text>
+<text x="398" y="55">104</text>
+<text x="426" y="55">112</text>
+<text x="454" y="55">120</text>
+<text x="482" y="55">128</text>
+<text x="510" y="55">136</text>
+<text x="538" y="55">144</text>
+<text x="566" y="55">152</text>
+<text x="594" y="55">160</text>
+<text x="622" y="55">168</text>
+<text x="650" y="55">176</text>
+<text x="678" y="55">184</text>
+<text x="34" y="77">1</text>
+<text x="62" y="77">9</text>
+<text x="90" y="77">17</text>
+<text x="118" y="77">25</text>
+<text x="146" y="77">33</text>
+<text x="174" y="77">41</text>
+<text x="202" y="77">49</text>
+<text x="230" y="77">57</text>
+<text x="258" y="77">65</text>
+<text x="286" y="77">73</text>
+<text x="314" y="77">81</text>
+<text x="342" y="77">89</text>
+<text x="370" y="77">97</text>
+<text x="398" y="77">105</text>
+<text x="426" y="77">113</text>
+<text x="454" y="77">121</text>
+<text x="482" y="77">129</text>
+<text x="510" y="77">137</text>
+<text x="538" y="77">145</text>
+<text x="566" y="77">153</text>
+<text x="594" y="77">161</text>
+<text x="622" y="77">169</text>
+<text x="650" y="77">177</text>
+<text x="678" y="77">185</text>
+<text x="34" y="99">2</text>
+<text x="62" y="99">10</text>
+<text x="90" y="99">18</text>
+<text x="118" y="99">26</text>
+<text x="146" y="99">34</text>
+<text x="174" y="99">42</text>
+<text x="202" y="99">50</text>
+<text x="230" y="99">58</text>
+<text x="258" y="99">66</text>
+<text x="286" y="99">74</text>
+<text x="314" y="99">82</text>
+<text x="342" y="99">90</text>
+<text x="370" y="99">98</text>
+<text x="398" y="99">106</text>
+<text x="426" y="99">114</text>
+<text x="454" y="99">122</text>
+<text x="482" y="99">130</text>
+<text x="510" y="99">138</text>
+<text x="538" y="99">146</text>
+<text x="566" y="99">154</text>
+<text x="594" y="99">162</text>
+<text x="622" y="99">170</text>
+<text x="650" y="99">178</text>
+<text x="678" y="99">186</text>
+<text x="34" y="121">3</text>
+<text x="62" y="121">11</text>
+<text x="90" y="121">19</text>
+<text x="118" y="121">27</text>
+<text x="146" y="121">35</text>
+<text x="174" y="121">43</text>
+<text x="202" y="121">51</text>
+<text x="230" y="121">59</text>
+<text x="258" y="121">67</text>
+<text x="286" y="121">75</text>
+<text x="314" y="121">83</text>
+<text x="342" y="121">91</text>
+<text x="370" y="121">99</text>
+<text x="398" y="121">107</text>
+<text x="426" y="121">115</text>
+<text x="454" y="121">123</text>
+<text x="482" y="121">131</text>
+<text x="510" y="121">139</text>
+<text x="538" y="121">147</text>
+<text x="566" y="121">155</text>
+<text x="594" y="121">163</text>
+<text x="622" y="121">171</text>
+<text x="650" y="121">179</text>
+<text x="678" y="121">187</text>
+<text x="34" y="143">4</text>
+<text x="62" y="143">12</text>
+<text x="90" y="143">20</text>
+<text x="118" y="143">28</text>
+<text x="146" y="143">36</text>
+<text x="174" y="143">44</text>
+<text x="202" y="143">52</text>
+<text x="230" y="143">60</text>
+<text x="258" y="143">68</text>
+<text x="286" y="143">76</text>
+<text x="314" y="143">84</text>
+<text x="342" y="143">92</text>
+<text x="370" y="143">100</text>
+<text x="398" y="143">108</text>
+<text x="426" y="143">116</text>
+<text x="454" y="143">124</text>
+<text x="482" y="143">132</text>
+<text x="510" y="143">140</text>
+<text x="538" y="143">148</text>
+<text x="566" y="143">156</text>
+<text x="594" y="143">164</text>
+<text x="622" y="143">172</text>
+<text x="650" y="143">180</text>
+<text x="678" y="143">188</text>
+<text x="34" y="165">5</text>
+<text x="62" y="165">13</text>
+<text x="90" y="165">21</text>
+<text x="118" y="165">29</text>
+<text x="146" y="165">37</text>
+<text x="174" y="165">45</text>
+<text x="202" y="165">53</text>
+<text x="230" y="165">61</text>
+<text x="258" y="165">69</text>
+<text x="286" y="165">77</text>
+<text x="314" y="165">85</text>
+<text x="342" y="165">93</text>
+<text x="370" y="165">101</text>
+<text x="398" y="165">109</text>
+<text x="426" y="165">117</text>
+<text x="454" y="165">125</text>
+<text x="482" y="165">133</text>
+<text x="510" y="165">141</text>
+<text x="538" y="165">149</text>
+<text x="566" y="165">157</text>
+<text x="594" y="165">165</text>
+<text x="622" y="165">173</text>
+<text x="650" y="165">181</text>
+<text x="678" y="165">189</text>
+<text x="34" y="187">6</text>
+<text x="62" y="187">14</text>
+<text x="90" y="187">22</text>
+<text x="118" y="187">30</text>
+<text x="146" y="187">38</text>
+<text x="174" y="187">46</text>
+<text x="202" y="187">54</text>
+<text x="230" y="187">62</text>
+<text x="258" y="187">70</text>
+<text x="286" y="187">78</text>
+<text x="314" y="187">86</text>
+<text x="342" y="187">94</text>
+<text x="370" y="187">102</text>
+<text x="398" y="187">110</text>
+<text x="426" y="187">118</text>
+<text x="454" y="187">126</text>
+<text x="482" y="187">134</text>
+<text x="510" y="187">142</text>
+<text x="538" y="187">150</text>
+<text x="566" y="187">158</text>
+<text x="594" y="187">166</text>
+<text x="622" y="187">174</text>
+<text x="650" y="187">182</text>
+<text x="678" y="187">190</text>
+<text x="34" y="209">7</text>
+<text x="62" y="209">15</text>
+<text x="90" y="209">23</text>
+<text x="118" y="209">31</text>
+<text x="146" y="209">39</text>
+<text x="174" y="209">47</text>
+<text x="202" y="209">55</text>
+<text x="230" y="209">63</text>
+<text x="258" y="209">71</text>
+<text x="286" y="209">79</text>
+<text x="314" y="209">87</text>
+<text x="342" y="209">95</text>
+<text x="370" y="209">103</text>
+<text x="398" y="209">111</text>
+<text x="426" y="209">119</text>
+<text x="454" y="209">127</text>
+<text x="482" y="209">135</text>
+<text x="510" y="209">143</text>
+<text x="538" y="209">151</text>
+<text x="566" y="209">159</text>
+<text x="594" y="209">167</text>
+<text x="622" y="209">175</text>
+<text x="650" y="209">183</text>
+<text x="678" y="209">191</text>
+</g><g fill="none" stroke="currentColor" stroke-width="2">
+<rect x="20" y="40" width="224" height="88"/>
+<rect x="244" y="40" width="224" height="88"/>
+<rect x="468" y="40" width="224" height="88"/>
+<rect x="20" y="128" width="224" height="88"/>
+<rect x="244" y="128" width="224" height="88"/>
+<rect x="468" y="128" width="224" height="88"/>
+</g><g text-anchor="middle" fill="#4b5563" font-size="11" font-family="'JetBrains Mono',Menlo,Consolas,monospace">
+<text x="132" y="236">tile (0,0) → start offset 0</text>
+<text x="132" y="254">tile (1,0) → start offset 4</text>
+<text x="356" y="236">tile (0,1) → start offset 64</text>
+<text x="356" y="254">tile (1,1) → start offset 68</text>
+<text x="580" y="236">tile (0,2) → start offset 128</text>
+<text x="580" y="254">tile (1,2) → start offset 132</text>
+</g>
+<text x="20" y="292" font-size="12" fill="currentColor" font-family="'JetBrains Mono',Menlo,Consolas,monospace">Example: Z((3,7),(1,2)) = 3·1 + 7·8 + 1·4 + 2·64 = 191 = A(7,23) = 7 + 23·8 = 191</text>
+</svg>

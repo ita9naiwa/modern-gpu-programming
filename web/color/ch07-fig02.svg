@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c7-svg" viewBox="0 0 760 284" role="img" aria-label="mbarrier state machine in CuTe Python and PTX: arrive_and_expect_tx, complete_tx, phase flip, and try_wait" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:#ffffff;">
+  <rect x="0" y="0" width="760" height="284" fill="#ffffff"/>
+  <rect x="18" y="34" width="208" height="68" rx="8" style="fill:#eff6ff;stroke:#2563eb;stroke-width:2"/>
+  <text x="122" y="55" text-anchor="middle" style="fill:#1d4ed8;font-size:12px;font-weight:700">Producer (elect_one)</text>
+  <text x="122" y="73" text-anchor="middle" style="fill:#111827;font-size:10.2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">mbarrier_arrive_and_expect_tx</text>
+  <text x="122" y="90" text-anchor="middle" style="fill:#475569;font-size:10px">(bar, 16384) · arrive.expect_tx</text>
+  <line x1="226" y1="70" x2="256" y2="96" style="stroke:#2563eb;stroke-width:2"/>
+  <polygon points="256,96 245,94 251,85" style="fill:#2563eb"/>
+
+  <rect x="18" y="160" width="208" height="64" rx="8" style="fill:#ecfdf5;stroke:#059669;stroke-width:2"/>
+  <text x="122" y="182" text-anchor="middle" style="fill:#047857;font-size:12px;font-weight:700">TMA Engine (async proxy)</text>
+  <text x="122" y="200" text-anchor="middle" style="fill:#111827;font-size:10.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">complete_tx(8192) × 2</text>
+  <text x="122" y="215" text-anchor="middle" style="fill:#475569;font-size:10px">A (8,192 B) + B (8,192 B)</text>
+  <line x1="226" y1="190" x2="256" y2="164" style="stroke:#059669;stroke-width:2"/>
+  <polygon points="256,164 251,175 245,166" style="fill:#059669"/>
+
+  <rect x="258" y="56" width="240" height="142" rx="10" style="fill:#f5f3ff;stroke:#7c3aed;stroke-width:2.4"/>
+  <text x="378" y="80" text-anchor="middle" style="fill:#5b21b6;font-size:13px;font-weight:700">mbarrier (.b64, 8 B SMEM)</text>
+  <text x="276" y="106" style="fill:#111827;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">expected  = 1</text>
+  <text x="276" y="128" style="fill:#111827;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">pending   = 1 → 0 → 1 (re-armed)</text>
+  <text x="276" y="150" style="fill:#111827;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">tx_count  = +16,384 B → 0 B</text>
+  <text x="276" y="174" style="fill:#5b21b6;font-size:12px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">phase bit = 0 → 1</text>
+
+  <rect x="528" y="34" width="214" height="72" rx="8" style="fill:#fffbeb;stroke:#d97706;stroke-width:2"/>
+  <text x="635" y="55" text-anchor="middle" style="fill:#b45309;font-size:12px;font-weight:700">Phase-Flip Condition</text>
+  <text x="635" y="74" text-anchor="middle" style="fill:#111827;font-size:10.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">pending == 0 and tx == 0</text>
+  <text x="635" y="92" text-anchor="middle" style="fill:#475569;font-size:10.2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">phase ^= 1; pending = expected</text>
+  <line x1="498" y1="98" x2="528" y2="74" style="stroke:#d97706;stroke-width:2"/>
+
+  <rect x="528" y="152" width="214" height="74" rx="8" style="fill:#ecfdf5;stroke:#059669;stroke-width:2"/>
+  <text x="635" y="173" text-anchor="middle" style="fill:#047857;font-size:12px;font-weight:700">Consumer Warps</text>
+  <text x="635" y="192" text-anchor="middle" style="fill:#111827;font-size:10.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">mbarrier_try_wait(bar, 0)</text>
+  <text x="635" y="210" text-anchor="middle" style="fill:#475569;font-size:10px">try_wait.parity(0): true ⇔ bit ≠ 0</text>
+  <line x1="528" y1="188" x2="498" y2="164" style="stroke:#059669;stroke-width:2;stroke-dasharray:5 4"/>
+
+  <rect x="18" y="242" width="724" height="28" rx="5" style="fill:#f8fafc;stroke:#dfe1e6;stroke-width:1"/>
+  <text x="380" y="260" text-anchor="middle" style="fill:#334155;font-size:10.8px">phase bit = completed_phases mod 2 · Parity wait is valid for the active incomplete phase or the immediately preceding phase</text>
+</svg>

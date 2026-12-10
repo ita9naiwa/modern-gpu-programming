@@ -1,0 +1,582 @@
+=== h2 K1 base PTX dump (ref check on)
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(?,?)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((1,(4,4)),1,1):((0,(1@1,1@0)),0,0)">
+Compilation time: 3.1513 seconds
+Executing vector add kernel...
+Verifying results...
+Results verified successfully!
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/base.py:367: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 37.27 us per call
+Kernel execution time: 0.0373 ms
+Achieved memory throughput: 5402.25 GB/s
+First few elements of result: 
+tensor([[-0.1716, -0.4269, -2.9435],
+        [ 0.2321, -0.5372,  1.2834],
+        [-0.4233, -0.5663,  1.7596]], device='cuda:0')
+
+PASS
+[exit=0]
+ptx ~/tmp/gpu-bible-t151/h2ch13/dump_base/host_prefix_cutlass_elementwise_add_Tensorgmem_o_i641_Tensorgmem_o_i641_Tensorgmem_o_i641_128.sm_103a.ptx: ld.global.v4=0 ld.global.b32=32 st.global.v4=0 st.global.b32=16
+=== h2 K1 vec PTX dump (ref check on)
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(256,32)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((4,4),1,1):((1@1,1@0),0,0)">
+Compilation time: 0.1764 seconds
+Executing vector add kernel...
+Verifying results...
+Results verified successfully!
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/vec.py:371: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 33.55 us per call
+Kernel execution time: 0.0336 ms
+Achieved memory throughput: 6000.78 GB/s
+First few elements of result: 
+tensor([[ 0.0250, -0.7248,  1.1624],
+        [ 1.6610, -0.3118,  3.0097],
+        [-1.7007,  0.2712,  0.4408]], device='cuda:0')
+
+PASS
+[exit=0]
+ptx ~/tmp/gpu-bible-t151/h2ch13/dump_vec/host_prefix_cutlass_elementwise_add_Tensorgmem_o_4096409640961_Tensorgmem_o_4096409640961_Tensorgmem_o_4096409640961_128.sm_103a.ptx: ld.global.v4=0 ld.global.b32=0 st.global.v4=0 st.global.b32=0
+=== h2 K1 base run 1
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(?,?)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((1,(4,4)),1,1):((0,(1@1,1@0)),0,0)">
+Compilation time: 0.2226 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/base.py:367: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 37.22 us per call
+Kernel execution time: 0.0372 ms
+Achieved memory throughput: 5408.56 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 vec run 1
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(256,32)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((4,4),1,1):((1@1,1@0),0,0)">
+Compilation time: 0.1604 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/vec.py:371: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 33.77 us per call
+Kernel execution time: 0.0338 ms
+Achieved memory throughput: 5961.09 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 base run 2
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(?,?)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((1,(4,4)),1,1):((0,(1@1,1@0)),0,0)">
+Compilation time: 0.2193 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/base.py:367: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 37.28 us per call
+Kernel execution time: 0.0373 ms
+Achieved memory throughput: 5399.79 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 vec run 2
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(256,32)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((4,4),1,1):((1@1,1@0),0,0)">
+Compilation time: 0.1586 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/vec.py:371: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 33.59 us per call
+Kernel execution time: 0.0336 ms
+Achieved memory throughput: 5993.80 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 base run 3
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(?,?)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((1,(4,4)),1,1):((0,(1@1,1@0)),0,0)">
+Compilation time: 0.2192 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/base.py:367: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 37.36 us per call
+Kernel execution time: 0.0374 ms
+Achieved memory throughput: 5389.10 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 vec run 3
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(256,32)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((4,4),1,1):((1@1,1@0),0,0)">
+Compilation time: 0.1664 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/vec.py:371: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 33.60 us per call
+Kernel execution time: 0.0336 ms
+Achieved memory throughput: 5991.92 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 base run 4
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(?,?)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((1,(4,4)),1,1):((0,(1@1,1@0)),0,0)">
+Compilation time: 0.2192 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/base.py:367: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 37.22 us per call
+Kernel execution time: 0.0372 ms
+Achieved memory throughput: 5408.38 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 vec run 4
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(256,32)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((4,4),1,1):((1@1,1@0),0,0)">
+Compilation time: 0.1598 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/vec.py:371: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 33.62 us per call
+Kernel execution time: 0.0336 ms
+Achieved memory throughput: 5987.70 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 base run 5
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, "(?,?):(?{i64},1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, "((16,128),(?,?)):((?{i64},1),(?{i64 div=16},128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(?,?)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, "(16,128):(?{i64},1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, "((1,(4,4)),1,1):((0,(1,?{i64})),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((1,(4,4)),1,1):((0,(1@1,1@0)),0,0)">
+Compilation time: 0.2176 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/base.py:367: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 37.44 us per call
+Kernel execution time: 0.0374 ms
+Achieved memory throughput: 5377.96 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]
+=== h2 K1 vec run 5
+
+Running Elementwise Add test with:
+Tensor dimensions: [4096, 4096]
+Input and Output Data type: Float32
+Input tensor shapes:
+a: torch.Size([4096, 4096]), dtype: torch.float32
+b: torch.Size([4096, 4096]), dtype: torch.float32
+c: torch.Size([4096, 4096]), dtype: torch.float32
+
+Compiling kernel with cute.compile ...
+[DSL INFO] Input Tensors:
+[DSL INFO]   mA = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO]   mB = !cute.memref<f32, gmem, align<16>, "(4096,4096):(4096,1)">
+[DSL INFO] Tiling Parameters:
+[DSL INFO]   tiler_mn = (16, 128) per thread block
+[DSL INFO]   tv_layout = ((32,4),(4,4)):((64,4),(16,1))
+[DSL INFO] Tiled Tensors:
+[DSL INFO]   gA = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gB = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   gC = !cute.memref<f32, gmem, align<16>, "((16,128),(256,32)):((4096,1),(65536,128))">
+[DSL INFO]   coord tensor = !cute.coord_tensor<"(0,0)", "((16,128),(256,32)):((1@0,1@1),(16@0,128@1))">
+[DSL INFO] Sliced Tensors per thread block:
+[DSL INFO]   blkA = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkB = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkC = !cute.memref<f32, gmem, align<16>, "(16,128):(4096,1)">
+[DSL INFO]   blkCrd = !cute.coord_tensor<"(?{div=16},?{div=128})", "(16,128):(1@0,1@1)">
+[DSL INFO] Sliced Tensors per thread:
+[DSL INFO]   thrA = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrB = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrC = !cute.memref<f32, gmem, align<16>, "((4,4),1,1):((1,4096),0,0)">
+[DSL INFO]   thrCrd = !cute.coord_tensor<"(?{div=4},?{div=4})", "((4,4),1,1):((1@1,1@0),0,0)">
+Compilation time: 0.1547 seconds
+Executing vector add kernel...
+~/space/fleets/gpu-bible/tasks/151/artifacts/work/g6/g6_driver.py:14: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k1/vec.py:371: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor)
+[g6] benchmark avg time = 33.47 us per call
+Kernel execution time: 0.0335 ms
+Achieved memory throughput: 6015.75 GB/s
+First few elements of result: 
+tensor([[0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0., 0.]], device='cuda:0')
+
+PASS
+[exit=0]

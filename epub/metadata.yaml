@@ -1,0 +1,9 @@
+---
+title: Modern GPU Programming
+subtitle: From GPU hardware to Python-native CUDA
+lang: en-US
+identifier:
+  - scheme: URN
+    text: urn:gpu-engineering-bible:latex-edition
+rights: Copyright the authors of the Modern GPU Programming. Latin Modern fonts under the GUST Font License.
+---

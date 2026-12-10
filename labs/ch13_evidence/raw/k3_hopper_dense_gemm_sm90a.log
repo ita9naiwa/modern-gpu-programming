@@ -1,0 +1,41 @@
+$ (cd out/dump/k3_hopper_dense_gemm_sm90a; CUTE_DSL_DUMP_DIR=. env CUTE_DSL_ARCH=sm_90a ~/scratch/gpu-bible-t114.eXY8AP/venv/bin/python ~/scratch/gpu-bible-t114.eXY8AP/harness/cli_time.py 137438953472 ~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm.py --mnkl 4096,4096,4096,1 --tile_shape_mn 128,128 --cluster_shape_mn 1,1 --warmup_iterations 10 --iterations 50)
+  a_layout: utils.LayoutEnum,
+  b_layout: utils.LayoutEnum,
+  c_layout: utils.LayoutEnum,
+Running Hopper Dense GEMM with:
+mnkl: (4096, 4096, 4096, 1)
+A dtype: Float16, B dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Tile Shape: (128, 128), Cluster Shape: (1, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: False
+Use cold L2: False
+  self.smem_capacity = utils.get_smem_capacity_in_bytes("sm_90")
+  self.a_layout = utils.LayoutEnum.from_tensor(a)
+  self.b_layout = utils.LayoutEnum.from_tensor(b)
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+
+error: cudaErrorNoKernelImageForDevice (error code: 209) 
+❌ CUDA kernel not compatible with your GPU.
+
+ 
+
+
+  = note: error code 209
+  = note: 
+- Error name: cudaErrorNoKernelImageForDevice
+- Error code: 209
+- CUDA_TOOLKIT_PATH: not set
+- Target SM ARCH: unknown (unspecified)
+
+📊 GPU Information:
+- CUDA devices available: 1 (current: <CUdevice 0>)
+- Architecture: Blackwell (sm_103a)
+- Compatible SM archs: sm_103a
+- Total Memory: 267.69 GB
+
+  suggestion: Set env CUTE_DSL_ARCH to match your GPU architecture
+
+[exit=1]

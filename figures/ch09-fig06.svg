@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 404" role="img" aria-label="Static default state of Interactive Lab ch09-fig06: Online softmax step tracer on s = [1, 3, 2, 5], v = [2, -1, 4, 0.5], tile = 2 (output O/l = 0.498941)" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="840" height="404" fill="#ffffff"/>
+  <rect x="12" y="12" width="816" height="380" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="28" y="38" font-size="14" font-weight="700" fill="#111827">Online softmax step tracer — default preset: s = [1, 3, 2, 5], v = [2, −1, 4, 0.5], tile = 2</text>
+
+  <!-- Bar chart panel -->
+  <rect x="28" y="52" width="784" height="142" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <!-- Tile 0 background -->
+  <rect x="52" y="60" width="336" height="122" rx="4" fill="#dbeafe" opacity="0.45"/>
+  <text x="62" y="75" font-size="11" font-weight="600" fill="#1e40af">tile 0 ✓ (s = 1, 3)</text>
+  <!-- Tile 1 background -->
+  <rect x="412" y="60" width="336" height="122" rx="4" fill="#dcfce7" opacity="0.55"/>
+  <text x="422" y="75" font-size="11" font-weight="600" fill="#15803d">tile 1 ✓ (s = 2, 5)</text>
+
+  <!-- Baseline y = 166 -->
+  <line x1="44" y1="166" x2="758" y2="166" stroke="#cbd5e1" stroke-width="1.2"/>
+  <!-- Running max dashed line at m = 5 (y = 86, 16 px per unit) -->
+  <line x1="44" y1="86" x2="748" y2="86" stroke="#b45309" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="754" y="90" font-size="11.5" font-weight="700" fill="#b45309">m = 5</text>
+
+  <!-- Bars: s=[1, 3, 2, 5], height = s * 16 -->
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" text-anchor="middle">
+    <rect x="112" y="150" width="44" height="16" fill="#1e40af" opacity="0.8"/><text x="134" y="145" fill="#111827">1</text><text x="134" y="180" fill="#4b5563">0</text>
+    <rect x="276" y="118" width="44" height="48" fill="#1e40af" opacity="0.8"/><text x="298" y="113" fill="#111827">3</text><text x="298" y="180" fill="#4b5563">1</text>
+    <rect x="472" y="134" width="44" height="32" fill="#15803d" opacity="0.8"/><text x="494" y="129" fill="#111827">2</text><text x="494" y="180" fill="#4b5563">2</text>
+    <rect x="636" y="86"  width="44" height="80" fill="#15803d" opacity="0.8"/><text x="658" y="81"  fill="#111827">5</text><text x="658" y="180" fill="#4b5563">3</text>
+  </g>
+
+  <!-- 6 Stat cards -->
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace">
+    <rect x="28"  y="206" width="122" height="50" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="89"  y="228" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">5</text>
+    <text x="89"  y="245" font-size="9.5" font-family="sans-serif" text-anchor="middle" fill="#4b5563">m (running max)</text>
+
+    <rect x="160" y="206" width="122" height="50" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="221" y="228" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">1.203438</text>
+    <text x="221" y="245" font-size="9.5" font-family="sans-serif" text-anchor="middle" fill="#4b5563">l (running Σexp)</text>
+
+    <rect x="292" y="206" width="122" height="50" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="353" y="228" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">0.600444</text>
+    <text x="353" y="245" font-size="9.5" font-family="sans-serif" text-anchor="middle" fill="#4b5563">O (unnormalized)</text>
+
+    <rect x="424" y="206" width="126" height="50" rx="7" fill="#dcfce7" stroke="#15803d"/>
+    <text x="487" y="228" font-size="13" font-weight="700" text-anchor="middle" fill="#15803d">0.4989408</text>
+    <text x="487" y="245" font-size="9.5" font-family="sans-serif" text-anchor="middle" fill="#111827">Online O / l</text>
+
+    <rect x="560" y="206" width="126" height="50" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="623" y="228" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">0.4989408</text>
+    <text x="623" y="245" font-size="9.5" font-family="sans-serif" text-anchor="middle" fill="#4b5563">naive softmax · V</text>
+
+    <rect x="696" y="206" width="116" height="50" rx="7" fill="#dcfce7" stroke="#15803d"/>
+    <text x="754" y="228" font-size="13" font-weight="700" text-anchor="middle" fill="#15803d">0.00e+00</text>
+    <text x="754" y="245" font-size="9.5" font-family="sans-serif" text-anchor="middle" fill="#111827">|online − naive|</text>
+  </g>
+
+  <!-- Step table -->
+  <rect x="28" y="268" width="784" height="84" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="28" y1="294" x2="812" y2="294" stroke="#cbd5e1"/>
+  <line x1="28" y1="322" x2="812" y2="322" stroke="#e2e8f0"/>
+  <g font-size="11" font-weight="700" fill="#4b5563">
+    <text x="42"  y="285">Tile</text>
+    <text x="108" y="285">Scores</text>
+    <text x="206" y="285">Tile max</text>
+    <text x="304" y="285">m_old → m_new</text>
+    <text x="454" y="285">α = exp(m_old − m_new)</text>
+    <text x="640" y="285">l_new</text>
+    <text x="728" y="285">O_new</text>
+  </g>
+  <g font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#111827">
+    <text x="42"  y="313">0</text>
+    <text x="108" y="313">1, 3</text>
+    <text x="206" y="313">3</text>
+    <text x="304" y="313">−∞ → 3</text>
+    <text x="454" y="313">0</text>
+    <text x="640" y="313">1.135335</text>
+    <text x="728" y="313">−0.729329</text>
+
+    <text x="42"  y="341">1</text>
+    <text x="108" y="341">2, 5</text>
+    <text x="206" y="341">5</text>
+    <text x="304" y="341">3 → 5</text>
+    <text x="454" y="341" fill="#b45309" font-weight="700">0.135335</text>
+    <text x="640" y="341" fill="#15803d" font-weight="700">1.203438</text>
+    <text x="728" y="341" fill="#15803d" font-weight="700">0.600444</text>
+  </g>
+
+  <text x="28" y="374" font-size="11" fill="#4b5563">L = m + ln l = 5.185183, max|exp(s − L) − softmax| = 0.00e+00 (backward recomputes P in SRAM · omitting α gives −0.0138)</text>
+</svg>

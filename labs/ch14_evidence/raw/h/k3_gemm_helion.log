@@ -1,0 +1,437 @@
+$ $T/v/bin/python tools/runwithdump.py k3_gemm_helion kernels/k3_gemm_official_driver.py helion
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+$T/v/lib/python3.13/site-packages/helion/_compiler/backend_registry.py:249: UserWarning: For better performance on NVIDIA B200/B300 GPUs, set HELION_BACKEND=cute (or @helion.kernel(backend='cute')). The CuTe backend requires PyTorch built with CUDA 13 or later and Helion's CuTe dependencies; see https://helionlang.com/backends.html.
+  warn_once(recommendation)
+[0s] Starting autotuning process, this may take a while...
+[0s] Autotune random seed: 1326795008
+[0s] Autotune args cannot cross the benchmark subprocess boundary (globals are not a registered module namespace); benchmarking in-process instead of in a killable subprocess.
+[0s] Starting LFBOTreeSearch with initial_population=FROM_RANDOM, copies=5, max_generations=20, similarity_penalty=1.0
+Initial population generating code 100% ━━━━━━━━━━━━━━━━ 100/100  42.8 configs/s
+Initial population precompiling 100% ━━━━━━━━━━━━━━━━━━━ 100/100 482.1 configs/s
+Initial population exploring neighbors 100% ━━━━━━━━━━━━━ 100/100  10.3         
+                                                                  configs/s     
+[23s] Initial population: 78 of 100 configs measured in 24s (0.2s per config); 22 failed to compile or run; 0 not attempted within the autotune budget.
+[23s] Adaptive compile timeout: 30s (90% percentile=1.3s, bounds=[30.0s, 60s])
+Verifying initial results 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 375/375 636.9 configs/s
+[24s] Fitting surrogate: 100 points, 100 targets
+[30s] Qualified population of 100, 5 retained search paths: 
+error=22 ok=78 | min=0.4042 mid=5.6238 max=56.5427
+best:
+  block_sizes             = [128, 128, 16]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [64]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [True, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, True]
+  range_flattens          = [True, False]
+  load_eviction_policies  = ['last', 'last']
+  num_warps               = 4
+  num_stages              = 5
+  indexing                = ['pointer', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'persistent_blocked'
+  num_sm_multiplier       = 4
+  maxnreg                 = 256
+  host_tensor_descriptors = True
+  epilogue_subtile        = 2
+  atomic_indexing         = []
+[31s] Generation 1 starting: 68 neighbors, 5 active search path(s)
+Generation 1: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 68/68  45.9 configs/s
+Generation 1: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 68/68   9.8 configs/s
+Generation 1: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 68/68  19.9 configs/s
+Generation 1: verifying top configs 100% ━━━━━━━━━━━━━━━ 772/772 467.7 configs/s
+[46s] Generation 1 complete: 
+error=14 ok=59 | min=0.1700 mid=0.5961 max=4.4379
+best:
+  block_sizes             = [128, 128, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [64]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, True]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['last', 'last']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['pointer', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  epilogue_subtile        = 2
+  atomic_indexing         = []
+[46s] Fitting surrogate: 168 points, 168 targets
+[47s] Generation 2 starting: 69 neighbors, 5 active search path(s)
+Generation 2: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 69/69  34.8 configs/s
+Generation 2: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 69/69  18.8 configs/s
+Generation 2: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 69/69  20.3 configs/s
+Generation 2: verifying top configs 100% ━━━━━━━━━━━━━━ 1022/1022 263.8         
+                                                                  configs/s     
+[62s] Generation 2 complete: 
+error=23 ok=51 | min=0.1260 mid=0.2874 max=29.7165
+best:
+  block_sizes             = [256, 128, 64]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [16]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, True]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [False, True]
+  range_flattens          = [None, None]
+  load_eviction_policies  = ['', '']
+  num_warps               = 4
+  num_stages              = 4
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'persistent_blocked'
+  num_sm_multiplier       = 32
+  maxnreg                 = 256
+  host_tensor_descriptors = True
+  epilogue_subtile        = 2
+  atomic_indexing         = []
+[62s] Fitting surrogate: 237 points, 237 targets
+[64s] Generation 3 starting: 90 neighbors, 5 active search path(s)
+Generation 3: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 90/90  36.9 configs/s
+Generation 3: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 90/90  10.2 configs/s
+Generation 3: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 90/90  32.5 configs/s
+Generation 3: verifying top configs 100% ━━━━━━━━━━━━━ 1320/1320 1120.3         
+                                                                 configs/s      
+[83s] Generation 3 complete: 
+error=52 ok=43 | min=0.1025 mid=0.2395 max=30.3023
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [16]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['last', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[83s] Fitting surrogate: 327 points, 327 targets
+[84s] Generation 4 starting: 90 neighbors, 5 active search path(s)
+Generation 4: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 90/90  41.8 configs/s
+[120s] Timeout after 30s compiling Config(atomic_indexing=[], block_sizes=[1024, 128, 32], host_tensor_descriptors=False, indexing=['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor'], l2_groupings=[32], load_eviction_policies=['last', ''], loop_orders=[[0, 1]], num_stages=8, num_warps=1, pid_type='flat', range_flattens=[None, False], range_multi_buffers=[None, False], range_num_stages=[0, 0], range_unroll_factors=[0, 0], range_warp_specializes=[None, None])
+Generation 4: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 90/90   0.7 configs/s
+Generation 4: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 90/90  22.5 configs/s
+Generation 4: verifying top configs 100% ━━━━━━━━━━━━━━ 1372/1372 310.7         
+                                                                  configs/s     
+[129s] Generation 4 complete: 
+error=35 timeout=1 ok=59 | min=0.1034 mid=0.1639 max=32.3461
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [16]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[129s] Fitting surrogate: 417 points, 417 targets
+[131s] Generation 5 starting: 90 neighbors, 5 active search path(s)
+Generation 5: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 90/90  37.7 configs/s
+[167s] Timeout after 30s compiling Config(atomic_indexing=[], block_sizes=[256, 256, 128], host_tensor_descriptors=False, indexing=['pointer', 'pointer', 'pointer'], l2_groupings=[8], load_eviction_policies=['last', 'first'], loop_orders=[[0, 1]], num_stages=8, num_warps=1, pid_type='flat', range_flattens=[None, None], range_multi_buffers=[None, False], range_num_stages=[0, 0], range_unroll_factors=[0, 0], range_warp_specializes=[None, False])
+Generation 5: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 90/90   3.1 configs/s
+Generation 5: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 90/90  23.3 configs/s
+Generation 5: verifying top configs 100% ━━━━━━━━━━━━━━ 1426/1426 159.2         
+                                                                  configs/s     
+[180s] Generation 5 complete: 
+error=32 timeout=1 ok=62 | min=0.1055 mid=0.1340 max=9.4054
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [64]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, None]
+  load_eviction_policies  = ['last', 'last']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[180s] Fitting surrogate: 507 points, 507 targets
+[181s] Copy 2 finish because of no improvement
+[181s] Copy 3 finish because of no improvement
+[181s] Generation 6 starting: 54 neighbors, 3 active search path(s)
+Generation 6: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 54/54  38.9 configs/s
+[215s] Timeout after 30s compiling Config(atomic_indexing=[], block_sizes=[1024, 256, 32], host_tensor_descriptors=True, indexing=['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor'], l2_groupings=[32], load_eviction_policies=['last', 'first'], loop_orders=[[1, 0]], num_stages=8, num_warps=1, pid_type='flat', range_flattens=[None, None], range_multi_buffers=[None, None], range_num_stages=[0, 0], range_unroll_factors=[0, 0], range_warp_specializes=[None, False])
+Generation 6: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 54/54   1.1 configs/s
+Generation 6: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 54/54  19.9 configs/s
+Generation 6: verifying top configs 100% ━━━━━━━━━━━━━━ 1414/1414 227.6         
+                                                                  configs/s     
+[224s] Generation 6 complete: 
+error=14 timeout=1 ok=42 | min=0.1057 mid=0.1113 max=8.1131
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [16]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[224s] Fitting surrogate: 561 points, 561 targets
+[224s] Copy 1 finish because of no improvement
+[225s] Generation 7 starting: 36 neighbors, 2 active search path(s)
+Generation 7: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 36/36  34.9 configs/s
+Generation 7: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 36/36   3.3 configs/s
+Generation 7: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 36/36  22.9 configs/s
+Generation 7: verifying top configs 100% ━━━━━━━━━━━━━━ 1434/1434 339.1         
+                                                                  configs/s     
+[243s] Generation 7 complete: 
+error=11 ok=28 | min=0.1056 mid=0.1170 max=10.9599
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [32]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['first', 'first']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[243s] Fitting surrogate: 597 points, 597 targets
+[244s] Generation 8 starting: 36 neighbors, 2 active search path(s)
+Generation 8: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 36/36  38.3 configs/s
+[276s] Timeout after 30s compiling Config(atomic_indexing=[], block_sizes=[512, 256, 32], host_tensor_descriptors=True, indexing=['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor'], l2_groupings=[32], load_eviction_policies=['first', 'first'], loop_orders=[[1, 0]], num_stages=5, num_warps=1, pid_type='flat', range_flattens=[None, None], range_multi_buffers=[None, None], range_num_stages=[0, 0], range_unroll_factors=[0, 0], range_warp_specializes=[None, False])
+Generation 8: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 36/36   1.2 configs/s
+Generation 8: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 36/36  24.7 configs/s
+Generation 8: verifying top configs 100% ━━━━━━━━━━━━━━ 1397/1397 294.6         
+                                                                  configs/s     
+[282s] Generation 8 complete: 
+error=11 timeout=1 ok=26 | min=0.1056 mid=0.1076 max=4.8436
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [32]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, True]
+  load_eviction_policies  = ['last', 'first']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[282s] Fitting surrogate: 633 points, 633 targets
+[282s] Copy 0 finish because of no improvement
+[283s] Generation 9 starting: 18 neighbors, 1 active search path(s)
+Generation 9: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 18/18  42.0 configs/s
+Generation 9: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 18/18  38.0 configs/s
+Generation 9: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 18/18  18.5 configs/s
+Generation 9: verifying top configs 100% ━━━━━━━━━━━━━━ 1460/1460 419.6         
+                                                                  configs/s     
+[288s] Generation 9 complete: 
+error=1 ok=18 | min=0.1073 mid=0.1075 max=0.9450
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [32]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, True]
+  load_eviction_policies  = ['last', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[288s] Fitting surrogate: 651 points, 651 targets
+[289s] Generation 10 starting: 19 neighbors, 1 active search path(s)
+Generation 10: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 19/19  39.2 configs/s
+Generation 10: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 19/19  10.9 configs/s
+Generation 10: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 19/19  23.8 configs/s
+Generation 10: verifying top configs 100% ━━━━━━━━━━━━━ 1383/1383 974.1         
+                                                                  configs/s     
+[294s] Generation 10 complete: 
+error=6 ok=14 | min=0.1029 mid=0.1733 max=4.1995
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [32]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['last', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  epilogue_subtile        = 2
+  atomic_indexing         = []
+[294s] Fitting surrogate: 670 points, 670 targets
+[294s] Generation 11 starting: 18 neighbors, 1 active search path(s)
+Generation 11: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 18/18  35.1 configs/s
+Generation 11: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 18/18  55.9 configs/s
+Generation 11: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 18/18  19.6 configs/s
+Generation 11: verifying top configs 100% ━━━━━━━━━━━━━ 1426/1426 409.3         
+                                                                  configs/s     
+[300s] Generation 11 complete: 
+error=2 ok=17 | min=0.1056 mid=0.1068 max=0.1477
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [32]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  epilogue_subtile        = 2
+  atomic_indexing         = []
+[300s] Fitting surrogate: 688 points, 688 targets
+[301s] Generation 12 starting: 19 neighbors, 1 active search path(s)
+Generation 12: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 19/19  42.4 configs/s
+Generation 12: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 19/19  56.4 configs/s
+Generation 12: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 19/19  19.9 configs/s
+Generation 12: verifying top configs 100% ━━━━━━━━━━━━━ 1426/1426 468.2         
+                                                                  configs/s     
+[306s] Generation 12 complete: 
+error=3 ok=17 | min=0.1057 mid=0.1072 max=1.9114
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [64]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', 'first']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  epilogue_subtile        = 2
+  atomic_indexing         = []
+[306s] Fitting surrogate: 707 points, 707 targets
+[307s] Generation 13 starting: 18 neighbors, 1 active search path(s)
+Generation 13: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 18/18  39.6 configs/s
+Generation 13: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 18/18  35.2 configs/s
+Generation 13: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 18/18  22.1 configs/s
+Generation 13: verifying top configs 100% ━━━━━━━━━━━━━ 1347/1347 729.2         
+                                                                  configs/s     
+[311s] Generation 13 complete: 
+error=4 ok=15 | min=0.1023 mid=0.1443 max=1.8710
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [64]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, False]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, None]
+  load_eviction_policies  = ['', 'first']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[311s] Fitting surrogate: 725 points, 725 targets
+[311s] Generation 14 starting: 18 neighbors, 1 active search path(s)
+Generation 14: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 18/18  44.4 configs/s
+Generation 14: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 18/18  36.5 configs/s
+Generation 14: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 18/18  19.2 configs/s
+Generation 14: verifying top configs 100% ━━━━━━━━━━━━━ 1379/1379 688.8         
+                                                                  configs/s     
+[315s] Generation 14 complete: 
+error=2 ok=17 | min=0.1074 mid=0.1087 max=1.7808
+best:
+  block_sizes             = [256, 256, 32]
+  loop_orders             = [[1, 0]]
+  l2_groupings            = [64]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, None]
+  load_eviction_policies  = ['', '']
+  num_warps               = 8
+  num_stages              = 5
+  indexing                = ['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor']
+  pid_type                = 'flat'
+  host_tensor_descriptors = True
+  atomic_indexing         = []
+[315s] Fitting surrogate: 743 points, 743 targets
+[316s] Copy 4 finish because of no improvement
+[316s] Autotuning stop at generation 15 because of no active search path
+Polish round 1 generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 43/43  47.6 configs/s
+Polish round 1 precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 43/43 108.9 configs/s
+Polish round 1 exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 43/43  24.1 configs/s
+Polish round 1: verifying 100% ━━━━━━━━━━━━━━━━━━━━━━━ 1427/1427 237.8 configs/s
+[326s] Polish round 1: 43 neighbors, best 0.1060ms
+Polish round 2 generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 37/37  64.0 configs/s
+Polish round 2 precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 37/37  95.6 configs/s
+Polish round 2 exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 37/37  26.2 configs/s
+Polish round 2: verifying 100% ━━━━━━━━━━━━━━━━━━━━━━━ 1426/1426 306.0 configs/s
+[334s] Polish round 2: 37 neighbors, best 0.1056ms
+[380s] Final selection: 10 shortlisted, 9 finalists x 4 rounds of 500+500 ms windows (L2 call) in 46.0s; selected 0.1076ms (* selected, P pinned seed, F family quota):
+  *     0.1076ms [0.1076 0.1076 0.1076 0.1075] screen=0.1076 search=0.0943ms 6e437b1dd795c0c1
+        0.1076ms [0.1076 0.1076 0.1076 0.1076] screen=0.1076 search=0.1043ms 0de5ee13add8bd32
+        0.1077ms [0.1076 0.1077 0.1076 0.1078] screen=0.1076 search=0.0945ms 8b83573801023459
+        0.1077ms [0.1077 0.1077 0.1077 0.1078] screen=0.1076 search=0.0941ms 711d5214dce8ec40
+        0.1081ms [0.1076 0.1086 0.1076 0.1086] screen=0.1076 search=0.0945ms 00dd5dfc7762a03f
+        0.1085ms [0.1076 0.1093 0.1077 0.1095] screen=0.1077 search=0.0945ms 08c91db3ef6e03b7
+        0.1087ms [0.1087 0.1087 0.1077 0.1087] screen=0.1076 search=0.0945ms 760542c13c0711b3
+         0.109ms [0.1075 0.1094 0.1087 0.1094] screen=0.1077 search=0.0945ms bc80bd47a5fa15b5
+   P     4.323ms [4.322 4.323 4.323 4.323] screen=4.323 search=4.3223ms de05a3a69e703a58
+[380s] Final verification selected a different config: 0.1077ms -> 0.1076ms
+[380s] Autotuning complete in 380.2s after searching 808 configs.
+One can hardcode the best config and skip autotuning with:
+    @helion.kernel(config=helion.Config(atomic_indexing=[], block_sizes=[256, 256, 32], epilogue_subtile=2, host_tensor_descriptors=True, indexing=['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor'], l2_groupings=[64], load_eviction_policies=['first', ''], loop_orders=[[1, 0]], num_stages=5, num_warps=8, pid_type='flat', range_flattens=[None, True], range_multi_buffers=[None, None], range_num_stages=[0, 0], range_unroll_factors=[0, 0], range_warp_specializes=[None, False]), static_shapes=True)
+
+[380s] 260 configs failed to compile or run.
+[380s] Code of selected kernel: $T/cache/ic/74/c74ba3jppasxrgrr6mg7u2uqlfmdek7iou6tlojewk7mtrj2sm3q.py
+k3_gemm_helion: M=N=K=4096 torch.bfloat16 (inputs randn), FLOP = 2MNK = 137.4 GFLOP, minimum traffic 100.7 MB -> arithmetic intensity 1365 FLOP/B
+check vs float64 matmul: max abs 9.981e-01, rel(max|ref|) 2.630e-03
+time: median 94.432 us [min 93.800, max 94.674] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1455.4 TFLOP/s (median), 1451.7..1465.2 TFLOP/s (min..max time)
+torch.matmul (cuBLAS) same shape: median 82.208 us [min 81.546, max 82.410] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1671.8 TFLOP/s; this kernel = 87 % of torch.matmul
+runwithdump triton cache newest: $T/cache/triton_k3_gemm_helion/BIM2Y324E6M5QMI3JXWSWCJHUFVJJ4TMQXZRVCIYN4FNOKRZSGCA/_helion_matmul.ptx dump: ['ptx saved', 'sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k3_gemm_helion.cubin']
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k3_gemm_helion.cubin']
+[exit=0]

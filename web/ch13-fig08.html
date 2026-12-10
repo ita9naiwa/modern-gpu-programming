@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>(A) Layout Explorer: shape:stride → CuTe Python, MLIR !cute.layout, offset table</title>
+<link rel="stylesheet" href="book.css">
+<style>
+/* Page-local styles for Chapter 12 (ch13 semantic ID; only rules that book.css does not have). All colors use the book.css variables, so both dark and light themes work. */
+ .c13-svg { width: 100%; height: auto; color: var(--text); }
+ .c13-mono { font-family: var(--font-mono); }
+ .c13-small { font-size: 0.86em; color: var(--muted); }
+ .c13-ok { color: var(--green); }
+ .c13-bad { color: var(--rose); }
+ .c13-np { color: var(--amber); font-weight: 600; }
+  /* Correspondence block: hardware model | Python line | PTX/SASS. On narrow screens the three columns stack in one column. */
+ .c13-corr { border: 1px solid var(--border); border-radius: var(--radius-sm); margin: 20px 0 10px; background: var(--surface); overflow: hidden; }
+ .c13-corr-head { padding: 9px 14px; border-bottom: 1px solid var(--border); font-size: 0.92em; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+ .c13-corr-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.45fr); }
+ .c13-col { padding: 10px 14px; border-right: 1px solid var(--border); min-width: 0; }
+ .c13-col:last-child { border-right: 0; }
+ .c13-col p { margin: 4px 0; font-size: 0.92em; }
+ .c13-col pre { margin: 6px 0 0; padding: 8px 10px; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm); overflow-x: auto; font-size: 0.78em; line-height: 1.45; white-space: pre; }
+ .c13-col-title { font-weight: 700; font-size: 0.8em; color: var(--muted); margin-bottom: 4px; letter-spacing: 0.02em; }
+ .c13-src { font-family: var(--font-mono); font-size: 0.74em; color: var(--muted); margin-top: 6px; overflow-wrap: anywhere; }
+  @media (max-width: 860px) {
+   .c13-corr-grid { grid-template-columns: minmax(0, 1fr); }
+   .c13-col { border-right: 0; border-bottom: 1px solid var(--border); }
+   .c13-col:last-child { border-bottom: 0; }
+  }
+ .c13-ledger td,.c13-ledger th { vertical-align: top; }
+ .c13-lab-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(26px, 1fr)); gap: 2px; margin-top: 10px; }
+ .c13-cell { font-family: var(--font-mono); font-size: 0.68em; text-align: center; padding: 3px 0; border-radius: 3px; border: 1px solid var(--border); background: var(--surface); }
+ .c13-cell.c13-hi { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 22%, transparent); }
+ .c13-readout { font-family: var(--font-mono); font-size: 0.84em; white-space: pre-wrap; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: 10px; overflow-x: auto; }
+ .c13-lab-section { margin-top: 18px; padding-top: 12px; border-top: 1px dashed var(--border); }
+ .c13-lab-section h4 { margin: 0 0 8px 0; }
+ .c13-input { width: 100%; min-width: 160px; font-family: var(--font-mono); }
+</style>
+</head>
+<body>
+<div id="ch13-fig08"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">(A) Layout Explorer: shape:stride → CuTe Python, MLIR !cute.layout, offset table</span></div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c13-lay">Layout (shape:stride, leave out the stride for colex compact)</label>
+            <input class="lab-input c13-input" type="text" id="c13-lay" value="(4,8):(8,1)">
+          </div>
+          <div class="control-group">
+            <label for="c13-idx">1-D index to highlight</label>
+            <input class="lab-input c13-input" type="text" id="c13-idx" value="13">
+          </div>
+          <div class="control-group">
+            <label for="c13-swz">Swizzle B,M,S (blank for none)</label>
+            <input class="lab-input c13-input" type="text" id="c13-swz" value="">
+          </div>
+          <div class="control-group">
+            <label for="c13-tile">local_tile tile (blank for none)</label>
+            <input class="lab-input c13-input" type="text" id="c13-tile" value="(2,4)">
+          </div>
+          <div class="control-group">
+            <label for="c13-tcrd">Tile coordinate</label>
+            <input class="lab-input c13-input" type="text" id="c13-tcrd" value="(1,1)">
+          </div>
+          <div class="control-group">
+            <label for="c13-lpreset">Preset</label>
+            <select class="lab-select" id="c13-lpreset">
+              <option value="">Custom input</option>
+              <option value="a">(4,8):(8,1), index 13, tile (2,4) @ (1,1)</option>
+              <option value="k7">K7 base (32,32):(32,1), index 229 = (5,7)</option>
+              <option value="k7s">K7 swizzled S&lt;5,0,5&gt;, index 229</option>
+              <option value="k7t">K7 local_tile (16,16) @ (1,0)</option>
+              <option value="tv">K1 tv_layout ((32,4),(4,4)):((64,4),(16,1))</option>
+              <option value="err">Error example: shape and stride shapes differ</option>
+            </select>
+          </div>
+        </div>
+        <div class="c13-readout" id="c13-lay-out">–</div>
+        <div style="overflow-x:auto"><div class="c13-lab-grid" id="c13-lay-grid"></div></div>
+        <p class="c13-small">Each cell holds the offset at (row, column). The row is the first mode coordinate, and the column is the second. The blue cell is the highlighted index, and outlined cells form the selected tile.</p>
+        <p class="c13-small">For a layout of rank other than 2, the lab lists the offsets in 1-D index order. The grid draws at most 1,024 cells.</p>
+
+        <div class="c13-lab-section">
+          <h4>(B) GEMM tile budget: SMEM bytes per CTA, TMEM columns per CTA, CTAs per SM</h4>
+          <div class="lab-controls">
+            <div class="control-group">
+              <label for="c13-gpreset">Preset (kernels measured on B300)</label>
+              <select class="lab-select" id="c13-gpreset">
+                <option value="">Custom input</option>
+                <option value="k2a" selected>K2a: 128×128×64 FP16, 1-CTA, TMA store</option>
+                <option value="k2b">K2b: 256×128×64 FP16, 2-CTA, TMA store</option>
+                <option value="k4">K4: 128×128×64 FP16, 2 accumulator stages, st.global</option>
+                <option value="k5b">K5b: 128×128×256 block-scaled FP4 (E8M0 scales), 2 acc stages, st.global</option>
+                <option value="k6">K6: FMHA, 512 TMEM columns, 1 CTA per SM (measured)</option>
+                <option value="big">Trap: 128×256×128 FP16, 4 stages</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gm">MMA tile M</label>
+              <select class="lab-select" id="c13-gm"><option>64</option><option selected>128</option><option>256</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gn">N</label>
+              <select class="lab-select" id="c13-gn"><option>32</option><option>64</option><option>96</option><option selected>128</option><option>160</option><option>192</option><option>224</option><option>256</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gk">K tile</label>
+              <select class="lab-select" id="c13-gk"><option>32</option><option selected>64</option><option>128</option><option>256</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gdt">A/B dtype</label>
+              <select class="lab-select" id="c13-gdt"><option value="2" selected>FP16/BF16 (2 B)</option><option value="1">FP8 (1 B)</option><option value="0.5">NVFP4 (0.5 B + scale 1 B per 16 elements)</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gcg">cta_group</label>
+              <select class="lab-select" id="c13-gcg"><option value="1" selected>1</option><option value="2">2 (CTA pair)</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gst">A/B stage</label>
+              <select class="lab-select" id="c13-gst"><option value="auto" selected>auto (formula from the example)</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>10</option><option>12</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gepi">Epilogue</label>
+              <select class="lab-select" id="c13-gepi"><option value="tma" selected>TMA store (C 2 stages × M×32 FP16)</option><option value="none">st.global (no SMEM)</option></select>
+            </div>
+            <div class="control-group">
+              <label for="c13-gacc">Accumulator stages</label>
+              <select class="lab-select" id="c13-gacc"><option selected>1</option><option>2</option></select>
+            </div>
+          </div>
+          <div class="grid-4">
+            <div class="stat-card"><div class="stat-value" id="c13-g-smem">–</div><div class="stat-label">SMEM bytes per CTA</div><div class="stat-sub" id="c13-g-smem-sub"></div></div>
+            <div class="stat-card"><div class="stat-value" id="c13-g-st">–</div><div class="stat-label">A/B stage count</div><div class="stat-sub" id="c13-g-st-sub"></div></div>
+            <div class="stat-card"><div class="stat-value" id="c13-g-tmem">–</div><div class="stat-label">TMEM columns allocated per CTA</div><div class="stat-sub" id="c13-g-tmem-sub"></div></div>
+            <div class="stat-card"><div class="stat-value" id="c13-g-cta">–</div><div class="stat-label">CTAs per SM (smaller of SMEM and TMEM)</div><div class="stat-sub" id="c13-g-cta-sub"></div></div>
+          </div>
+          <div id="c13-g-bar" style="display:flex;height:26px;margin-top:12px;border:1px solid var(--border);border-radius:6px;overflow:hidden"></div>
+          <div class="c13-readout" id="c13-g-out">–</div>
+          <p class="c13-small">The SMEM limit per block is 232,448 B (227 KiB/CTA). One SM has 233,472 B of SMEM (228 KiB/SM, ncu "Shared Memory Configuration Size 233.47 Kbyte"). The driver reserves 1,024 B (1 KiB) per CTA (ncu "Driver Shared Memory Per Block 1.02 Kbyte").</p>
+          <p class="c13-small">One SM has 512 TMEM columns (256 KiB/SM). Each allocation is a power of 2 from 32 to 512 columns (PTX ISA tcgen05.alloc).</p>
+          <p class="c13-small">The stage formula and the 1,024 B for mbar_helpers come from the official dense_gemm.py example. The barrier region is an estimate fitted to the measured offsets: 128 B for K2a and 256 B for K2b and K4.</p>
+        </div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+  function $(id) { return document.getElementById(id); }
+
+  /* ---------- (A) Layout Explorer ---------- */
+  // Python tuple syntax parser: an integer or a nested (a, b, ...) tuple
+  function parseTuple(text) {
+    var s = String(text).replace(/\s+/g, "");
+    var pos = 0;
+    function item() {
+      if (s[pos] === "(") {
+        pos++;
+        var out = [];
+        while (pos < s.length && s[pos] !== ")") {
+          out.push(item());
+          if (s[pos] === ",") { pos++; }
+          else if (s[pos] !== ")") { throw new Error("',' or ')' is required (position " + pos + ")"); }
+        }
+        if (s[pos] !== ")") { throw new Error("')' is not closed"); }
+        pos++;
+        if (out.length === 0) { throw new Error("An empty tuple is not allowed"); }
+        return out;
+      }
+      var m = /^-?\d+/.exec(s.slice(pos));
+      if (!m) { throw new Error("an integer is required (position " + pos + ")"); }
+      pos += m[0].length;
+      return parseInt(m[0], 10);
+    }
+    if (s.length === 0) { throw new Error("empty input"); }
+    var v = item();
+    if (pos !== s.length) { throw new Error("unused characters: '" + s.slice(pos) + "'"); }
+    return v;
+  }
+  function isInt(x) { return typeof x === "number"; }
+  function size(x) { if (isInt(x)) { return x; } var p = 1; for (var i = 0; i < x.length; i++) { p *= size(x[i]); } return p; }
+  function congruent(a, b) {
+    if (isInt(a) || isInt(b)) { return isInt(a) && isInt(b); }
+    if (a.length !== b.length) { return false; }
+    for (var i = 0; i < a.length; i++) { if (!congruent(a[i], b[i])) { return false; } }
+    return true;
+  }
+  // colex compact stride (CuTe default: the first mode is the fastest)
+  function compactStride(shape) {
+    var cur = 1;
+    function go(x) {
+      if (isInt(x)) { var d = cur; cur *= x; return d; }
+      var out = [];
+      for (var i = 0; i < x.length; i++) { out.push(go(x[i])); }
+      return out;
+    }
+    return go(shape);
+  }
+  // 1-D index → offset (colex decomposition)
+  function idx2off(idx, shape, stride) {
+    if (isInt(shape)) { return idx * stride; }
+    var off = 0;
+    for (var i = 0; i < shape.length; i++) {
+      var n = size(shape[i]);
+      off += idx2off(idx % n, shape[i], stride[i]);
+      idx = Math.floor(idx / n);
+    }
+    return off;
+  }
+  function py(x) {
+    if (isInt(x)) { return String(x); }
+    var parts = [];
+    for (var i = 0; i < x.length; i++) { parts.push(py(x[i])); }
+    return "(" + parts.join(", ") + (x.length === 1 ? "," : "") + ")";
+  }
+  function cute(x) {
+    if (isInt(x)) { return String(x); }
+    var parts = [];
+    for (var i = 0; i < x.length; i++) { parts.push(cute(x[i])); }
+    return "(" + parts.join(",") + ")";
+  }
+  function parseLayout(text) {
+    var t = String(text).replace(/\s+/g, "");
+    var k = t.indexOf(":");
+    var shape, stride;
+    if (k < 0) { shape = parseTuple(t); stride = compactStride(shape); }
+    else { shape = parseTuple(t.slice(0, k)); stride = parseTuple(t.slice(k + 1)); }
+    if (!congruent(shape, stride)) { throw new Error("shape " + cute(shape) + " and stride " + cute(stride) + " have different shapes (not congruent)"); }
+    var bad = JSON.stringify(shape).match(/-|\b0\b/);
+    if (bad) { throw new Error("every value in shape must be 1 or more"); }
+    return { shape: shape, stride: stride, explicit: k >= 0 };
+  }
+  function parseSwizzle(text) {
+    var t = String(text).replace(/\s+/g, "");
+    if (t === "") { return null; }
+    var m = /^(\d+),(\d+),(\d+)$/.exec(t);
+    if (!m) { throw new Error("write the swizzle as three integers B,M,S (example: 5,0,5)"); }
+    var B = +m[1], M = +m[2], S = +m[3];
+    if (S < B) { throw new Error("cute.make_swizzle(B, M, S) needs S ≥ B (input S=" + S + ", B=" + B + ")"); }
+    return { B: B, M: M, S: S };
+  }
+  function applySwz(z, x) {
+    if (!z) { return x; }
+    var mask = ((1 << z.B) - 1) << (z.M + z.S);
+    return x ^ ((x & mask) >> z.S);
+  }
+  function layoutText(L) { return cute(L.shape) + ":" + cute(L.stride); }
+
+  var PRESETS_L = {
+    a: ["(4,8):(8,1)", "13", "", "(2,4)", "(1,1)"],
+    k7: ["(32,32):(32,1)", "229", "", "", ""],
+    k7s: ["(32,32):(32,1)", "229", "5,0,5", "", ""],
+    k7t: ["(32,32):(32,1)", "16", "", "(16,16)", "(1,0)"],
+    tv: ["((32,4),(4,4)):((64,4),(16,1))", "33", "", "", ""],
+    err: ["(4,8):((8,1),1)", "0", "", "", ""]
+  };
+
+  function renderLayout() {
+    var out = $("c13-lay-out"), grid = $("c13-lay-grid");
+    if (!out || !grid) { return; }
+    grid.innerHTML = "";
+    var lines = [];
+    try {
+      var L = parseLayout($("c13-lay").value);
+      var swz = parseSwizzle($("c13-swz").value);
+      var N = size(L.shape);
+      var rank2 = !isInt(L.shape) && L.shape.length === 2;
+      var rows = rank2 ? size(L.shape[0]) : 1;
+      var cols = rank2 ? size(L.shape[1]) : N;
+      var idxText = String($("c13-idx").value).trim();
+      var hi = idxText === "" ? -1 : parseInt(idxText, 10);
+      if (idxText !== "" && (isNaN(hi) || hi < 0 || hi >= N)) { throw new Error("the index must be from 0 to " + (N - 1)); }
+
+      lines.push("Layout      " + layoutText(L) + "   (size " + N + ", cosize " + (maxOff(L) + 1) + ")");
+      lines.push("Python      layout = cute.make_layout(" + py(L.shape) + (L.explicit ? ", stride=" + py(L.stride) : "") + ")");
+      lines.push("MLIR        !cute.layout<\"" + layoutText(L) + "\">");
+      if (swz) {
+        lines.push("Python      swz = cute.make_composed_layout(cute.make_swizzle(" + swz.B + ", " + swz.M + ", " + swz.S + "), 0, layout)");
+        lines.push("MLIR        !cute.composed_layout<\"S<" + swz.B + "," + swz.M + "," + swz.S + "> o 0 o " + layoutText(L) + "\">");
+      }
+
+      var tile = null, tcrd = null;
+      var tileText = String($("c13-tile").value).trim();
+      if (tileText !== "") {
+        if (!rank2) { throw new Error("the local_tile preview draws only rank-2 layouts"); }
+        tile = parseTuple(tileText); tcrd = parseTuple($("c13-tcrd").value || "(0,0)");
+        if (isInt(tile) || tile.length !== 2 || !isInt(tile[0]) || !isInt(tile[1])) { throw new Error("write the tile as two integers (tm,tn)"); }
+        if (isInt(tcrd) || tcrd.length !== 2) { throw new Error("write the tile coordinate as (i,j)"); }
+        if (rows % tile[0] !== 0 || cols % tile[1] !== 0) { throw new Error("tile " + cute(tile) + " does not divide (" + rows + "," + cols + ") evenly"); }
+        var nt0 = rows / tile[0], nt1 = cols / tile[1];
+        if (tcrd[0] < 0 || tcrd[0] >= nt0 || tcrd[1] < 0 || tcrd[1] >= nt1) { throw new Error("the tile coordinate must be in the range (0..." + (nt0 - 1) + ", 0..." + (nt1 - 1) + ")"); }
+        var start = idx2off(tcrd[0] * tile[0], L.shape[0], L.stride[0]) + idx2off(tcrd[1] * tile[1], L.shape[1], L.stride[1]);
+        lines.push("Python      t = cute.local_tile(tensor, " + py(tile) + ", " + py(tcrd) + ")");
+        var zd = "((" + tile[0] + "," + tile[1] + "),(" + nt0 + "," + nt1 + "))";
+        if (isInt(L.shape[0]) && isInt(L.shape[1])) {
+          var d0 = L.stride[0], d1 = L.stride[1];
+          zd += ":((" + d0 + "," + d1 + "),(" + (tile[0] * d0) + "," + (tile[1] * d1) + "))";
+          lines.push("MLIR tile   !cute.layout<\"(" + tile[0] + "," + tile[1] + "):(" + d0 + "," + d1 + ")\">  start offset " + start + (swz ? "  (before swizzle)" : ""));
+        } else {
+          lines.push("tile start offset " + start + (swz ? "  (before swizzle)" : ""));
+        }
+        lines.push("zipped_divide result " + zd + "  → [(None,None), " + cute(tcrd) + "] is the local_tile");
+      }
+
+      if (hi >= 0) {
+        var r = rank2 ? hi % rows : 0, c = rank2 ? Math.floor(hi / rows) : hi;
+        var off = idx2off(hi, L.shape, L.stride);
+        lines.push("");
+        lines.push("index " + hi + " → coordinate " + (rank2 ? "(" + r + "," + c + ")  [" + hi + " mod " + rows + " = " + r + ", " + hi + " ÷ " + rows + " = " + c + "]" : String(hi)));
+        lines.push("offset = " + off + (swz ? "  → after swizzle " + applySwz(swz, off) : ""));
+        if (swz) {
+          var mask = ((1 << swz.B) - 1) << (swz.M + swz.S);
+          lines.push("  make_swizzle(" + swz.B + ", " + swz.M + ", " + swz.S + ") (S<" + swz.B + "," + swz.M + "," + swz.S + ">): " + off + " XOR ((" + off + " & " + mask + ") >> " + swz.S + ") = " + off + " XOR " + ((off & mask) >> swz.S) + " = " + applySwz(swz, off));
+        }
+      }
+
+      if (rows * cols > 1024) {
+        lines.push("");
+        lines.push("The grid has " + (rows * cols) + " cells, so the table is skipped (maximum 1,024 cells).");
+      } else {
+        grid.style.gridTemplateColumns = "repeat(" + cols + ", minmax(30px, 1fr))";
+        for (var i = 0; i < rows; i++) {
+          for (var j = 0; j < cols; j++) {
+            var lin = i + rows * j;
+            var o = rank2 ? idx2off(i, L.shape[0], L.stride[0]) + idx2off(j, L.shape[1], L.stride[1]) : idx2off(lin, L.shape, L.stride);
+            var cell = document.createElement("div");
+            cell.className = "c13-cell" + (lin === hi ? " c13-hi" : "");
+            cell.textContent = String(applySwz(swz, o));
+            cell.title = (rank2 ? "(" + i + "," + j + ")" : "idx " + lin) + " → " + applySwz(swz, o);
+            if (tile && i >= tcrd[0] * tile[0] && i < (tcrd[0] + 1) * tile[0] && j >= tcrd[1] * tile[1] && j < (tcrd[1] + 1) * tile[1]) {
+              cell.style.outline = "2px solid var(--amber)";
+              cell.style.outlineOffset = "-2px";
+            }
+            grid.appendChild(cell);
+          }
+        }
+      }
+    } catch (e) {
+      lines = ["Input error: " + e.message];
+    }
+    out.textContent = lines.join("\n");
+  }
+  function maxOff(L) {
+    function go(shape, stride) {
+      if (isInt(shape)) { return (shape - 1) * Math.max(stride, 0); }
+      var t = 0;
+      for (var i = 0; i < shape.length; i++) { t += go(shape[i], stride[i]); }
+      return t;
+    }
+    return go(L.shape, L.stride);
+  }
+
+  /* ---------- (B) GEMM tile budget ---------- */
+  var SMEM_BLOCK_MAX = 232448;   // B per block (227 KiB), ch07
+  var SMEM_SM = 233472;          // B per SM (228 KiB), ncu Shared Memory Configuration Size
+  var DRIVER_RESERVE = 1024;     // B per CTA, ncu Driver Shared Memory Per Block
+  var MBAR_HELPERS = 1024;       // B, official dense_gemm.py example formula
+  var TMEM_COLS = 512;           // columns per SM, ch08
+  function nextPow2(x) { var p = 1; while (p < x) { p *= 2; } return p; }
+  function ceilTo(x, a) { return Math.ceil(x / a) * a; }
+  function fmt(x) { return Math.round(x).toLocaleString("en-US"); }
+
+  // Returns: one function holds the values, so the screen and the Python lab give the same numbers
+  function gemmBudget(p) {
+    var mCta = p.M / p.cg, nCta = p.N / p.cg;
+    var a = mCta * p.K * p.eb, b = nCta * p.K * p.eb;
+    var sf = p.eb === 0.5 ? (mCta + nCta) * p.K / 16 : 0;
+    var sfCols = p.eb === 0.5 ? (p.K / 16) * (1 + Math.ceil(nCta / 128)) : 0;   // E8M0 scale columns: SFA K/16, SFB K/16 per 128 of N (Chapter 9 / ch08 section 3.2)
+    var ab = a + b + sf;
+    var cStage = mCta * 32 * 2;
+    var cBytes = p.epi === "tma" ? 2 * cStage : 0;
+    var autoSt = Math.floor((SMEM_BLOCK_MAX - 2 * (MBAR_HELPERS + cBytes)) / ab);
+    var st = p.stages === "auto" ? autoSt : p.stages;
+    var barrier = ceilTo(16 * st + 16 * p.acc + 16, 128);
+    var total = barrier + cBytes + st * ab;
+    var colsNeed = p.N * p.acc + sfCols;
+    var colsAlloc = Math.max(32, nextPow2(colsNeed));
+    var ctaSmem = Math.floor(SMEM_SM / (total + DRIVER_RESERVE));
+    var ctaTmem = colsAlloc <= TMEM_COLS ? Math.floor(TMEM_COLS / colsAlloc) : 0;
+    return {
+      mCta: mCta, nCta: nCta, a: a, b: b, sf: sf, ab: ab, cBytes: cBytes, autoSt: autoSt, st: st,
+      barrier: barrier, total: total, fits: total <= SMEM_BLOCK_MAX && st >= 1,
+      colsNeed: colsNeed, colsAlloc: colsAlloc, tmemFits: colsAlloc <= TMEM_COLS,
+      ctaSmem: ctaSmem, ctaTmem: ctaTmem, ctaPerSm: Math.min(ctaSmem, ctaTmem),
+      sfCols: sfCols, expectTx: (a + b) * p.cg, flopPerB: 2 * mCta * p.N * p.K / ab
+    };
+  }
+
+  var PRESETS_G = {
+    k2a: { M: 128, N: 128, K: 64, eb: "2", cg: "1", stages: "auto", epi: "tma", acc: 1 },
+    k2b: { M: 256, N: 128, K: 64, eb: "2", cg: "2", stages: "auto", epi: "tma", acc: 1 },
+    k4: { M: 128, N: 128, K: 64, eb: "2", cg: "1", stages: "auto", epi: "none", acc: 2 },
+    k5b: { M: 128, N: 128, K: 256, eb: "0.5", cg: "1", stages: "auto", epi: "none", acc: 2 },
+    k6: { M: 128, N: 128, K: 64, eb: "2", cg: "1", stages: "auto", epi: "none", acc: 1, fmha: true },
+    big: { M: 128, N: 256, K: 128, eb: "2", cg: "1", stages: "4", epi: "tma", acc: 2 }
+  };
+  var presetNow = "k2a";   // matches initial <option value="k2a" selected>; any input change clears it
+
+  function renderGemm() {
+    var out = $("c13-g-out");
+    if (!out) { return; }
+    if (presetNow === "k6") {
+      // K6 is an FMHA kernel: show its measured B300 values, not the GEMM formula
+      $("c13-g-smem").textContent = "100,350 B";
+      $("c13-g-smem").style.color = "var(--green)";
+      $("c13-g-smem-sub").textContent = "measured (ncu Dynamic Shared Memory 100.35 Kbyte)";
+      $("c13-g-st").textContent = "–";
+      $("c13-g-st-sub").textContent = "FMHA kernel, no A/B stage count here";
+      $("c13-g-tmem").textContent = "512 / 512";
+      $("c13-g-tmem").style.color = "var(--green)";
+      $("c13-g-tmem-sub").textContent = "PTX mov.b32 512 before tcgen05.alloc (line 3815)";
+      $("c13-g-cta").textContent = "1";
+      $("c13-g-cta-sub").textContent = "512 threads × 128 registers; TMEM 512 / 512";
+      $("c13-g-bar").innerHTML = "";
+      out.textContent = "K6 FMHA, B300 measured (ncu/k6_fmha_blackwell.txt, ptx/k6_fmha_blackwell.ptx). The GEMM formula does not describe its tile, so only the measured values are shown.";
+      return;
+    }
+    var p = {
+      M: +$("c13-gm").value, N: +$("c13-gn").value, K: +$("c13-gk").value,
+      eb: parseFloat($("c13-gdt").value), cg: +$("c13-gcg").value,
+      stages: $("c13-gst").value === "auto" ? "auto" : +$("c13-gst").value,
+      epi: $("c13-gepi").value, acc: +$("c13-gacc").value
+    };
+    var lines = [];
+    if (p.cg === 2 && p.M < 128) {
+      out.textContent = "This lab accepts only M = 128 or 256 for cta_group::2 (M per CTA = M / 2).";
+      return;
+    }
+    var r = gemmBudget(p);
+    $("c13-g-smem").textContent = fmt(r.total) + " B";
+    $("c13-g-smem-sub").textContent = r.fits ? "limit " + fmt(SMEM_BLOCK_MAX) + " B or less ✓" : "over the limit " + fmt(SMEM_BLOCK_MAX) + " B ✗";
+    $("c13-g-smem").style.color = r.fits ? "var(--green)" : "var(--rose)";
+    $("c13-g-st").textContent = String(r.st);
+    $("c13-g-st-sub").textContent = p.stages === "auto" ? "from the formula" : "set by hand (auto gives " + r.autoSt + ")";
+    $("c13-g-tmem").textContent = r.colsAlloc + " / 512";
+    $("c13-g-tmem-sub").textContent = "needs " + r.colsNeed + " column(s)" + (r.tmemFits ? "" : " → over 512 ✗");
+    $("c13-g-tmem").style.color = r.tmemFits ? "var(--green)" : "var(--rose)";
+    $("c13-g-cta").textContent = String(r.ctaPerSm);
+    $("c13-g-cta-sub").textContent = "SMEM " + r.ctaSmem + " · TMEM " + r.ctaTmem;
+
+    var bar = $("c13-g-bar");
+    bar.innerHTML = "";
+    var segs = [["barrier", r.barrier, "var(--rose)"], ["C", r.cBytes, "var(--amber)"], ["A", r.st * r.a, "var(--blue)"], ["B", r.st * r.b, "var(--purple)"], ["SF", r.st * r.sf, "var(--cyan)"]];
+    var used = 0;
+    for (var i = 0; i < segs.length; i++) {
+      if (segs[i][1] <= 0) { continue; }
+      used += segs[i][1];
+      var d = document.createElement("div");
+      d.style.width = (100 * segs[i][1] / Math.max(SMEM_BLOCK_MAX, r.total)) + "%";
+      d.style.background = "color-mix(in srgb, " + segs[i][2] + " 45%, transparent)";
+      d.style.fontSize = "11px"; d.style.textAlign = "center"; d.style.lineHeight = "26px"; d.style.overflow = "hidden";
+      d.textContent = segs[i][0];
+      d.title = segs[i][0] + ": " + fmt(segs[i][1]) + " B";
+      bar.appendChild(d);
+    }
+
+    lines.push("M per CTA = " + r.mCta + ", B rows per CTA = " + r.nCta + " (cta_group " + p.cg + ")");
+    lines.push("one stage = A " + fmt(r.a) + " B + B " + fmt(r.b) + " B" + (r.sf ? " + scale " + fmt(r.sf) + " B" : "") + " = " + fmt(r.ab) + " B");
+    lines.push("expect_tx (bytes that one barrier waits for) = " + fmt(r.ab) + " × " + p.cg + " = " + fmt(r.expectTx) + " B");
+    lines.push("C epilogue buffer = " + (p.epi === "tma" ? "2 × " + r.mCta + " × 32 × 2 B = " : "") + fmt(r.cBytes) + " B");
+    lines.push("auto stage = (" + fmt(SMEM_BLOCK_MAX) + " − 2 × (" + fmt(MBAR_HELPERS) + " + " + fmt(r.cBytes) + ")) // " + fmt(r.ab) + " = " + fmt(SMEM_BLOCK_MAX - 2 * (MBAR_HELPERS + r.cBytes)) + " // " + fmt(r.ab) + " = " + r.autoSt);
+    lines.push("SMEM total = barrier " + r.barrier + " + C " + fmt(r.cBytes) + " + " + r.st + " × " + fmt(r.ab) + " = " + fmt(r.total) + " B");
+    lines.push("CTA per SM (SMEM) = " + fmt(SMEM_SM) + " // (" + fmt(r.total) + " + " + fmt(DRIVER_RESERVE) + ") = " + r.ctaSmem);
+    lines.push("TMEM: " + p.N + " × " + p.acc + " stage" + (r.sfCols ? " + " + r.sfCols + " scale-factor" : "") + " = " + r.colsNeed + " columns → allocate " + r.colsAlloc + " (a power of 2 from 32 to 512), CTA per SM " + r.ctaTmem);
+    lines.push("SMEM FLOP/B per K tile = 2 × " + r.mCta + " × " + p.N + " × " + p.K + " / " + fmt(r.ab) + " = " + (Math.round(r.flopPerB * 10) / 10));
+    if (!r.fits) { lines.push("✗ This setting goes over the SMEM limit per block. Reduce the stages or the tile."); }
+    if (p.eb === 0.5) { lines.push("Block-scale mode: the scale factors take " + r.sfCols + " TMEM columns (SFA " + (p.K / 16) + " + SFB " + (r.sfCols - p.K / 16) + " for K = " + p.K + " and N = " + p.N + ", 1 col per 16 K elements)."); }
+    if (presetNow === "k5b") { lines.push("Measured on B300 (K5b): 226,304 B of dynamic SMEM (ncu 226.30 Kbyte). The model is 2.1 % lower, because the scale-factor ring and helpers are not modelled."); }
+    out.textContent = lines.join("\n");
+  }
+
+  function setVal(id, v) { var el = $(id); if (el) { el.value = String(v); } }
+  function init() {
+    if (!$("c13-lay")) { return; }
+    ["c13-lay", "c13-idx", "c13-swz", "c13-tile", "c13-tcrd"].forEach(function (id) {
+      $(id).addEventListener("input", function () { $("c13-lpreset").value = ""; renderLayout(); });
+    });
+    $("c13-lpreset").addEventListener("change", function () {
+      var v = PRESETS_L[this.value];
+      if (!v) { return; }
+      setVal("c13-lay", v[0]); setVal("c13-idx", v[1]); setVal("c13-swz", v[2]); setVal("c13-tile", v[3]); setVal("c13-tcrd", v[4]);
+      renderLayout();
+    });
+    ["c13-gm", "c13-gn", "c13-gk", "c13-gdt", "c13-gcg", "c13-gst", "c13-gepi", "c13-gacc"].forEach(function (id) {
+      $(id).addEventListener("change", function () { $("c13-gpreset").value = ""; presetNow = ""; renderGemm(); });
+    });
+    $("c13-gpreset").addEventListener("change", function () {
+      presetNow = this.value;
+      var g = PRESETS_G[this.value];
+      if (!g) { renderGemm(); return; }
+      setVal("c13-gm", g.M); setVal("c13-gn", g.N); setVal("c13-gk", g.K); setVal("c13-gdt", g.eb);
+      setVal("c13-gcg", g.cg); setVal("c13-gst", g.stages); setVal("c13-gepi", g.epi); setVal("c13-gacc", g.acc);
+      renderGemm();
+    });
+    renderLayout();
+    renderGemm();
+  }
+  if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", init); } else { init(); }
+})();
+
+</script>
+</body>
+</html>

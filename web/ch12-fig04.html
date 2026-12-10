@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parallelism estimator (arithmetic model · change the assumed values as inputs)</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.mini-note { font-size: 13px; color: var(--muted); }
+  .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+  .lab-box .lab-input { width: 100%; }
+  .sim-svg { width: 100%; height: auto; display: block; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+  .bad { color: var(--rose); font-weight: 700; }
+  .good { color: var(--green); font-weight: 700; }
+  .week-table td:first-child { white-space: nowrap; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="ch12-fig04"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Parallelism estimator (arithmetic model · change the assumed values as inputs)</span></div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c12-preset">Preset</label>
+            <select class="lab-select" id="c12-preset">
+              <option value="ar2gb">1B / 8 GPU DDP · 2 × 10^9 B all-reduce (NVLink)</option>
+              <option value="ar2gb_ib">Same 2 × 10^9 B all-reduce over InfiniBand</option>
+              <option value="z7b">7B / 8 GPU · ZeRO-1 (35.9 GiB/GPU in the body)</option>
+              <option value="z7b3">7B / 8 GPU · ZeRO-3 (13.0 GiB, communication ×1.5)</option>
+              <option value="c818">70B / 64 GPU · (tp 8, pp 1, dp 8) ZeRO-1</option>
+              <option value="dp64">70B / 64 GPU · (1,1,64), over GPU memory</option>
+              <option value="tp16">70B / 64 GPU · tp 16 (TP across nodes)</option>
+              <option value="pp8">70B / 64 GPU · (tp 8, pp 8, dp 1)</option>
+              <option value="pr7">Practice 7 · 70B (tp 8, pp 1, dp 8), T = 1.048576 M, 20 buckets</option>
+            </select>
+          </div>
+          <div class="control-group"><label for="c12-P">Model P (billion parameters, 1e9)</label><input class="lab-input" type="number" id="c12-P" min="0.1" step="0.1" value="70"></div>
+          <div class="control-group"><label for="c12-W">GPU count W (integer)</label><input class="lab-input" type="number" id="c12-W" min="1" step="1" value="64"></div>
+          <div class="control-group"><label for="c12-tp">tp (TP degree, integer)</label><input class="lab-input" type="number" id="c12-tp" min="1" step="1" value="8"></div>
+          <div class="control-group"><label for="c12-pp">pp (pipeline stages, integer)</label><input class="lab-input" type="number" id="c12-pp" min="1" step="1" value="1"></div>
+          <div class="control-group"><label for="c12-zero">ZeRO stage</label>
+            <select class="lab-select" id="c12-zero"><option value="0">0 (DDP)</option><option value="1" selected>1</option><option value="2">2</option><option value="3">3 (FSDP)</option></select></div>
+          <div class="control-group"><label for="c12-mem">GPU memory (GiB/GPU; B300 = 275040 MiB = 268.6 GiB, vendor label 288 GB)</label><input class="lab-input" type="number" id="c12-mem" min="0.1" step="0.1" value="268.6"></div>
+          <div class="control-group"><label for="c12-act">activation (GiB/GPU, fixed assumption, 0 allowed)</label><input class="lab-input" type="number" id="c12-act" min="0" step="0.1" value="18.6"></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="c12-L">layers L (integer)</label><input class="lab-input" type="number" id="c12-L" min="1" step="1" value="80"></div>
+          <div class="control-group"><label for="c12-h">hidden size h (elements)</label><input class="lab-input" type="number" id="c12-h" min="1" step="64" value="8192"></div>
+          <div class="control-group"><label for="c12-s">sequence s (tokens)</label><input class="lab-input" type="number" id="c12-s" min="1" step="1" value="4096"></div>
+          <div class="control-group"><label for="c12-b">microbatch b (sequences)</label><input class="lab-input" type="number" id="c12-b" min="1" step="1" value="1"></div>
+          <div class="control-group"><label for="c12-T">tokens per step T (million, 1e6)</label><input class="lab-input" type="number" id="c12-T" min="0.01" step="0.1" value="4"></div>
+          <div class="control-group"><label for="c12-mfu">compute utilization assumption (0 to 1, before communication)</label><input class="lab-input" type="number" id="c12-mfu" min="0.05" max="1" step="0.05" value="0.4"></div>
+          <div class="control-group"><label for="c12-peak">peak (TFLOP/s per GPU, BF16 dense)</label><input class="lab-input" type="number" id="c12-peak" min="1" step="1" value="2250"></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="c12-nv">NVLink (GB/s per GPU, assumed effective)</label><input class="lab-input" type="number" id="c12-nv" min="1" step="10" value="720"></div>
+          <div class="control-group"><label for="c12-ib">InfiniBand (GB/s per GPU, assumed)</label><input class="lab-input" type="number" id="c12-ib" min="1" step="5" value="40"></div>
+          <div class="control-group"><label for="c12-dplink">DP communication link</label>
+            <select class="lab-select" id="c12-dplink"><option value="ib" selected>InfiniBand (between nodes)</option><option value="nv">NVLink (inside a node)</option></select></div>
+          <div class="control-group"><label for="c12-nb">gradient buckets (count, integer)</label><input class="lab-input" type="number" id="c12-nb" min="1" max="256" step="1" value="8"></div>
+          <div class="control-group"><label>&nbsp;</label><label><input type="checkbox" id="c12-ov" checked> Overlap DP communication with backward</label></div>
+        </div>
+        <p class="mini-note" id="c12-msg"></p>
+        <svg class="sim-svg" id="c12-svg" viewBox="0 0 960 300" role="img" aria-label="GPU memory layout and step timeline"></svg>
+        <div class="grid-3">
+          <div class="stat-card"><div class="stat-value" id="c12-memtot">–</div><div class="stat-label">GPU memory (GiB/GPU)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-fit">–</div><div class="stat-label">Does it fit</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-dp">–</div><div class="stat-label">dp = W / (tp·pp) (GPUs)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-dpb">–</div><div class="stat-label">DP communication (10^9 B/GPU/step)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-dpt">–</div><div class="stat-label">DP communication time (ms/step, before overlap)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-tpt">–</div><div class="stat-label">TP communication time (ms/step)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-bub">–</div><div class="stat-label">Pipeline bubble (% of total time)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-ser">–</div><div class="stat-label">Step time · serial (ms/step)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-ovl">–</div><div class="stat-label">Step time · overlapped (ms/step)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-tps">–</div><div class="stat-label">Throughput (tokens/s, total)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-mfue">–</div><div class="stat-label">Effective MFU (with communication, %)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c12-expo">–</div><div class="stat-label">Exposed DP communication (ms/step)</div></div>
+        </div>
+        <p id="c12-note" class="mini-note"></p>
+
+        <div class="lab-sub">Ring all-reduce calculator (section 2)</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="c12-ars">message size S (× 10<sup>9</sup> B)</label><input class="lab-input" type="number" id="c12-ars" min="0.001" step="0.1" value="2"></div>
+          <div class="control-group"><label for="c12-arn">GPU count N (GPUs)</label><input class="lab-input" type="number" id="c12-arn" min="2" step="1" value="8"></div>
+          <div class="control-group"><label for="c12-arb">link bandwidth (GB/s per GPU)</label><input class="lab-input" type="number" id="c12-arb" min="1" step="10" value="720"></div>
+        </div>
+        <p class="mini-note" id="c12-ar-out"></p>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+
+  // ---- Pure calculation (same formulas as the equations in sections 4 and 5; also runs outside the browser) ----
+  function ringBytes(S, N) { return 2 * (N - 1) / N * S; }                  // bytes sent per GPU
+
+  // The communication stream is a FIFO: finish_i = max(ready_i, finish_{i-1}) + comm_i
+  function overlapTimes(compute, comm) {
+    var ready = 0, finish = 0, i, sc = 0, sk = 0;
+    for (i = 0; i < compute.length; i++) {
+      ready += compute[i]; sc += compute[i]; sk += comm[i];
+      finish = Math.max(ready, finish) + comm[i];
+    }
+    return { serial: sc + sk, overlapped: Math.max(sc, finish) };
+  }
+
+  function estimate(p) {
+    var GB = 1e9, P = p.P * GB, tpp = p.tp * p.pp;
+    var out = { error: null };
+    if (p.W % tpp !== 0) { out.error = "W(" + p.W + ") is not a multiple of tp·pp(" + tpp + ")."; return out; }
+    var dp = p.W / tpp, shard = P / tpp, z = p.zero;
+    var paramB = 2 * shard / (z >= 3 ? dp : 1), gradB = 2 * shard / (z >= 2 ? dp : 1), optB = 12 * shard / (z >= 1 ? dp : 1);
+    var mem = { param: paramB / GB, grad: gradB / GB, opt: optB / GB, act: p.act };
+    mem.total = mem.param + mem.grad + mem.opt + mem.act;
+    var T = p.T * 1e6;
+    var tComp = 6 * P * T / (p.W * p.peak * 1e12 * p.mfu);
+    var m = Math.max(1, T / (dp * p.s * p.b));                              // micro-batches per DP rank
+    var bubble = p.pp > 1 ? (p.pp - 1) / (m + p.pp - 1) : 0;
+    var tCompEff = tComp / (1 - bubble);
+    var bwDP = (p.dpLink === "nv" ? p.nv : p.ib) * GB, bwTP = (p.tp <= 8 ? p.nv : p.ib) * GB;
+    var dpBytes = ringBytes(2 * shard, dp) * (z === 3 ? 1.5 : 1);
+    var tDP = dp > 1 ? dpBytes / bwDP : 0;
+    var act = p.s * p.b * p.h * 2;
+    var tpBytes = p.tp > 1 ? (p.L / p.pp) * m * 4 * ringBytes(act, p.tp) : 0;
+    var tTP = tpBytes / bwTP;
+    // ZeRO-1/2: only the gradient reduce-scatter half overlaps the backward pass through the FIFO. The all-gather half of the updated parameters
+    // runs after the optimizer step, so it stays exposed (section 4.1, practice 7). DDP (stage 0) and ZeRO-3 put all the DP communication into the FIFO.
+    var tAG = (z === 1 || z === 2) ? tDP / 2 : 0, tFifo = tDP - tAG;
+    var bwdTotal = tCompEff * 2 / 3, nb = Math.max(1, p.nb), cArr = [], kArr = [], i;
+    for (i = 0; i < nb; i++) { cArr.push(bwdTotal / nb); kArr.push(tFifo / nb); }
+    var ov = overlapTimes(cArr, kArr);
+    var serial = tCompEff + tTP + tDP;
+    var overlappedStep = (tCompEff - bwdTotal) + ov.overlapped + tAG + tTP;
+    var exposed = ov.overlapped - bwdTotal + tAG;
+    var step = p.overlap ? overlappedStep : serial;
+    return {
+      error: null, dp: dp, shard: shard, mem: mem, fits: mem.total <= p.mem, tComp: tComp, m: m, bubble: bubble, tCompEff: tCompEff,
+      dpBytes: dpBytes, tDP: tDP, tAG: tAG, tpBytes: tpBytes, tTP: tTP, serial: serial, overlapped: overlappedStep, exposed: exposed,
+      step: step, tokPerSec: T / step, mfuEff: 6 * P * T / (step * p.W * p.peak * 1e12)
+    };
+  }
+
+  if (typeof document === "undefined") {
+    if (typeof module !== "undefined") module.exports = { ringBytes: ringBytes, overlapTimes: overlapTimes, estimate: estimate };
+    return;
+  }
+
+  // ---- DOM ----
+  var $ = function (id) { return document.getElementById(id); };
+  var PRESETS = {
+    ar2gb:    { P: 1,  W: 8,  tp: 1, pp: 1, zero: 0, act: 0,  dplink: "nv" },
+    ar2gb_ib: { P: 1,  W: 8,  tp: 1, pp: 1, zero: 0, act: 0,  dplink: "ib" },
+    z7b:      { P: 7,  W: 8,  tp: 1, pp: 1, zero: 1, act: 0,  dplink: "nv" },
+    z7b3:     { P: 7,  W: 8,  tp: 1, pp: 1, zero: 3, act: 0,  dplink: "nv" },
+    c818:     { P: 70, W: 64, tp: 8, pp: 1, zero: 1, act: 20, dplink: "ib" },
+    dp64:     { P: 70, W: 64, tp: 1, pp: 1, zero: 1, act: 20, dplink: "ib" },
+    tp16:     { P: 70, W: 64, tp: 16, pp: 1, zero: 1, act: 20, dplink: "ib" },
+    pp8:      { P: 70, W: 64, tp: 8, pp: 8, zero: 1, act: 20, dplink: "ib" },
+    pr7:      { P: 70, W: 64, tp: 8, pp: 1, zero: 1, act: 20, dplink: "ib", T: 1.048576, nb: 20 }
+  };
+  var GIB = 1.073741824;                  // GiB in GB; memory and activation inputs are GiB, the estimator works in 10^9 B
+  var NUM = { P: "c12-P", W: "c12-W", tp: "c12-tp", pp: "c12-pp", mem: "c12-mem", act: "c12-act", L: "c12-L", h: "c12-h", s: "c12-s", b: "c12-b", T: "c12-T", mfu: "c12-mfu", peak: "c12-peak", nv: "c12-nv", ib: "c12-ib", nb: "c12-nb" };
+
+  function fmt(x, d) { return (isFinite(x) ? x : 0).toFixed(d === undefined ? 2 : d); }
+  function readParams() {
+    var p = {};
+    Object.keys(NUM).forEach(function (k) { p[k] = parseFloat($(NUM[k]).value); });
+    p.zero = parseInt($("c12-zero").value, 10); p.dpLink = $("c12-dplink").value; p.overlap = $("c12-ov").checked;
+    p.mem *= GIB; p.act *= GIB;
+    return p;
+  }
+  var INT_KEYS = ["W", "tp", "pp", "L", "nb"];
+  function valid(p) {
+    var bad = Object.keys(NUM).filter(function (k) { return k === "act" ? !(p[k] >= 0) : !(p[k] > 0); });
+    if (bad.length) return "Inputs must be positive (activation can be 0 or more): " + bad.join(", ");
+    var nonInt = INT_KEYS.filter(function (k) { return p[k] !== Math.floor(p[k]); });
+    if (nonInt.length) return "Inputs that must be whole numbers: " + nonInt.join(", ");
+    if (!(p.mfu > 0 && p.mfu <= 1)) return "MFU must be greater than 0 and at most 1.";
+    return null;
+  }
+  var STAT_IDS = ["c12-memtot", "c12-fit", "c12-dp", "c12-dpb", "c12-dpt", "c12-tpt", "c12-bub", "c12-ser", "c12-ovl", "c12-tps", "c12-mfue", "c12-expo"];
+  function clearStats() {
+    STAT_IDS.forEach(function (id) { $(id).textContent = "–"; });
+    $("c12-fit").className = "stat-value"; $("c12-svg").innerHTML = ""; $("c12-note").textContent = "";
+  }
+  function seg(x, y, w, h, c, label, op) {
+    var t = w > 46 ? '<text x="' + (x + w / 2) + '" y="' + (y + h / 2 + 4) + '" fill="#0b1120" font-size="11" text-anchor="middle">' + label + '</text>' : "";
+    return '<rect x="' + x + '" y="' + y + '" width="' + Math.max(0, w) + '" height="' + h + '" fill="' + c + '" opacity="' + (op || 1) + '"/>' + t;
+  }
+
+  function render() {
+    var p = readParams(), msg = $("c12-msg"), err = valid(p);
+    if (err) { msg.textContent = err; clearStats(); return; }
+    var r = estimate(p);
+    if (r.error) { msg.textContent = r.error; clearStats(); return; }
+    msg.textContent = "";
+    $("c12-memtot").textContent = fmt(r.mem.total / GIB, 1);
+    var fit = $("c12-fit"); fit.textContent = r.fits ? "Fits" : "Over"; fit.className = "stat-value " + (r.fits ? "good" : "bad");
+    $("c12-dp").textContent = r.dp;
+    $("c12-dpb").textContent = fmt(r.dpBytes / 1e9, 2);
+    $("c12-dpt").textContent = fmt(r.tDP * 1e3, 2);
+    $("c12-tpt").textContent = fmt(r.tTP * 1e3, 1);
+    $("c12-bub").textContent = fmt(r.bubble * 100, 1) + " %";
+    $("c12-ser").textContent = fmt(r.serial * 1e3, 1);
+    $("c12-ovl").textContent = fmt(r.overlapped * 1e3, 1);
+    $("c12-tps").textContent = fmt(r.tokPerSec, 0);
+    $("c12-mfue").textContent = fmt(r.mfuEff * 100, 1) + " %";
+    $("c12-expo").textContent = fmt(r.exposed * 1e3, 2);
+
+    // SVG: memory bar on the left, two timeline rows on the right
+    var svg = "";
+    var cap = Math.max(p.mem, r.mem.total) * 1.1, H = 200, y0 = 240;
+    var sy = function (g) { return g / cap * H; };
+    var stack = [["param", "#38bdf8"], ["grad", "#34d399"], ["opt", "#a78bfa"], ["act", "#fbbf24"]], acc = 0;
+    svg += '<text x="20" y="22" fill="#475569" font-size="12">Memory per GPU (GiB/GPU)</text>';
+    stack.forEach(function (s) {
+      var v = r.mem[s[0]], hh = sy(v);
+      svg += '<rect x="30" y="' + (y0 - sy(acc) - hh) + '" width="90" height="' + Math.max(0, hh) + '" fill="' + s[1] + '"/>';
+      if (hh > 14) svg += '<text x="75" y="' + (y0 - sy(acc) - hh / 2 + 4) + '" fill="#0b1120" font-size="11" text-anchor="middle">' + s[0] + " " + fmt(v / GIB, 1) + '</text>';
+      acc += v;
+    });
+    svg += '<line x1="20" x2="135" y1="' + (y0 - sy(p.mem)) + '" y2="' + (y0 - sy(p.mem)) + '" stroke="#fb7185" stroke-width="2" stroke-dasharray="6 4"/>';
+    svg += '<text x="138" y="' + (y0 - sy(p.mem) + 4) + '" fill="#fb7185" font-size="11">' + fmt(p.mem / GIB, 1) + ' GiB</text>';
+    svg += '<text x="30" y="' + (y0 + 16) + '" fill="#1e293b" font-size="12">Total ' + fmt(r.mem.total / GIB, 1) + ' GiB</text>';
+
+    var maxT = Math.max(r.serial, r.overlapped) * 1.02, X0 = 230, WID = 700;
+    var sx = function (t) { return t / maxT * WID; };
+    function bar(y, label, comp, bub, tp, dpv) {
+      var x = X0, s = '<text x="' + X0 + '" y="' + (y - 8) + '" fill="#475569" font-size="12">' + label + '</text>';
+      s += seg(x, y, sx(comp), 34, "#34d399", "Compute " + fmt(comp * 1e3, 0) + " ms"); x += sx(comp);
+      s += seg(x, y, sx(bub), 34, "#fbbf24", "Bubble"); x += sx(bub);
+      s += seg(x, y, sx(tp), 34, "#38bdf8", "TP"); x += sx(tp);
+      s += seg(x, y, sx(dpv), 34, "#fb7185", "DP " + fmt(dpv * 1e3, 0) + " ms");
+      return s;
+    }
+    svg += '<text x="' + X0 + '" y="22" fill="#475569" font-size="12">Step timeline (ms)</text>';
+    svg += bar(70, "Serial: " + fmt(r.serial * 1e3, 1) + " ms", r.tComp, r.tCompEff - r.tComp, r.tTP, r.tDP);
+    svg += bar(150, "Overlapped: " + fmt(r.overlapped * 1e3, 1) + " ms (only the exposed DP communication is left)", r.tComp, r.tCompEff - r.tComp, r.tTP, Math.max(0, r.exposed));
+    svg += '<text x="' + X0 + '" y="230" fill="#475569" font-size="11">Green = compute · Yellow = pipeline bubble · Blue = TP all-reduce (exposed) · Red = DP/FSDP communication (exposed part)</text>';
+    $("c12-svg").innerHTML = svg;
+
+    var notes = [];
+    if (!r.fits) notes.push("Memory over the limit: raise tp or pp, or use a higher ZeRO stage.");
+    if (p.tp > 8) notes.push("tp is above 8, so TP communication is counted on InfiniBand (TP across nodes).");
+    if (p.zero === 3) notes.push("ZeRO-3 applies ×1.5 to the DP communication (3Ψ vs 2Ψ). It counts each step once, so it is not a prediction of an FSDP step.");
+    if (p.zero === 1 || p.zero === 2) notes.push("ZeRO-" + p.zero + ": the all-gather half for parameters " + fmt(r.tAG * 1e3, 1) + " ms runs after the optimizer, so it does not overlap and stays exposed.");
+    if (p.pp > 1) notes.push("micro-batches m = " + fmt(r.m, 0) + " → bubble (pp−1)/(m+pp−1) = " + fmt(r.bubble * 100, 1) + " %.");
+    notes.push("compute time = 6·P·T/(W·peak·MFU) = " + fmt(r.tComp * 1e3, 1) + " ms (assumed MFU " + p.mfu + ", communication wait not included).");
+    $("c12-note").textContent = notes.join(" ");
+  }
+
+  function renderAR() {
+    var S = parseFloat($("c12-ars").value) * 1e9, N = parseInt($("c12-arn").value, 10), bw = parseFloat($("c12-arb").value) * 1e9;
+    if (!(S > 0 && N >= 2 && bw > 0)) { $("c12-ar-out").textContent = "Check the inputs."; return; }
+    var by = ringBytes(S, N), t = by / bw;
+    $("c12-ar-out").textContent = "Sent per GPU = 2(N−1)/N · S = " + fmt(by / 1e9, 3) + " × 10^9 B · time = " + fmt(t * 1e3, 2) + " ms (latency α = 0) · algbw = S/t = " + fmt(S / t / 1e9, 1) + " GB/s · busbw = algbw × 2(N−1)/N = " + fmt(S / t * 2 * (N - 1) / N / 1e9, 1) + " GB/s (= link bandwidth).";
+  }
+
+  function applyPreset(name) {
+    var q = PRESETS[name];
+    $("c12-P").value = q.P; $("c12-W").value = q.W; $("c12-tp").value = q.tp; $("c12-pp").value = q.pp;
+    $("c12-zero").value = q.zero; $("c12-act").value = +(q.act / GIB).toFixed(4); $("c12-dplink").value = q.dplink;
+    $("c12-T").value = q.T || 4; $("c12-nb").value = q.nb || 8;
+  }
+  $("c12-preset").addEventListener("change", function () { applyPreset(this.value); render(); });
+  Object.keys(NUM).forEach(function (k) { $(NUM[k]).addEventListener("input", render); });
+  ["c12-zero", "c12-dplink", "c12-ov"].forEach(function (id) { $(id).addEventListener("change", render); });
+  ["c12-ars", "c12-arn", "c12-arb"].forEach(function (id) { $(id).addEventListener("input", renderAR); });
+  applyPreset("c818"); $("c12-preset").value = "c818"; render(); renderAR();
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+# B300 Benchmark Environment (Pass D1)
+date_utc: 2026-12-08T17:17:09Z
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.73.00.07, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Tue_Sep_01_08:45:21_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.92
+Build cuda_13.4.r13.4/compiler.38855100_0
+Copyright (c) 2018-2025 NVIDIA Corporation
+Version 2025.3.1.0 (build 36398880) (public-release)
+gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/blackwell/blockscaled_contiguous_gather_grouped_gemm_act_fusion.py:3641: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/blackwell/moe_w4a16_kernel.py:2893: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:29: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  a_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:31: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  b_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:34: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/contiguous_grouped_gemm_finalize_fusion.py:968: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  a_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/contiguous_grouped_gemm_finalize_fusion.py:970: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  b_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_blackwell.py:447: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  epi_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_blackwell.py:2690: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/cute_dsl/low_latency_blockscaled_gemm.py:120: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  _SMEM_CAPACITY_BYTES = cutlass.utils.get_smem_capacity_in_bytes("sm_100")
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_rubin.py:218: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_chunked.py:95: DSLDeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/delta_rule_dsl/collective_store_tma.py:6: DSLDeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/delta_rule_dsl/delta_rule_sm120.py:9: DSLDeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_cp_prefill.py:55: DSLDeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/cute_dsl/availability.py:136: DSLDeprecationWarning: Arch from arch.py is deprecated. Use Arch from enums.py instead.
+  from cutlass.base_dsl.arch import Arch
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+cuda-core: 1.3.1
+flash-attn-4: 4.0.0b42
+flashinfer: 0.7.6.post1
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+================================================================================
+$ /tmp/gpu-bible-d1a.sfHpA6/ch12_sm_contention_b300
+================================================================================
+====================================================================================================
+Chapter 12 B300 SM Contention & Copy Engine Overlap Ground Truth
+  GPU             : NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs, L2 126.5 MiB, SMEM/SM 228.0 KiB)
+  CUDA Driver/RT  : 13.0 / 13.0 | Stream priority range: [lowest=0, highest=-5]
+  Command         : ./ch12_sm_contention_b300
+====================================================================================================
+  Persistent comm CTA config: 512 threads/CTA, 118.0 KiB dynamic SMEM/CTA -> 1 CTA/SM enforced
+
+  Copy Engine calibration (512 MiB H2D + 512 MiB D2H): 10.45 ms/iter (102.7 GB/s bidirectional)
+
+----------------------------------------------------------------------------------------------------
+BF16 Tensor Core GEMM Shape: M = N = K = 4096  (137.439 GFLOP/GEMM, 20 GEMMs/trial x 5 trials)
+----------------------------------------------------------------------------------------------------
+Concurrent Mode                    |  K SMs | Uniq %smid | GEMM med ms |    TFLOP/s |  Slowdown | Notes / Check
+-----------------------------------+--------+------------+-------------+------------+-----------+-------------------------------
+Standalone cublasGemmEx            |      0 |          0 |      0.0788 |     1744.3 |     0.00% | [0.0785, 0.0789] ms ref err=3.85e-03 PASS
+Case A: Copy Engine (H2D + D2H)    |      0 |    0 (DMA) |      0.0796 |     1726.2 |    +1.05% | CE 97.4 GB/s |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |      8 |        8/8 |      0.0789 |     1743.0 |    +0.07% | SMs stolen 5.4% |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |     16 |      16/16 |      0.0792 |     1736.2 |    +0.46% | SMs stolen 10.8% |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |     24 |      24/24 |      0.0943 |     1457.3 |   +19.69% | SMs stolen 16.2% |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |     32 |      32/32 |      0.1108 |     1241.0 |   +40.55% | SMs stolen 21.6% |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |      8 |        8/8 |      0.0875 |     1569.9 |   +11.11% | ring 583 GB/s |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |     16 |      16/16 |      0.0904 |     1519.9 |   +14.76% | ring 1125 GB/s |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |     24 |      24/24 |      0.1060 |     1296.7 |   +34.51% | ring 1706 GB/s |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |     32 |      32/32 |      0.1441 |      954.0 |   +82.83% | ring 2065 GB/s |diff|=0.0e+00 PASS
+
+----------------------------------------------------------------------------------------------------
+BF16 Tensor Core GEMM Shape: M = N = K = 8192  (1099.512 GFLOP/GEMM, 20 GEMMs/trial x 5 trials)
+----------------------------------------------------------------------------------------------------
+Concurrent Mode                    |  K SMs | Uniq %smid | GEMM med ms |    TFLOP/s |  Slowdown | Notes / Check
+-----------------------------------+--------+------------+-------------+------------+-----------+-------------------------------
+Standalone cublasGemmEx            |      0 |          0 |      0.6814 |     1613.6 |     0.00% | [0.6315, 0.7556] ms ref err=3.88e-03 PASS
+Case A: Copy Engine (H2D + D2H)    |      0 |    0 (DMA) |      0.6018 |     1827.1 |   -11.68% | CE 96.9 GB/s |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |      8 |        8/8 |      0.7280 |     1510.3 |    +6.84% | SMs stolen 5.4% |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |     16 |      16/16 |      0.7858 |     1399.2 |   +15.33% | SMs stolen 10.8% |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |     24 |      24/24 |      0.8113 |     1355.2 |   +19.07% | SMs stolen 16.2% |diff|=0.0e+00 PASS
+Case B(i):  SM-only ring spin      |     32 |      32/32 |      0.8384 |     1311.4 |   +23.05% | SMs stolen 21.6% |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |      8 |        8/8 |      0.8425 |     1305.0 |   +23.65% | ring 460 GB/s |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |     16 |      16/16 |      0.8681 |     1266.6 |   +27.40% | ring 939 GB/s |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |     24 |      24/24 |      0.9221 |     1192.4 |   +35.32% | ring 1396 GB/s |diff|=0.0e+00 PASS
+Case B(ii): SM + 128 MiB HBM/L2    |     32 |      32/32 |      0.9757 |     1126.9 |   +43.19% | ring 1853 GB/s |diff|=0.0e+00 PASS
+
+ALL CHECKS PASSED
+[exit_code=0]

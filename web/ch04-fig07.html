@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m16n8k16 Fragment Viewer</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.lab-box { background: #ffffff; border: 1px solid #dfe1e6; border-radius: 8px; padding: 18px 20px; color: #111827; }
+.frag-note { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 14px; font-family: var(--font-mono, monospace); font-size: 13px; line-height: 1.7; color: #111827; }
+</style>
+</head>
+<body>
+<div id="ch04-fig07"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title"><code>mma.sync.m16n8k16</code> Fragment Viewer</span></div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="ch4-lane">lane (0 to 31)</label>
+            <input class="lab-input" type="range" id="ch4-lane" min="0" max="31" step="1" value="5" style="width:220px;"></div>
+          <div class="control-group"><label>Selected</label><div id="ch4-lane-info" style="font-family:var(--font-mono);font-size:14px;">lane 5</div></div>
+        </div>
+        <svg id="ch4-frag-svg" viewBox="0 0 760 410" role="img" aria-label="A, B and C/D fragment elements held by the selected lane" style="width:100%;max-width:820px;color:#111827;display:block;margin:6px auto;"></svg>
+        <div id="ch4-frag-txt" class="frag-note"></div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+
+  /* ---- mma.sync.m16n8k16 fragment mapping (PTX ISA, FP16/BF16 inputs, FP32 accumulate) ---- */
+  function fragMap(lane) {
+    var g = lane >> 2, t = lane & 3, out = { A: [], B: [], C: [], g: g, t: t };
+    var i;
+    for (i = 0; i < 2; i++) {
+      out.A.push({ r: g, c: 2 * t + i, reg: 0, e: i });
+      out.A.push({ r: g + 8, c: 2 * t + i, reg: 1, e: i });
+      out.A.push({ r: g, c: 2 * t + 8 + i, reg: 2, e: i });
+      out.A.push({ r: g + 8, c: 2 * t + 8 + i, reg: 3, e: i });
+      out.B.push({ k: 2 * t + i, n: g, reg: 0, e: i });
+      out.B.push({ k: 2 * t + 8 + i, n: g, reg: 1, e: i });
+      out.C.push({ r: g, c: 2 * t + i, idx: i });
+      out.C.push({ r: g + 8, c: 2 * t + i, idx: 2 + i });
+    }
+    return out;
+  }
+  function fragCoverageOk() {            // every A/B/C element is owned by exactly one lane (self-check)
+    var a = {}, b = {}, c = {}, lane, ok = true;
+    for (lane = 0; lane < 32; lane++) {
+      var m = fragMap(lane);
+      m.A.forEach(function (e) { var k = e.r + "," + e.c; a[k] = (a[k] || 0) + 1; });
+      m.B.forEach(function (e) { var k = e.k + "," + e.n; b[k] = (b[k] || 0) + 1; });
+      m.C.forEach(function (e) { var k = e.r + "," + e.c; c[k] = (c[k] || 0) + 1; });
+    }
+    ok = Object.keys(a).length === 256 && Object.keys(b).length === 128 && Object.keys(c).length === 128;
+    [a, b, c].forEach(function (d) { Object.keys(d).forEach(function (k) { if (d[k] !== 1) ok = false; }); });
+    return ok;
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { fragMap: fragMap, fragCoverageOk: fragCoverageOk };
+  }
+  if (typeof document === "undefined") return;
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ------------------------------ fragment viewer ------------------------------ */
+  function renderFrag() {
+    var lane = +$("ch4-lane").value, m = fragMap(lane), s = [];
+    var CS = 22;
+    function grid(x0, y0, rows, cols, label, mark, bg, stroke) {
+      s.push('<text x="' + x0 + '" y="' + (y0 - 8) + '" fill="currentColor" font-size="12" font-weight="700">' + label + '</text>');
+      for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) {
+        var on = mark[r + "," + c];
+        s.push('<rect x="' + (x0 + c * CS) + '" y="' + (y0 + r * CS) + '" width="' + CS + '" height="' + CS + '" fill="' + (on ? bg : "#ffffff") + '" stroke="' + (on ? stroke : "#cbd5e1") + '" stroke-width="' + (on ? "1.6" : "0.9") + '"/>');
+        if (on) s.push('<text x="' + (x0 + c * CS + CS / 2) + '" y="' + (y0 + r * CS + CS / 2 + 4) + '" text-anchor="middle" fill="currentColor" font-size="10" font-weight="700">' + on + '</text>');
+      }
+    }
+    var mA = {}, mB = {}, mC = {};
+    m.A.forEach(function (e) { mA[e.r + "," + e.c] = "a" + (e.reg * 2 + e.e); });
+    m.B.forEach(function (e) { mB[e.k + "," + e.n] = "b" + (e.reg * 2 + e.e); });
+    m.C.forEach(function (e) { mC[e.r + "," + e.c] = "c" + e.idx; });
+    grid(20, 40, 16, 16, "A (16×16: row m, col k)", mA, "#dbeafe", "#2563eb");
+    grid(392, 40, 16, 8, "B (16×8: row k, col n)", mB, "#d1fae5", "#059669");
+    grid(584, 40, 16, 8, "C/D (16×8: row m, col n)", mC, "#fef3c7", "#d97706");
+    $("ch4-frag-svg").setAttribute("viewBox", "0 0 780 404");
+    $("ch4-frag-svg").innerHTML = s.join("");
+    $("ch4-lane-info").textContent = "lane " + lane + "  →  g = lane // 4 = " + m.g + ", t = lane % 4 = " + m.t;
+    $("ch4-frag-txt").innerHTML =
+      "C/D: c0, c1 = row " + m.g + ", cols {" + (2 * m.t) + ", " + (2 * m.t + 1) + "} &nbsp;|&nbsp; c2, c3 = row " + (m.g + 8) + ", cols {" + (2 * m.t) + ", " + (2 * m.t + 1) + "}<br>" +
+      "A: a0, a1 = (row " + m.g + ", k {" + (2 * m.t) + ", " + (2 * m.t + 1) + "}), a2, a3 = (row " + (m.g + 8) + ", same k), a4, a5 = (row " + m.g + ", k {" + (2 * m.t + 8) + ", " + (2 * m.t + 9) + "}), a6, a7 = (row " + (m.g + 8) + ", same k)<br>" +
+      "B: b0, b1 = (k {" + (2 * m.t) + ", " + (2 * m.t + 1) + "}, col " + m.g + "), b2, b3 = (k {" + (2 * m.t + 8) + ", " + (2 * m.t + 9) + "}, col " + m.g + ")<br>" +
+      "Built-in check: the 32 lanes hold the 256 A, 128 B and 128 C elements, each exactly once → " + (fragCoverageOk() ? "OK" : "mismatch!");
+  }
+  $("ch4-lane").addEventListener("input", renderFrag);
+
+  renderFrag();
+})();
+
+</script>
+</body>
+</html>

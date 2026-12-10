@@ -1,0 +1,190 @@
+# B300 Benchmark Environment (Chapter 16)
+date_utc: 2026-12-09T03:32:33Z
+hostname: slurm-b300-130-249
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.86.00.0B, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+nvcc: nvcc: NVIDIA (R) Cuda compiler driver Copyright (c) 2005-2026 NVIDIA Corporation Built on Tue_Sep_01_08:45:21_PDT_2026 Cuda compilation tools, release 13.4, V13.4.92 Build cuda_13.4.r13.4/compiler.38855100_0 
+nvdisasm: Build cuda_13.5.r13.5/compiler.39125733_0
+cuobjdump: Build cuda_13.5.r13.5/compiler.39125733_0
+ncu: Version 2025.3.1.0 (build 36398880) (public-release)
+gcc: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+flashinfer: 0.7.6.post1
+llvm/nvvm: NVVM 23.0.0 (nvidia-nvvm 13.4.92, Triton embedded LLVM target sm_103a)
+================================================================================
+$ nvcc -O3 -std=c++17 --expt-relaxed-constexpr -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK -gencode arch=compute_103a,code=sm_103a -Xptxas -v -I/mnt/home/hyunsungl/.agents/skills/gpu-kernel-knowledge/upstream/cutlass/include -I/mnt/home/hyunsungl/.agents/skills/gpu-kernel-knowledge/upstream/cutlass/tools/util/include labs/ch16/exp1_clc_vs_schedulers_b300.cu -o /tmp/gbe-ch16-build-7247064-exp1/exp1_clc_vs_schedulers_b300 -L/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/nvidia/cu13/lib -lcudart -l:libcublas.so.13
+================================================================================
+ptxas info    : 12 bytes gmem
+ptxas info    : Compiling entry function '_Z22gemm_bf16_sched_kernelILi4E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_' for 'sm_103a'
+ptxas info    : Function properties for _Z22gemm_bf16_sched_kernelILi4E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 50 registers, used 1 barriers
+ptxas info    : Compile time = 66.978 ms
+ptxas info    : Compiling entry function '_Z22gemm_bf16_sched_kernelILi3E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_' for 'sm_103a'
+ptxas info    : Function properties for _Z22gemm_bf16_sched_kernelILi3E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 50 registers, used 1 barriers
+ptxas info    : Compile time = 58.382 ms
+ptxas info    : Compiling entry function '_Z22gemm_bf16_sched_kernelILi2E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_' for 'sm_103a'
+ptxas info    : Function properties for _Z22gemm_bf16_sched_kernelILi2E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers
+ptxas info    : Compile time = 55.689 ms
+ptxas info    : Compiling entry function '_Z22gemm_bf16_sched_kernelILi1E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_' for 'sm_103a'
+ptxas info    : Function properties for _Z22gemm_bf16_sched_kernelILi1E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers
+ptxas info    : Compile time = 55.522 ms
+ptxas info    : Compiling entry function '_Z22gemm_bf16_sched_kernelILi0E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_' for 'sm_103a'
+ptxas info    : Function properties for _Z22gemm_bf16_sched_kernelILi0E20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT1_T2_T3_T4_T5_iiiPKiPjT6_T7_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers
+ptxas info    : Compile time = 49.922 ms
+ptxas info    : Compiling entry function '_Z25gemm_bf16_stream_k_kernelI20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT0_T1_T2_PfPjT3_T4_iiiT5_T6_' for 'sm_103a'
+ptxas info    : Function properties for _Z25gemm_bf16_stream_k_kernelI20ClcGemmSharedStorageIN7cutlass10bfloat16_tES2_N4cute14ComposedLayoutINS3_7SwizzleILi3ELi4ELi3EEENS3_18smem_ptr_flag_bitsILi16EEENS3_6LayoutINS3_5tupleIJNSA_IJNS3_1CILi128EEENSB_ILi16EEEEEENSB_ILi1EEENSB_ILi4EEENSA_IJSF_NSB_ILi3EEEEEEEEENSA_IJNSA_IJNSB_ILi64EEESF_EEENSB_ILi0EEESD_NSA_IJSM_NSB_ILi8192EEEEEEEEEEEEENS4_IS6_S8_NS9_INSA_IJNSA_IJNSB_ILi256EEESD_EEESF_SG_SI_EEENSA_IJSL_SM_SD_NSA_IJSM_NSB_ILi16384EEEEEEEEEEEEEENS3_6TensorINS3_10ViewEngineINS3_23ArithmeticTupleIteratorINS3_15ArithmeticTupleIJSM_SM_EEEEEEENS9_INSA_IJiiEEENSA_IJNS3_11ScaledBasisISF_JLi1EEEENS19_ISF_JLi0EEEEEEEEEEES1E_NS11_INS12_INS3_8gmem_ptrIPS2_EEEENS9_IS18_NSA_IJiSF_EEEEEEENSA_IJSC_SS_SK_EEENS3_8TiledMMAINS3_8MMA_AtomIJNS3_20SM100_MMA_F16BF16_SSIS2_S2_fLi128ELi256ELNS3_4UMMA5MajorE0ELS1R_0ELNS1Q_7ScaleInE0ELS1S_0EEEEEENS9_INSA_IJSF_SF_SF_EEENSA_IJSM_SM_SM_EEEEENSA_IJNS3_10UnderscoreES1Y_S1Y_EEEEENS3_9Copy_AtomIJNS3_11Copy_TraitsINS3_13SM90_TMA_LOADEJNSB_ILi131072EEENS3_12AuxTmaParamsIS1C_RKNS9_INSA_IJSK_SC_EEES1C_EERKS6_EEEEES2_EEENS21_IJNS22_IS23_JNSB_ILi262144EEENS25_IS1C_RKNS9_INSA_IJSK_SS_EEES1C_EES2B_EEEEES2_EEEEvT0_T1_T2_PfPjT3_T4_iiiT5_T6_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 2 barriers
+ptxas info    : Compile time = 2230.475 ms
+ptxas info    : Compiling entry function '_Z17sm_blocker_kernelmPmS_' for 'sm_103a'
+ptxas info    : Function properties for _Z17sm_blocker_kernelmPmS_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 9 registers, used 0 barriers
+ptxas info    : Compile time = 1.896 ms
+================================================================================
+$ cuobjdump --dump-sass /tmp/gbe-ch16-build-7247064-exp1/exp1_clc_vs_schedulers_b300 (SM103 CLC & Fence Verification)
+================================================================================
+        /*0280*/                   USHF.L.U32 UR4, UR4, 0x1, URZ ;                                                    /* 0x0000000104047899 */
+                                                                                                                      /* 0x000fe200080006ff */
+        /*0290*/                   FENCE.VIEW.ASYNC.S ;                                                               /* 0x00000000000073c6 */
+                                                                                                                      /* 0x000e760000000000 */
+        /*02a0*/                   SYNCS.EXCH.64 URZ, [UR13+0x24000], UR4 ;                                           /* 0x024000040dff75b2 */
+--
+        /*08d0*/                   SYNCS.ARRIVE.TRANS64 RZ, [UR13+0x24050], R4 ;                                      /* 0x02405004ffff79a7 */
+                                                                                                                      /* 0x0001ec000800000d */
+        /*08e0*/                   @!UP4 UGETNEXTWORKID.BROADCAST [UR4], [UR5] ;                                      /* 0x000000000400c3ca */
+                                                                                                                      /* 0x000fec0008000100 */
+        /*08f0*/              @!P0 BRA 0x19b0 ;                                                                       /* 0x00000010002c8947 */
+--
+        /*40a0*/                   MEMBAR.ALL.CTA ;                                                                   /* 0x0000000000007992 */
+                                                                                                                      /* 0x0003ec0000008000 */
+        /*40b0*/                   FENCE.VIEW.ASYNC.S ;                                                               /* 0x00000000000073c6 */
+                                                                                                                      /* 0x002e620000000000 */
+        /*40c0*/                   LOP3.LUT P0, RZ, R6, 0x1, RZ, 0xc0, !PT ;                                          /* 0x0000000106ff7812 */
+--
+        /*0280*/                   USHF.L.U32 UR4, UR4, 0x1, URZ ;                                                    /* 0x0000000104047899 */
+                                                                                                                      /* 0x000fe200080006ff */
+        /*0290*/                   FENCE.VIEW.ASYNC.S ;                                                               /* 0x00000000000073c6 */
+                                                                                                                      /* 0x000e760000000000 */
+        /*02a0*/                   SYNCS.EXCH.64 URZ, [UR13+0x24000], UR4 ;                                           /* 0x024000040dff75b2 */
+--
+        /*07b0*/                   SYNCS.ARRIVE.TRANS64 RZ, [UR13+0x24050], R4 ;                                      /* 0x02405004ffff79a7 */
+                                                                                                                      /* 0x0005ec000800000d */
+        /*07c0*/                   UGETNEXTWORKID.SELFCAST [UR4], [UR5] ;                                             /* 0x00000000040073ca */
+                                                                                                                      /* 0x000fec0008000000 */
+        /*07d0*/              @!P0 BRA 0x1890 ;                                                                       /* 0x00000010002c8947 */
+--
+        /*3f60*/                   MEMBAR.ALL.CTA ;                                                                   /* 0x0000000000007992 */
+                                                                                                                      /* 0x0003ec0000008000 */
+        /*3f70*/                   FENCE.VIEW.ASYNC.S ;                                                               /* 0x00000000000073c6 */
+                                                                                                                      /* 0x002e620000000000 */
+        /*3f80*/                   LOP3.LUT P0, RZ, R6, 0x1, RZ, 0xc0, !PT ;                                          /* 0x0000000106ff7812 */
+--
+        /*0280*/                   USHF.L.U32 UR4, UR4, 0x1, URZ ;                                                    /* 0x0000000104047899 */
+                                                                                                                      /* 0x000fe200080006ff */
+        /*0290*/                   FENCE.VIEW.ASYNC.S ;                                                               /* 0x00000000000073c6 */
+                                                                                                                      /* 0x000e760000000000 */
+        /*02a0*/                   SYNCS.EXCH.64 URZ, [UR13+0x24000], UR4 ;                                           /* 0x024000040dff75b2 */
+--
+        /*0280*/                   USHF.L.U32 UR4, UR4, 0x1, URZ ;                                                    /* 0x0000000104047899 */
+                                                                                                                      /* 0x000fe200080006ff */
+        /*0290*/                   FENCE.VIEW.ASYNC.S ;                                                               /* 0x00000000000073c6 */
+================================================================================
+$ /tmp/gbe-ch16-build-7247064-exp1/exp1_clc_vs_schedulers_b300
+================================================================================
+=== Chapter 16 Experiment 1: Tile Schedulers & CLC on NVIDIA B300 SXM6 PC (SM 10.3, 148 SMs) ===
+  [Verify M=2560,N=2048,K=8192] Non-Persistent       max_abs_err = 0.00000 PASS
+  [Verify M=2560,N=2048,K=8192] Static-Persistent    max_abs_err = 0.00000 PASS
+  [Verify M=2560,N=2048,K=8192] Atomic-Queue         max_abs_err = 0.00000 PASS
+  [Verify M=2560,N=2048,K=8192] CLC-1CTA             max_abs_err = 0.00000 PASS
+  [Verify M=2560,N=2048,K=8192] CLC-2x1-Cluster      max_abs_err = 0.00000 PASS
+  [Verify M=2560,N=2048,K=8192] Stream-K-TwoPhase    max_abs_err = 0.00000 PASS
+  [Verify Determinism] Stream-K bit-exact check across repeats: diff_words = 0 (PASS)
+
+--- Part A: Homogeneous Wave-Quantization Sweep (128x256x64 BF16 tiles, K=8192) ---
+Tiles   Shape(MxNxK)   Scheduler          |   Med(us)   p99(us)   TFLOP/s
+148     4736x1024x8192 Non-Persistent     |     67.42     69.89    1178.5
+148     4736x1024x8192 Static-Persistent  |     67.36     68.29    1179.6
+148     4736x1024x8192 Atomic-Queue       |    127.58    129.28     622.8
+148     4736x1024x8192 CLC-1CTA           |     67.39     68.42    1179.0
+148     4736x1024x8192 CLC-2x1-Cluster    |     69.34     72.80    1145.8
+148     4736x1024x8192 Stream-K-TwoPhase  |     67.33     68.26    1180.1
+148     4736x1024x8192 cuBLAS-Ref         |     49.06     53.95    1619.7
+160     2560x2048x8192 Non-Persistent     |    112.90    115.62     760.9
+160     2560x2048x8192 Static-Persistent  |    113.02    115.17     760.0
+160     2560x2048x8192 Atomic-Queue       |    173.15    184.80     496.1
+160     2560x2048x8192 CLC-1CTA           |    114.59    116.54     749.6
+160     2560x2048x8192 CLC-2x1-Cluster    |    118.88    122.59     722.6
+160     2560x2048x8192 Stream-K-TwoPhase  |    144.38    150.75     594.9
+160     2560x2048x8192 cuBLAS-Ref         |     54.94     55.87    1563.4
+296     4736x2048x8192 Non-Persistent     |    122.78    124.61    1294.3
+296     4736x2048x8192 Static-Persistent  |    121.15    122.91    1311.7
+296     4736x2048x8192 Atomic-Queue       |    181.38    186.21     876.2
+296     4736x2048x8192 CLC-1CTA           |    120.90    122.66    1314.5
+296     4736x2048x8192 CLC-2x1-Cluster    |    124.51    127.94    1276.3
+296     4736x2048x8192 Stream-K-TwoPhase  |    121.73    122.91    1305.5
+296     4736x2048x8192 cuBLAS-Ref         |     83.78     85.66    1896.9
+308     5632x1792x8192 Non-Persistent     |    180.16    182.18     917.8
+308     5632x1792x8192 Static-Persistent  |    178.02    179.42     928.9
+308     5632x1792x8192 Atomic-Queue       |    239.58    241.66     690.2
+308     5632x1792x8192 CLC-1CTA           |    176.54    180.19     936.6
+308     5632x1792x8192 CLC-2x1-Cluster    |    180.03    184.93     918.5
+308     5632x1792x8192 Stream-K-TwoPhase  |    203.97    206.11     810.7
+308     5632x1792x8192 cuBLAS-Ref         |     90.21     92.06    1833.1
+
+--- Part B: Ragged-K Skew (512 tiles of 128x256, K_i in [256, 8192]) ---
+  Ragged-K total work = 98.85 GFLOP across 512 tiles:
+    Non-Persistent    : med =   118.43 us | p99 =   128.96 us |   834.7 TFLOP/s
+    Static-Persistent : med =   241.50 us | p99 =   246.37 us |   409.3 TFLOP/s
+    Atomic-Queue      : med =   136.29 us | p99 =   138.40 us |   725.3 TFLOP/s
+    CLC-1CTA          : med =   134.94 us | p99 =   138.91 us |   732.5 TFLOP/s (1.79x vs Static)
+    CLC-2x1-Cluster   : med =   140.32 us | p99 =   149.47 us |   704.5 TFLOP/s (1.72x vs Static)
+
+--- Part C: Busy-SM Contention (28 of 148 SMs held by high-priority stream, T=592 tiles, M=4736,N=4096,K=8192) ---
+  Isolated T=592 baseline: Static-Persistent = 242.94 us (1308.2 TFLOP/s), CLC-1CTA = 242.30 us (1311.7 TFLOP/s)
+  Non-Persistent       (28 SMs busy for 133.3 us): med =   303.17 us | p99 =   307.07 us |  1048.4 TFLOP/s
+  Static-Persistent    (28 SMs busy for 133.3 us): med =   361.38 us | p99 =   364.38 us |   879.5 TFLOP/s
+  Atomic-Queue         (28 SMs busy for 133.3 us): med =   362.11 us | p99 =   364.70 us |   877.7 TFLOP/s
+  CLC-1CTA             (28 SMs busy for 133.3 us): med =   301.06 us | p99 =   303.30 us |  1055.7 TFLOP/s
+  CLC-2x1-Cluster      (28 SMs busy for 133.3 us): med =   304.86 us | p99 =   307.17 us |  1042.5 TFLOP/s
+  [High-Priority Stream Turnaround] Static-Persistent   : med =   217.38 us | p99 =   219.17 us
+  [High-Priority Stream Turnaround] Atomic-Queue        : med =   268.93 us | p99 =   271.20 us
+  [High-Priority Stream Turnaround] CLC-1CTA            : med =   100.38 us | p99 =   101.38 us
+EXP1_CUDA_SUCCESS
+================================================================================
+$ /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python -W ignore labs/ch16/exp1_triton_cute_clc_b300.py
+================================================================================
+=== Chapter 16 Exp 1 Python DSLs: CuTe DSL CLC & Triton on NVIDIA B300 SXM6 PC (148 SMs) ===
+Tiles  Shape            Backend                      |   Med(us)   p99(us)   TFLOP/s
+148    4736x1024x8192   Triton-3.7-TMA-Persistent    |     76.06     97.98    1044.6
+148    4736x1024x8192   CuTeDSL-CLC-1CTA-128x256     |     54.14     64.00    1467.5
+148    4736x1024x8192   PyTorch-cuBLASLt             |     51.81     69.25    1533.7
+160    2560x2048x8192   Triton-3.7-TMA-Persistent    |    133.34    153.86     644.2
+160    2560x2048x8192   CuTeDSL-CLC-1CTA-128x256     |     92.22    102.53     931.4
+160    2560x2048x8192   CuTeDSL-CLC-2CTA-256x128     |     70.43     79.10    1219.6
+160    2560x2048x8192   PyTorch-cuBLASLt             |     58.14     68.51    1477.4
+296    4736x2048x8192   Triton-3.7-TMA-Persistent    |    141.54    162.08    1122.8
+296    4736x2048x8192   CuTeDSL-CLC-1CTA-128x256     |    102.66    111.04    1548.0
+296    4736x2048x8192   PyTorch-cuBLASLt             |     96.54    103.78    1646.0
+308    5632x1792x8192   Triton-3.7-TMA-Persistent    |    197.54    216.96     837.1
+308    5632x1792x8192   CuTeDSL-CLC-1CTA-128x256     |    140.51    150.18    1176.8
+308    5632x1792x8192   CuTeDSL-CLC-2CTA-256x128     |    126.94    136.35    1302.6
+308    5632x1792x8192   PyTorch-cuBLASLt             |    102.78    110.50    1608.8
+592    4736x4096x8192   Triton-3.7-TMA-Persistent    |    278.88    297.79    1139.7
+592    4736x4096x8192   CuTeDSL-CLC-1CTA-128x256     |    198.91    205.57    1597.8
+592    4736x4096x8192   PyTorch-cuBLASLt             |    188.96    192.74    1682.0
+EXP1_PY_DSL_SUCCESS
+[exit_code=0]

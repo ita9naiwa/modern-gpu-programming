@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c7-svg" viewBox="0 0 760 312" role="img" aria-label="3D TMA box in CuTe Python outer-first coordinates and swizzled SMEM destination" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:#ffffff;">
+  <rect x="0" y="0" width="760" height="312" fill="#ffffff"/>
+  <text x="20" y="24" style="fill:#111827;font-size:13.5px;font-weight:700">GMEM Tensor mX: shape (batch=8, M=4096, K=4096) BF16</text>
+  <g style="fill:#f8fafc;stroke:#cbd5e1;stroke-width:1.4">
+    <rect x="96" y="46" width="236" height="154" rx="4"/>
+    <rect x="76" y="64" width="236" height="154" rx="4"/>
+    <rect x="56" y="82" width="236" height="154" rx="4"/>
+  </g>
+  <text x="340" y="58" style="fill:#64748b;font-size:11px">batch (mode 0, 32 MiB stride)</text>
+  <text x="174" y="254" text-anchor="middle" style="fill:#64748b;font-size:11px">K → (mode 2, contiguous, 2 B)</text>
+  <text x="24" y="160" text-anchor="middle" style="fill:#64748b;font-size:11px" transform="rotate(-90 24 160)">M ↓ (mode 1, 8,192 B stride)</text>
+  <rect x="122" y="126" width="112" height="74" rx="4" style="fill:#dbeafe;stroke:#2563eb;stroke-width:2"/>
+  <text x="178" y="156" text-anchor="middle" style="fill:#1e3a8a;font-size:11.5px;font-weight:700">TMA tiler</text>
+  <text x="178" y="173" text-anchor="middle" style="fill:#111827;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">(1, 128, 64)</text>
+  <text x="178" y="189" text-anchor="middle" style="fill:#475569;font-size:10px">16,384 B (16 KiB)</text>
+  <text x="136" y="118" style="fill:#2563eb;font-size:10.5px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">coords (b_idx, m_idx, k_idx)</text>
+  <line x1="238" y1="163" x2="494" y2="163" style="stroke:#2563eb;stroke-width:2.2"/>
+  <polygon points="494,163 483,157 483,169" style="fill:#2563eb"/>
+  <text x="392" y="110" text-anchor="middle" style="fill:#111827;font-size:11px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">with arch.elect_one():</text>
+  <text x="392" y="127" text-anchor="middle" style="fill:#2563eb;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">cute.copy(tma_atom, ...)</text>
+  <text x="392" y="144" text-anchor="middle" style="fill:#64748b;font-size:10px">(cp.async.bulk.tensor.3d)</text>
+  <rect x="318" y="176" width="148" height="44" rx="6" style="fill:#fffbeb;stroke:#d97706;stroke-width:1.4"/>
+  <text x="392" y="194" text-anchor="middle" style="fill:#92400e;font-size:10.5px;font-weight:600">mbarrier complete_tx</text>
+  <text x="392" y="210" text-anchor="middle" style="fill:#475569;font-size:10.5px">16,384 B tracked in HW</text>
+  <rect x="502" y="96" width="238" height="134" rx="8" style="fill:#ecfdf5;stroke:#059669;stroke-width:2"/>
+  <text x="621" y="120" text-anchor="middle" style="fill:#065f46;font-size:12.5px;font-weight:700">SMEM Stage sTile (1024 B align)</text>
+  <text x="621" y="142" text-anchor="middle" style="fill:#111827;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">(1, 128, 64) · 16 KiB/stage</text>
+  <text x="621" y="162" text-anchor="middle" style="fill:#111827;font-size:11px">make_swizzle(3, 4, 3) (128 B)</text>
+  <text x="621" y="184" text-anchor="middle" style="fill:#475569;font-size:10.5px">OOB elements zero-filled in HW</text>
+  <text x="621" y="204" text-anchor="middle" style="fill:#475569;font-size:10.5px">1 elected thread · 0 addr regs</text>
+  <rect x="18" y="270" width="724" height="30" rx="5" style="fill:#f8fafc;stroke:#dfe1e6;stroke-width:1"/>
+  <text x="380" y="289" text-anchor="middle" style="fill:#334155;font-size:10.1px">make_tiled_tma_atom HW rules: non-inner strides 8,192 B &amp; 32 MiB ≡ 0 (mod 16 B) · inner 64×2 B = 128 B ≤ 128 B swizzle · box ∈ 1..256</text>
+</svg>

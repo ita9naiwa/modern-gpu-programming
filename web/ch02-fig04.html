@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warp memory access simulator (runs in your browser, not on a GPU · address arithmetic model)</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.mini-note { font-size: 13px; color: var(--muted); }
+ .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+ .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+ .lab-box.lab-input { width: 100%; }
+ .sim-svg { width: 100%; height: auto; display: block; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; }
+ .shfl-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+ .shfl-cell { min-width: 38px; padding: 4px 6px; text-align: center; border: 1px solid var(--border); border-radius: 6px; font-family: var(--font-mono); font-size: 12px; background: var(--surface); }
+ .shfl-cell.lane0 { border-color: var(--green); color: var(--green); font-weight: 700; }
+ .shfl-cell small { display: block; color: var(--subtle); font-size: 9px; }
+ .warn-line { color: var(--rose); font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="ch02-fig04"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Warp memory access simulator (runs in your browser, not on a GPU · address arithmetic model)</span></div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c2-preset">Preset</label>
+            <select class="lab-select" id="c2-preset">
+              <option value="coalesced">stride 1 · Float32 (contiguous)</option>
+              <option value="stride2">stride 2 · Float32</option>
+              <option value="stride4">stride 4 · Float32</option>
+              <option value="stride8">stride 8 · Float32</option>
+              <option value="stride32">stride 32 · Float32 (column access)</option>
+              <option value="misaligned">start shifted +4 B · Float32</option>
+              <option value="line32">start +32 B (sector aligned only)</option>
+              <option value="aos12">.x of a 12 B AoS struct</option>
+              <option value="aos16">.x of a 16 B AoS struct</option>
+              <option value="vec128">128-bit vector load (16 B, 4×Float32)</option>
+              <option value="float64">Float64 (8 B)</option>
+              <option value="broadcast">broadcast (all lanes, same address)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c2-elem">Access size (B/lane)</label>
+            <select class="lab-select" id="c2-elem">
+              <option value="2">2 B (Float16 / BFloat16)</option><option value="4" selected>4 B (Float32)</option><option value="8">8 B (Float64)</option><option value="16">16 B (128-bit, 4×Float32)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c2-stride">stride (elements/lane)</label>
+            <input class="lab-input" type="number" id="c2-stride" min="0" max="128" step="1" value="1">
+          </div>
+          <div class="control-group">
+            <label for="c2-struct">Struct size (B/struct, 0 = not used)</label>
+            <input class="lab-input" type="number" id="c2-struct" min="0" max="256" step="4" value="0">
+          </div>
+          <div class="control-group">
+            <label for="c2-base">Base address (B)</label>
+            <input class="lab-input" type="number" id="c2-base" min="0" max="1024" step="4" value="0">
+          </div>
+          <div class="control-group">
+            <label for="c2-lanes">Active lanes</label>
+            <input class="lab-input" type="number" id="c2-lanes" min="1" max="32" step="1" value="32">
+          </div>
+          <div class="control-group">
+            <label for="c2-bw">GPU peak bandwidth (TB/s per GPU)</label>
+            <input class="lab-input" type="number" id="c2-bw" min="0.1" max="20" step="0.05" value="8">
+          </div>
+        </div>
+        <svg class="sim-svg" id="c2-svg" viewBox="0 0 960 230" role="img" aria-label="Drawing of the touched sectors"></svg>
+        <p class="mini-note" id="c2-window"></p>
+        <div class="grid-3">
+          <div class="stat-card"><div class="stat-value" id="c2-sectors">–</div><div class="stat-label">32 B sectors (count/warp request)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c2-lines">–</div><div class="stat-label">128 B cache lines (count/warp request)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c2-moved">–</div><div class="stat-label">Bytes moved (B/warp request, sectors × 32 B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c2-useful">–</div><div class="stat-label">Useful bytes (B/warp request)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c2-eff">–</div><div class="stat-label">Bandwidth efficiency (useful ÷ moved, %)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c2-effbw">–</div><div class="stat-label">Effective bandwidth (peak × efficiency, TB/s per GPU)</div></div>
+        </div>
+        <p id="c2-verdict" class="mini-note"></p>
+
+        <div class="lab-sub">Warp shuffle reduction step tracer (section 4)</div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c2-sh-vals">Lane values</label>
+            <select class="lab-select" id="c2-sh-vals">
+              <option value="seq">1, 2, …, 32 (sum 528)</option><option value="ones">All 1 (sum 32)</option><option value="pseudo">Pseudo-random (fixed seed)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c2-sh-mode">Mode</label>
+            <select class="lab-select" id="c2-sh-mode"><option value="down">arch.shuffle_sync_down (offset 16…1)</option><option value="xor">arch.shuffle_sync_bfly (mask 16…1)</option></select>
+          </div>
+          <div class="control-group">
+            <label for="c2-sh-step">Step: <span id="c2-sh-step-val">0</span> / 5</label>
+            <input class="lab-input" type="range" id="c2-sh-step" min="0" max="5" step="1" value="0">
+          </div>
+        </div>
+        <div class="shfl-row" id="c2-sh-row"></div>
+        <p class="mini-note" id="c2-sh-note"></p>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+
+  // ---- Pure calculation (same formulas as section 2; testable outside the browser) ----
+  // Access range of lane l = [base + l*strideBytes, base + l*strideBytes + elem)
+  function analyze(p) {
+    var strideBytes = p.struct > 0 ? p.struct : p.stride * p.elem;
+    var bytes = {}, nbytes = 0, sectors = {}, lines = {}, owner = {};
+    for (var l = 0; l < p.lanes; l++) {
+      var a = p.base + l * strideBytes;
+      for (var b = a; b < a + p.elem; b++) { if (!bytes[b]) { bytes[b] = 1; nbytes++; } }
+      for (var s = Math.floor(a / 32); s <= Math.floor((a + p.elem - 1) / 32); s++) {
+        if (!(s in sectors)) { sectors[s] = 1; owner[s] = l; }
+      }
+      for (var ln = Math.floor(a / 128); ln <= Math.floor((a + p.elem - 1) / 128); ln++) lines[ln] = 1;
+    }
+    var sec = Object.keys(sectors).map(Number).sort(function (x, y) { return x - y; });
+    var lin = Object.keys(lines).map(Number).sort(function (x, y) { return x - y; });
+    var moved = sec.length * 32;
+    return { strideBytes: strideBytes, sectors: sec, lines: lin, owner: owner, moved: moved,
+             useful: nbytes, eff: moved ? nbytes / moved : 0 };
+  }
+
+  // shuffle_sync_down: an out-of-range lane keeps its own value. shuffle_sync_bfly: XOR partner lane. Returns 6 states (start + 5 steps).
+  function shflTrace(vals, mode) {
+    var v = vals.slice(), states = [v.slice()];
+    for (var off = 16; off >= 1; off >>= 1) {
+      var nv = new Array(32);
+      for (var i = 0; i < 32; i++) {
+        if (mode === "xor") nv[i] = v[i] + v[i ^ off];
+        else nv[i] = v[i] + (i + off < 32 ? v[i + off] : v[i]);
+      }
+      v = nv; states.push(v.slice());
+    }
+    return states;
+  }
+
+  if (typeof document === "undefined") {
+    if (typeof module !== "undefined") module.exports = { analyze: analyze, shflTrace: shflTrace };
+    return;
+  }
+
+  // ---- DOM ----
+  var $ = function (id) { return document.getElementById(id); };
+  var PRESETS = {
+    coalesced:  { elem: 4,  stride: 1,  struct: 0,  base: 0,  lanes: 32 },
+    stride2:    { elem: 4,  stride: 2,  struct: 0,  base: 0,  lanes: 32 },
+    stride4:    { elem: 4,  stride: 4,  struct: 0,  base: 0,  lanes: 32 },
+    stride8:    { elem: 4,  stride: 8,  struct: 0,  base: 0,  lanes: 32 },
+    stride32:   { elem: 4,  stride: 32, struct: 0,  base: 0,  lanes: 32 },
+    misaligned: { elem: 4,  stride: 1,  struct: 0,  base: 4,  lanes: 32 },
+    line32:     { elem: 4,  stride: 1,  struct: 0,  base: 32, lanes: 32 },
+    aos12:      { elem: 4,  stride: 1,  struct: 12, base: 0,  lanes: 32 },
+    aos16:      { elem: 4,  stride: 1,  struct: 16, base: 0,  lanes: 32 },
+    vec128:     { elem: 16, stride: 1,  struct: 0,  base: 0,  lanes: 32 },
+    float64:    { elem: 8,  stride: 1,  struct: 0,  base: 0,  lanes: 32 },
+    broadcast:  { elem: 4,  stride: 0,  struct: 0,  base: 0,  lanes: 32 }
+  };
+  var COLORS = ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee"];
+  var fields = { elem: "c2-elem", stride: "c2-stride", struct: "c2-struct", base: "c2-base", lanes: "c2-lanes" };
+
+  function readParams() {
+    var p = {};
+    Object.keys(fields).forEach(function (k) { p[k] = Math.max(0, parseInt($(fields[k]).value, 10) || 0); });
+    p.lanes = Math.min(32, Math.max(1, p.lanes));
+    p.elem = Math.max(1, p.elem);
+    return p;
+  }
+  function applyPreset(name) {
+    var p = PRESETS[name];
+    Object.keys(fields).forEach(function (k) { $(fields[k]).value = p[k]; });
+  }
+  function fmtB(n) { return n + " B"; }
+
+  function render() {
+    var p = readParams(), r = analyze(p);
+    var bw = parseFloat($("c2-bw").value) || 8;
+    $("c2-sectors").textContent = r.sectors.length;
+    $("c2-lines").textContent = r.lines.length;
+    $("c2-moved").textContent = fmtB(r.moved);
+    $("c2-useful").textContent = fmtB(r.useful);
+    $("c2-eff").textContent = (r.eff * 100).toFixed(1) + " %";
+    $("c2-effbw").textContent = (bw * r.eff).toFixed(2) + " TB/s";
+
+    var first = r.lines[0], W = 32, pitch = 29.5, cw = 27, y0 = 34, bh = 36;
+    var svg = '<text x="12" y="20" fill="#475569" font-size="13">128 B lines (32 lines from L' + first + ') · 4 rows = four 32 B sectors · color = sector number % 6</text>';
+    for (var c = 0; c < W; c++) {
+      var ln = first + c, x = 12 + c * pitch;
+      for (var s = 0; s < 4; s++) {
+        var sec = ln * 4 + s, touched = (sec in r.owner);
+        var fill = touched ? COLORS[sec % 6] : "#f1f5f9";
+        var stroke = touched ? "#0f172a" : "#cbd5e1";
+        svg += '<rect x="' + x + '" y="' + (y0 + s * bh) + '" width="' + cw + '" height="' + (bh - 2) + '" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1"/>';
+      }
+      svg += '<text x="' + (x + cw / 2) + '" y="' + (y0 + 4 * bh + 14) + '" fill="#475569" font-size="9" text-anchor="middle">L' + ln + '</text>';
+    }
+    svg += '<text x="12" y="' + (y0 + 4 * bh + 36) + '" fill="#1e293b" font-size="13">lane spacing ' + r.strideBytes + ' B · address range ' + p.base + ' … ' + (p.base + (p.lanes - 1) * r.strideBytes + p.elem - 1) + ' B</text>';
+    $("c2-svg").innerHTML = svg;
+
+    var last = r.lines[r.lines.length - 1];
+    $("c2-window").textContent = last >= first + W
+      ? "The address range covers " + (last - first + 1) + " lines. Only the first 32 lines are drawn. The numbers count all of them."
+      : "Lines drawn: L" + first + " … L" + (first + W - 1) + " (" + r.lines.length + " lines touched).";
+
+    var ideal = Math.ceil(r.useful / 32);
+    var verdict;
+    if (r.eff >= 0.99) verdict = "Fully coalesced: every sector is full of useful bytes (ideal: " + ideal + " sectors).";
+    else if (r.eff >= 0.6) verdict = "Small waste: " + r.sectors.length + " sectors are fetched, the ideal is " + ideal + " (" + (r.sectors.length / ideal).toFixed(2) + "x waste).";
+    else verdict = "Large waste: the ideal is " + ideal + " sectors, but " + r.sectors.length + " are fetched (" + (r.sectors.length / ideal).toFixed(1) + "x). Change the indexing so that neighboring lanes read neighboring addresses.";
+    if (p.stride === 0 && p.struct === 0) verdict = "Broadcast: all lanes read the same address, so one sector is enough. The efficiency percentage looks low because few bytes are useful, but this is reuse, not waste.";
+    if (p.elem >= 8 && (p.base % p.elem !== 0 || (p.lanes > 1 && r.strideBytes % p.elem !== 0))) {
+      verdict += " Alignment violation: a vector load needs an address that is a multiple of the access size (" + p.elem + " B). Base address " + p.base + " B, lane spacing " + r.strideBytes + " B. The sector count above is still the plain count.";
+    }
+    $("c2-verdict").textContent = verdict;
+  }
+
+  var PSEUDO = (function () {
+    var seed = 12345, out = [];
+    for (var i = 0; i < 32; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; out.push(1 + (seed >> 8) % 9); }
+    return out;
+  })();
+  function laneVals() {
+    var t = $("c2-sh-vals").value, v = [];
+    for (var i = 0; i < 32; i++) v.push(t === "seq" ? i + 1 : t === "ones" ? 1 : PSEUDO[i]);
+    return v;
+  }
+  function renderShfl() {
+    var vals = laneVals(), mode = $("c2-sh-mode").value, step = parseInt($("c2-sh-step").value, 10);
+    var st = shflTrace(vals, mode), cur = st[step];
+    $("c2-sh-step-val").textContent = step;
+    var html = "";
+    for (var i = 0; i < 32; i++) html += '<div class="shfl-cell' + (i === 0 ? " lane0" : "") + '"><small>lane ' + i + '</small>' + cur[i] + '</div>';
+    $("c2-sh-row").innerHTML = html;
+    var total = vals.reduce(function (a, b) { return a + b; }, 0);
+    var offs = [0, 16, 8, 4, 2, 1];
+    var note = step === 0 ? "Start values. Expected sum = " + total + "."
+      : "Step " + step + " (" + (mode === "xor" ? "mask " : "offset ") + offs[step] + ") applied: lane 0 = " + cur[0] + ", lane 31 = " + cur[31] + ". Expected sum = " + total + ".";
+    if (step === 5) {
+      if (mode === "down") note += cur[0] === total ? " Only lane 0 is guaranteed to hold the sum (other lanes can match by chance, depending on the input)." : " (mismatch!)";
+      else note += cur.every(function (x) { return x === total; }) ? " Every lane holds the same sum (butterfly)." : " (mismatch!)";
+    }
+    $("c2-sh-note").textContent = note;
+  }
+
+  $("c2-preset").addEventListener("change", function () { applyPreset(this.value); render(); });
+  Object.keys(fields).forEach(function (k) { $(fields[k]).addEventListener("input", render); $(fields[k]).addEventListener("change", render); });
+  $("c2-bw").addEventListener("input", render);
+  ["c2-sh-vals", "c2-sh-mode", "c2-sh-step"].forEach(function (id) { $(id).addEventListener("input", renderShfl); $(id).addEventListener("change", renderShfl); });
+  applyPreset("coalesced"); render(); renderShfl();
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+$ python tilelang_example_elementwise_add.py
+2026-12-07 04:41:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:129): TileLang begins to compile kernel `elementwise_add` with `out_idx=[-1]`
+2026-12-07 04:41:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:137): TileLang completes to compile kernel `elementwise_add`
+[exit=0]

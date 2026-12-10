@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" role="img" aria-label="Static summary of Nsight Compute bottleneck triage and determinism lab" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="880" height="340" fill="#ffffff"/>
+
+  <!-- Panel (a): ncu Triage & B300 Occupancy -->
+  <rect x="12" y="12" width="430" height="316" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text x="26" y="36" font-size="13" font-weight="700" fill="#111827">(a) ncu Triage &amp; B300 Occupancy (Preset B)</text>
+
+  <!-- Mini Speed-of-Light plane (x=48..208, y=54..214 = 160x160) -->
+  <rect x="48" y="54" width="160" height="160" fill="#ffffff" stroke="#cbd5e1"/>
+  <!-- latency (<40, <40): x=48..112, y=150..214 -->
+  <rect x="48" y="150" width="64" height="64" fill="#fef3c7"/>
+  <!-- memory (DRAM>=60 & >SM): (0,60)->(48,118), (60,60)->(144,118), (100,100)->(208,54), (0,100)->(48,54) -->
+  <polygon points="48,118 144,118 208,54 48,54" fill="#ffe4e6"/>
+  <!-- compute (SM>=60 & >=DRAM): (60,0)->(144,214), (100,0)->(208,214), (100,100)->(208,54), (60,60)->(144,118) -->
+  <polygon points="144,214 208,214 208,54 144,118" fill="#dcfce7"/>
+  <text x="80" y="206" text-anchor="middle" font-size="9" fill="#b45309">latency</text>
+  <text x="116" y="68" text-anchor="middle" font-size="9" fill="#be123c">memory</text>
+  <text x="176" y="206" text-anchor="middle" font-size="9" fill="#15803d">compute</text>
+  <!-- Preset B point: SM=35 -> x=48+0.35*160=104, DRAM=30 -> y=214-0.30*160=166 -->
+  <circle cx="104" cy="166" r="5.5" fill="#1e40af" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="104" y="156" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e40af">B (35%, 30%)</text>
+  <text x="128" y="230" text-anchor="middle" font-size="9.5" fill="#475569">SM throughput (%)</text>
+  <text x="28" y="134" text-anchor="middle" font-size="9.5" fill="#475569" transform="rotate(-90 28 134)">DRAM (%)</text>
+
+  <!-- Stall bars & Occupancy on right half of Panel (a) -->
+  <g font-size="10">
+    <text x="220" y="64" font-weight="700" fill="#334155">Warp stalls (top: long_scoreboard)</text>
+    <text x="220" y="83" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#be123c">long_scoreboard</text>
+    <rect x="330" y="73" width="76" height="11" rx="3" fill="#be123c"/>
+    <text x="412" y="83" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#334155">55</text>
+
+    <text x="220" y="101" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">barrier</text>
+    <rect x="330" y="91" width="28" height="11" rx="3" fill="#1e40af"/>
+    <text x="412" y="101" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">20</text>
+
+    <text x="220" y="119" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">not_selected</text>
+    <rect x="330" y="109" width="17" height="11" rx="3" fill="#15803d"/>
+    <text x="412" y="119" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">12</text>
+
+    <text x="220" y="137" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">short_scoreboard</text>
+    <rect x="330" y="127" width="14" height="11" rx="3" fill="#1e40af"/>
+    <text x="412" y="137" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">10</text>
+  </g>
+
+  <rect x="220" y="152" width="210" height="62" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="230" y="170" font-size="10.5" font-weight="700" fill="#111827">B300 SM Occupancy (256 thr)</text>
+  <text x="230" y="187" font-size="10" fill="#475569">128 regs/thr, 48 KiB SMEM/CTA</text>
+  <text x="230" y="204" font-size="10.5" font-weight="700" fill="#b45309">2 CTAs/SM → 25.0% (registers)</text>
+
+  <!-- Verdict banner -->
+  <rect x="24" y="242" width="406" height="72" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="34" y="261" font-size="11" font-weight="700" fill="#b45309">Verdict: latency-bound (900 µs &gt; 10 µs, both &lt; 40%)</text>
+  <text x="34" y="279" font-size="10.5" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#1e40af">fix: prefetch_cp_async_or_improve_locality</text>
+  <text x="34" y="298" font-size="10" fill="#475569">Next: check register limit, pipeline cp.async/TMA, 16 B TiledCopy</text>
+
+  <!-- Panel (b): Coalescing & Determinism -->
+  <rect x="456" y="12" width="412" height="316" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text x="470" y="36" font-size="13" font-weight="700" fill="#111827">(b) Coalescing &amp; Determinism Calculators</text>
+
+  <!-- Coalescing card -->
+  <rect x="468" y="48" width="388" height="118" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="480" y="68" font-size="11.5" font-weight="700" fill="#111827">Coalescing &amp; SMEM Bank Calculator (stride = 2, 4 B FP32)</text>
+  <g font-size="10.5">
+    <rect x="480" y="78" width="114" height="42" rx="6" fill="#fffbeb" stroke="#b45309"/>
+    <text x="537" y="95" text-anchor="middle" font-size="12" font-weight="700" fill="#b45309">8 vs. 4 ideal</text>
+    <text x="537" y="111" text-anchor="middle" fill="#64748b">sectors / request</text>
+
+    <rect x="604" y="78" width="114" height="42" rx="6" fill="#eff6ff" stroke="#1e40af"/>
+    <text x="661" y="95" text-anchor="middle" font-size="12" font-weight="700" fill="#1e40af">50.0%</text>
+    <text x="661" y="111" text-anchor="middle" fill="#64748b">256 B / 128 B</text>
+
+    <rect x="728" y="78" width="116" height="42" rx="6" fill="#f8fafc" stroke="#94a3b8"/>
+    <text x="786" y="95" text-anchor="middle" font-size="12" font-weight="700" fill="#334155">2-way</text>
+    <text x="786" y="111" text-anchor="middle" fill="#64748b">gcd(2, 32) banks</text>
+  </g>
+  <text x="480" y="152" font-size="10" fill="#475569">Map tidx = thread_idx()[0] to stride-1 → 4 sectors/req (100%)</text>
+
+  <!-- Determinism card -->
+  <rect x="468" y="178" width="388" height="136" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="480" y="198" font-size="11.5" font-weight="700" fill="#111827">FP32 Error Bounds &amp; Reproducibility (n = 20,000, 30 trials)</text>
+  <text x="480" y="218" font-size="10.5" font-family="'JetBrains Mono',Menlo,Consolas,monospace" fill="#475569">FP32 ε = 1.19e-7  |  √n·u = 8.43e-6  |  ⌈log₂n⌉·u = 8.94e-7</text>
+
+  <rect x="480" y="230" width="364" height="32" rx="5" fill="#fff1f2" stroke="#fecdd3"/>
+  <text x="490" y="250" font-size="10" fill="#be123c">cute.arch.atomic_add order: 25 distinct results (97 ULP spread)</text>
+
+  <rect x="480" y="270" width="364" height="32" rx="5" fill="#f0fdf4" stroke="#bbf7d0"/>
+  <text x="490" y="290" font-size="10" font-weight="600" fill="#15803d">sum_block_tree fixed tree: identical bits every run ✓</text>
+</svg>

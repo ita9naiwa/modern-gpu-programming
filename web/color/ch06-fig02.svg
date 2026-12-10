@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 270" role="img" aria-label="Lane-to-row-address mapping for ldmatrix x4 on a 16x16 FP16 tile" style="color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+          <text x="10" y="18" font-size="12" font-weight="700" fill="currentColor">ldmatrix.x4.m8n8.b16: 16×16 FP16 tile = four 8×8 matrices, one row = 16 B</text>
+          <g stroke="#cbd5e1" fill="none">
+            <rect x="20" y="34" width="160" height="96" fill="color-mix(in srgb, #1e40af 16%, transparent)" stroke="#1e40af"/>
+            <rect x="180" y="34" width="160" height="96" fill="color-mix(in srgb, #b45309 16%, transparent)" stroke="#b45309"/>
+            <rect x="20" y="130" width="160" height="96" fill="color-mix(in srgb, #15803d 16%, transparent)" stroke="#15803d"/>
+            <rect x="180" y="130" width="160" height="96" fill="color-mix(in srgb, #5b21b6 16%, transparent)" stroke="#5b21b6"/>
+          </g>
+          <g font-size="11" fill="currentColor" text-anchor="middle">
+            <text x="100" y="78">Matrix 0</text><text x="100" y="94" font-size="10" fill="#4b5563">lanes 0–7 = rows 0–7</text>
+            <text x="100" y="174">Matrix 1</text><text x="100" y="190" font-size="10" fill="#4b5563">lanes 8–15 = rows 8–15</text>
+            <text x="260" y="78">Matrix 2</text><text x="260" y="94" font-size="10" fill="#4b5563">lanes 16–23 = rows 0–7</text>
+            <text x="260" y="174">Matrix 3</text><text x="260" y="190" font-size="10" fill="#4b5563">lanes 24–31 = rows 8–15</text>
+          </g>
+          <g font-size="10" fill="#4b5563"><text x="20" y="244">columns 0–7 (16 B)</text><text x="180" y="244">columns 8–15 (16 B)</text></g>
+          <g stroke="#1e40af" stroke-width="1.4">
+            <line x1="20" y1="46" x2="180" y2="46"/><line x1="20" y1="58" x2="180" y2="58"/>
+          </g>
+          <text x="360" y="50" font-size="11" fill="currentColor">lane 0 → row (0, 0), lane 1 → row (1, 0), …</text>
+          <text x="360" y="68" font-size="11" fill="currentColor">One phase = one matrix = 8 rows × 16 B = 128 B</text>
+          <text x="360" y="92" font-size="11" fill="#be123c">No swizzle, row pitch 128 B:</text>
+          <text x="360" y="108" font-size="11" fill="#be123c">all 8 rows hit banks 0–3 → 8-way</text>
+          <text x="360" y="132" font-size="11" fill="#15803d">Condition: the 8 16 B chunks land in</text>
+          <text x="360" y="148" font-size="11" fill="#15803d">different 4-bank groups (0–3, 4–7, …, 28–31)</text>
+          <text x="360" y="164" font-size="11" fill="#15803d">then 1 wavefront</text>
+          <text x="360" y="196" font-size="10" fill="#4b5563">128 B = 32 banks × 4 B = eight 16 B groups.</text>
+          <text x="360" y="212" font-size="9.5" fill="#4b5563">Chunk numbers of the 8 rows must permute 0…7.</text>
+        </svg>

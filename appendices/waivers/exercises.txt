@@ -1,0 +1,6 @@
+# kind | key | reason (UI-only differences, max 10 lines)
+heading | 2. Progress checklist | browser checkmark tracker (localStorage); the print edition has no checklist
+text | 2. Progress checklist | heading of the UI-only checklist
+text | Your browser stores the checkmarks | UI-only description of localStorage checkmarks
+text | 0 / 17 done | UI-only progress counter
+text | Back to the book hub | web navigation link

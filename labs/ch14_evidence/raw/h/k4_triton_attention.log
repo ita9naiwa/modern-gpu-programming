@@ -1,0 +1,9 @@
+$ $T/v/bin/python kernels/k4_triton_attention_isolated.py full
+k4_triton_attention: Z=4 H=32 N=4096 d=64 fp16 non-causal: max abs err vs torch SDPA 1.221e-04, rel 8.643e-04
+autotuner best config: BLOCK_M: 128, BLOCK_N: 64, num_warps: 4, num_ctas: 1, num_stages: 3, maxnreg: None
+tdump: 24 compiled specializations in memory, 4 match the predicate
+tdump: ['ptx saved', 'sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k4_triton_attention.cubin']
+tdump metadata: {"num_warps": "4", "num_stages": "3", "num_ctas": "1", "shared": "65632", "tmem_size": "256", "target": "GPUTarget(backend='cuda', arch=103, warp_size=32)", "maxnreg": "None", "name": "_attn_fwd"}
+triton tutorial 06: median 788.435 us [min 788.042, max 790.301] per call (warmup 10, 7 trials x 10 reps, CUDA events, stream-synchronised) -> 697.3 TFLOP/s (FLOP = 4*Z*H*N^2*d = 549.8 GFLOP)
+torch SDPA: median 519.901 us [min 515.651, max 561.277] per call (warmup 10, 7 trials x 10 reps, CUDA events, stream-synchronised) -> 1057.4 TFLOP/s (FLOP = 4*Z*H*N^2*d = 549.8 GFLOP)
+[exit=0]

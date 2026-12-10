@@ -1,0 +1,45 @@
+# B300 Benchmark Environment (T270 Step 8)
+date_utc: 2026-12-09T21:31:20Z
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.7E.00.01, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+====================================================================================================
+Chapter 14 (formerly Ch 12) B300 CuTe Python SM Contention & Copy Engine Overlap Companion
+  GPU        : NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs, 267.7 GiB)
+  Toolchain  : PyTorch 2.13.0+cu130 | nvidia-cutlass-dsl 4.9.0
+  CTA Config : 512 threads/CTA, 118.0 KiB dynamic SMEM/CTA (>50% of 228.0 KiB/SM -> 1 CTA/SM)
+====================================================================================================
+  Copy Engine calibration (512 MiB H2D + 512 MiB D2H): 29.85 ms/iter (36.0 GB/s bidir)
+
+----------------------------------------------------------------------------------------------------
+BF16 Tensor Core GEMM Shape: M = N = K = 4096 (137.439 GFLOP/GEMM, 20 GEMMs x 5 trials)
+----------------------------------------------------------------------------------------------------
+Concurrent Mode                    |  K SMs | Uniq smid | GEMM med ms |   TFLOP/s |  Slowdown | Notes / Check
+----------------------------------------------------------------------------------------------------
+Standalone torch.mm (BF16)         |      0 |         0 |      0.0797 |    1724.8 |     0.00% | [0.0796, 0.0813] ms PASS
+Case A: Copy Engine (H2D + D2H)    |      0 |   0 (DMA) |      0.0807 |    1703.7 |    +1.23% | |diff|=0.0e+00 PASS
+Case B(i):  CuTe SM-only spin      |      8 |       8/8 |      0.0815 |    1686.9 |    +2.24% | SMs  5.4% | clk64~2.91M cyc | PASS
+Case B(i):  CuTe SM-only spin      |     16 |     16/16 |      0.0806 |    1706.0 |    +1.10% | SMs 10.8% | clk64~2.91M cyc | PASS
+Case B(i):  CuTe SM-only spin      |     24 |     24/24 |      0.0952 |    1443.4 |   +19.49% | SMs 16.2% | clk64~3.56M cyc | PASS
+Case B(i):  CuTe SM-only spin      |     32 |     32/32 |      0.1114 |    1234.0 |   +39.77% | SMs 21.6% | clk64~4.21M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |      8 |       8/8 |      0.0829 |    1657.5 |    +4.06% | ring  247.8 GB/s | clk64~2.93M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |     16 |     16/16 |      0.0838 |    1640.7 |    +5.12% | ring  485.8 GB/s | clk64~2.95M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |     24 |     24/24 |      0.0996 |    1380.4 |   +24.95% | ring  741.7 GB/s | clk64~3.62M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |     32 |     32/32 |      0.1149 |    1195.8 |   +44.24% | ring 1001.8 GB/s | clk64~4.28M cyc | PASS
+
+----------------------------------------------------------------------------------------------------
+BF16 Tensor Core GEMM Shape: M = N = K = 8192 (1099.512 GFLOP/GEMM, 20 GEMMs x 5 trials)
+----------------------------------------------------------------------------------------------------
+Concurrent Mode                    |  K SMs | Uniq smid | GEMM med ms |   TFLOP/s |  Slowdown | Notes / Check
+----------------------------------------------------------------------------------------------------
+Standalone torch.mm (BF16)         |      0 |         0 |      0.6268 |    1754.3 |     0.00% | [0.6044, 0.7852] ms PASS
+Case A: Copy Engine (H2D + D2H)    |      0 |   0 (DMA) |      0.6529 |    1683.9 |    +4.18% | |diff|=0.0e+00 PASS
+Case B(i):  CuTe SM-only spin      |      8 |       8/8 |      0.6360 |    1728.7 |    +1.48% | SMs  5.4% | clk64~20.08M cyc | PASS
+Case B(i):  CuTe SM-only spin      |     16 |     16/16 |      0.7937 |    1385.3 |   +26.64% | SMs 10.8% | clk64~21.25M cyc | PASS
+Case B(i):  CuTe SM-only spin      |     24 |     24/24 |      0.8187 |    1343.0 |   +30.63% | SMs 16.2% | clk64~22.56M cyc | PASS
+Case B(i):  CuTe SM-only spin      |     32 |     32/32 |      0.8423 |    1305.4 |   +34.39% | SMs 21.6% | clk64~23.94M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |      8 |       8/8 |      0.7666 |    1434.2 |   +22.32% | ring  220.1 GB/s | clk64~20.07M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |     16 |     16/16 |      0.8771 |    1253.6 |   +39.94% | ring  422.0 GB/s | clk64~21.25M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |     24 |     24/24 |      0.8845 |    1243.0 |   +41.13% | ring  644.1 GB/s | clk64~22.60M cyc | PASS
+Case B(ii): CuTe SM + 128 MiB HBM  |     32 |     32/32 |      0.9005 |    1221.1 |   +43.67% | ring  870.5 GB/s | clk64~23.89M cyc | PASS
+
+ALL CHECKS PASSED

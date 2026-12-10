@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-Stage Pipeline Gantt &amp; mbarrier Phase-Flip Simulator</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.c7-note { font-size: 13px; color: var(--muted); }
+ .c7-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; margin: 12px 0; }
+ .c7-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+ .c7-log { font-family: var(--font-mono); font-size: 12px; max-height: 260px; overflow-y: auto; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 9px; padding: 6px; }
+ .c7-scroll { overflow-x: auto; }
+ .c7-scroll table { font-size: 12.5px; }
+ .lab-box input.lab-input { width: 100%; }
+ .c7-state { font-family: var(--font-mono); font-size: 12.5px; }
+ .c7-svg text { font-family: var(--font-sans); }
+</style>
+</head>
+<body>
+<div id="ch07-fig06"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Multi-Stage Pipeline Gantt &amp; mbarrier Phase-Flip Simulator</span></div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c7-preset">Preset</label>
+            <select class="lab-select" id="c7-preset">
+              <option value="">Select a preset</option>
+              <option value="base">S=5 = S_min: latency fully hidden</option>
+              <option value="s2">S=2 double buffer (hand calculation in section 6.1, total 32 units)</option>
+              <option value="s1">S=1 single buffer = sequential execution</option>
+              <option value="mem">Bandwidth bottleneck (t_xfer=4 &gt; t_mma=2)</option>
+              <option value="gif">Same setup as the GIF (S=3, 8 tiles)</option>
+              <option value="prodPhase0">Fault: producer starts at phase 0</option>
+              <option value="consPhase1">Fault: consumer starts at parity 1</option>
+              <option value="expectLess">Fault: expect_tx = A bytes only</option>
+              <option value="expectMore">Fault: expect_tx too large by B</option>
+              <option value="emptyCount">Fault: empty count = consumers + 1</option>
+            </select>
+          </div>
+          <div class="control-group"><label for="c7-n">Tile count N (tiles)</label><input class="lab-input" type="number" id="c7-n" value="12" min="1" max="50"></div>
+          <div class="control-group"><label for="c7-s">Stage count S (stages)</label><input class="lab-input" type="number" id="c7-s" value="5" min="1" max="8"></div>
+          <div class="control-group"><label for="c7-tl">t_load (latency, abstract time units)</label><input class="lab-input" type="number" id="c7-tl" value="8" min="1" max="60"></div>
+          <div class="control-group"><label for="c7-tm">t_mma (abstract time units)</label><input class="lab-input" type="number" id="c7-tm" value="2" min="1" max="30"></div>
+          <div class="control-group"><label for="c7-tx">t_xfer (arrival gap, abstract time units)</label><input class="lab-input" type="number" id="c7-tx" value="0" min="0" max="30"></div>
+          <div class="control-group"><label for="c7-c">Consumer WG count (warpgroups)</label><input class="lab-input" type="number" id="c7-c" value="2" min="1" max="4"></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="c7-bm">bM (elements)</label>
+            <select class="lab-select" id="c7-bm"><option value="64">64</option><option value="128" selected>128</option><option value="256">256</option></select></div>
+          <div class="control-group"><label for="c7-bn">bN (elements)</label>
+            <select class="lab-select" id="c7-bn"><option value="64">64</option><option value="128">128</option><option value="256" selected>256</option></select></div>
+          <div class="control-group"><label for="c7-bk">bK (elements, BF16)</label>
+            <select class="lab-select" id="c7-bk"><option value="32">32</option><option value="64" selected>64</option><option value="128">128</option></select></div>
+          <div class="control-group"><label for="c7-fault">Fault injection</label>
+            <select class="lab-select" id="c7-fault">
+              <option value="none" selected>None (normal protocol)</option>
+              <option value="prodPhase0">Producer starts at phase 0</option>
+              <option value="consPhase1">Consumer starts at parity 1</option>
+              <option value="expectLess">expect_tx = A only</option>
+              <option value="expectMore">expect_tx = A+2B</option>
+              <option value="emptyCount">empty count = C+1</option>
+            </select></div>
+          <div class="control-group"><label>&nbsp;</label><button type="button" class="lab-btn lab-btn-primary" id="c7-run">Run / reset</button></div>
+        </div>
+
+        <div class="c7-grid">
+          <div class="stat-card"><div class="stat-value" id="c7-status">–</div><div class="stat-label">Status</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-total">–</div><div class="stat-label">Simulator total time (abstract time units)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-rec">–</div><div class="stat-label">Recurrence (section 6.1, abstract time units)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-lb">–</div><div class="stat-label">Lower bound t_load+t_mma+(N−1)·max (abstract time units)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-smin">–</div><div class="stat-label">S_min (section 6.2, stage count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-util">–</div><div class="stat-label">Tensor Core utilization</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-serial">–</div><div class="stat-label">Sequential run N·(t_load+t_mma) (abstract time units)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-expect-bytes">–</div><div class="stat-label">expect_tx per stage (A+B, bytes per stage)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-smem">–</div><div class="stat-label">operand SMEM = S × stage (KiB, 1 KiB = 1,024 B)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c7-flips">–</div><div class="stat-label">Phase flips, full / empty (count)</div></div>
+        </div>
+        <p class="c7-note" id="c7-reason"></p>
+
+        <div class="c7-sub">Gantt: lifetime of each stage (blue = TMA in flight, green = waiting on full, purple = MMA) · x-axis = time (abstract time units) · red line = current step time</div>
+        <div id="c7-gantt"></div>
+
+        <div class="lab-controls">
+          <div class="control-group"><label>&nbsp;</label><button type="button" class="lab-btn" id="c7-prev">◀ Previous</button></div>
+          <div class="control-group"><label>&nbsp;</label><button type="button" class="lab-btn lab-btn-primary" id="c7-next">Next ▶</button></div>
+          <div class="control-group"><label>&nbsp;</label><button type="button" class="lab-btn" id="c7-play">▶ Play</button></div>
+          <div class="control-group"><label>&nbsp;</label><button type="button" class="lab-btn" id="c7-end">To the end ▶▶</button></div>
+          <div class="control-group"><label>Step</label><div class="c7-state" id="c7-stepno">–</div></div>
+        </div>
+        <div class="grid-2">
+          <div class="card"><strong>Producer</strong><div class="c7-state" id="c7-pstate">–</div></div>
+          <div class="card"><strong>Consumer</strong><div class="c7-state" id="c7-cstate">–</div></div>
+        </div>
+        <div class="c7-sub">mbarrier state (barriers changed at this step are highlighted; ◀P and ◀C mark the stage that the producer or the consumer looks at next)</div>
+        <div class="table-wrap c7-scroll" id="c7-bars"></div>
+        <div class="c7-sub">Event log (blue = producer · teal = TMA · purple = consumer · red = fault)</div>
+        <div class="c7-log" id="c7-log"></div>
+        <div class="c7-sub">PipelineState table: the result of calling CuTe Python <code>state.advance()</code> k times (<code>PipelineTmaAsync</code>)</div>
+        <div class="table-wrap c7-scroll" id="c7-phase"></div>
+        <p class="c7-note">Model assumptions: the producer takes zero time to issue. The A and B TMA loads arrive together, but each one calls complete_tx separately, first A and then B.</p>
+        <p class="c7-note">The consumer warpgroups (WG) compute each tile together, and each WG arrives once on empty. In CuTe Python PipelineTmaAsync, CooperativeGroup(Agent.Thread, num_warps) sets empty[s] arrival count to match the signaling consumer warps/warpgroups.</p>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+  /* ===== 1. Pure model: the same formulas as the equations in section 6 ===== */
+  // Recurrence: start_k = max(start_{k-1}, mmaDone_{k-S}); arrive_k = max(start_k + tL, arrive_{k-1} + tX)
+  //             mmaStart_k = max(arrive_k, mmaDone_{k-1}); mmaDone_k = mmaStart_k + tM
+  function recurrence(N, S, tL, tM, tX) {
+    var st = [], ar = [], ms = [], md = [];
+    for (var k = 0; k < N; k++) {
+      var free = k >= S ? md[k - S] : 0;
+      var s0 = Math.max(k ? st[k - 1] : 0, free);
+      var a0 = Math.max(s0 + tL, k ? ar[k - 1] + tX : -Infinity);
+      var m0 = Math.max(a0, k ? md[k - 1] : 0);
+      st.push(s0); ar.push(a0); ms.push(m0); md.push(m0 + tM);
+    }
+    return { start: st, arrive: ar, mmaStart: ms, mmaDone: md, total: N ? md[N - 1] : 0 };
+  }
+  // Smallest stage count that hides the whole latency (Little's law): ceil((tL + tM) / max(tM, tX))
+  function minStages(tL, tM, tX) { return Math.max(1, Math.ceil((tL + tM) / Math.max(tM, tX))); }
+  // Lower bound: first tile latency + bottleneck interval × (N-1) + last MMA
+  function lowerBound(N, tL, tM, tX) { return N ? tL + tM + (N - 1) * Math.max(tM, tX) : 0; }
+  // Repeat CuTe Python PipelineState.advance() k times
+  function pipeState(k, S, initPhase) {
+    var idx = 0, ph = initPhase;
+    for (var i = 0; i < k; i++) { idx++; if (idx === S) { idx = 0; ph ^= 1; } }
+    return { index: idx, phase: ph };
+  }
+  // Closed form: index = k % S, phase = init ^ (floor(k/S) & 1)
+  function pipeStateClosed(k, S, initPhase) { return { index: k % S, phase: initPhase ^ (Math.floor(k / S) & 1) }; }
+
+  /* ===== 2. mbarrier rule model (the phase completion rules of the PTX ISA) ===== */
+  function makeBar(count) { return { expected: count, pending: count, tx: 0, phase: 0, flips: 0 }; }
+  function flipIfDone(b) {
+    if (b.pending === 0 && b.tx === 0) { b.phase ^= 1; b.pending = b.expected; b.flips++; return true; }
+    return false;
+  }
+  function barArrive(b) { b.pending -= 1; return flipIfDone(b); }
+  function barArriveExpectTx(b, n) { b.tx += n; b.pending -= 1; return flipIfDone(b); } // expect-tx first, then arrive
+  function barCompleteTx(b, n) { b.tx -= n; return flipIfDone(b); }
+  function tryWait(b, parity) { return b.phase !== parity; } // "has the phase with parity P finished?"
+  function copyBar(b) { return { expected: b.expected, pending: b.pending, tx: b.tx, phase: b.phase, flips: b.flips }; }
+
+  /* ===== 3. Event-driven producer/consumer simulator ===== */
+  function simulate(p) {
+    var N = p.N, S = p.S, tL = p.tL, tM = p.tM, tX = p.tX, C = p.C, A = p.bytesA, B = p.bytesB;
+    var fault = p.fault || "none";
+    var tile = A + B;
+    var expectBytes = fault === "expectLess" ? A : (fault === "expectMore" ? tile + B : tile);
+    var emptyCount = fault === "emptyCount" ? C + 1 : C;
+    var full = [], empty = [], slot = [], s;
+    for (s = 0; s < S; s++) { full.push(makeBar(1)); empty.push(makeBar(emptyCount)); slot.push({ tile: -1, bytes: 0 }); }
+    var prod = { k: 0, idx: 0, phase: fault === "prodPhase0" ? 0 : 1 };
+    var cons = { k: 0, idx: 0, phase: fault === "consPhase1" ? 1 : 0, busy: false };
+    var rec = { start: [], arrive: [], mmaStart: [], mmaDone: [] };
+    var q = [], seq = 0, t = 0, lastArrive = -Infinity, steps = [], status = "ok", reason = "";
+    function snap(actor, text, hl) {
+      steps.push({
+        t: t, actor: actor, text: text, hl: hl || null,
+        full: full.map(copyBar), empty: empty.map(copyBar),
+        slot: slot.map(function (x) { return { tile: x.tile, bytes: x.bytes }; }),
+        prod: { k: prod.k, idx: prod.idx, phase: prod.phase },
+        cons: { k: cons.k, idx: cons.idx, phase: cons.phase, busy: cons.busy }
+      });
+    }
+    function push(ev) { ev.seq = seq++; q.push(ev); }
+    function popMin() {
+      var bi = 0;
+      for (var i = 1; i < q.length; i++) {
+        if (q[i].time < q[bi].time || (q[i].time === q[bi].time && q[i].seq < q[bi].seq)) bi = i;
+      }
+      return q.splice(bi, 1)[0];
+    }
+    function fb(b) { return "pending " + b.pending + "/" + b.expected + ", tx " + b.tx + ", phase " + b.phase; }
+    snap("init", "mbarrier.init: full[0.." + (S - 1) + "] count=1, empty[0.." + (S - 1) + "] count=" + emptyCount +
+      " · producer start phase=" + prod.phase + ", consumer start phase=" + cons.phase, null);
+    var guard = 0;
+    for (;;) {
+      if (++guard > 200000) { status = "error"; reason = "step limit exceeded"; break; }
+      var progressed = true;
+      while (progressed) {
+        progressed = false;
+        if (prod.k < N && tryWait(empty[prod.idx], prod.phase)) {
+          var sp = prod.idx, kp = prod.k;
+          var fl = barArriveExpectTx(full[sp], expectBytes);
+          slot[sp] = { tile: kp, bytes: 0 };
+          var arr = Math.max(t + tL, lastArrive + tX);
+          lastArrive = arr;
+          rec.start[kp] = t; rec.arrive[kp] = arr;
+          push({ time: arr, kind: "land", s: sp, tile: kp, half: "A", bytes: A });
+          push({ time: arr, kind: "land", s: sp, tile: kp, half: "B", bytes: B });
+          snap("producer", "producer: empty[" + sp + "].try_wait.parity(" + prod.phase + ") passed → full[" +
+            sp + "].arrive.expect_tx(" + expectBytes + ") → issue TMA (A, B) for tile " + kp + ", arrival expected at t=" + arr +
+            " · full[" + sp + "] " + fb(full[sp]) + (fl ? " (flips at once!)" : ""), { kind: "full", s: sp });
+          prod.k++; prod.idx++; if (prod.idx === S) { prod.idx = 0; prod.phase ^= 1; }
+          progressed = true;
+          continue;
+        }
+        if (!cons.busy && cons.k < N && tryWait(full[cons.idx], cons.phase)) {
+          var sc = cons.idx, kc = cons.k;
+          if (slot[sc].tile !== kc || slot[sc].bytes !== tile) {
+            status = "race";
+            reason = "consumer passed full[" + sc + "].try_wait.parity(" + cons.phase + "), but stage " + sc +
+              " has only " + (slot[sc].tile === kc ? slot[sc].bytes : 0) + " of the " + tile + " B of tile " + kc +
+              " → RACE: reading partly filled (or wrong) data";
+            snap("race", reason, { kind: "full", s: sc });
+            break;
+          }
+          cons.busy = true; rec.mmaStart[kc] = t;
+          push({ time: t + tM, kind: "mma", s: sc, tile: kc });
+          snap("consumer", "consumer: full[" + sc + "].try_wait.parity(" + cons.phase + ") passed → MMA for tile " + kc +
+            " starts (ends: t=" + (t + tM) + ")", { kind: "full", s: sc });
+          progressed = true;
+        }
+      }
+      if (status === "race") break;
+      if (prod.k === N && cons.k === N && q.length === 0) { status = "ok"; break; }
+      if (q.length === 0) {
+        status = "deadlock";
+        var parts = [];
+        if (prod.k < N) parts.push("producer waits for parity " + prod.phase + " of empty[" + prod.idx + "] to complete (" + fb(empty[prod.idx]) + ")");
+        if (cons.k < N && !cons.busy) parts.push("consumer waits for parity " + cons.phase + " of full[" + cons.idx + "] to complete (" + fb(full[cons.idx]) + ")");
+        reason = "DEADLOCK @ t=" + t + ": " + parts.join(" / ") + " — no more events can happen";
+        snap("deadlock", reason, null);
+        break;
+      }
+      var ev = popMin();
+      t = ev.time;
+      if (ev.kind === "land") {
+        if (slot[ev.s].tile === ev.tile) slot[ev.s].bytes += ev.bytes;
+        var f2 = barCompleteTx(full[ev.s], ev.bytes);
+        snap("tma", "TMA: tile " + ev.tile + " " + ev.half + " " + ev.bytes + " B arrived → full[" + ev.s + "].complete_tx(" + ev.bytes +
+          ") · " + (f2 ? "pending=0 & tx=0 → phase flip! (" + (full[ev.s].phase ^ 1) + "→" + full[ev.s].phase + ")" : fb(full[ev.s])),
+          { kind: "full", s: ev.s, flip: f2 });
+      } else {
+        rec.mmaDone[ev.tile] = t;
+        for (var c = 0; c < C; c++) {
+          var f3 = barArrive(empty[ev.s]);
+          snap("consumer", "consumer WG" + c + ": tile " + ev.tile + " MMA done → empty[" + ev.s + "].arrive · " +
+            (f3 ? "pending=0 → phase flip! (" + (empty[ev.s].phase ^ 1) + "→" + empty[ev.s].phase + "), stage " + ev.s + " can be reused" : fb(empty[ev.s])),
+            { kind: "empty", s: ev.s, flip: f3 });
+        }
+        cons.busy = false; cons.k++; cons.idx++; if (cons.idx === S) { cons.idx = 0; cons.phase ^= 1; }
+      }
+    }
+    var done = rec.mmaDone.length;
+    return {
+      status: status, reason: reason, steps: steps, rec: rec, tEnd: t,
+      total: status === "ok" ? rec.mmaDone[N - 1] : NaN, completed: done,
+      fullFlips: full.reduce(function (a, b) { return a + b.flips; }, 0),
+      emptyFlips: empty.reduce(function (a, b) { return a + b.flips; }, 0),
+      expectBytes: expectBytes, emptyCount: emptyCount, tileBytes: tile
+    };
+  }
+
+  /* ===== 4. Appendix calculators: setmaxnreg budget, wave quantization ===== */
+  function regBudget(prodRegs, consRegs, nCons) {
+    var used = 128 * prodRegs + nCons * 128 * consRegs;
+    var okRange = [prodRegs, consRegs].every(function (r) { return r >= 24 && r <= 256 && r % 8 === 0; });
+    return { used: used, limit: 65536, fits: used <= 65536, okRange: okRange, threads: 128 * (1 + nCons) };
+  }
+  function waves(M, Nn, bM, bN, sms) {
+    var tiles = Math.ceil(M / bM) * Math.ceil(Nn / bN);
+    var w = Math.ceil(tiles / sms);
+    return { tiles: tiles, waves: w, eff: tiles / (w * sms), lastWave: tiles - (w - 1) * sms };
+  }
+
+  var api = { recurrence: recurrence, minStages: minStages, lowerBound: lowerBound, pipeState: pipeState,
+    pipeStateClosed: pipeStateClosed, simulate: simulate, regBudget: regBudget, waves: waves,
+    makeBar: makeBar, barArrive: barArrive, barArriveExpectTx: barArriveExpectTx, barCompleteTx: barCompleteTx, tryWait: tryWait };
+  if (typeof document === "undefined") { if (typeof module !== "undefined") module.exports = api; return; }
+
+  /* ===== 5. DOM wiring ===== */
+  var $ = function (id) { return document.getElementById(id); };
+  if (!$("c7-run")) return;
+  var PRESETS = {
+    base: { N: 12, S: 5, tL: 8, tM: 2, tX: 0, C: 2, fault: "none" },
+    s2: { N: 6, S: 2, tL: 8, tM: 2, tX: 0, C: 2, fault: "none" },
+    s1: { N: 6, S: 1, tL: 8, tM: 2, tX: 0, C: 2, fault: "none" },
+    mem: { N: 12, S: 4, tL: 8, tM: 2, tX: 4, C: 2, fault: "none" },
+    gif: { N: 8, S: 3, tL: 4, tM: 2, tX: 0, C: 2, fault: "none" },
+    prodPhase0: { N: 8, S: 3, tL: 4, tM: 2, tX: 0, C: 2, fault: "prodPhase0" },
+    consPhase1: { N: 8, S: 3, tL: 4, tM: 2, tX: 0, C: 2, fault: "consPhase1" },
+    expectLess: { N: 8, S: 3, tL: 4, tM: 2, tX: 0, C: 2, fault: "expectLess" },
+    expectMore: { N: 8, S: 3, tL: 4, tM: 2, tX: 0, C: 2, fault: "expectMore" },
+    emptyCount: { N: 8, S: 3, tL: 4, tM: 2, tX: 0, C: 2, fault: "emptyCount" }
+  };
+  var state = { res: null, cur: 0, timer: null, p: null };
+  function num(id, lo, hi) {
+    var v = Math.round(Number($(id).value));
+    if (!isFinite(v)) v = lo;
+    v = Math.min(hi, Math.max(lo, v));
+    $(id).value = v;
+    return v;
+  }
+  function readParams() {
+    var bM = Number($("c7-bm").value), bN = Number($("c7-bn").value), bK = Number($("c7-bk").value);
+    return {
+      N: num("c7-n", 1, 50), S: num("c7-s", 1, 8), tL: num("c7-tl", 1, 60), tM: num("c7-tm", 1, 30),
+      tX: num("c7-tx", 0, 30), C: num("c7-c", 1, 4), bM: bM, bN: bN, bK: bK,
+      bytesA: bM * bK * 2, bytesB: bN * bK * 2, fault: $("c7-fault").value
+    };
+  }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function drawGantt(p, res, curT) {
+    var r = res.rec, S = p.S;
+    var tMax = Math.max(1, res.status === "ok" ? res.total : res.tEnd + p.tL);
+    var W = 760, L = 92, R = 12, rowH = 26, top = 18;
+    var rows = S + 1, H = top + rows * rowH + 26;
+    var sx = function (x) { return L + (W - L - R) * x / tMax; };
+    var out = ['<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;color:var(--text)" role="img" aria-label="Pipeline Gantt chart">'];
+    for (var s = 0; s < S; s++) {
+      var y = top + s * rowH;
+      out.push('<text x="6" y="' + (y + 17) + '" style="fill:currentColor;font-size:11px">stage ' + s + '</text>');
+      out.push('<rect x="' + L + '" y="' + (y + 3) + '" width="' + (W - L - R) + '" height="' + (rowH - 6) + '" style="fill:none;stroke:var(--border)"/>');
+    }
+    var yM = top + S * rowH;
+    out.push('<text x="6" y="' + (yM + 17) + '" style="fill:currentColor;font-size:11px">Tensor Core</text>');
+    out.push('<rect x="' + L + '" y="' + (yM + 3) + '" width="' + (W - L - R) + '" height="' + (rowH - 6) + '" style="fill:none;stroke:var(--border)"/>');
+    function bar(x0, x1, y, color, label, op) {
+      if (!(x1 > x0)) return;
+      var a = sx(x0), b = sx(x1);
+      out.push('<rect x="' + a.toFixed(1) + '" y="' + (y + 4) + '" width="' + Math.max(1, b - a).toFixed(1) + '" height="' + (rowH - 8) +
+        '" rx="3" style="fill:' + color + ';opacity:' + op + '"/>');
+      if (label !== "" && b - a > 12) out.push('<text x="' + ((a + b) / 2).toFixed(1) + '" y="' + (y + 17) + '" text-anchor="middle" style="fill:var(--bg);font-size:10px;font-weight:700">' + label + '</text>');
+    }
+    for (var k = 0; k < r.start.length; k++) {
+      if (r.start[k] === undefined) continue;
+      var y2 = top + (k % S) * rowH;
+      var endArr = r.arrive[k];
+      bar(r.start[k], endArr, y2, "var(--blue)", k, 0.9);
+      if (r.mmaStart[k] !== undefined) {
+        bar(endArr, r.mmaStart[k], y2, "var(--green)", "", 0.55);
+        var mEnd = r.mmaDone[k] !== undefined ? r.mmaDone[k] : r.mmaStart[k] + p.tM;
+        bar(r.mmaStart[k], mEnd, y2, "var(--purple)", k, 0.9);
+        bar(r.mmaStart[k], mEnd, yM, "var(--purple)", k, 0.9);
+      } else if (res.status !== "ok") {
+        bar(endArr, Math.max(endArr, res.tEnd), y2, "var(--green)", "", 0.35);
+      }
+    }
+    var ticks = 8, seenTick = {};
+    for (var i = 0; i <= ticks; i++) {
+      var tv = Math.round(tMax * i / ticks);
+      if (seenTick[tv]) continue;          // if tMax is small, rounded values overlap and labels would repeat at one spot
+      seenTick[tv] = true;
+      out.push('<text x="' + sx(tv).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" style="fill:var(--muted);font-size:10px">' + tv + '</text>');
+    }
+    var cx = sx(Math.min(curT, tMax)).toFixed(1);
+    out.push('<line x1="' + cx + '" y1="' + (top - 4) + '" x2="' + cx + '" y2="' + (yM + rowH) + '" style="stroke:var(--rose);stroke-width:2"/>');
+    out.push('<text x="' + cx + '" y="' + (top - 6) + '" text-anchor="middle" style="fill:var(--rose);font-size:10px">t=' + curT + '</text>');
+    out.push('</svg>');
+    $("c7-gantt").innerHTML = out.join("");
+  }
+  function drawBarriers(p, st) {
+    var h = ['<table><thead><tr><th>stage</th><th>full[s] pending</th><th>full tx (B)</th><th>full phase</th><th>empty[s] pending</th><th>empty phase</th><th>SMEM contents</th></tr></thead><tbody>'];
+    for (var s = 0; s < p.S; s++) {
+      var f = st.full[s], e = st.empty[s], sl = st.slot[s];
+      var hiF = st.hl && st.hl.kind === "full" && st.hl.s === s, hiE = st.hl && st.hl.kind === "empty" && st.hl.s === s;
+      var sty = function (on) { return on ? ' style="background:var(--surface-hover);font-weight:700"' : ""; };
+      h.push("<tr><td>" + s + (st.prod.idx === s && st.prod.k < p.N ? " ◀P" : "") + (st.cons.idx === s && st.cons.k < p.N ? " ◀C" : "") + "</td>" +
+        "<td" + sty(hiF) + ">" + f.pending + "/" + f.expected + "</td><td" + sty(hiF) + ">" + f.tx + "</td><td" + sty(hiF) + ">" + f.phase + "</td>" +
+        "<td" + sty(hiE) + ">" + e.pending + "/" + e.expected + "</td><td" + sty(hiE) + ">" + e.phase + "</td>" +
+        "<td>" + (sl.tile < 0 ? "(empty)" : "tile " + sl.tile + ": " + sl.bytes + " / " + (p.bytesA + p.bytesB) + " B") + "</td></tr>");
+    }
+    h.push("</tbody></table>");
+    $("c7-bars").innerHTML = h.join("");
+    $("c7-pstate").textContent = st.prod.k < p.N ? "tile " + st.prod.k + " → stage " + st.prod.idx + ", wait empty parity " + st.prod.phase : "all tiles issued";
+    $("c7-cstate").textContent = st.cons.k < p.N ? "tile " + st.cons.k + " → stage " + st.cons.idx + ", wait full parity " + st.cons.phase + (st.cons.busy ? " (MMA running)" : "") : "all tiles consumed";
+  }
+  function drawLog(res, cur) {
+    var lo = Math.max(0, cur - 6), hi = Math.min(res.steps.length, cur + 4), h = [];
+    for (var i = lo; i < hi; i++) {
+      var s = res.steps[i];
+      var col = s.actor === "producer" ? "var(--blue)" : s.actor === "tma" ? "var(--cyan)" : s.actor === "consumer" ? "var(--purple)" :
+        (s.actor === "race" || s.actor === "deadlock") ? "var(--rose)" : "var(--muted)";
+      h.push('<div style="padding:2px 6px;border-left:3px solid ' + col + ';margin:2px 0;' + (i === cur ? "background:var(--surface-hover);font-weight:700;" : "") +
+        '"><span style="color:var(--muted)">#' + i + " t=" + s.t + "</span> " + esc(s.text) + "</div>");
+    }
+    $("c7-log").innerHTML = h.join("");
+    $("c7-stepno").textContent = cur + " / " + (res.steps.length - 1);
+  }
+  function drawPhaseTable(p) {
+    var n = Math.min(p.N, 12), h = ['<table><thead><tr><th>k</th><th>stage = k % S</th><th>consumer wait parity (full)</th><th>producer wait parity (empty)</th></tr></thead><tbody>'];
+    for (var k = 0; k < n; k++) {
+      var c = pipeState(k, p.S, 0), pr = pipeState(k, p.S, 1);
+      h.push("<tr><td>" + k + "</td><td>" + c.index + "</td><td>" + c.phase + "</td><td>" + pr.phase + "</td></tr>");
+    }
+    h.push("</tbody></table>");
+    $("c7-phase").innerHTML = h.join("");
+  }
+  function showStep() {
+    var res = state.res, p = state.p, st = res.steps[state.cur];
+    drawBarriers(p, st); drawLog(res, state.cur); drawGantt(p, res, st.t);
+  }
+  function run() {
+    stop();
+    var p = readParams();
+    state.p = p;
+    var res = simulate(p);
+    state.res = res; state.cur = 0;
+    var rcv = recurrence(p.N, p.S, p.tL, p.tM, p.tX), lb = lowerBound(p.N, p.tL, p.tM, p.tX), sm = minStages(p.tL, p.tM, p.tX);
+    var stageB = p.bytesA + p.bytesB, smem = stageB * p.S;
+    $("c7-status").textContent = res.status === "ok" ? "OK" : res.status.toUpperCase();
+    $("c7-status").style.color = res.status === "ok" ? "var(--green)" : "var(--rose)";
+    $("c7-total").textContent = res.status === "ok" ? res.total + " units" : "—";
+    $("c7-rec").textContent = rcv.total + " units" + (res.status === "ok" ? (rcv.total === res.total ? " ✓ match" : " ✗ mismatch") : " (normal protocol basis)");
+    $("c7-lb").textContent = lb + " units";
+    $("c7-smin").textContent = sm + " stages" + (p.S >= sm ? " (S ≥ S_min)" : " (S < S_min)");
+    $("c7-util").textContent = res.status === "ok" ? (100 * p.N * p.tM / res.total).toFixed(1) + "%" : "—";
+    $("c7-serial").textContent = (p.N * (p.tL + p.tM)) + " units";
+    $("c7-expect-bytes").textContent = stageB.toLocaleString() + " B";
+    $("c7-smem").textContent = (smem / 1024).toFixed(1) + " KiB" + (smem > 232448 ? " ⚠ over 227 KiB" : "");
+    $("c7-flips").textContent = res.fullFlips + " / " + res.emptyFlips + " flips";
+    $("c7-reason").textContent = res.status === "ok" ? "Protocol OK: every tile was consumed with the exact byte count. The simulator total time must equal the recurrence." : res.reason;
+    drawPhaseTable(p);
+    showStep();
+  }
+  function stop() { if (state.timer) { clearInterval(state.timer); state.timer = null; $("c7-play").textContent = "▶ Play"; } }
+  function step(d) { if (!state.res) return; state.cur = Math.min(state.res.steps.length - 1, Math.max(0, state.cur + d)); showStep(); }
+  $("c7-run").addEventListener("click", run);
+  $("c7-prev").addEventListener("click", function () { stop(); step(-1); });
+  $("c7-next").addEventListener("click", function () { stop(); step(1); });
+  $("c7-end").addEventListener("click", function () { stop(); step(1e9); });
+  $("c7-play").addEventListener("click", function () {
+    if (state.timer) { stop(); return; }
+    $("c7-play").textContent = "❚❚ Stop";
+    state.timer = setInterval(function () {
+      if (state.cur >= state.res.steps.length - 1) { stop(); return; }
+      step(1);
+    }, 450);
+  });
+  ["c7-n", "c7-s", "c7-tl", "c7-tm", "c7-tx", "c7-c", "c7-bm", "c7-bn", "c7-bk", "c7-fault"].forEach(function (id) {
+    $(id).addEventListener("change", run);
+  });
+  $("c7-preset").addEventListener("change", function () {
+    var pr = PRESETS[$("c7-preset").value];
+    if (!pr) return;
+    $("c7-n").value = pr.N; $("c7-s").value = pr.S; $("c7-tl").value = pr.tL; $("c7-tm").value = pr.tM;
+    $("c7-tx").value = pr.tX; $("c7-c").value = pr.C; $("c7-fault").value = pr.fault;
+    run();
+  });
+  run();
+})();
+
+</script>
+</body>
+</html>

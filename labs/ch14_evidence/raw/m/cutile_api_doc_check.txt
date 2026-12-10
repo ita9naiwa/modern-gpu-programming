@@ -1,0 +1,3 @@
+cuTile API names used by kernels/k2p_add_rmsnorm_pair.py checked against https://docs.nvidia.com/cuda/cutile-python/ (live docs show release 1.8.1; run used cuda-tile 1.7.0):
+cuda.tile.load, store, bid, sum, sqrt, astype: API pages exist (HTTP 200).
+PaddingMode.ZERO and launch: documented on the data page.

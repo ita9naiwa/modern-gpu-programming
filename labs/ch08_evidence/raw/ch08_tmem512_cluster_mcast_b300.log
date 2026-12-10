@@ -1,0 +1,56 @@
+# B300 Benchmark Environment (Pass D1)
+date_utc: 2026-12-08T17:52:31Z
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.7E.00.01, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+nvcc: nvcc: NVIDIA (R) Cuda compiler driver Copyright (c) 2005-2026 NVIDIA Corporation Built on Tue_Sep_01_08:45:21_PDT_2026 Cuda compilation tools, release 13.4, V13.4.92 Build cuda_13.4.r13.4/compiler.38855100_0 
+ncu: Version 2025.3.1.0 (build 36398880) (public-release)
+gcc: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+cuda-core: 1.3.1
+flash-attn-4: 4.0.0b42
+flashinfer: 0.7.6.post1
+triton-bundled-ptxas: Build cuda_12.8.r12.8/compiler.35583870_0
+llvm: 
+================================================================================
+$ /tmp/gpu-bible-d1c.Q63M4L/ch08_tmem512_cluster_mcast_b300
+================================================================================
+device: NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs, max SM clock 2.032 GHz, L2 126.5 MiB)
+
+=== [Part 1] SM103 TMEM Full 512-Col (256.0 KiB) Verification & Occupancy Cliff ===
+  threads=128 | nCols= 32 ( 16.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM=16 (min 16) | active warps/SM=64 (100.0%) | bad=0 PASS
+  threads=128 | nCols= 64 ( 32.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 8 (min  8) | active warps/SM=32 ( 50.0%) | bad=0 PASS
+  threads=128 | nCols=128 ( 64.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 4 (min  4) | active warps/SM=16 ( 25.0%) | bad=0 PASS
+  threads=128 | nCols=256 (128.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 2 (min  2) | active warps/SM= 8 ( 12.5%) | bad=0 PASS
+  threads=128 | nCols=512 (256.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 1 (min  1) | active warps/SM= 4 (  6.2%) | bad=0 PASS
+  threads=512 | nCols= 32 ( 16.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 3 (min  3) | active warps/SM=48 ( 75.0%) | bad=0 PASS
+  threads=512 | nCols= 64 ( 32.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 3 (min  3) | active warps/SM=48 ( 75.0%) | bad=0 PASS
+  threads=512 | nCols=128 ( 64.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 4 (min  4) | active warps/SM=64 (100.0%) | bad=0 PASS
+  threads=512 | nCols=256 (128.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 2 (min  2) | active warps/SM=32 ( 50.0%) | bad=0 PASS
+  threads=512 | nCols=512 (256.0 KiB/CTA) | API max_cta/SM= 1 | HW TMEM co-resident CTA/SM= 1 (min  1) | active warps/SM=16 ( 25.0%) | bad=0 PASS
+
+=== [Part 2a] cudaOccupancyMaxActiveClusters on B300 (256 threads, 4 KiB SMEM/CTA) ===
+  cluster 1x1 ( 1 CTAs) | portable max_clusters=1184 (1184 CTAs) | non-portable max_clusters=1184 (1184 CTAs)
+  cluster 2x1 ( 2 CTAs) | portable max_clusters= 592 (1184 CTAs) | non-portable max_clusters= 592 (1184 CTAs)
+  cluster 2x2 ( 4 CTAs) | portable max_clusters= 284 (1136 CTAs) | non-portable max_clusters= 284 (1136 CTAs)
+  cluster 4x2 ( 8 CTAs) | portable max_clusters= 142 (1136 CTAs) | non-portable max_clusters= 142 (1136 CTAs)
+  cluster 4x4 (16 CTAs) | portable max_clusters=   0 (   0 CTAs) | non-portable max_clusters=  66 (1056 CTAs)
+  cluster 8x4 (32 CTAs) | portable max_clusters=   0 (   0 CTAs) | non-portable max_clusters=   0 (   0 CTAs)
+
+=== [Part 2b] DSMEM (mapa.shared::cluster) Latency & Aggregate Bandwidth ===
+  DSMEM peer ld.shared::cluster.u32 latency: median 205.5 cycles [205.5, 205.5], 101.60 ns [101.60, 101.73]
+  DSMEM peer ld.shared::cluster.v4.u32 (148 CTAs): median 4.94 TB/s [4.93, 4.94], 16.5 B/clk/SM
+
+=== [Part 3] 8192^3 BF16 tcgen05 + TMA Multicast Cluster Sweep ===
+  1x1 (1-CTA, no mcast)      | masks A=0x0001 B=0x0001 C=0x0001 |  0.699 ms [ 0.698,  0.699] |  1573.9 TFLOP/s ( 70.0%) | rel 0.00e+00 PASS
+  2x1 (2-CTA UMMA)           | masks A=0x0001 B=0x0001 C=0x0003 |  0.683 ms [ 0.682,  0.684] |  1610.7 TFLOP/s ( 71.6%) | rel 0.00e+00 PASS
+  2x2 (1-CTA mcast, c=4)     | masks A=0x0005 B=0x0003 C=0x0007 |  0.782 ms [ 0.782,  0.783] |  1405.4 TFLOP/s ( 62.5%) | rel 0.00e+00 PASS
+  2x2 (2-CTA mcast, c=4)     | masks A=0x0005 B=0x0001 C=0x000f |  0.783 ms [ 0.783,  0.784] |  1403.5 TFLOP/s ( 62.4%) | rel 0.00e+00 PASS
+  4x2 (2-CTA mcast, c=8)     | masks A=0x0011 B=0x0005 C=0x003f |  0.875 ms [ 0.875,  0.875] |  1256.3 TFLOP/s ( 55.8%) | rel 0.00e+00 PASS
+  4x4 (2-CTA mcast, c=16*)   | masks A=0x1111 B=0x0005 C=0x333f |  0.936 ms [ 0.935,  0.938] |  1174.3 TFLOP/s ( 52.2%) | rel 0.00e+00 PASS
+
+ALL CHECKS PASSED
+[exit_code=0]

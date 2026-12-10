@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c13-svg" viewBox="0 0 860 282" role="img" aria-label="Column read without swizzle puts all 32 lanes in bank 0; make_swizzle(5, 0, 5) (S&lt;5,0,5&gt;) spreads lane i into bank i" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <!-- Left card: Without swizzle -->
+  <rect x="12" y="12" width="352" height="258" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="188" y="36" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">Without swizzle: read column c = 0</text>
+  <text x="28" y="68" font-size="11" fill="#4b5563">lane</text>
+  <text x="28" y="218" font-size="11" fill="#4b5563">bank</text>
+  <g>
+    <rect x="68" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="82" y="68" text-anchor="middle" font-size="10.5">0</text>
+    <rect x="102" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="116" y="68" text-anchor="middle" font-size="10.5">1</text>
+    <rect x="136" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="150" y="68" text-anchor="middle" font-size="10.5">2</text>
+    <rect x="170" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="184" y="68" text-anchor="middle" font-size="10.5">3</text>
+    <text x="242" y="68" text-anchor="middle" font-size="13" fill="#4b5563">…</text>
+    <rect x="296" y="54" width="32" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="312" y="68" text-anchor="middle" font-size="10.5">31</text>
+
+    <rect x="68" y="204" width="28" height="20" rx="3" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/><text x="82" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#dc2626">0</text>
+    <rect x="102" y="204" width="28" height="20" rx="3" fill="#ffffff" stroke="#cbd5e1"/><text x="116" y="218" text-anchor="middle" font-size="10.5" fill="#4b5563">1</text>
+    <rect x="136" y="204" width="28" height="20" rx="3" fill="#ffffff" stroke="#cbd5e1"/><text x="150" y="218" text-anchor="middle" font-size="10.5" fill="#4b5563">2</text>
+    <rect x="170" y="204" width="28" height="20" rx="3" fill="#ffffff" stroke="#cbd5e1"/><text x="184" y="218" text-anchor="middle" font-size="10.5" fill="#4b5563">3</text>
+    <text x="242" y="218" text-anchor="middle" font-size="13" fill="#4b5563">…</text>
+    <rect x="296" y="204" width="32" height="20" rx="3" fill="#ffffff" stroke="#cbd5e1"/><text x="312" y="218" text-anchor="middle" font-size="10.5" fill="#4b5563">31</text>
+
+    <g stroke="#dc2626" stroke-width="1.5">
+      <line x1="82" y1="76" x2="78" y2="202"/>
+      <line x1="116" y1="76" x2="80" y2="202"/>
+      <line x1="150" y1="76" x2="82" y2="202"/>
+      <line x1="184" y1="76" x2="84" y2="202"/>
+      <line x1="312" y1="76" x2="88" y2="202"/>
+    </g>
+    <text x="188" y="250" text-anchor="middle" font-size="11.5" font-weight="700" fill="#dc2626">word = 32·lane → all 32 lanes hit bank 0 (224 conflicts)</text>
+  </g>
+
+  <!-- Center badge (132 px gap: 364..496) -->
+  <text x="430" y="134" text-anchor="middle" font-size="11" fill="#4b5563">Same Python read</text>
+  <text x="430" y="152" text-anchor="middle" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="11.5" font-weight="700" fill="#111827">sX[(lane, c)]</text>
+
+  <!-- Right card: With make_swizzle(5, 0, 5) -->
+  <rect x="496" y="12" width="352" height="258" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="672" y="36" text-anchor="middle" font-size="12.5" font-weight="700" fill="#111827">make_swizzle(5, 0, 5) (S&lt;5,0,5&gt;): column c = 0</text>
+  <text x="512" y="68" font-size="11" fill="#4b5563">lane</text>
+  <text x="512" y="218" font-size="11" fill="#4b5563">bank</text>
+  <g>
+    <rect x="552" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="566" y="68" text-anchor="middle" font-size="10.5">0</text>
+    <rect x="586" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="600" y="68" text-anchor="middle" font-size="10.5">1</text>
+    <rect x="620" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="634" y="68" text-anchor="middle" font-size="10.5">2</text>
+    <rect x="654" y="54" width="28" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="668" y="68" text-anchor="middle" font-size="10.5">3</text>
+    <text x="726" y="68" text-anchor="middle" font-size="13" fill="#4b5563">…</text>
+    <rect x="780" y="54" width="32" height="20" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/><text x="796" y="68" text-anchor="middle" font-size="10.5">31</text>
+
+    <rect x="552" y="204" width="28" height="20" rx="3" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/><text x="566" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#059669">0</text>
+    <rect x="586" y="204" width="28" height="20" rx="3" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/><text x="600" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#059669">1</text>
+    <rect x="620" y="204" width="28" height="20" rx="3" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/><text x="634" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#059669">2</text>
+    <rect x="654" y="204" width="28" height="20" rx="3" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/><text x="668" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#059669">3</text>
+    <text x="726" y="218" text-anchor="middle" font-size="13" fill="#4b5563">…</text>
+    <rect x="780" y="204" width="32" height="20" rx="3" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/><text x="796" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#059669">31</text>
+
+    <g stroke="#059669" stroke-width="1.5">
+      <line x1="566" y1="76" x2="566" y2="202"/>
+      <line x1="600" y1="76" x2="600" y2="202"/>
+      <line x1="634" y1="76" x2="634" y2="202"/>
+      <line x1="668" y1="76" x2="668" y2="202"/>
+      <line x1="796" y1="76" x2="796" y2="202"/>
+    </g>
+    <text x="672" y="250" text-anchor="middle" font-size="11.5" font-weight="700" fill="#059669">word = 32·lane + (0 ⊕ lane) → bank = lane (0 conflicts)</text>
+  </g>
+</svg>

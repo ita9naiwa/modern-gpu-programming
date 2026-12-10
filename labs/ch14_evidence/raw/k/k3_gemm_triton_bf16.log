@@ -1,0 +1,12 @@
+$ $T/v/bin/python kernels/k3_triton_bf16_isolated.py full
+autotuner best config: BLOCK_SIZE_M: 128, BLOCK_SIZE_N: 256, BLOCK_SIZE_K: 64, GROUP_SIZE_M: 8, num_warps: 8, num_ctas: 1, num_stages: 3, maxnreg: None
+tdump: 16 compiled specializations in memory, 1 match the predicate
+tdump: ['ptx saved', 'sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k3_gemm_triton_bf16.cubin']
+tdump metadata: {"num_warps": "8", "num_stages": "3", "num_ctas": "1", "shared": "147472", "tmem_size": "256", "target": "GPUTarget(backend='cuda', arch=103, warp_size=32)", "maxnreg": "None", "name": "matmul_kernel"}
+dumped kernel: BLOCK 128 256 64 shared 147472 B (must be <= 233472 B/SM to launch)
+a/b element type in the dumped TTGIR: ['tt.func public @matmul_kernel(%a_ptr: !tt.ptr<bf16> {tt.divisibility = 16 : i32} loc("a_ptr"(#loc)), %b_ptr: !tt.ptr<bf1']
+k3_gemm_triton_bf16: M=N=K=4096 torch.bfloat16 (inputs randn), FLOP = 2MNK = 137.4 GFLOP, minimum traffic 100.7 MB -> arithmetic intensity 1365 FLOP/B
+check vs float64 matmul: max abs 1.260e-01, rel(max|ref|) 3.320e-04
+time: median 124.408 us [min 123.613, max 125.218] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1104.7 TFLOP/s (median), 1097.6..1111.9 TFLOP/s (min..max time)
+torch.matmul (cuBLAS) same shape: median 78.904 us [min 78.781, max 78.936] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1741.9 TFLOP/s; this kernel = 63 % of torch.matmul
+[exit=0]

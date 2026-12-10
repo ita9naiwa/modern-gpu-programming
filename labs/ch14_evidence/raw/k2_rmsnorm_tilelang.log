@@ -1,0 +1,9 @@
+$ python kernels/k2_rmsnorm_tilelang.py
+2026-12-07 04:31:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:129): TileLang begins to compile kernel `add_rmsnorm` with `out_idx=[-2, -1]`
+2026-12-07 04:31:54  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:137): TileLang completes to compile kernel `add_rmsnorm`
+k2_rmsnorm_tilelang: M=4096 D=4096 bf16, eps 1e-6
+check y vs reference (float32 math, bf16 h): max abs 1.562e-02, rel(max|ref|) 1.055e-03; h: max abs 0.000e+00
+time: median 32.774 us [min 32.136, max 34.187] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+traffic model 134.2 MB (x,r read + y,h written, bf16) -> effective 4095 GB/s; ~101 MFLOP (6 FLOP/element, counted by hand) -> arithmetic intensity 0.75 FLOP/B
+2026-12-07 04:32:05  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:357): Found kernel 'add_rmsnorm' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+[exit=0]

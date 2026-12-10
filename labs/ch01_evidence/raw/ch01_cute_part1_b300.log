@@ -1,0 +1,64 @@
+GPU: NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs)
+Versions: python=3.13.5, torch=2.13.0+cu130, cuda=13.0, cutlass=4.9.0
+[divergence N=16777216] bad: 0.0633 ms (2120.5 GB/s, max_err=0.00e+00) | good: 0.0595 ms (2256.2 GB/s, max_err=0.00e+00) | ratio=1.06x
+[saxpy_tile N=16777216 BLOCK=256 UNROLL=4] 0.0586 ms (3436.1 GB/s, max_err=4.77e-07)
+[copy_ilp4 N=16777216 blocks=1184] 0.0364 ms (3685.7 GB/s, max_err=0.00e+00)
+
+[copy_ilp sweep N=2^28=268435456 (2.147 GB R+W)]
+   K |   25% occ (148*2 blks) |  100% occ (148*8 blks) |  max_err
+   1 |   1264.1 GB/s ( 1.699 ms) |   4015.6 GB/s ( 0.535 ms) |  0.0e+00
+   2 |   2051.8 GB/s ( 1.047 ms) |   5183.4 GB/s ( 0.414 ms) |  0.0e+00
+   4 |   3241.8 GB/s ( 0.662 ms) |   6292.4 GB/s ( 0.341 ms) |  0.0e+00
+   8 |   4702.8 GB/s ( 0.457 ms) |   5732.9 GB/s ( 0.375 ms) |  0.0e+00
+  16 |   5628.0 GB/s ( 0.382 ms) |   5845.2 GB/s ( 0.367 ms) |  0.0e+00
+
+[ptxas -v register check via --keep-ptx (sm_103a)]
+[saxpy_tile_U4]
+  ptxas info    : 0 bytes gmem
+  ptxas info    : Compiling entry function 'kernel_cutlass_saxpy_tile_kernel__tensorptrf32gmemo167772161_tensorptrf32gmemo167772161__256_4_0' for 'sm_103a'
+  ptxas info    : Function properties for kernel_cutlass_saxpy_tile_kernel__tensorptrf32gmemo167772161_tensorptrf32gmemo167772161__256_4_0
+      0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+  ptxas info    : Used 15 registers, used 0 barriers
+  ptxas info    : Compile time = 275.733 ms
+[copy_ilp_K1]
+  ptxas info    : 0 bytes gmem
+  ptxas info    : Compiling entry function 'kernel_cutlass_copy_ilp_kernel_tensorptrf32gmemo167772161_tensorptrf32gmemo167772161__1_0' for 'sm_103a'
+  ptxas info    : Function properties for kernel_cutlass_copy_ilp_kernel_tensorptrf32gmemo167772161_tensorptrf32gmemo167772161__1_0
+      0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+  ptxas info    : Used 14 registers, used 0 barriers
+  ptxas info    : Compile time = 6.515 ms
+[copy_ilp_K16]
+  ptxas info    : 0 bytes gmem
+  ptxas info    : Compiling entry function 'kernel_cutlass_copy_ilp_kernel_tensorptrf32gmemo167772161_tensorptrf32gmemo167772161__16_0' for 'sm_103a'
+  ptxas info    : Function properties for kernel_cutlass_copy_ilp_kernel_tensorptrf32gmemo167772161_tensorptrf32gmemo167772161__16_0
+      0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+  ptxas info    : Used 48 registers, used 0 barriers
+  ptxas info    : Compile time = 16.779 ms
+
+[compute_div_cute P-way warp divergence (iters=4096, grid=148*4 x 256)]
+  P= 1  time=0.0348 ms  slowdown= 1.00x  rel_throughput=1.000 (ideal 1.000)
+  P= 2  time=0.0592 ms  slowdown= 1.70x  rel_throughput=0.588 (ideal 0.500)
+  P= 4  time=0.1021 ms  slowdown= 2.93x  rel_throughput=0.341 (ideal 0.250)
+  P= 8  time=0.1880 ms  slowdown= 5.39x  rel_throughput=0.185 (ideal 0.125)
+  P=16  time=0.3663 ms  slowdown=10.51x  rel_throughput=0.095 (ideal 0.062)
+  P=32  time=0.7185 ms  slowdown=20.62x  rel_throughput=0.048 (ideal 0.031)
+
+[wave_staircase_cute 148-SM staircase (block=1024, NREG=40 -> 1 CTA/SM)]
+[wave_staircase_NREG40]
+  ptxas info    : 0 bytes gmem
+  ptxas info    : Compiling entry function 'kernel_cutlass_wave_staircase_cute_kernel_tensorptrf32gmemo10241_tensorptrf32gmemo1515521__40_0' for 'sm_103a'
+  ptxas info    : Function properties for kernel_cutlass_wave_staircase_cute_kernel_tensorptrf32gmemo10241_tensorptrf32gmemo1515521__40_0
+      0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+  ptxas info    : Used 45 registers, used 0 barriers
+  ptxas info    : Compile time = 16.978 ms
+  CTAs=140  waves=1  wave_eff= 94.6%  time=0.6920 ms  ratio_vs_148=1.00x
+  CTAs=148  waves=1  wave_eff=100.0%  time=0.6917 ms  ratio_vs_148=1.00x
+  CTAs=149  waves=2  wave_eff= 50.3%  time=1.3568 ms  ratio_vs_148=1.96x
+  CTAs=222  waves=2  wave_eff= 75.0%  time=1.3621 ms  ratio_vs_148=1.97x
+  CTAs=296  waves=2  wave_eff=100.0%  time=1.3642 ms  ratio_vs_148=1.97x
+  CTAs=297  waves=3  wave_eff= 66.9%  time=2.0276 ms  ratio_vs_148=2.93x
+  CTAs=370  waves=3  wave_eff= 83.3%  time=2.0362 ms  ratio_vs_148=2.94x
+  CTAs=444  waves=3  wave_eff=100.0%  time=2.0383 ms  ratio_vs_148=2.95x
+  CTAs=445  waves=4  wave_eff= 75.2%  time=2.6982 ms  ratio_vs_148=3.90x
+
+ALL CH01 CUTE PYTHON CHECKS PASSED

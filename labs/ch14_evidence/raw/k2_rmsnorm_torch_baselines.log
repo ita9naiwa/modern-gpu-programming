@@ -1,0 +1,10 @@
+$ python kernels/k2_rmsnorm_torch_baselines.py
+k2_rmsnorm_torch_eager: M=4096 D=4096 bf16, eps 1e-6
+check y vs reference (float32 math, bf16 h): max abs 0.000e+00, rel(max|ref|) 0.000e+00; h: max abs 0.000e+00
+time: median 215.077 us [min 214.453, max 215.930] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+traffic model 134.2 MB (x,r read + y,h written, bf16) -> effective 624 GB/s; ~101 MFLOP (6 FLOP/element, counted by hand) -> arithmetic intensity 0.75 FLOP/B
+k2_rmsnorm_torch_add_F_rms_norm: M=4096 D=4096 bf16, eps 1e-6
+check y vs reference (float32 math, bf16 h): max abs 1.562e-02, rel(max|ref|) 1.055e-03; h: max abs 0.000e+00
+time: median 34.077 us [min 33.454, max 34.462] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+traffic model 134.2 MB (x,r read + y,h written, bf16) -> effective 3939 GB/s; ~101 MFLOP (6 FLOP/element, counted by hand) -> arithmetic intensity 0.75 FLOP/B
+[exit=0]

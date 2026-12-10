@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 330" role="img" aria-label="Positions of kernels A to E on the SM throughput versus DRAM throughput plane" style="color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+          <rect x="44" y="12" width="364" height="280" fill="none" stroke="#cbd5e1"/>
+          <rect x="44" y="180" width="145" height="112" fill="color-mix(in srgb, #b45309 18%, transparent)"/>
+          <polygon points="44,124 262.4,124 408,12 44,12" fill="color-mix(in srgb, #be123c 12%, transparent)"/>
+          <polygon points="262.4,292 408,292 408,12 262.4,124" fill="color-mix(in srgb, #15803d 14%, transparent)"/>
+          <g font-size="10" fill="#4b5563"><text x="116" y="284" text-anchor="middle" fill="#b45309">latency (both below 40%)</text><text x="226" y="26" text-anchor="middle" fill="#be123c">memory (DRAM 60% or more, above SM)</text><text x="335" y="284" text-anchor="middle" fill="#15803d">compute (SM ≥ 60%, ≥ DRAM)</text><text x="226" y="166" text-anchor="middle">balanced (unshaded middle)</text></g>
+          <g font-size="11" font-weight="700" fill="currentColor">
+            <circle cx="73.1" cy="37.2" r="7" fill="#1e40af"/><text x="84.1" y="31.2">A</text>
+            <circle cx="171.4" cy="208.0" r="7" fill="#1e40af"/><text x="182.4" y="202.0">B</text>
+            <circle cx="87.7" cy="241.6" r="7" fill="#1e40af"/><text x="98.7" y="235.6">C</text>
+            <circle cx="116.8" cy="73.6" r="7" fill="#1e40af"/><text x="127.8" y="67.6">D</text>
+            <circle cx="364.3" cy="222.0" r="7" fill="#1e40af"/><text x="344.3" y="216.0">E</text>
+          </g>
+          <g font-size="10" fill="#4b5563"><text x="44" y="306">0</text><text x="408" y="306" text-anchor="end">100 (SM %)</text><text x="38" y="296" text-anchor="end">0</text><text x="38" y="20" text-anchor="end">100</text></g>
+          <text x="226" y="322" text-anchor="middle" font-size="11" fill="#4b5563">SM throughput (% of peak) →</text>
+          <text x="12" y="156" transform="rotate(-90 12 156)" text-anchor="middle" font-size="10" fill="#4b5563">DRAM throughput (% of peak) →</text>
+        </svg>

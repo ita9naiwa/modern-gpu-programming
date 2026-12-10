@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Python-native Framework Chooser &amp; Translator</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.mini-note { font-size: 13px; color: var(--muted); }
+ .scroll-x { overflow-x: auto; }
+ .c14-corr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.45fr); gap: 12px; margin: 14px 0 10px; align-items: stretch; }
+ .c14-col { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card, rgba(127,127,127,0.06)); padding: 10px 12px; min-width: 0; }
+ .c14-col h4 { margin: 0 0 8px; font-size: 12px; letter-spacing:.06em; text-transform: uppercase; color: var(--muted); }
+ .c14-hw { border-top: 3px solid var(--blue); }
+ .c14-py { border-top: 3px solid var(--green); }
+ .c14-isa { border-top: 3px solid var(--purple); }
+ .c14-col pre { margin: 0; font-size: 12px; line-height: 1.45; overflow-x: auto; white-space: pre; background: transparent; padding: 0; }
+ .c14-col p { margin: 0 0 6px; font-size: 14px; }
+  @media (max-width: 900px) {.c14-corr { grid-template-columns: minmax(0, 1fr); } }
+ .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+ .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+ .lab-box.lab-input { width: 100%; }
+ .chk { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 4px 0; }
+</style>
+</head>
+<body>
+<div id="ch14-fig08"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Python-native Framework Chooser &amp; Translator</span></div>
+
+        <div class="lab-sub">(A) Framework chooser</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="tc-gpu">Target GPU</label>
+            <select class="lab-select" id="tc-gpu">
+              <option value="bw" selected>Blackwell B300 (SM103)</option>
+              <option value="hop">Hopper (SM90)</option>
+              <option value="multi">NVIDIA and other vendors</option>
+            </select></div>
+        </div>
+        <label class="chk"><input type="checkbox" id="tc-ctrl" checked> I need control of TMA and Tensor Core instructions</label>
+        <label class="chk"><input type="checkbox" id="tc-auto" checked> I want built-in autotuning</label>
+        <label class="chk"><input type="checkbox" id="tc-torch" checked> I need PyTorch integration</label>
+        <label class="chk"><input type="checkbox" id="tc-mature"> I need a mature, stable API</label>
+        <label class="chk"><input type="checkbox" id="tc-cpp"> Existing .cu codebase to call from Python</label>
+        <div id="tc-rank"></div>
+
+        <div class="lab-sub">(B) CuTe Python → Tile Framework translator</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="tc-concept">CuTe Python construct</label>
+            <select class="lab-select" id="tc-concept"><option value="0" selected>Block and thread index</option><option value="1">Shared memory &amp; register tiles</option><option value="2">CTA barrier (arch.sync_threads)</option><option value="3">Bulk copy (TMA)</option><option value="4">Warp shuffle reduction</option><option value="5">Tensor Core MMA</option><option value="6">Stream for the launch</option><option value="7">Compile-time constant &amp; loop</option></select></div>
+        </div>
+        <div id="tc-concept-out"></div>
+
+        <div class="lab-sub">(C) K2P calculator: bytes, GB/s, CTAs and occupancy</div>
+        <p class="mini-note">The defaults are the D = 4096 runs of section 6. The registers and threads per CTA are from section 6.10, and the times are the medians of section 6.9.</p>
+        <div class="lab-controls">
+          <div class="control-group"><label for="k2-D">Row length D</label><input class="lab-input" type="number" id="k2-D" min="1" value="4096"></div>
+          <div class="control-group"><label for="k2-M">Rows M</label><input class="lab-input" type="number" id="k2-M" min="1" value="4096"></div>
+        </div>
+        <div class="table-wrap scroll-x"><table><thead><tr><th>Input</th><th>Triton</th><th>cuTile</th></tr></thead><tbody>
+          <tr><td>Registers per thread</td><td><input class="lab-input" type="number" id="k2-reg-0" min="1" value="77"></td><td><input class="lab-input" type="number" id="k2-reg-1" min="1" value="255"></td></tr>
+          <tr><td>Threads per CTA (multiple of 32)</td><td><input class="lab-input" type="number" id="k2-thr-0" min="32" step="32" value="128"></td><td><input class="lab-input" type="number" id="k2-thr-1" min="32" step="32" value="256"></td></tr>
+          <tr><td>Median time per call (µs)</td><td><input class="lab-input" type="number" id="k2-us-0" min="0.001" step="any" value="24.016"></td><td><input class="lab-input" type="number" id="k2-us-1" min="0.001" step="any" value="72.418"></td></tr>
+        </tbody></table></div>
+        <div id="k2-out"></div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  // --- scoring (pure function) ---
+  var TOOLS = ["cuTile", "Helion", "TileLang", "Triton", "CuTe DSL", "cuda.core + CUDA C++"];
+  var TRANSLATE_ORDER = ["CuTe DSL", "cuTile", "Triton", "Helion", "TileLang", "cuda.core + CUDA C++"];
+  var CRIT = ["gpu", "ctrl", "auto", "torch", "mature", "cpp"];
+  var CRIT_LABEL = {"gpu": "GPU generation", "ctrl": "TMA and Tensor Core control", "auto": "Autotuning", "torch": "PyTorch integration", "mature": "Maturity", "cpp": "Existing .cu fit"};
+  var RATE = {"cuTile": {"gpu": {"bw": 3, "hop": 1, "multi": 0}, "ctrl": 1, "auto": 1, "torch": 2, "mature": 2, "cpp": 1}, "Helion": {"gpu": {"bw": 3, "hop": 2, "multi": 2}, "ctrl": 2, "auto": 3, "torch": 3, "mature": 2, "cpp": 1}, "TileLang": {"gpu": {"bw": 2, "hop": 2, "multi": 3}, "ctrl": 2, "auto": 2, "torch": 2, "mature": 1, "cpp": 1}, "Triton": {"gpu": {"bw": 3, "hop": 2, "multi": 3}, "ctrl": 2, "auto": 2, "torch": 3, "mature": 2, "cpp": 1}, "CuTe DSL": {"gpu": {"bw": 3, "hop": 2, "multi": 0}, "ctrl": 3, "auto": 1, "torch": 2, "mature": 1, "cpp": 2}, "cuda.core + CUDA C++": {"gpu": {"bw": 3, "hop": 2, "multi": 0}, "ctrl": 3, "auto": 0, "torch": 3, "mature": 3, "cpp": 3}};
+  var REASON = {"cuTile": {"gpu": "Blackwell: ran on B300 in K2 to K5. Hopper: not in the evidence. Other vendors: NVIDIA only.", "ctrl": "The kernels call ct.mma, but the compiler picks TMA copies and barriers.", "auto": "The docs list an exhaustive search helper. The evidence runs did not use it.", "torch": "Takes torch tensors and the torch stream (kernels/k2_rmsnorm_cutile.py:27).", "mature": "The docs say stable cuda.tile API. The evidence used version 1.7.0.", "cpp": "Tile code. The kernel has no thread index (kernels/k2_rmsnorm_cutile.py:12)."}, "Helion": {"gpu": "Blackwell: the tuned GEMM dump shows tcgen05 and TMA on B300. Hopper and other vendors: through Triton, not in the evidence.", "ctrl": "Block sizes, stages and indexing are config values. The compiler emits TMA and tcgen05.", "auto": "The autotuner searches configs and prints the best one to hard-code (raw/i/k6_helion_add_autotune_quick.log).", "torch": "Written as PyTorch code. The K2 kernel uses only torch operations.", "mature": "The Triton backend is marked Stable in the project docs.", "cpp": "PyTorch-style code. No CUDA names appear in the kernel."}, "TileLang": {"gpu": "Blackwell: the default GEMM uses HMMA, and the tcgen05 example is separate. Other vendors: several backends listed.", "ctrl": "Explicit tiles, copies and fragments. The compiler handles layout and barriers.", "auto": "An autotuning guide exists. The evidence has no TileLang autotune run.", "torch": "Works on torch tensors through @tilelang.jit (kernels/k2_rmsnorm_tilelang.py:8).", "mature": "The PyPI label is Beta.", "cpp": "Tile code with the block index bx only."}, "Triton": {"gpu": "Blackwell: tcgen05 in the BF16 GEMM dump on B300. Hopper: same compiler family, not in the evidence. Other vendors: NVIDIA and AMD.", "ctrl": "Block level. The compiler makes shared memory, barriers and shuffles.", "auto": "triton.autotune wraps the official GEMM (kernels/official/triton_03_matmul.py:228).", "torch": "Native torch tensors in the launch (kernels/k2_rmsnorm_triton.py:28).", "mature": "Official tutorials at tag v3.7.1. The PyPI label is Beta.", "cpp": "Program IDs and block code. No thread index."}, "CuTe DSL": {"gpu": "Blackwell K1–K7 and K2 Add+RMSNorm verified on B300; Hopper GEMM examples included. NVIDIA only.", "ctrl": "The programmer writes TMA, tcgen05, TMEM, and mbarrier pipelines directly in Python.", "auto": "An autotune example exists. The docs read for this chapter name no built-in autotuner.", "torch": "from_dlpack(..., assumed_align=16), mark_layout_dynamic(), and --enable-tvm-ffi.", "mature": "The PyPI label is Beta (nvidia-cutlass-dsl 4.9.0).", "cpp": "Mirrors CUTLASS CuTe layouts and atoms in Python without wrapping .cu strings."}, "cuda.core + CUDA C++": {"gpu": "Blackwell: K2 and the cuda.core vectorAdd ran on B300 (sm_103). Hopper: any CUDA GPU, not in the evidence. Other vendors: CUDA only.", "ctrl": "You write every barrier, copy and MMA yourself in CUDA C++.", "auto": "cuda.core has no autotuner.", "torch": "DLPack / data_ptr() and dev.create_stream(torch.cuda.current_stream()) (kernels/k2_rmsnorm_cudacore.py:51).", "mature": "The cuda.core docs say all APIs are stable since 1.0.0.", "cpp": "Compiles and launches existing CUDA C++ (.cu) strings unchanged via NVRTC."}};
+  var CONCEPTS = [
+    {"name": "Block and thread index", "cells": {
+      "CuTe DSL": "row, _, _ = arch.block_idx(); t, _, _ = arch.thread_idx() (labs/ch14_cute_twins_b300.py:59-60).",
+      "cuTile": "row = ct.bid(0) (kernels/k2_rmsnorm_cutile.py:12). No thread index in source.",
+      "Triton": "row = tl.program_id(0); cols = tl.arange(0, BLOCK) (kernels/k2_rmsnorm_triton.py:10). Threads hidden behind num_warps.",
+      "Helion": "for tile_m in hl.tile(m): loop over row tiles (kernels/k2_rmsnorm_helion.py:14). No explicit index.",
+      "TileLang": "with T.Kernel(T.ceildiv(M, blk_m), threads=256) as bx: (kernels/k2_rmsnorm_tilelang.py:17). No thread index.",
+      "cuda.core + CUDA C++": "const int row = blockIdx.x, t = threadIdx.x; (kernels/k2_rmsnorm_cudacore_kernel.cu:13)."
+    }},
+    {"name": "Shared memory & register tiles", "cells": {
+      "CuTe DSL": "SmemAllocator().allocate_tensor(Float32, make_layout(8)) and make_rmem_tensor(make_layout(16), Float32) (labs/ch14_cute_twins_b300.py:64-66).",
+      "cuTile": "No user buffer. The compiler stages tiles in SMEM via TMA (map/k2_rmsnorm_cutile.md).",
+      "Triton": "No user buffer. Values stay in block SSA tensors; compiler allocates reduction SMEM (map/k2_rmsnorm_triton.md).",
+      "Helion": "No user buffer. Generated Triton emits ld.shared / st.shared for reductions (map/k2_rmsnorm_helion.md).",
+      "TileLang": "T.alloc_fragment((blk_m, N), dt) for registers (kernels/k2_rmsnorm_tilelang.py:18); T.alloc_shared in GEMM.",
+      "cuda.core + CUDA C++": "__shared__ float warp_sums[8]; float h[16]; (kernels/k2_rmsnorm_cudacore_kernel.cu:12,15)."
+    }},
+    {"name": "CTA barrier (arch.sync_threads)", "cells": {
+      "CuTe DSL": "arch.sync_threads() (labs/ch14_cute_twins_b300.py:80).",
+      "cuTile": "No barrier in source. SASS emits BAR.SYNC and SYNCS.PHASECHK (map/k2_rmsnorm_cutile.md).",
+      "Triton": "No barrier in source. PTX emits bar.sync around cross-warp reduction (map/k2_rmsnorm_triton.md).",
+      "Helion": "No barrier in source. PTX emits bar.sync (map/k2_rmsnorm_helion.md).",
+      "TileLang": "No barrier in source. Generated C++ / SASS inserts BAR.SYNC (map/k2_rmsnorm_tilelang.md).",
+      "cuda.core + CUDA C++": "__syncthreads(); (kernels/k2_rmsnorm_cudacore_kernel.cu:26)."
+    }},
+    {"name": "Bulk copy (TMA)", "cells": {
+      "CuTe DSL": "cpasync.make_tiled_tma_atom(CopyBulkTensorTileG2SOp(), ...) + cute.copy(tma_atom, ...) (dense_gemm.py).",
+      "cuTile": "ct.load and ct.store lower automatically to UTMALDG.2D and UTMASTG.2D (map/k2_rmsnorm_cutile.md).",
+      "Triton": "Plain LDG.E.128 in K2; tl.make_tensor_descriptor lowers to TMA in Hopper/Blackwell GEMM & attention.",
+      "Helion": "Not in K2; tuned GEMM sets indexing=['tensor_descriptor', ...] (kernels/k3_gemm_helion_tuned.py:12).",
+      "TileLang": "Not in K2; GEMM T.copy lowers to tl::tma_load / UTMALDG in SASS.",
+      "cuda.core + CUDA C++": "Not in K2; requires CUtensorMap + cp.async.bulk.tensor inline PTX in CUDA C++."
+    }},
+    {"name": "Warp shuffle reduction", "cells": {
+      "CuTe DSL": "ss = arch.warp_reduction_sum(ss) — 5 butterfly/down shuffles across 32 lanes (labs/ch14_cute_twins_b300.py:77).",
+      "cuTile": "ct.sum(hf * hf, axis=1) — SASS emits SHFL.BFLY (map/k2_rmsnorm_cutile.md).",
+      "Triton": "tl.sum(h * h, axis=0) — PTX emits shfl.sync.bfly.b32 (map/k2_rmsnorm_triton.md).",
+      "Helion": "torch.mean(hf * hf, dim=-1) — lowers through Triton to shfl.sync.bfly (map/k2_rmsnorm_helion.md).",
+      "TileLang": "T.reduce_sum(sq, ssum, dim=1) (kernels/k2_rmsnorm_tilelang.py:27) — SASS emits SHFL.",
+      "cuda.core + CUDA C++": "for (int off = 16; off > 0; off >>= 1) ss += __shfl_down_sync(0xffffffffu, ss, off); (k2_rmsnorm_cudacore_kernel.cu:24)."
+    }},
+    {"name": "Tensor Core MMA", "cells": {
+      "CuTe DSL": "cute.make_tiled_mma(tcgen05.MmaF16BF16Op(...)) + cute.gemm(tiled_mma, acc, tCrA, tCrB, acc) (dense_gemm.py:781).",
+      "cuTile": "accumulator = ct.mma(a, b, accumulator) (kernels/official/cutile_MatMul.py:93).",
+      "Triton": "accumulator = tl.dot(a, b, accumulator) (kernels/official/triton_03_matmul.py:304).",
+      "Helion": "acc = torch.addmm(acc, x[tile_m, tile_k], y[tile_k, tile_n]) (kernels/official/helion_matmul.py:67).",
+      "TileLang": "T.gemm(A_shared, B_shared, C_local) (kernels/official/tilelang_example_gemm.py:22).",
+      "cuda.core + CUDA C++": "Inline PTX wgmma / tcgen05.mma inside CUDA C++. Not in K2."
+    }},
+    {"name": "Stream for the launch", "cells": {
+      "CuTe DSL": ".launch(..., stream=cuda.CUstream(torch.cuda.current_stream().cuda_stream)) (labs/ch14_cute_twins_b300.py:104-106,159).",
+      "cuTile": "ct.launch(torch.cuda.current_stream(), grid, kernel, args) (kernels/k2_rmsnorm_cutile.py:27).",
+      "Triton": "Uses torch.cuda.current_stream() automatically at kernel[grid](...) launch (kernels/k2_rmsnorm_triton.py:28).",
+      "Helion": "Uses torch.cuda.current_stream() automatically in direct Python call (kernels/k2_rmsnorm_helion.py:23).",
+      "TileLang": "Uses torch.cuda.current_stream() automatically in @tilelang.jit call (kernels/k2_rmsnorm_tilelang.py:37).",
+      "cuda.core + CUDA C++": "stream = dev.create_stream(torch.cuda.current_stream()) (kernels/k2_rmsnorm_cudacore.py:51)."
+    }},
+    {"name": "Compile-time constant & loop", "cells": {
+      "CuTe DSL": "cutlass.Constexpr parameters and for k in cutlass.range_constexpr(16): (labs/ch14_cute_twins_b300.py:69).",
+      "cuTile": "D: ct.Constant[int], TILE_N: ct.Constant[int] (kernels/k2_rmsnorm_cutile.py:11).",
+      "Triton": "BLOCK: tl.constexpr (kernels/k2_rmsnorm_triton.py:9).",
+      "Helion": "static_shapes=True on @helion.kernel specializes tensor dimensions (kernels/k2_rmsnorm_helion.py:9).",
+      "TileLang": "M, N = T.const(\"M, N\") and #pragma unroll via T.Parallel (kernels/k2_rmsnorm_tilelang.py:10).",
+      "cuda.core + CUDA C++": "C++ template args / #pragma unroll; extern \"C\" keeps symbol name add_rmsnorm (kernels/k2_rmsnorm_cudacore_kernel.cu:9,17)."
+    }}
+  ];
+
+  function scoreTools(ans) {
+    var w = { ctrl: ans.ctrl ? 3 : 1, auto: ans.auto ? 3 : 1, torch: ans.torch ? 3 : 1, mature: ans.mature ? 3 : 1, cpp: ans.cpp ? 3 : 1 };
+    var maxScore = 3 * (3 + w.ctrl + w.auto + w.torch + w.mature + w.cpp);
+    var rows = TOOLS.map(function (t, i) {
+      var r = RATE[t];
+      var parts = {
+        gpu: { w: 3, r: r.gpu[ans.gpu], v: 3 * r.gpu[ans.gpu] },
+        ctrl: { w: w.ctrl, r: r.ctrl, v: w.ctrl * r.ctrl },
+        auto: { w: w.auto, r: r.auto, v: w.auto * r.auto },
+        torch: { w: w.torch, r: r.torch, v: w.torch * r.torch },
+        mature: { w: w.mature, r: r.mature, v: w.mature * r.mature },
+        cpp: { w: w.cpp, r: r.cpp, v: w.cpp * r.cpp }
+      };
+      var score = parts.gpu.v + parts.ctrl.v + parts.auto.v + parts.torch.v + parts.mature.v + parts.cpp.v;
+      return { tool: t, idx: i, score: score, pct: Math.round(100 * score / maxScore), parts: parts };
+    });
+    rows.sort(function (a, b) { return (b.score - a.score) || (a.idx - b.idx); });
+    return { max: maxScore, rows: rows };
+  }
+  // --- end scoring ---
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function answers() {
+    return { gpu: $("tc-gpu").value, ctrl: $("tc-ctrl").checked, auto: $("tc-auto").checked,
+             torch: $("tc-torch").checked, mature: $("tc-mature").checked, cpp: $("tc-cpp").checked };
+  }
+  function renderRank() {
+    var res = scoreTools(answers());
+    var html = '<div class="table-wrap scroll-x"><table><thead><tr><th>Rank</th><th>Tool</th><th>Score</th><th>Why each score (rating of 3, weight, points)</th></tr></thead><tbody>';
+    res.rows.forEach(function (row, k) {
+      var why = CRIT.map(function (c) {
+        var p = row.parts[c];
+        return esc(CRIT_LABEL[c]) + ": " + p.r + " of 3, weight " + p.w + ", " + p.v + " points. " + esc(REASON[row.tool][c]);
+      }).join("<br>");
+      html += "<tr><td>" + (k + 1) + "</td><td>" + esc(row.tool) + "</td><td>" + row.score + " of " + res.max + " (" + row.pct + "%)</td><td>" + why + "</td></tr>";
+    });
+    $("tc-rank").innerHTML = html + "</tbody></table></div>";
+  }
+  function renderConcept() {
+    var c = CONCEPTS[Number($("tc-concept").value)];
+    var html = '<div class="table-wrap scroll-x"><table><thead><tr><th>Tool</th><th>How this idea looks in the tool</th></tr></thead><tbody>';
+    TRANSLATE_ORDER.forEach(function (t) { html += "<tr><td>" + esc(t) + "</td><td>" + esc(c.cells[t]) + "</td></tr>"; });
+    $("tc-concept-out").innerHTML = html + "</tbody></table></div>";
+  }
+  // --- K2P calculator (Panel C): pure function, the same numbers as sections 6.7, 6.9 and 6.10 ---
+  var PEAK_GBS = 6720.7;     // measured B300 HBM peak of this book (chapter 1)
+  function k2pCalc(D, M, tools) {
+    var tile = 1; while (tile < D) tile *= 2;                 // next power of two at or above D
+    var bytes = 8 * D * M + 2 * D + 4 * M;                    // 8 B per element (x, r, h, y), weight 2 B per column, rstd 4 B per row
+    var res = { tile: tile, padded: (tile - D) / tile, bytes: bytes, tools: [] };
+    tools.forEach(function (t) {
+      var warps = t.threads / 32;
+      var byRegs = Math.floor(65536 / (t.regs * t.threads));  // 65,536 registers per SM
+      var byWarps = Math.floor(64 / warps);                   // 64 warps per SM
+      var ctas = Math.min(32, byRegs, byWarps);               // 32 CTAs per SM
+      var gbs = bytes / (t.us * 1000);                        // bytes per µs, then GB/s
+      res.tools.push({ name: t.name, regs: t.regs, threads: t.threads, us: t.us, warps: warps, byRegs: byRegs, byWarps: byWarps,
+                       ctas: ctas, gbs: gbs, share: gbs / PEAK_GBS, occ: ctas * warps / 64 });
+    });
+    return res;
+  }
+  function renderK2P() {
+    var D = Number($("k2-D").value), M = Number($("k2-M").value);
+    var tools = [{ name: "Triton", i: 0 }, { name: "cuTile", i: 1 }].map(function (t) {
+      return { name: t.name, regs: Number($("k2-reg-" + t.i).value), threads: Number($("k2-thr-" + t.i).value), us: Number($("k2-us-" + t.i).value) };
+    });
+    function whole(x) { return Number.isInteger(x) && x >= 1; }
+    var good = whole(D) && whole(M) && tools.every(function (t) {
+      return whole(t.regs) && Number.isInteger(t.threads) && t.threads >= 32 && t.threads % 32 === 0 && t.us > 0;
+    });
+    if (!good) {
+      $("k2-out").innerHTML = '<p class="mini-note">Enter whole numbers of 1 or more for D, M and the registers, a multiple of 32 for the threads, and a time above 0.</p>';
+      return;
+    }
+    var r = k2pCalc(D, M, tools);
+    var T = r.tools;
+    var rows = [
+      ["Tile width (next power of two at or above D)", r.tile + " = 2^" + Math.round(Math.log2(r.tile)) + " ≥ " + D, r.tile + " = 2^" + Math.round(Math.log2(r.tile)) + " ≥ " + D],
+      ["Padded share (tile − D) ÷ tile", (100 * r.padded).toFixed(1) + " % (" + (r.tile - D) + " ÷ " + r.tile + ")", (100 * r.padded).toFixed(1) + " % (" + (r.tile - D) + " ÷ " + r.tile + ")"],
+      ["Bytes per call = 8·D·M + 2·D + 4·M", r.bytes.toLocaleString("en-US") + " B = " + (r.bytes / 1048576).toFixed(2) + " MiB (" + (r.bytes / 1e6).toFixed(2) + " MB decimal)", r.bytes.toLocaleString("en-US") + " B = " + (r.bytes / 1048576).toFixed(2) + " MiB (" + (r.bytes / 1e6).toFixed(2) + " MB decimal)"]
+    ];
+    rows.push(["Effective GB/s per GPU = bytes ÷ median time"].concat(T.map(function (t) {
+      return t.gbs.toFixed(0) + " GB/s per GPU (" + r.bytes.toLocaleString("en-US") + " B ÷ " + t.us + " µs)";
+    })));
+    rows.push(["Share of the 6720.7 GB/s per GPU measured peak"].concat(T.map(function (t) { return (100 * t.share).toFixed(1) + " %"; })));
+    rows.push(["CTAs per SM = min(32, 65,536 ÷ (regs × threads), 64 ÷ warps)"].concat(T.map(function (t) {
+      return t.ctas + " (65,536 ÷ (" + t.regs + " × " + t.threads + " = " + (t.regs * t.threads).toLocaleString("en-US") + ") = " + (65536 / (t.regs * t.threads)).toFixed(2) +
+        " → " + t.byRegs + "; 64 ÷ " + t.warps + " warps = " + t.byWarps + ")";
+    })));
+    rows.push(["Theoretical occupancy = CTAs × warps ÷ 64"].concat(T.map(function (t) {
+      return (100 * t.occ).toFixed(1) + " % (" + t.ctas + " × " + t.warps + " ÷ 64)";
+    })));
+    var html = '<div class="table-wrap scroll-x"><table><thead><tr><th>Output</th><th>Triton</th><th>cuTile</th></tr></thead><tbody>';
+    rows.forEach(function (row) {
+      html += "<tr>" + row.map(function (c) { return "<td>" + esc(c) + "</td>"; }).join("") + "</tr>";
+    });
+    $("k2-out").innerHTML = html + "</tbody></table></div>";
+  }
+  ["k2-D", "k2-M", "k2-reg-0", "k2-reg-1", "k2-thr-0", "k2-thr-1", "k2-us-0", "k2-us-1"].forEach(function (id) { $(id).addEventListener("input", renderK2P); });
+  ["tc-gpu", "tc-ctrl", "tc-auto", "tc-torch", "tc-mature", "tc-cpp"].forEach(function (id) { $(id).addEventListener("change", renderRank); });
+  $("tc-concept").addEventListener("change", renderConcept);
+  renderRank();
+  renderConcept();
+  renderK2P();
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+# B300 Benchmark Environment (Pass D1)
+date_utc: 2026-12-08T17:52:31Z
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.7E.00.01, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+nvcc: nvcc: NVIDIA (R) Cuda compiler driver Copyright (c) 2005-2026 NVIDIA Corporation Built on Tue_Sep_01_08:45:21_PDT_2026 Cuda compilation tools, release 13.4, V13.4.92 Build cuda_13.4.r13.4/compiler.38855100_0 
+ncu: Version 2025.3.1.0 (build 36398880) (public-release)
+gcc: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+cuda-core: 1.3.1
+flash-attn-4: 4.0.0b42
+flashinfer: 0.7.6.post1
+triton-bundled-ptxas: Build cuda_12.8.r12.8/compiler.35583870_0
+llvm: 
+================================================================================
+$ ncu --clock-control none --cache-control none --metrics lts__t_bytes.sum,lts__t_sector_hit_rate.pct,dram__bytes_read.sum,l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum,sm__cycles_active.avg -k regex:stream_read -s 1 -c 1 /tmp/gpu-bible-d1b.URzu4c/ch01_b300_hw_constants_b300 --only l2_64m
+================================================================================
+==WARNING== Note: Running with uncontrolled GPU caches. Profiling results may be inconsistent.
+==WARNING== Note: Running with unmodified GPU clocks. If not controlled otherwise, profiling results may be inconsistent.
+==PROF== Connected to process 636436 (/tmp/gpu-bible-d1b.URzu4c/ch01_b300_hw_constants_b300)
+==PROF== Profiling "stream_read_cg_v4_kernel": 0%....50%....100% - 3 passes
+ncu single launch [l2_64m] 16 passes (1024.0 MiB read) complete -> PASS
+==PROF== Disconnected from process 636436
+[636436] ch01_b300_hw_constants_b300@127.0.0.1
+  stream_read_cg_v4_kernel(const uint4 *, unsigned long, int, unsigned int *) (296, 1, 1)x(512, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+    Warning: Data collection happened without fixed GPU frequencies. Profiling results may be inconsistent.
+    Section: Command line profiler metrics
+    ---------------------------------------------------- ----------- ------------
+    Metric Name                                          Metric Unit Metric Value
+    ---------------------------------------------------- ----------- ------------
+    dram__bytes_read.sum                                       Mbyte        42.07
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                        0
+    lts__t_bytes.sum                                           Gbyte         1.06
+    lts__t_sector_hit_rate.pct                                     %        97.31
+    sm__cycles_active.avg                                      cycle    107036.96
+    ---------------------------------------------------- ----------- ------------
+
+[exit_code=0]

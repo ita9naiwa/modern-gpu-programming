@@ -1,0 +1,1936 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch06_smem_banks_swizzling.html; hand-edited afterwards.
+\chapter{Shared Memory Banks, \texttt{ldmatrix}/\texttt{stmatrix}, Padding vs XOR \texttt{make\_swizzle(B, M, S)} \& TMA 32B/64B/128B Swizzle}\label{ch06}
+
+\begin{chapterlead}
+Chapter 2 expressed 2D tiles as CuTe \texttt{Layout} views, Chapter 3 staged coalesced global reads into shared memory, and Chapter 5 measured hardware wavefronts in Nsight Compute; yet depending on address order, a single 32-lane warp load from shared memory can take 1, 8, or 32 serial service passes.
+Starting from a $32\times 32$ shared-memory matrix transpose, this chapter derives bank indexing by hand, quantifies where odd-pitch row padding breaks down, and builds the zero-space XOR swizzle (\texttt{cute.make\_swizzle(B, M, S)}) used by CuTe Python and Hopper/Blackwell TMA.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Compute $\operatorname{bank}(\text{addr}) = \lfloor \text{addr} / 4 \rfloor \bmod 32$, determine the $N$-way conflict degree of a warp request, and count the resulting serialization wavefronts.
+\item Prove via $\gcd(\text{pitch}, 32)$ why a 32×32 transpose column read suffers a 32-way conflict, why pitch 33 eliminates it, and what padding costs in SMEM capacity, 16 B alignment, and TMA/descriptor compatibility.
+\item Map each lane’s 16 B row address in \texttt{ldmatrix}/\texttt{stmatrix} (8×8 \texttt{b16}, \texttt{.x1}/\texttt{.x2}/\texttt{.x4}) and state the condition for conflict-free 8-row phases.
+\item Trace \texttt{cute.make\_swizzle(B, M, S)} bitmasks (\texttt{yyy\_msk}, \texttt{zzz\_msk}) and $\operatorname{apply}(o) = o \oplus ((o \mathbin{\&} \texttt{yyy\_msk}) \gg S)$ by hand, and prove bijection and involution.
+\item Connect FP16 element swizzles (\texttt{make\_swizzle(3, 3, 3)}, \texttt{(2, 3, 3)}, \texttt{(1, 3, 3)}), byte-address swizzles (\texttt{make\_swizzle(3, 4, 3)}, \texttt{(2, 4, 3)}, \texttt{(1, 4, 3)}), and TMA \texttt{SWIZZLE\_128B/64B/32B} modes, and compose swizzles safely via \texttt{cute.make\_composed\_layout}.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{How to read the numbers in this chapter}
+Addresses, banks, and conflict degrees come directly from our CPU reference model (\texttt{labs/ch06\_swizzle\_verifier.py}), where conflict degree counts the maximum distinct 4 B words hitting any single bank within one 128 B phase (section~\ref{ch06:conflict-cost}).
+All CuTe Python kernels (and preserved CUDA/PTX microbenchmarks) were compiled and measured on NVIDIA B300 (section~\ref{ch06:labs-drills}); CPU verifier scripts run anywhere.
+\end{callout}
+
+\section{Shared memory bank organization: 32 four-byte banks}\label{ch06:intuition}
+
+In hardware (compute capability 5.x and later, CUDA C++ Best Practices Guide), shared memory (\texttt{smem}) is partitioned into 32 independent on-chip SRAM \textbf{banks}, each delivering one 32-bit (4 B) word per clock cycle, with consecutive 4 B words assigned to consecutive banks.
+When the 32 lanes (0 to 31) of a warp issue \texttt{data[tid * stride]} simultaneously, bank throughput peaks at 32 words/cycle if every lane addresses a distinct bank, whereas multiple lanes targeting distinct words in the same bank serialize across cycles.
+
+Because lane $t$ accesses word $t \cdot \text{stride}$ in bank $(t \cdot \text{stride}) \bmod 32$, as $t$ runs from 0 to 31, $t s \bmod 32$ hits exactly $32 / \gcd(s, 32)$ distinct banks, each $\gcd(s, 32)$ times.
+The \textbf{conflict degree} ($N$-way) is therefore $N = \gcd(\text{stride}, 32)$: odd strides satisfy $\gcd(s, 32) = 1$ (conflict-free), whereas even strides always conflict.
+Byte address \texttt{addr} sits in word $\lfloor \text{addr} / 4 \rfloor$, wrapping across 32 banks every $32 \times 4\text{ B} = 128\text{ B}$:
+
+\begin{formula}
+$\operatorname{bank}(\text{addr}) = \lfloor \text{addr} / 4 \rfloor \bmod 32 = \text{addr}[6:2]$ \quad (bits 6 to 2 of the byte address)
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Byte \texttt{addr = 20}} (plain aligned word): $\lfloor 20 / 4 \rfloor \bmod 32 = 5 \to$ \textbf{bank 5} ($\text{addr}[6:2] = \texttt{00101}_{2}$).
+\item \textbf{Byte \texttt{addr = 131}} (unaligned byte + 128 B wrap): $\lfloor 131 / 4 \rfloor = 32$, $32 \bmod 32 = 0 \to$ \textbf{bank 0} (byte 3 of word 32 on line 1).
+\item \textbf{Byte \texttt{addr = 300}} (multi-line offset): $\lfloor 300 / 4 \rfloor = 75$, $75 \bmod 32 = 11 \to$ \textbf{bank 11} ($\text{addr}[6:2] = \texttt{01011}_{2}$ on line 2).
+\end{itemize}
+
+Because $4 = 2^{2}$ and $32 = 2^{5}$, integer division and modulo reduce to bit slicing: bits $[1:0]$ index the byte within a 4 B word, bits $[6:2]$ select the bank, and bits $[7:\,]$ index the 128 B line, arranging shared memory as a grid of 128 B rows across 32 four-byte bank columns (Modal GPU Glossary).
+
+\dualfigure{ch06-fig01}{Shared memory organized as 128 B lines across 32 four-byte banks.
+Reading across one 128 B line accesses all 32 banks in parallel in 1 wavefront; reading down one bank column serializes 32 distinct words into 32 wavefronts (section~\ref{ch06:conflict-cost}).}
+
+Table 1 compares actual hardware passes (\textbf{wavefronts}) against the conflict-free ideal for 4 B warp loads:
+
+\begin{tablewrap}
+\begin{tabular}{lrlrl}
+\toprule
+\textbf{Access (float, 4 B)} & \textbf{Distinct banks (count per warp)} & \textbf{Conflict degree (N-way)} & \textbf{gcd(stride, 32)} & \textbf{Wavefronts / ideal (per warp request)} \\
+\midrule
+\texttt{data[tid*1]} & 32 & 1-way & 1 & 1 / 1 \\
+\texttt{data[tid*2]} & 16 & 2-way & 2 & 2 / 1 \\
+\texttt{data[tid*3]} & 32 & 1-way & 1 & 1 / 1 \\
+\texttt{data[tid*4]} & 8 & 4-way & 4 & 4 / 1 \\
+\texttt{data[tid*8]} & 4 & 8-way & 8 & 8 / 1 \\
+\texttt{data[tid*16]} & 2 & 16-way & 16 & 16 / 1 \\
+\texttt{data[tid*17]} & 32 & 1-way & 1 & 1 / 1 \\
+\texttt{data[tid*32]} & 1 & 32-way & 32 & 32 / 1 \\
+\texttt{data[tid*33]} & 32 & 1-way & 1 & 1 / 1 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At 4 B per lane ($32 \times 4\text{ B} = 128\text{ B/warp}$, one 128 B line), the ideal count is 1 wavefront and wavefront count equals conflict degree (whereas 8 B and 16 B per-lane accesses require 2 and 4 ideal wavefronts; section~\ref{ch06:conflict-cost}).
+Odd strides such as 17 or 33 have $\gcd(s, 32) = 1$, making $t \mapsto t s \bmod 32$ a bijection on $\{0, \dots, 31\}$—the exact permutation principle behind both odd-pitch padding and XOR swizzling.
+For stride 12 ($\gcd(12, 32) = 4$), $12 t \bmod 32$ cycles through only $32 / 4 = 8$ banks (\texttt{0, 12, 24, 4, 16, 28, 8, 20}) before $12 \times 8 = 96 = 3 \times 32$ wraps to bank \texttt{0}, placing 4 lanes ($t - t' = 32 / 4 = 8$ apart) on each bank; stride 9 ($\gcd(9, 32) = 1$) wraps only at 32.
+\textbf{Common mistake:} Large strides do not prevent conflicts—stride 64 is a multiple of 32 and puts all 32 lanes in bank 0.
+
+\begin{callout}{Work one address by hand: which bank does byte address 300 use?}
+For byte address \texttt{300}: (1) word index is $\lfloor 300 / 4 \rfloor = 75$ (byte 0 of word 75); (2) bank index is $75 \bmod 32 = 75 - 64 = \mathbf{11}$; (3) 128 B line index is $\lfloor 300 / 128 \rfloor = 2$ ($300 \div 128 = 2.34\dots$, bytes 256 to 383).
+In binary, $300 = \texttt{1 0010 1100}_{2}$: bits $[6:2] = \texttt{01011}_{2} = 11$ give the bank and bits $[8:7] = \texttt{10}_{2} = 2$ give the line.
+\textbf{Common mistake:} Advancing an address by 4 B advances the bank by 1, not 4; returning to the same bank requires +128 B.
+\end{callout}
+
+\begin{callout}{History note: 16 banks and 8 B banks}
+Mark Harris’s 2013 NVIDIA blog post (“Using Shared Memory in CUDA C/C++”) covers legacy compute capability 1.x (16 banks) and 3.x (\texttt{cudaDeviceSetSharedMemConfig} 4 B/8 B bank modes); compute capability 5.x and later fix 32 banks × 32 bits.
+\end{callout}
+
+\begin{practice}{1}{Read the bank of each address from its bits}
+\label{ch06:p01}
+Shared memory has 32 banks, and each bank is 4 B wide.
+A byte address gives its bank with \texttt{bank = (address ÷ 4) mod 32}.
+Work out the bank of these six byte addresses: 0, 4, 36, 128, 300, and 516.
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) What is the bank of each address?
+\item (b) If one warp reads all six addresses in one phase, and every address is a different word, what is the conflict degree?
+\item (c) Write bits 6 to 2 of address 300.
+Do they give its bank?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the bank of each address.
+Why: the bank is the position of the 4 B word inside the 32-bank array (section~\ref{ch06:intuition}).
+
+Step 1: divide the address by 4 to get the word number.
+Step 2: take that number mod 32.
+
+\begin{itemize}
+\item 0 → word 0 → bank \textbf{0}
+\item 4 → word 1 → bank \textbf{1}
+\item 36 → word 9 → bank \textbf{9}
+\item 128 → word 32 → 32 mod 32 = 0 → bank \textbf{0}
+\item 300 → word 75 → 75 − 64 = 11 → bank \textbf{11}
+\item 516 → word 129 → 129 − 128 = 1 → bank \textbf{1}
+\end{itemize}
+
+\textbf{(b)} Goal: find the conflict degree.
+Why: the conflict degree is the largest number of different words that land in one bank (section~\ref{ch06:conflict-cost}).
+
+Bank 0 holds the words of addresses 0 and 128, which are word 0 and word 32.
+Bank 1 holds addresses 4 and 516, which are word 1 and word 129.
+Each of these banks has 2 different words, and banks 9 and 11 have 1 word each.
+
+The largest count is 2, so the conflict degree is \textbf{2}, and the request takes 2 wavefronts.
+
+\textbf{(c)} Goal: check the bank with bits.
+Why: bits 6 to 2 are the bank in binary, so the bit slice must match the division in (a).
+
+300 = 256 + 32 + 8 + 4, so in binary 300 = \texttt{1 0010 1100}$_{2}$. Bits 6 to 2 are \texttt{0 1011}$_{2}$: bit 6 = 0, bit 5 = 1, bit 4 = 0, bit 3 = 1, and bit 2 = 1.
+That is 8 + 2 + 1 = \textbf{11}, which matches (a).
+
+\textbf{Common wrong answer.} Some readers take the bank from the low bits, bits 1 and 0.
+Those bits give the byte inside one word, not the bank.
+
+\end{solution}
+
+\end{practice}
+
+\section{Conflict degree and serialization cost}\label{ch06:conflict-cost}
+
+At one wavefront per SM cycle, 1,000 conflict-free 4 B requests take $\approx$1,000 cycles, whereas 8-way conflicts inflate service to 8,000 wavefronts ($\approx$8,000 cycles).
+Uncontended SMEM load latency is short—29.0 cycles on A100/H800 and 30.1 cycles on RTX 4090 (Luo et al., arXiv 2402.13499), and \textbf{29.0 cycles (14.28 ns)} on our B300 (\xref{ch01:latency-hiding}{Chapter 1, section 5}, \texttt{labs/ch01\_latency\_b300.cu}), where conflict-free 16 B loads (\texttt{LDS.128}) sustain \textbf{127.70 B/clk/SM} (99.8\% of the 128 B/clk/SM ceiling, or \textbf{38.22 TB/s} = 38.216 TB/s across 148 SMs at 2.022 GHz; \xref{ch01:b300-measured}{Chapter 1, section 10.1}, \texttt{labs/ch01\_b300\_hw\_constants\_b300.cu}).
+Why do 8,000 wavefronts matter when single-load SMEM latency is only 29 cycles?
+Single-instruction latency measures how many cycles one isolated load takes from issue to writeback when the LSU (load/store unit) pipeline is empty, whereas throughput measures how many bytes per clock the 32-bank crossbar retires under sustained warp issue.
+In a tight tile loop, warps issue \texttt{ldmatrix} or 128-bit SMEM reads every few cycles without pause: an 8-way conflict forces each request to occupy the bank crossbar for 8 serial wavefronts instead of 1, slashing sustained operand bandwidth from 128 B/clk/SM to $128 / 8 = 16\text{ B/clk/SM}$ and starving downstream compute behind queued LSU wavefronts.
+\textbf{Common mistake:} Assuming short SMEM latency makes small bank conflicts harmless—any inner loop bound by SMEM operand delivery slows down directly in proportion to its wavefront serialization factor.
+
+A \textbf{bank conflict} occurs only when lanes in the same phase request \emph{distinct} 4 B words in the same bank, forcing hardware serialization; multiple lanes reading the \emph{same} 4 B word trigger a single-pass hardware \textbf{broadcast}, and multiple broadcasts across distinct banks merge into one \textbf{multicast} (CUDA C++ Best Practices Guide):
+
+\begin{formula}
+$N\text{-way} = \max_{b \in \{0,\dots,31\}} \bigl|\{\,w : \text{distinct requested 4 B words with } \operatorname{bank}(w) = b\,\}\bigr|$
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Words \texttt{[0, 0, ..., 0]} (32 lanes read one word)}: $|\{0\}| = 1$ distinct word in bank 0 $\to$ \textbf{1-way} (hardware broadcast, 1 wavefront).
+\item \textbf{Words \texttt{[0, 0, 0, 0, 32, 64, 1, 33]}}: bank 0 gets $\{0, 32, 64\}$ (3 distinct) and bank 1 gets $\{1, 33\}$ (2) $\to \max(3, 2) =$ \textbf{3-way}.
+\item \textbf{Words \texttt{16·t} for $t = 0\dots 31$}: all 32 words hit banks 0 and 16 (16 distinct words each) $\to$ \textbf{16-way} ($\gcd(16, 32) = 16$).
+\end{itemize}
+
+For example, if 8 lanes request words \texttt{0, 0, 0, 0, 32, 64, 1, 33}, bank 0 receives 3 distinct words (\texttt{0, 32, 64}, since the four reads of word 0 broadcast together) and bank 1 receives 2 (\texttt{1, 33}), yielding $\max(3, 2) =$ \textbf{3-way} (3 wavefronts).
+In general, an $N$-way conflict splits into $N$ serial wavefronts and cuts effective SMEM bandwidth to $B_{\text{eff}} = B_{\text{peak}} / N$ ($1/32$ at 32-way; 8 wavefronts at 8-way).
+
+\begin{callout}{Accesses wider than 4 B: splitting into 128 B phases}
+When each lane requests 8 B (64-bit load, 256 B/warp) or 16 B (128-bit \texttt{CopyUniversalOp} or one \texttt{ldmatrix} row, 512 B/warp), hardware splits the warp into \textbf{128 B phases}—32 lanes/phase at 4 B, 16 lanes/phase at 8 B (2 ideal wavefronts), and 8 lanes/phase at 16 B (4 ideal wavefronts: lanes 0–7, 8–15, 16–23, 24–31).
+Conflicts occur only \emph{within} a single phase: consecutive 16 B addresses \texttt{addr = 16·lane} span 128 B per 8-lane phase (all 32 banks once, 1 wavefront/phase = \textbf{4 ideal wavefronts} total), and lanes in different phases (e.g., lane 3 and lane 20) never conflict.
+\end{callout}
+
+In Nsight Compute (\xref{ch11}{Chapter 5}), raw counters such as \texttt{l1tex\_\_data\_bank\_conflicts\_pipe\_lsu\_mem\_shared\_op\_st.sum} and \texttt{l1tex\_\_data\_bank\_conflicts\_pipe\_lsu\_mem\_shared.sum} include LSU arbitration replays alongside bank conflicts; the cleanest bank-conflict measure is \emph{L1 Wavefronts Shared Excessive} ($W_{\text{excess}} = W_{\text{actual}} - W_{\text{ideal}}$, wasted share $f_{\text{waste}} = W_{\text{excess}} / W_{\text{actual}}$).
+Always match access width before judging wavefront counts: 8,000 wavefronts across 1,000 requests means the ideal is 1,000 wavefronts and the excessive count is 8,000 − 1,000 = 7,000 wavefronts (8-way) for 4 B loads, whereas 16 B loads have 4,000 ideal wavefronts (4 phases/request) and 4,000 excessive wavefronts (2-way per phase).
+
+\begin{workedexample}{Phase width vs.\ excessive wavefronts for 8,000 actual wavefronts across 1,000 requests}
+\begin{itemize}
+\item \textbf{4 B per lane (32-bit \texttt{Float32}, 1 phase/request)}: $W_{\text{ideal}} = 1{,}000 \to W_{\text{excess}} = 7{,}000$ ($8.0\text{-way}$, $87.5\%$ wasted wavefronts).
+\item \textbf{8 B per lane (64-bit vector, 2 phases/request)}: $W_{\text{ideal}} = 2{,}000 \to W_{\text{excess}} = 6{,}000$ ($4.0\text{-way/phase}$, $75.0\%$ wasted).
+\item \textbf{16 B per lane (128-bit vector/\texttt{ldmatrix}, 4 phases/request)}: $W_{\text{ideal}} = 4{,}000 \to W_{\text{excess}} = 4{,}000$ ($2.0\text{-way/phase}$, $50.0\%$ wasted; reading $4{,}000$ wavefronts alone would mean $1.0\text{-way}$, zero conflict).
+\end{itemize}
+\end{workedexample}
+
+\section{Row vs column access: the lesson of the 32×32 transpose}\label{ch06:row-vs-col}
+
+On B300 (section~\ref{ch06:labs-drills}), transposing a $4096 \times 4096$ FP32 matrix in CuTe Python via a plain \texttt{stride=(32, 1)} SMEM tile achieves \textbf{1608 GB/s} (0.0835 ms), whereas padded \texttt{stride=(33, 1)} reaches \textbf{3880 GB/s} (0.0346 ms) and \texttt{make\_swizzle(5, 0, 5)} reaches \textbf{4006 GB/s} (0.0335 ms; C++ reference: 1697 $\to$ 4462 / 4505 GB/s).
+
+\begin{mininote}
+\textbf{Published comparisons} (prior GPUs and sizes): V100 140.2 $\to$ 199.4 GB/s (Best Practices Guide); M2050 51.3 $\to$ 99.5 GB/s and K20c 97.6 $\to$ 144.3 GB/s (Harris); RTX 3090 8192×8192 FP32 transpose 1.10 $\to$ 0.92 ms (Lei Mao).
+\end{mininote}
+
+Global coalescing (\xref{ch02}{Chapter 3}) requires reading and writing GMEM by rows, so an out-of-place tile transpose writes GMEM rows into SMEM rows and then reads SMEM by \textbf{columns} to write transposed GMEM rows.
+When lane $r$ reads column $c$ from a $32 \times 32$ SMEM tile (\texttt{smem.allocate\_tensor(cutlass.Float32, cute.make\_layout((32, 32), stride=(32, 1)), 128)}) at byte $4(32r + c)$, its bank is $(32r + c) \bmod 32 = c$—all 32 lanes hit distinct words in bank $c$ (\textbf{32-way conflict}, 32 wavefronts), whereas reading row \texttt{tile[(c, r)]} hits bank $r$ (\textbf{1-way}).
+
+On a 4-bank toy with a $4 \times 4$ float tile ($\text{bank} = (4r + c) \bmod 4 = c$), row reads hit banks 0, 1, 2, 3 while column $c = 2$ hits words 2, 6, 10, 14 in bank 2 (4-way); padding each row to pitch 5 ($5r + c$) shifts the bank to $(5r + c) \bmod 4 = (r + c) \bmod 4$, spreading column $c = 2$ across banks 2, 3, 0, and 1.
+Scaling back to 32 banks, Table 2 traces column $c = 5$ across pitch 32, padded pitch 33, and \texttt{make\_swizzle(5, 0, 5)} (XORing row $r$ into column $c$, derived in sections~\ref{ch06:xor-derivation}--\ref{ch06:cute-swizzle}):
+
+\begin{tablewrap}
+\begin{tabular}{llll}
+\toprule
+\textbf{Row r (= lane)} & \textbf{Pitch 32: bank} & \textbf{Pitch 33 (padding): bank} & \textbf{\texttt{make\_swizzle(5, 0, 5)}: bank} \\
+\midrule
+0 & 5 & 5 & 5 \\
+1 & 5 & 6 & 4 \\
+2 & 5 & 7 & 7 \\
+3 & 5 & 8 & 6 \\
+4 & 5 & 9 & 1 \\
+5 & 5 & 10 & 0 \\
+6 & 5 & 11 & 3 \\
+7 & 5 & 12 & 2 \\
+31 & 5 & 4 & 26 \\
+\textbf{Conflict degree (lanes 0 to 31)} & \textbf{32-way} & \textbf{1-way} & \textbf{1-way} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigureunnumbered{ch06-bank-toy}{Four-bank toy ($4\times 4$ float tile): reading column $c = 2$ at pitch 4 serializes words $2, 6, 10, 14$ at bank 2 in 4 wavefronts, whereas padding to pitch 5 spreads those four reads across banks $2, 3, 0, 1$ in 1 wavefront (and \texttt{make\_swizzle(5, 0, 5)} achieves the same 1-way permutation on 32 banks with zero dummy columns).}
+
+\begin{practice}{1}{A 4-bank toy tile: which row pitch removes the column conflict?}
+\label{ch06:p02}
+Use a toy shared memory with 4 banks.
+Each word is 4 B, so word w lives in bank w mod 4.
+A tile of 4 rows is stored row by row.
+The row pitch is the number of words from one row start to the next.
+Element (r, c) is at word \texttt{P · r + c}, where P is the pitch.
+
+Lane r reads column c = 1.
+So lane 0 reads (0, 1), lane 1 reads (1, 1), and so on.
+
+\begin{itemize}
+\item (a) Pitch P = 4.
+What is the bank of each lane, and what is the conflict degree?
+\item (b) Pitch P = 5.
+Answer the same two questions.
+\item (c) Pitch P = 6.
+Answer the same two questions.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the banks for pitch 4.
+Why: the word of lane r is 4r + 1, and its bank is that word mod 4.
+
+Lane 0 has word 1, bank 1.
+Lane 1 has word 5, bank 1.
+Lane 2 has word 9, bank 1.
+Lane 3 has word 13, bank 1.
+
+All 4 lanes use bank 1 with 4 different words, so the conflict degree is \textbf{4}.
+This is the column conflict of the 32 × 32 transpose in a smaller form.
+
+\textbf{(b)} Goal: find the banks for pitch 5.
+Why: one padding word changes the pitch to an odd number.
+
+Lane r has word 5r + 1, so its bank is (5r + 1) mod 4 = (r + 1) mod 4.
+The four lanes use banks 1, 2, 3, and 0.
+
+All banks differ, so the conflict degree is \textbf{1}.
+
+\textbf{(c)} Goal: find the banks for pitch 6.
+Why: 6 is even, so lanes can still collide.
+
+Lane r has word 6r + 1, so its bank is (6r + 1) mod 4.
+Lane 0 is bank 1.
+Lane 1 is (6 + 1) mod 4 = 3.
+Lane 2 is (12 + 1) mod 4 = 1.
+Lane 3 is (18 + 1) mod 4 = 3.
+
+The banks are 1, 3, 1, 3.
+Banks 1 and 3 each hold 2 different words, so the conflict degree is \textbf{2}.
+
+\textbf{Rule to remember.} For this toy, the conflict degree of a column read is gcd(P, 4).
+The values are gcd(4, 4) = 4, gcd(5, 4) = 1, and gcd(6, 4) = 2, which match (a) to (c).
+
+\end{solution}
+
+\end{practice}
+
+\section{The first fix: padding and its cost}\label{ch06:padding}
+
+Adding one dummy column per row turns a 32-word row pitch into 33 words (Harris; Best Practices Guide; assumes width and height are multiples of 32, grid \texttt{(width/32, height/32)}, block \texttt{(32, 8)}, no bounds checks):
+
+\begin{lstlisting}[language=Python,title={transpose\_padded.py · CuTe Python padded transpose (labs/ch06\_swizzle\_cute\_b300.py) · verified on B300}]
+import cutlass
+import cutlass.cute as cute
+import cutlass.cute.arch as arch
+import cutlass.memory as cmem
+
+TILE = 32
+BLOCK_ROWS = 8
+
+@cute.kernel
+def transpose_padded_kernel(gOut: cute.Tensor, gIn: cute.Tensor):
+    tidx, tidy, _ = arch.thread_idx()
+    bidx, bidy, _ = arch.block_idx()
+    smem = cmem.SmemAllocator()
+    # +1 column: row stride = 33 words, so column bank = (33r + c) mod 32 = (r + c) mod 32
+    s_layout = cute.make_layout((TILE, TILE), stride=(TILE + 1, 1))
+    tile = smem.allocate_tensor(cutlass.Float32, s_layout, 128)
+
+    x = bidx * TILE + tidx
+    y = bidy * TILE + tidy
+    for j in cutlass.range_constexpr(0, TILE, BLOCK_ROWS):     # coalesced global row reads
+        tile[(tidy + j, tidx)] = gIn[(y + j, x)]
+    arch.sync_threads()
+
+    ox = bidy * TILE + tidx                                    # swap block coordinates to transpose
+    oy = bidx * TILE + tidy
+    for j in cutlass.range_constexpr(0, TILE, BLOCK_ROWS):     # conflict-free SMEM column reads
+        gOut[(oy + j, ox)] = tile[(tidx, tidy + j)]
+
+@cute.jit
+def launch_transpose_padded(mOut: cute.Tensor, mIn: cute.Tensor):
+    M, N = mIn.shape[0], mIn.shape[1]
+    transpose_padded_kernel(mOut, mIn).launch(
+        grid=(N // TILE, M // TILE, 1), block=(TILE, BLOCK_ROWS, 1)
+    )
+\end{lstlisting}
+
+In the $32 \times 8$ thread block, \texttt{tidx} is the warp lane while \texttt{x} and \texttt{y} index global column and row coordinates.
+Across four passes (\texttt{j = 0, 8, 16, 24}, 8 rows per pass, 4 elements per thread), lanes in a warp advance consecutively along \texttt{x} for coalesced GMEM reads (\xref{ch02}{Chapter 3}) and conflict-free SMEM row writes \texttt{tile[(row, lane)]}.
+After \texttt{arch.sync\_threads()} ensures all warps finish populating the tile, swapping \texttt{bidx} and \texttt{bidy} keeps the GMEM store to \texttt{gOut} row-coalesced while \texttt{tile[(tidx, tidy + j)]} reads SMEM down a column across lanes.
+Without \texttt{+1}, \texttt{stride=(32, 1)} serializes 32-way; with \texttt{stride=(33, 1)}, \texttt{tile[(r, c)]} maps to bank $(33r + c) \bmod 32 = (r + c) \bmod 32$, and $\gcd(33, 32) = 1$ makes every column read a 1-way permutation (leaving the 33rd dummy column unread).
+
+However, row padding carries three severe costs in modern Tensor Core kernels:
+\begin{enumerate}
+\item \textbf{Alignment:} Adding 1 FP16 element (2 B) to a 64-column row gives pitch 130 B, breaking the 16 B row-start alignment required by 128-bit \texttt{TiledCopy} and \texttt{ldmatrix} (section~\ref{ch06:ldmatrix}); preserving 16 B alignment requires padding by 8 FP16 elements (16 B/row, Lei Mao).
+\item \textbf{SMEM capacity \& pipeline stages:} On B300 (228 KiB/SM total, 227 KiB = 232,448 B max opt-in per CTA, $1\text{ KiB} = 1{,}024\text{ B}$), one multi-stage pipeline stage holding 128×64 FP16 tiles $A$ and $B$ uses $2 \times 128 \times 64 \times 2\text{ B} = 32{,}768\text{ B/stage}$, fitting $\lfloor 232{,}448 / 32{,}768 \rfloor =$ \textbf{7 stages}; 16 B/row padding inflates each stage by 12.5\% to 36,864 B, dropping capacity to $\lfloor 232{,}448 / 36{,}864 \rfloor =$ \textbf{6 stages} (Colfax pipelining tutorial).
+\item \textbf{Hardware TMA \& descriptor incompatibility:} Hopper TMA/\texttt{wgmma} and Blackwell TMA/\texttt{tcgen05} (where \texttt{sm\_103a} rejects Hopper \texttt{wgmma} in favor of \xref{ch08}{Chapter 9}’s \texttt{tcgen05} descriptor) encode SMEM bank-conflict avoidance directly as hardware swizzle modes rather than arbitrary padded pitches:
+\end{enumerate}
+
+\begin{tablewrap}
+\begin{tabular}{lll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Swizzle mode} & \textbf{TMA Driver API enum} & \textbf{Hopper wgmma \texttt{layout\_type} (2 bits)} & \textbf{Blackwell tcgen05 swizzle field (3 bits)} \\
+\midrule
+128B & \texttt{CU\_TENSOR\_MAP\_SWIZZLE\_128B} & 1 (B128) & 2 \\
+64B & \texttt{CU\_TENSOR\_MAP\_SWIZZLE\_64B} & 2 (B64) & 4 \\
+32B & \texttt{CU\_TENSOR\_MAP\_SWIZZLE\_32B} & 3 (B32) & 6 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{mininote}
+Descriptor swizzle codes differ across architectures (2-bit Hopper \texttt{layout\_type}: INTERLEAVE = 0, B128 = 1, B64 = 2, B32 = 3 vs.\ 3-bit Blackwell \texttt{tcgen05}: 2, 4, 6; \xref{ch08:tcgen05}{Chapter 9, section 2}); leading and stride byte offsets (LBO and SBO) step between 8-row core-matrix groups (LBO is unused when the reduction $K$ axis is contiguous, \emph{K-major}, and active when $M$ or $N$ is contiguous, \emph{MN-major}).
+\end{mininote}
+
+Because post-Hopper Tensor Core paths natively assume hardware swizzling, padding is now confined to epilogue or small scratch buffers:
+
+\begin{tablewrap}
+\begin{tabular}{llllll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Tile} & \textbf{Padding (elements/row, B/row)} & \textbf{Size before padding (B/tile)} & \textbf{Size after padding (B/tile)} & \textbf{Waste (B/tile, \% of unpadded size)} & \textbf{Row pitch (B/row)} & \textbf{Conflict degree (N-way)} \\
+\midrule
+fp32 32×32, column read & +1 element/row (4 B/row) & 4,096 B & 4,224 B & 128 B (3.125\%) & 132 B (not a multiple of 16 B) & 32-way → 1-way \\
+fp16 64×64, ldmatrix.x4 & +8 elements/row (16 B/row) & 8,192 B & 9,216 B & 1,024 B (12.50\%) & 144 B (multiple of 16 B) & 8-way → 1-way \\
+fp16 64×64, ldmatrix.x4 & +1 element/row (2 B/row) & 8,192 B & 8,320 B & 128 B (1.56\%) & 130 B (not a multiple of 16 B) & Not usable (row address breaks 16 B alignment) \\
+fp16 128×64, ldmatrix.x4 & +8 elements/row (16 B/row) & 16,384 B & 18,432 B & 2,048 B (12.50\%) & 144 B (multiple of 16 B) & 8-way → 1-way \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{mininote}
+For FP16 \texttt{ldmatrix}, +16 B/row wastes 12.5\% capacity while +2 B/row breaks 16 B alignment—motivating a zero-space, alignment-preserving XOR swizzle.
+\end{mininote}
+
+\section{\texttt{ldmatrix} / \texttt{stmatrix}: eight 16 B rows form one phase}\label{ch06:ldmatrix}
+
+Tensor Core warp instructions consume $8 \times 8$ 16-bit operand matrices loaded from shared memory via PTX \texttt{ldmatrix.sync.aligned.m8n8.x\{1,2,4\}\{.trans\}.shared.b16} (introduced in PTX 6.5 for \texttt{sm\_75+}, wrapped in CuTe Python as \texttt{warp.LdMatrix8x8x16bOp}; PTX 8.6 added \texttt{.m16n16}/\texttt{.m8n16} shapes and \texttt{.b8}/6-bit/4-bit formats for the \texttt{sm\_100a} and \texttt{sm\_120a} families).
+Each $8 \times 8$ matrix has 8 rows of $8 \times 2\text{ B} =$ \textbf{16 B}, which need not sit contiguously in memory—instead, individual warp lanes pass the naturally 16 B-aligned start address of each row:
+\begin{itemize}
+\item \texttt{.x1}: lanes 0–7 supply the 8 row addresses of matrix 0 (four consecutive threads per row in the destination Tensor Core layout).
+\item \texttt{.x2}: lanes 0–7 and 8–15 supply row addresses for matrices 0 and 1.
+\item \texttt{.x4}: lanes 0–7, 8–15, 16–23, and 24–31 supply row addresses for matrices 0, 1, 2, and 3.
+\end{itemize}
+\textbf{Common mistake:} A lane’s row address does \emph{not} load 16 B into that lane’s own registers \texttt{d0..d3}; lanes supply row pointers while the \texttt{ldmatrix} crossbar distributes elements across all 32 lanes to match the Tensor Core register \textbf{fragment} layout.
+On an unswizzled 64-column FP16 tile (128 B/row), the 8 row addresses of one matrix phase sit 128 B apart and all fall into banks 0–3—an \textbf{8-way bank conflict} costing 8 wavefronts per matrix (32 wavefronts vs.\ 4 ideal for \texttt{.x4}), throttling Tensor Core operand feed $8\times$.
+
+\dualfigure{ch06-fig02}{Lane-to-row-address mapping for \texttt{ldmatrix.x4} (PTX ISA).
+Lanes 0--7, 8--15, 16--23, and 24--31 pass the 16 B row coordinates \texttt{row (r, c)} for Matrices 0--3; each 8-row phase reads $8 \times 16\text{ B} = 128\text{ B}$ and is conflict-free iff all 8 rows hit distinct 4-bank groups (\texttt{0--3, 4--7, \dots, 28--31}).}
+
+Because \texttt{cute.arch.inline\_ptx} in \texttt{nvidia-cutlass-dsl 4.9.0} rewrites \texttt{\%} to \texttt{\$} and hides multi-register output constraints, the 6-line \texttt{ldmatrix} instruction wrapper below stays in inline PTX to show how one per-lane SMEM offset populates four 32-bit fragment registers (\texttt{d0..d3}), while CuTe Python expresses the per-lane row coordinate directly:
+
+\begin{lstlisting}[language=C++,title={ldsm\_x4.cuh · raw PTX ldmatrix.x4 4-register output constraint · hardware ISA reference (sm\_75+)}]
+__device__ inline void ldsm_x4(uint32_t smem_int_ptr,
+                               uint32_t& d0, uint32_t& d1, uint32_t& d2, uint32_t& d3) {
+    asm volatile ("ldmatrix.sync.aligned.x4.m8n8.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+                  : "=r"(d0), "=r"(d1), "=r"(d2), "=r"(d3)
+                  :  "r"(smem_int_ptr));
+}
+\end{lstlisting}
+
+For a $16 \times 16$ FP16 subtile inside a 64-column SMEM buffer (row pitch 64 elements = 128 B), lane \texttt{lane} ($0\dots 31$) addresses matrix $j = \texttt{lane >> 3}$, intra-matrix row $i = \texttt{lane \& 7}$, tile row $r = (j \bmod 2)\cdot 8 + i$, and starting column $c = k_0 + (j \gg 1)\cdot 8$ (\texttt{cute.crd2idx((r, c), sA\_layout)} in CuTe Python; section~\ref{ch06:practice}, Practice~\ref{ch06:p10}).
+Tracing lane 13 at $k_0 = 0$: $j = \lfloor 13 / 8 \rfloor = 1$ (matrix 1), $i = 13 \bmod 8 = 5$, $r = (1 \bmod 2)\cdot 8 + 5 = 13$, and $c = k_0 + \lfloor 1 / 2 \rfloor \cdot 8 = 0$ give unswizzled offset $13 \cdot 64 = 832$ (1,664 B, word 416, bank $416 \bmod 32 =$ \textbf{0}, colliding 8-way with rows 8–15); under \texttt{make\_swizzle(3, 3, 3)} ($832 = \texttt{11 0100 0000}_{2}$, bits $[8:6] = \texttt{101}_{2} = 5$ shifted to bits $[5:3] = 40$), $832 \oplus 40 =$ \textbf{872} (1,744 B, banks 20–23, chunk 5).
+
+\dualfigureunnumbered{ch06-ldmatrix-phases}{Four phases of \texttt{ldmatrix.x4} on a $16\times 16$ FP16 tile at 128 B row pitch: without swizzling, all 8 rows of Matrix 0 start in banks 0--3 (8 wavefronts/matrix, 32 total); with \texttt{make\_swizzle(3, 3, 3)}, lane 13 moves from offset $832$ (bank 0) to $872$ (banks 20--23, chunk 5), cutting service to 1 wavefront/matrix (4 total).}
+
+Because each 128 B bank line holds eight 16 B chunks indexed by $k = \lfloor \text{addr} / 16 \rfloor \bmod 8$, an 8-row \texttt{ldmatrix} phase is 1-way conflict-free iff its 8 row addresses visit chunks $0 \dots 7$ once each (achieved at 144 B padded pitch via $\lfloor 144r / 16 \rfloor \bmod 8 = 9r \bmod 8 = r \bmod 8$, or at 128 B pitch via XOR swizzle).
+The \texttt{.trans} qualifier transposes register fragments for K-outer $B$ operands without changing SMEM row addresses or bank behavior, while \texttt{stmatrix.sync.aligned.m8n8.x\{1,2,4\}\{.trans\}.shared.b16 [p], r;} (PTX 7.8, \texttt{sm\_90+}) stores register fragments back to SMEM in GEMM epilogues ahead of TMA stores under the identical 8-row bank rule.
+Both instructions are weak memory operations (no \texttt{.relaxed}/\texttt{.acquire}/\texttt{.release} qualifiers) and require uniform warp execution—divergent lane exit causes undefined behavior.
+
+\begin{workedexample}{\texttt{ldmatrix.x4} lane-to-row-address and \texttt{make\_swizzle(3, 3, 3)} bank trace (pitch 64 FP16)}
+\begin{itemize}
+\item \textbf{\texttt{lane = 5, k0 = 0}} (matrix 0, upper-left): $(r, c) = (5, 0)$, $\text{off} = 320 \to 360$ (chunk $0 \oplus 5 = 5$, \textbf{banks 20–23}).
+\item \textbf{\texttt{lane = 19, k0 = 16}} (matrix 2, $+8$ column step): $j = 2, i = 3 \Rightarrow (r, c) = (3, 24)$, $\text{off} = 216 \to 192$ (chunk $3 \oplus 3 = 0$, \textbf{banks 0–3}).
+\item \textbf{\texttt{lane = 29, k0 = 0}} (matrix 3, lower-right, $r \ge 8$): $j = 3, i = 5 \Rightarrow (r, c) = (13, 8)$, $\text{off} = 840 \to 864$ ($r \bmod 8 = 5$, chunk $1 \oplus 5 = 4$, \textbf{banks 16–19}).
+\end{itemize}
+\end{workedexample}
+
+\begin{practice}{3}{Is two cells of padding enough? Padding size and stage count for an ldmatrix tile}
+\label{ch06:p05}
+An fp16 tile has 128 rows and 64 columns, and one row is 128 B. A GEMM kernel reads the tile with \texttt{ldmatrix}.
+A teammate says, “We have conflicts, so add padding.” They suggest 1, 2, or 8 elements of padding.
+
+In one phase, 8 rows read the same 16 B chunk.
+Each pipeline stage holds two tiles, A and B. A block can use up to 227 KiB of shared memory (227 × 1024 B).
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) What is the conflict degree of one ldmatrix phase with padding 0, 1, 2, and 8 elements?
+Write invalid if the ldmatrix address rule fails.
+\item (b) What is the smallest padding that keeps 16 B alignment?
+\item (c) Find the shared memory per stage without padding and with padding.
+Then compare how many stages fit in 227 KiB. How much space is left over?
+\item (d) How strong is the case for switching to swizzle, based on this result?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the conflict degree for each padding size.
+Why: ldmatrix needs every row address to be a multiple of 16 B. Check that first, then count banks only for the layouts that pass (section~\ref{ch06:ldmatrix}).
+
+Row r starts at r × pitch bytes, where pitch = (64 + pad) × 2 B. Check the row starts of each case.
+
+\textbf{Pad 0:} pitch = 128 B. Every row starts at a multiple of 16 B. The chunk number is (128r ÷ 16) mod 8 = 8r mod 8 = 0 for every row, so all 8 rows use chunk 0, and the conflict degree is \textbf{8}.
+
+\textbf{Pad 1:} pitch = 130 B. Row 1 starts at byte 130, and 130 mod 16 = 2.
+That address is not a multiple of 16 B, so the ldmatrix address rule fails, and the answer is \textbf{invalid}.
+Counting chunk numbers would give 8, but that count is only a toy address count and is not an ldmatrix result.
+
+\textbf{Pad 2:} pitch = 132 B. Row 1 starts at byte 132, and 132 mod 16 = 4.
+The answer is again \textbf{invalid}.
+
+\textbf{Pad 8:} pitch = 144 B. Every row starts at a multiple of 16 B, because 144 = 9 × 16.
+The chunk number is 9r mod 8 = r mod 8, which gives 0, 1, 2, 3, 4, 5, 6, and 7, each once.
+The conflict degree is \textbf{1}.
+
+Answer for (a): \textbf{[8, invalid, invalid, 1]} for padding 0, 1, 2, and 8.
+
+\textbf{(b)} Goal: find the smallest padding that keeps 16 B alignment and gives a conflict degree of 1.
+Why: ldmatrix needs each row to start on a 16 B boundary, and a conflict-free phase needs the 8 rows in 8 different chunks.
+
+Answer: \textbf{8 elements}, which is 8 × 2 B = 16 B.
+
+Two rules must hold.
+The row pitch must be a multiple of 16 B, so every row start is aligned.
+The conflict degree must also be 1.
+
+Row pitch = (64 + pad) × 2 B = 128 B + 2 × pad B. The 128 B part is already a multiple of 16 B, so 2 × pad must be a multiple of 16 B. Pad must therefore be a multiple of 8 elements, since 8 elements × 2 B = 16 B.
+
+Pad 0 fails the second rule, because its conflict degree is 8.
+The next candidate, pad 8, gives conflict degree 1 (part a).
+
+The same padding works for other column counts.
+With 32 columns, the row pitch is (32 + 8) elements/row × 2 B/element = 80 B/row, which holds 80 B/row ÷ 16 B/chunk = 5 chunks/row.
+With 128 columns, the row pitch is (128 + 8) elements/row × 2 B/element = 272 B/row, which holds 272 B/row ÷ 16 B/chunk = 17 chunks/row.
+
+Both 5 and 17 are odd, so they share no factor with 8, and each row gets a different chunk number.
+
+\textbf{(c)} Goal: compare the shared memory per stage and count the stages that fit in 227 KiB. Why: padding costs space, and the stage count shows that cost in a form you can compare.
+
+\textbf{No padding:} one tile = 128 × 64 × 2 B = 16,384 B. Two tiles = 2 × 16,384 B = \textbf{32,768 B per stage}.
+
+\textbf{Pad 8 (72 columns):} one tile = 128 × 72 × 2 B = 18,432 B. Two tiles = \textbf{36,864 B per stage}.
+
+The increase is 36,864 B − 32,768 B = 4,096 B per stage.
+That is 4,096 ÷ 32,768 = 12.5\% more.
+
+The budget is 227 KiB. In this problem, 1 KiB = 1,024 B, so 227 KiB × 1,024 B per KiB = \textbf{232,448 B}.
+
+The stage count is the whole part of the budget ÷ the stage size.
+
+\textbf{No padding:} 232,448 B ÷ 32,768 B per stage = 7.09.
+So you get \textbf{7 stages}, which use 7 × 32,768 B = 229,376 B. The space left over is 232,448 B − 229,376 B = \textbf{3,072 B}.
+
+\textbf{Pad 8:} 232,448 B ÷ 36,864 B per stage = 6.30.
+So you get \textbf{6 stages}, which use 6 × 36,864 B = 221,184 B. The space left over is 232,448 B − 221,184 B = \textbf{11,264 B}.
+
+This count includes only the tiles.
+It leaves out barriers and alignment margin.
+One padding change lowers the pipeline from 7 stages to 6 stages.
+
+\textbf{(d)} Goal: judge how strong the case for swizzle is.
+Why: swizzle can avoid the space cost, so the size of that cost matters.
+
+The strongest point is the result in (c).
+Padding uses 12.5\% more space per stage, and that removes one stage (7 to 6).
+Swizzle gives the same conflict degree of 1 with no extra space (section~\ref{ch06:xor-derivation}).
+
+A stage count is not a speed, though.
+Measure the real effect with Nsight Compute.
+Also, the TMA and descriptor paths on Hopper and later assume a swizzle mode, not padding (section~\ref{ch06:padding}).
+
+On those paths the choice is narrow, so swizzle is the default.
+
+\textbf{Common wrong answers.} The most common mistake is that one element of padding is enough.
+The shift must be in 16 B chunks, because a 2 B shift barely changes the chunk number and it breaks alignment.
+
+The opposite mistake is to add 16 elements to be safe.
+Pad 16 gives a row pitch of (64 + 16) elements/row × 2 B/element = 160 B/row, which is 160 B/row ÷ 16 B/chunk = 10 chunks/row.
+Then 10r mod 8 = 0, 2, 4, 6, 0, 2, 4, 6, so each value repeats twice and the conflict degree is 2.
+
+Pad 24 gives a row pitch of 176 B/row, which is 176 B/row ÷ 16 B/chunk = 11 chunks/row.
+Then 11r mod 8 gives all 8 values, so the conflict degree is 1.
+One rule covers these cases: when the row pitch is a whole number of 16 B chunks, that number must be odd.
+
+\end{solution}
+
+\end{practice}
+
+\section{Deriving the XOR swizzle from scratch}\label{ch06:xor-derivation}
+
+On an $8 \times 8$ tile of 16 B chunks (8 rows $\times$ 128 B), mapping logical \texttt{(row r, chunk k)} to physical chunk slot \texttt{p = f(r, k)} without adding padding bytes requires four properties:
+\begin{itemize}
+\item \textbf{Row permutation:} For fixed $r$, $k \mapsto f(r, k)$ permutes $\{0,\dots,7\}$ so each 128 B row stays in place and full-row reads remain 1-way.
+\item \textbf{Column permutation:} For fixed $k$, $r \mapsto f(r, k)$ permutes $\{0,\dots,7\}$ across 8 consecutive rows so each \texttt{ldmatrix} phase hits all 8 bank groups.
+\item \textbf{Intact 16 B chunks:} All 8 FP16 elements inside a chunk stay contiguous and 16 B-aligned for vector loads and \texttt{ldmatrix}.
+\item \textbf{Cheap bitwise evaluation:} Inner-loop address generation uses only fast bit ops without integer division or modulo.
+\end{itemize}
+
+Together, row and column permutations form an $8 \times 8$ \textbf{Latin square} (every value $0\dots 7$ appears once per row and column).
+
+\begin{callout}{XOR ($\oplus$) properties for swizzling}
+Bitwise XOR outputs 1 when bits differ ($0\oplus 0=0$, $0\oplus 1=1$, $1\oplus 0=1$, $1\oplus 1=0$; e.g., $2 \oplus 5 = \texttt{010}_{2} \oplus \texttt{101}_{2} = \texttt{111}_{2} = 7$), is self-inverse ($(2 \oplus 5) \oplus 5 = 7 \oplus 5 = 2$), and propagates zero carries across bit positions.
+For $r = 5$, $k \mapsto k \oplus 5$ maps $0\dots 7 \to 5, 4, 7, 6, 1, 0, 3, 2$—a carry-free permutation for every row $r$ and every column $k$.
+\end{callout}
+
+Choosing $f(r, k) = k \oplus r$ forms a self-inverse Latin square directly on the 9-bit row-major FP16 offset:
+
+\begin{formula}
+$\text{offset} = 64 r + 8 k + e = [\,r_{2} r_{1} r_{0} \mid k_{2} k_{1} k_{0} \mid e_{2} e_{1} e_{0}\,]$ \; (9 bits: row 3 bits + chunk 3 bits + element in chunk 3 bits)
+\end{formula}
+
+\begin{itemize}
+\item \textbf{\texttt{(r = 0, k = 3, e = 5)}} (row 0 identity): $\text{offset} = 29 = \texttt{000\,011\,101}_{2}$, $k' = 3 \oplus 0 = 3 \to$ \textbf{offset 29} (unchanged).
+\item \textbf{\texttt{(r = 5, k = 2, e = 2)}} (mid-tile XOR): $\text{offset} = 338 = \texttt{101\,010\,010}_{2}$, $k' = 2 \oplus 5 = 7 \to$ \textbf{offset 378} (column $18 \to 58$, $e = 2$ intact).
+\item \textbf{\texttt{(r = 9, k = 2, e = 0)}} ($r \ge 8$ wrap): $\text{offset} = 592$, bits $[8:6] = 9 \bmod 8 = 1$, $k' = 2 \oplus 1 = 3 \to$ \textbf{offset 600}.
+\end{itemize}
+
+XORing bits $[8:6]$ ($r \bmod 8$) into bits $[5:3]$ ($k$) implements $k' = k \oplus (r \bmod 8)$ directly on the flat offset without decomposing row and column: tiles taller than 8 rows still carry $r \bmod 8$ in bits $[8:6]$ so the pattern repeats every 8 rows, while bits $[2:0]$ never change so 16 B chunks remain contiguous.
+The entire address transform costs one bitwise AND, one shift, and one XOR—defining CuTe’s \texttt{make\_swizzle(3, 3, 3)} ($B = 3$ XORed bits, $M = 3$ preserved low bits, $S = 3$ bit shift distance from the row index).
+
+\begin{callout}{Row-indexed chunk permutation and involution}
+In row $r$, every logical chunk $k \in \{0,\dots,7\}$ XORs with the same row index $r$ to occupy physical chunk slot \texttt{k $\oplus$ r}: within one row no two chunks collide, and across rows $0\dots 7$ the same logical column $k$ lands in 8 distinct bank groups (mapping global column 0 onto the SMEM diagonal shown in Gordić’s matmul Figures 35 to 38, matching column \texttt{k0} in section~\ref{ch06:cute-swizzle}).
+Applying the identical XOR a second time ($(k \oplus r) \oplus r = k$) restores the logical chunk index, making the mapping an \textbf{involution} (its own inverse).
+\end{callout}
+
+Modular rotation $f(r, k) = (k + r) \bmod 8$—the pattern produced by odd-pitch padding in section~\ref{ch06:padding}—also forms a Latin square, but addition propagates carries across bit positions: for $k = 3$ (\texttt{011}$_{2}$) and $r = 1$, $3 + 1 = 4$ (\texttt{100}$_{2}$) flips all three bits as bit 0’s carry ripples into bits 1 and 2, whereas $3 \oplus 1 = 2$ (\texttt{010}$_{2}$) flips bit 0 alone.
+XOR wins because each bit field operates independently without carries and because the forward and inverse transforms are identical (unlike rotation, which requires $k - r$ to invert).
+
+\begin{practice}{2}{Paper swizzle: \texttt{make\_swizzle(1, 1, 2)} on a 2 × 4 chunk tile}
+\label{ch06:p03}
+Take a tile with 2 rows and 4 chunks in each row.
+Each chunk is 2 elements, so the element offset is \texttt{o = 8r + 2k + e}.
+Here r is the row (0 or 1), k is the chunk (0 to 3), and e is the element inside the chunk (0 or 1).
+In this toy there are 4 bank groups.
+The bank group of offset o is \texttt{(o ÷ 2) mod 4}, which equals k before the swizzle.
+
+The swizzle is \texttt{make\_swizzle(1, 1, 2)}.
+It keeps bit 0 (the element inside the chunk), and it XORs bit 3 (the row bit) into bit 1 (the low bit of k).
+In a formula, $\operatorname{Swizzle}_{1,1,2}(o) = o \oplus ((o \mathbin{\&} 8) \gg 2)$.
+The term (o AND 8) ÷ 4 moves bit 3 down to bit 1.
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) Column k = 0.
+Take the offsets of rows 0 and 1 (e = 0).
+Write the 4 bits, the XOR, and the bank group before and after.
+\item (b) Row 1, all four chunks (k = 0 to 3).
+Are the bank groups still different after the swizzle?
+\item (c) Column k = 1, rows 0 and 1.
+What is the conflict degree before and after?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the bank groups of a column read.
+Why: a column read is slow when both rows use the same bank group.
+
+Row 0: o = 0 = \texttt{0000}$_{2}$. Bit 3 is 0, so nothing is XORed, and the result is still 0.
+Bank group before = (0 ÷ 2) mod 4 = 0, and after = 0.
+
+Row 1: o = 8 = \texttt{1000}$_{2}$. Bit 3 is 1, so bit 1 flips: \texttt{1000} $\oplus$ \texttt{0010} = \texttt{1010}$_{2}$ = 10.
+Bank group before = (8 ÷ 2) mod 4 = 0, and after = (10 ÷ 2) mod 4 = 5 mod 4 = 1.
+
+Before the swizzle, both rows use bank group 0, which is a 2-way conflict.
+After it, the rows use groups 0 and 1, which is 1-way.
+
+\textbf{(b)} Goal: check that row reads stay conflict-free.
+Why: a row read is the other common access, and a swizzle must not break it.
+
+Row 1 has offsets 8, 10, 12, and 14, which are \texttt{1000}, \texttt{1010}, \texttt{1100}, and \texttt{1110}.
+Each has bit 3 = 1, so bit 1 flips: 8 → 10, 10 → 8, 12 → 14, and 14 → 12.
+
+The bank groups after the swizzle are (10 ÷ 2) mod 4 = 1, (8 ÷ 2) mod 4 = 0, (14 ÷ 2) mod 4 = 3, and (12 ÷ 2) mod 4 = 2.
+All four differ, so the row read is \textbf{1-way}.
+The swizzle only moves chunks inside the row, so a row stays a set of distinct groups.
+
+\textbf{(c)} Goal: find the conflict degree of column k = 1.
+Why: this checks the rule for the other column.
+
+Row 0: offset 2 = \texttt{0010}$_{2}$. Bit 3 is 0, so it stays 2, in bank group (2 ÷ 2) mod 4 = 1.
+Row 1: offset 10 = \texttt{1010}$_{2}$ before the swizzle, in bank group 1.
+After the swizzle it becomes \texttt{1000}$_{2}$ = 8, in bank group 0.
+
+Before, both rows use group 1, which is 2-way.
+After, the groups are 1 and 0, which is \textbf{1-way}.
+The same check for k = 2 and k = 3 also gives 1-way.
+
+\end{solution}
+
+\end{practice}
+
+\section{CuTe \texttt{make\_swizzle(B, M, S)}: bitmasks and the XOR transform}\label{ch06:cute-swizzle}
+
+In CuTe Python, \texttt{cute.make\_swizzle(B, M, S)} defines an XOR bit-permutation on shared-memory offsets, and \texttt{cute.make\_composed\_layout(swz, 0, base)} composes it onto an SMEM layout so \texttt{TiledCopy}, \texttt{ldmatrix}, and TMA accesses become bank-conflict-free (\texttt{cute.tile\_to\_shape} replicates a swizzled atom across larger CTA tiles, and \texttt{cute.autovec\_copy} lowers partitioned copies to vectorized SMEM transfers).
+Tracing FP16 element \texttt{(r = 5, c = 18)} at $\text{offset} = 64 \cdot 5 + 18 = 338$ through \texttt{make\_swizzle(3, 3, 3)} moves chunk $2 \to 2 \oplus 5 = 7$ (column $18 \to 58$, offset $378$) while keeping intra-chunk index $e = 2$:
+
+\begin{tablewrap}
+\begin{tabular}{lrr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Step} & \textbf{9 bits (b8 … b0)} & \textbf{Decimal} & \textbf{Meaning} \\
+\midrule
+offset = 64·5 + 18 & 101010010 & 338 & row 5, column 18 (chunk 2, index 2 inside the chunk, the third element) \\
+yyy\_msk & 111000000 & 448 & bits 8–6 (= the lowest 3 bits of the row number) \\
+offset \& yyy\_msk & 101000000 & 320 & keep only YYY = 101 \\
+\texttt{(offset \& yyy\_msk) >> 3} & 000101000 & 40 & shift YYY down to the ZZZ position (bits 5–3) \\
+zzz\_msk & 000111000 & 56 & bits 5–3 (= the 16 B chunk number) \\
+\texttt{offset \textasciicircum{} ((offset \& yyy\_msk) >> 3)} & 101111010 & 378 & row 5, column 58 (chunk 7, index 2 inside the chunk, the third element) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigureunnumbered{ch06-swizzle-bits}{\texttt{make\_swizzle(3, 3, 3)} on $\text{offset} = 338 = \texttt{101\,010\,010}_{2}$: \texttt{yyy\_msk} isolates YYY $= 101$, \texttt{(offset \& yyy\_msk) >> 3} slides it under ZZZ, and the XOR turns ZZZ $= 010$ into $111$, giving $378 = \texttt{101\,111\,010}_{2}$ while YYY and the low 3 bits stay unchanged.}
+
+A 10-line pure-Python bit-mask model captures the exact mask and shift rule compiled by \texttt{cute.make\_swizzle(B, M, S)} (whose MLIR print representation is \texttt{S<B,M,S>}):
+
+\begin{lstlisting}[language=Python,title={swizzle\_bitmask\_model.py · exact bit-mask semantics of cute.make\_swizzle(B, M, S) · verified against B300}]
+def make_swizzle_masks(B: int, M: int, S: int):
+    assert M >= 0 and B >= 0 and abs(S) >= B, "|S| >= B required to keep YYY and ZZZ disjoint"
+    bit_msk = (1 << B) - 1
+    yyy_msk = bit_msk << (M + max(0, S))          # source key bits (read-only)
+    zzz_msk = bit_msk << (M - min(0, S))          # target chunk bits (XORed in place)
+    return yyy_msk, zzz_msk
+
+def apply_swizzle(offset: int, B: int, M: int, S: int) -> int:
+    yyy_msk, _ = make_swizzle_masks(B, M, S)
+    shifted = (offset & yyy_msk) >> S if S >= 0 else (offset & yyy_msk) << (-S)
+    return offset ^ shifted                       # 338 -> 378 for (3,3,3); 676 -> 756 for (3,4,3)
+\end{lstlisting}
+
+Three invariants govern every \texttt{make\_swizzle(B, M, S)}:
+\begin{itemize}
+\item \textbf{Parameters $(B, M, S)$:} $M \ge 0$ is the count of preserved least-significant bits (the contiguous vector floor $2^M$), $B \ge 0$ is the bit width of both the source YYY and target ZZZ fields, and $S$ ($|S| \ge B$) is the shift distance from YYY to ZZZ (right shift for $S > 0$, left shift for $S < 0$; verified on B300: \texttt{make\_swizzle(3, 3, 3)} maps $338 \to 378$ and \texttt{make\_swizzle(3, 4, 3)} maps $676 \to 756$).
+\item \textbf{Mask construction:} \texttt{bit\_msk} ($(1 \ll B) - 1 = 2^{B} - 1$, \texttt{0b111} for $B=3$) shifts to \texttt{yyy\_msk} ($(2^{B}-1) \ll (M + \max(0, S))$, bits $[M+S, M+S+B)$ for $S > 0$) and \texttt{zzz\_msk} ($(2^{B}-1) \ll (M - \min(0, S))$, bits $[M, M+B)$ for $S > 0$); for \texttt{make\_swizzle(3, 3, 3)}, \texttt{yyy\_msk = 0b111000000 = 0x1C0} and \texttt{zzz\_msk = 0b000111000 = 0x038}.
+\item \textbf{Evaluation:} \texttt{offset \& yyy\_msk} isolates YYY, shifting by $S$ aligns those bits over ZZZ, and \texttt{offset \textasciicircum{} shifted} XORs ZZZ in place while leaving the $M$ floor bits, YYY itself, and all higher bits untouched.
+\end{itemize}
+
+For section~\ref{ch06:row-vs-col}’s $32 \times 32$ FP32 scalar transpose ($\text{offset} = 32r + c = [r_{4}\dots r_{0} \mid c_{4}\dots c_{0}]$), scalar reads keep $M = 0$ low bits, mix all $B = 5$ bank bits, and shift from row bits starting at $S = 5$ via \texttt{make\_swizzle(5, 0, 5)}: column $c$ maps to $c' = c \oplus (r \bmod 32)$ (sending $c = 5$ at $r = 1, 4$ to banks $5\oplus 1 = 4$ and $5\oplus 4 = 1$, keeping both row and column reads 1-way).
+Widening to $32 \times 64$ FP32 ($\text{offset} = 64r + c$) shifts the row bits up to bit 6: \texttt{make\_swizzle(5, 0, 5)} reads column bit 5 plus only 4 row bits (pairing rows $r$ and $r + 16$ into a 2-way conflict), whereas raising $S$ to 6 (\texttt{make\_swizzle(5, 0, 6)}) reads bits $[10:6]$ and restores 1-way access (mapping $(1, 1)$ at offset $65 \to 64$).
+
+Replacing the padded \texttt{stride=(33, 1)} layout in section~\ref{ch06:padding} with \texttt{cute.make\_swizzle(5, 0, 5)} eliminates bank conflicts with zero wasted columns:
+
+\begin{lstlisting}[language=Python,title={transpose\_swizzled.py · CuTe Python swizzled transpose (labs/ch06\_swizzle\_cute\_b300.py) · verified on B300}]
+@cute.kernel
+def transpose_swizzled_kernel(gOut: cute.Tensor, gIn: cute.Tensor):
+    tidx, tidy, _ = arch.thread_idx()
+    bidx, bidy, _ = arch.block_idx()
+    smem = cmem.SmemAllocator()
+    base = cute.make_layout((TILE, TILE), stride=(TILE, 1))
+    # Swizzle(5, 0, 5) XORs row bits [9:5] into column bits [4:0] with 0 padding words
+    s_layout = cute.make_composed_layout(cute.make_swizzle(5, 0, 5), 0, base)
+    tile = smem.allocate_tensor(cutlass.Float32, s_layout, 128)
+
+    x = bidx * TILE + tidx
+    y = bidy * TILE + tidy
+    for j in cutlass.range_constexpr(0, TILE, BLOCK_ROWS):
+        tile[(tidy + j, tidx)] = gIn[(y + j, x)]
+    arch.sync_threads()
+
+    ox = bidy * TILE + tidx
+    oy = bidx * TILE + tidy
+    for j in cutlass.range_constexpr(0, TILE, BLOCK_ROWS):
+        gOut[(oy + j, ox)] = tile[(tidx, tidy + j)]
+\end{lstlisting}
+
+\dualfigure{ch06-fig03}{Bit layout of \texttt{make\_swizzle(3, 3, 3)} on a 9-bit FP16 element offset: \texttt{YYY = yyy\_msk 0x1C0} (row $r \bmod 8$) shifts right by $S = 3$ and XORs into \texttt{ZZZ = zzz\_msk 0x038} (16 B chunk $k$), while the $M = 3$ low intra-chunk bits stay untouched.}
+
+Evaluating \texttt{make\_swizzle(3, 3, 3)} across all 8 rows and 8 chunks produces the $8 \times 8$ Latin square below, followed by its byte-address equivalent \texttt{make\_swizzle(3, 4, 3)} on chunk 0 ($128r + 16(0 \oplus r) = 144r$, spreading banks 0–3 across $4r \dots 4r+3$):
+
+\begin{tablewrap}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+\textbf{Row r} & \textbf{k0} & \textbf{k1} & \textbf{k2} & \textbf{k3} & \textbf{k4} & \textbf{k5} & \textbf{k6} & \textbf{k7} & \textbf{Bank of column k0} \\
+\midrule
+0 & \textbf{0} & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 0–3 \\
+1 & \textbf{1} & 0 & 3 & 2 & 5 & 4 & 7 & 6 & 4–7 \\
+2 & \textbf{2} & 3 & 0 & 1 & 6 & 7 & 4 & 5 & 8–11 \\
+3 & \textbf{3} & 2 & 1 & 0 & 7 & 6 & 5 & 4 & 12–15 \\
+4 & \textbf{4} & 5 & 6 & 7 & 0 & 1 & 2 & 3 & 16–19 \\
+5 & \textbf{5} & 4 & 7 & 6 & 1 & 0 & 3 & 2 & 20–23 \\
+6 & \textbf{6} & 7 & 4 & 5 & 2 & 3 & 0 & 1 & 24–27 \\
+7 & \textbf{7} & 6 & 5 & 4 & 3 & 2 & 1 & 0 & 28–31 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Row r (lane)} & \textbf{Byte address 128r} & \textbf{Key (bits 9 to 7)} & \textbf{Swizzled address} & \textbf{Banks before} & \textbf{Banks after} \\
+\midrule
+0 & 0 & 0 & 0 & 0–3 & 0–3 \\
+1 & 128 & 1 & 144 & 0–3 & 4–7 \\
+2 & 256 & 2 & 288 & 0–3 & 8–11 \\
+3 & 384 & 3 & 432 & 0–3 & 12–15 \\
+4 & 512 & 4 & 576 & 0–3 & 16–19 \\
+5 & 640 & 5 & 720 & 0–3 & 20–23 \\
+6 & 768 & 6 & 864 & 0–3 & 24–27 \\
+7 & 896 & 7 & 1,008 & 0–3 & 28–31 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch06-fig04}{An $8\times 64$ FP16 tile (8 rows $\times$ 128 B) read by one \texttt{ldmatrix} phase ($8\times 16\text{ B}$): (a) without swizzling, logical chunk \texttt{k0} of every row lands in physical chunk \texttt{p0} (banks 0--3, 8-way conflict, 8 wavefronts/matrix); (b) with \texttt{make\_swizzle(3, 3, 3)} ($\texttt{phys\_chunk} = k \oplus r$), \texttt{k0} of row $r$ lands on physical chunk $r$ along the main diagonal, activating all 32 banks in 1 wavefront.}
+
+\subsection*{Why the mapping is always a permutation: bijection and involution}
+
+The disjointness condition $|S| \ge B$ keeps YYY and ZZZ non-overlapping ($[M+S, M+S+B) \cap [M, M+B) = \emptyset$ for $S \ge B$), so applying the swizzle never modifies YYY and applying it twice XORs the identical bits back out: $\operatorname{Swizzle} \circ \operatorname{Swizzle} = \operatorname{id}$ (an \textbf{involution}, hence a \textbf{bijection}; overlapping fields with $|S| < B$ corrupt YYY during the XOR and break invertibility).
+For $S \ge 0$, only bits $[M, M+B)$ change, keeping every offset within its aligned $2^{M+B}$ block (matching Lei Mao’s $f(x) = 2^{n}(\lfloor x / 2^{n} \rfloor \oplus c) + (x \bmod 2^{n})$ bound for allocations divisible by $2^{B+M}$); for $S < 0$, ZZZ shifts up to $[M+|S|, M+|S|+B)$ with block unit $2^{M+|S|+B}$ (e.g., byte \texttt{make\_swizzle(3, 3, -3)} maps 8 B to 72 B, overflowing a $2^{3+3} = 64\text{ B}$ buffer unless sized to $2^{9} = 512\text{ B}$).
+\texttt{labs/ch06\_swizzle\_verifier.py} exhaustively verifies bijection and involution for \texttt{make\_swizzle(3, 3, 3)} on $[0, 512)$, \texttt{make\_swizzle(3, 4, 3)} on $[0, 1024)$, and \texttt{make\_swizzle(3, 3, -3)} on $[0, 512)$.
+
+\begin{callout}{Mask-to-$(B, M, S)$ reconstruction and linear maps over $\mathbb{F}_{2}$}
+Given bitmasks $(\texttt{yyy}, \texttt{zzz})$, $(B, M, S)$ is uniquely determined by mask popcount and trailing zeros (for example, $(\texttt{0b1000}, \texttt{0b0100}) \leftrightarrow \texttt{make\_swizzle(1, 2, 1)}$ and $(\texttt{0b11000000}, \texttt{0b00000110}) \leftrightarrow \texttt{make\_swizzle(2, 1, 5)}$), and two swizzles with equal shift $S$ compose into one XOR mask.
+Algebraically, carry-free XOR + AND makes every swizzle an invertible 0/1 linear map over $\mathbb{F}_{2}$ ($\{0,1\}$), which Cecka (arXiv 2603.02298) unifies with CuTe layouts via $\mathbb{F}_{2}$ stride coefficients.
+\end{callout}
+
+Because a swizzle operates on integer offsets, converting an FP16 element offset (2 B/element) to a byte address shifts every bit left by 1, incrementing $M \to M + 1$ (\texttt{make\_swizzle(3, 3, 3)} $\leftrightarrow$ \texttt{make\_swizzle(3, 4, 3)}, $\Delta M = \pm \log_2 N$ under unit recasting).
+In element units for 128-bit (16 B) vectors ($M = \log_{2}(16\text{ B} / b_{\text{elem}})$, Lei Mao), an $8 \times 64$ FP16 tile uses \texttt{make\_swizzle(3, 3, 3)} and an $8 \times 128$ int8 tile uses \texttt{make\_swizzle(3, 4, 3)}, while a scalar $32 \times 64$ FP32 transpose uses \texttt{make\_swizzle(5, 0, 6)}.
+
+\begin{workedexample}{Involution and block-range bounds of \texttt{make\_swizzle(B, M, S)}}
+\begin{itemize}
+\item \textbf{\texttt{make\_swizzle(3, 3, 3)} at $o = 378$ (FP16 elements, $S > 0$)}: $\operatorname{apply}(378) = 338$ (restores $\operatorname{apply}(338) = 378$ inside row 5’s $2^{3+3} = 64$-element block $[320, 384)$).
+\item \textbf{\texttt{make\_swizzle(3, 4, 3)} at $\text{addr} = 676\text{ B}$ ($2 \times 338$, byte mode)}: $\operatorname{apply}(676) = 756\text{ B} = 2 \times 378$ and $\operatorname{apply}(756) = 676\text{ B}$ (stays inside row 5’s $2^{4+3} = 128\text{ B}$ line $[640, 768)$).
+\item \textbf{\texttt{make\_swizzle(3, 3, -3)} at $\text{addr} = 8\text{ B}$ ($S < 0$ upward-shift trap)}: $\operatorname{apply}(8) = 72\text{ B}$ and $\operatorname{apply}(72) = 8\text{ B}$—exits a $2^{3+3} = 64\text{ B}$ buffer because $S < 0$ expands the block unit to $2^{M+|S|+B} = 2^{9} = 512\text{ B}$.
+\end{itemize}
+\end{workedexample}
+
+\begin{practice}{4}{A new dtype: derive \texttt{make\_swizzle(B, M, S)} for fp16, fp32, and int8 tiles}
+\label{ch06:p09}
+A 128 B row is one bank line.
+A tile of these rows is read in 16 B vectors, which is the unit of 128-bit \texttt{CopyUniversalOp} and \texttt{ldmatrix}.
+Section~\ref{ch06:xor-derivation} showed that fp16 uses \texttt{make\_swizzle(3, 3, 3)}.
+
+The team now adds fp32 tiles, with 32 elements per row, and int8 tiles, with 128 elements per row.
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) Derive (B, M, S) for the three dtypes from first principles.
+\item (b) Show that the derived swizzle gives conflict degree 1 in every phase of an 8-row × 8-chunk tile.
+Show that without a swizzle the conflict degree is 8.
+\item (c) What happens if you copy \texttt{make\_swizzle(3, 3, 3)}, which is in element units, to int8?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: derive B, M, and S for fp16, fp32, and int8.
+Why: each value comes from the element size and the row width, so a formula copied from another dtype gives the wrong swizzle.
+
+Answer: \textbf{fp16 \texttt{make\_swizzle(3, 3, 3)}, fp32 \texttt{make\_swizzle(3, 2, 3)}, int8 \texttt{make\_swizzle(3, 4, 3)}}.
+The rule is to mix 16 B vectors within a 128 B row, and to keep the bytes inside each vector unchanged.
+
+M is the number of low bits that do not change.
+The order of elements inside a vector must stay the same, so $M = \log_{2}(\text{elements per vector}) = \log_{2}(16\text{ B} / b_{\text{elem}})$, where $\text{elements per vector} = 16\text{ B} / b_{\text{elem}}$.
+
+fp16: 16 B ÷ 2 B = 8 elements per vector, so M = \textbf{3}. fp32: 16 B ÷ 4 B = 4 elements per vector, so M = \textbf{2}. int8: 16 B ÷ 1 B = 16 elements per vector, so M = \textbf{4}.
+
+B is the number of bits that get mixed.
+One 128 B row has 8 chunks of 16 B. Since 8 = $2^{3}$, the chunk number has 3 bits, so B = \textbf{3} for all three dtypes.
+
+S is the distance from the low bits to the row-number bits.
+If a row has $2^{n}$ elements, the row number starts at bit $n$ of the element offset, and the mixed bits (ZZZ) start at bit $M$. So $S = n - M$.
+
+fp16: 64 elements per row = $2^{6}$, so n = 6 and S = 6 − 3 = \textbf{3}. fp32: 32 elements per row = $2^{5}$, so n = 5 and S = 5 − 2 = \textbf{3}. int8: 128 elements per row = $2^{7}$, so n = 7 and S = 7 − 4 = \textbf{3}.
+
+S is 3 in all three cases because the distance is the same when measured in bytes.
+The row-number key comes from bit 7 of the byte address (the 128 B row), and the mixed bits start at bit 4 (the 16 B chunk), so the distance is 7 − 4 = 3.
+
+\textbf{(b)} Goal: make sure that the derived swizzle gives 1-way for every chunk, and that no swizzle gives 8-way.
+Why: a phase reads one chunk in 8 rows, so these two tests cover the case that matters.
+
+Answer: \textbf{1-way} with the swizzle, and \textbf{8-way} without it, for every chunk k from 0 to 7.
+
+Work fp32 by hand.
+Its element offset is 32r + 4k + e, where e is the element inside the 16 B vector (2 bits), k is the chunk (3 bits), and r is the row.
+The bits are [r$_{2}$ r$_{1}$ r$_{0}$ | k$_{2}$ k$_{1}$ k$_{0}$ | e$_{1}$ e$_{0}$].
+
+YYY (bits 5 to 7) holds r mod 8, and ZZZ (bits 2 to 4) holds the chunk number.
+The XOR gives the physical chunk k $\oplus$ r.
+
+Fix k and let r run from 0 to 7.
+You get 0 to 7, each once, so the map is a permutation and the conflict degree is \textbf{1}.
+
+fp16 and int8 have the same structure, so every k from 0 to 7 gives conflict degree 1 for all three dtypes.
+Without a swizzle, all 8 rows sit in the same chunk, so the conflict degree is \textbf{8}.
+
+\textbf{(c)} Goal: find what the copied formula does to int8.
+Why: the formula assumes fp16 element units, so its bits land in the wrong places for int8.
+
+Answer: \texttt{make\_swizzle(3, 3, 3)} on int8 leaves a \textbf{2-way} conflict in every chunk, and the byte alignment breaks in chunks 4 to 7.
+
+For int8, the element offset equals the byte address, since one element is 1 B. One row is 128 B, so offset = 128r + 16k + e.
+The lowest row bit is bit 7, the chunk number is in bits 4 to 6, and the byte inside the chunk is in bits 0 to 3.
+
+\texttt{make\_swizzle(3, 3, 3)} reads YYY = bits 6 to 8.
+These bits hold chunk bit 2 (bit 6) and row bits 0 and 1 (bits 7 and 8).
+Shifting right by 3 moves bit 6 to bit 3, bit 7 to bit 4, and bit 8 to bit 5.
+
+Bits 4 and 5 are chunk bits, so only the low two bits of the row number (r mod 4) change the chunk.
+Rows 0 to 7 give 0, 1, 2, 3, 0, 1, 2, 3, so each value appears twice and the conflict degree is \textbf{2} for every chunk.
+
+Bit 3 is inside the chunk.
+In chunks 4 to 7, bit 6 is 1, so bit 3 flips, and a 16 B vector starts 8 B into its chunk.
+The correct \texttt{make\_swizzle(3, 4, 3)} gives conflict degree 1.
+
+This bug is the same kind as the one in section~\ref{ch06:compose}: a formula was copied when the row width changed.
+Derive the formula from the dtype, vector width, and row width instead.
+
+\textbf{Common wrong answer.} “M is always 3, whatever the dtype.” This is wrong.
+M is $\log_{2}$ of the elements per 16 B vector, so it depends on the dtype.
+
+\end{solution}
+
+\end{practice}
+
+\section{\texttt{make\_swizzle(3, 3, 3)} / \texttt{(2, 3, 3)} / \texttt{(1, 3, 3)} and TMA 128B, 64B, and 32B}\label{ch06:tma-modes}
+
+Hopper and Blackwell TMA hardware swizzles tiles on the fly during GMEM-to-SMEM copies under \texttt{CU\_TENSOR\_MAP\_SWIZZLE\_32B}, \texttt{64B}, or \texttt{128B}, reordering \textbf{16-byte chunks} within a \textbf{swizzle span} of 32 B (2 chunks), 64 B (4 chunks), or 128 B (8 chunks).
+The Driver API requires the innermost (contiguous) TMA copy-box dimension in bytes not to exceed the chosen span ($\le 32\text{ B}, 64\text{ B}, 128\text{ B}$): always pick the widest mode the row supports—defaulting to \texttt{SWIZZLE\_128B} for full 128 B GMEM bursts and 8-row conflict freedom—and tile wider rows (e.g., $K = 256$ FP16) into multiple 128 B boxes via 3D TMA or chained atoms.
+In CuTe Python (\xref{ch07}{Chapter 8} introduces \texttt{cpasync.make\_tiled\_tma\_atom} to emit the host tensor map automatically from the swizzled SMEM layout), you construct the 1,024 B-aligned \texttt{SWIZZLE\_128B} target tile directly with \texttt{make\_swizzle(3, 3, 3)} (FP16/BF16 elements) or \texttt{make\_swizzle(3, 4, 3)} (bytes):
+
+\begin{lstlisting}[language=Python,title={tma\_swizzle\_128b\_smem.py · CuTe Python 1024 B-aligned SWIZZLE\_128B SMEM tile · verified on B300}]
+import cutlass
+import cutlass.cute as cute
+import cutlass.memory as cmem
+
+@cute.kernel
+def alloc_tma_sw128_tile():
+    smem = cmem.SmemAllocator()
+    # One 8x64 BF16 K-major atom = 8 rows x 128 B = 1,024 B; tiled to 128x64 (16,384 B)
+    atom_sw128 = cute.make_composed_layout(
+        cute.make_swizzle(3, 3, 3), 0, cute.make_layout((8, 64), stride=(64, 1))
+    )
+    sA_layout = cute.tile_to_shape(atom_sw128, (128, 64), (0, 1))
+    # 1,024 B alignment guarantees relative element swizzle == TMA absolute byte Swizzle(3, 4, 3)
+    sA = smem.allocate_tensor(cutlass.BFloat16, sA_layout, 1024)
+\end{lstlisting}
+
+Four hardware descriptor constraints govern every TMA swizzled transfer (enforced automatically when \xref{ch07}{Chapter 8} builds the tensor map from \texttt{sA\_layout}):
+\begin{itemize}
+\item \textbf{Contiguous inner axis first:} Hardware TMA descriptors order dimensions from innermost unit-stride axis ($K$) outward ($M$), reversing row-major \texttt{(M, K)} tuple order.
+\item \textbf{16 B global alignment:} Both the GMEM base pointer (\texttt{assumed\_align=16} in \texttt{from\_dlpack}) and every non-unit row byte stride ($4096 \times 2\text{ B} = 8{,}192\text{ B}$ at $K = 4096$) must be multiples of 16 B with stride $< 2^{40}$.
+\item \textbf{Inner box $\le$ swizzle span:} Copying $64$ contiguous BF16 $K$ elements ($64 \times 2\text{ B} = 128\text{ B}$, box side $\in [1, 256]$) by $128$ $M$ rows moves $16{,}384\text{ B}$ = sixteen $8 \times 128\text{ B} = 1{,}024\text{ B}$ atoms, requiring \texttt{smem.allocate\_tensor(..., 1024)} in SMEM; wider $K$ tiles split into multiple 128 B-wide boxes via \texttt{tile\_to\_shape}.
+\item \textbf{On-the-fly byte swizzle \& L2 promotion:} Hardware \texttt{SWIZZLE\_128B} writes SMEM directly in byte-level \texttt{make\_swizzle(3, 4, 3)} order while promoting 128 B cache lines in L2.
+\end{itemize}
+
+In byte addresses, keeping 16 B chunks intact sets $M = 4$ ($2^4 = 16$), spans of 8, 4, and 2 chunks set $B = 3, 2, 1$, and reading the 128 B line index at bit 7 sets $S = 7 - 4 = 3$—yielding \texttt{make\_swizzle(3, 4, 3)}, \texttt{(2, 4, 3)}, and \texttt{(1, 4, 3)} (or \texttt{make\_swizzle(3, 3, 3)}, \texttt{(2, 3, 3)}, \texttt{(1, 3, 3)} in FP16/BF16 elements).
+Because TMA swizzles the \textbf{absolute} SMEM byte address, buffer alignment is critical: at base 0 (or 1,024 B), row 9 chunk 0 sits at $9 \times 128\text{ B} = 1{,}152\text{ B}$ with key $9 \bmod 8 = \texttt{001}_{2} = 1$ and lands at $1{,}152 + 1 \times 16 =$ \textbf{1,168 B} from buffer start; if the buffer instead starts at 128 B, absolute address $128 + 1{,}152 = 1{,}280\text{ B}$ yields key $(1{,}280 \div 128) \bmod 8 = 2$ and lands at 1,312 B (offset \textbf{1,184 B} from buffer start, a silent 16 B shift).
+
+\begin{tablewrap}
+\begin{tabular}{llllllllllll}
+\toprule
+\textbf{TMA mode} & \textbf{FP16 element swizzle} & \textbf{yyy / zzz} & \textbf{Byte swizzle} & \textbf{yyy / zzz} & \textbf{ZZZ span} & \textbf{Pattern period} & \textbf{Alignment mask} & \textbf{Same in both?} & \textbf{TMA mode enum} & \textbf{wgmma code} & \textbf{Atom shape} \\
+\midrule
+128B & \texttt{make\_swizzle(3,3,3)} & \texttt{0x1C0} / \texttt{0x38} & \texttt{make\_swizzle(3,4,3)} & \texttt{0x380} / \texttt{0x70} & 128 B & 1024 B & \texttt{0x3FF} & Yes & \texttt{SWIZZLE\_128B} & 1 (B128) & 8 × 128 B \\
+64B & \texttt{make\_swizzle(2,3,3)} & \texttt{0x0C0} / \texttt{0x18} & \texttt{make\_swizzle(2,4,3)} & \texttt{0x180} / \texttt{0x30} & 64 B & 512 B & \texttt{0x1BF} & Yes & \texttt{SWIZZLE\_64B} & 2 (B64) & 8 × 64 B \\
+32B & \texttt{make\_swizzle(1,3,3)} & \texttt{0x040} / \texttt{0x08} & \texttt{make\_swizzle(1,4,3)} & \texttt{0x080} / \texttt{0x10} & 32 B & 256 B & \texttt{0x09F} & Yes & \texttt{SWIZZLE\_32B} & 3 (B32) & 8 × 32 B \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Exhaustive check across $o \in [0, 4095]$ confirms $2 \cdot \operatorname{Swizzle}_{\text{elem}}(o) = \operatorname{Swizzle}_{\text{byte}}(2o)$ for all three modes, with PTX repeat periods $2^{M+S+B} = 1{,}024, 512, 256\text{ B}$.
+In CuTe Python, \texttt{smem.allocate\_tensor(..., byte\_alignment=1024)} enforces $\text{base\_addr} \mathbin{\&} \text{mask} = 0$ for $\text{mask} = (2^{M} - 1) \mathbin{|} \texttt{yyy\_msk} \mathbin{|} \texttt{zzz\_msk}$ so element-offset and absolute-byte swizzles agree at every base: for 128B, OR-ing \texttt{0x00F}, ZZZ \texttt{0x070}, and YYY \texttt{0x380} gives \texttt{0x3FF} (1023, requiring 1,024 B alignment); \texttt{0x00F | 0x030 | 0x180 = 0x1BF} ($\texttt{1 1011 1111}_{2}$, bit 6 unused, safe at 512 B) for 64B, and \texttt{0x09F} (bits 5–6 unused, safe at 256 B) for 32B; non-boundary bases shift the PTX swizzle base offset by $\lfloor \text{dstMem} / 128 \rfloor \bmod 2^{B}$ (e.g., $(1{,}152 / 128) \bmod 8 = 9 \bmod 8 = 1 = \texttt{001}_{2}$ for 128B), encoded in Hopper \texttt{wgmma} descriptor bits [49,52) (\texttt{base\_offset}, valid for 128B and 64B).
+
+Comparing \texttt{make\_swizzle(B, 4, 3)} directly against the PTX ISA chunk-order table (identical logical-to-physical and physical-to-logical by XOR involution, repeating every 2, 4, and 8 lines of 128 B):
+
+\begin{tablewrap}
+\begin{tabular}{lrrll}
+\toprule
+\textbf{PTX mode} & \textbf{128 B line} & \textbf{16 B slot order from \texttt{make\_swizzle(B, 4, 3)}} & \textbf{Matches PTX table?} & \textbf{Repeat boundary} \\
+\midrule
+32B & 0 & 0 1 2 3 4 5 6 7 & Yes & 256 B \\
+ & 1 & 1 0 3 2 5 4 7 6 &  &  \\
+64B & 0 & 0 1 2 3 4 5 6 7 & Yes & 512 B \\
+ & 1 & 1 0 3 2 5 4 7 6 &  &  \\
+ & 2 & 2 3 0 1 6 7 4 5 &  &  \\
+ & 3 & 3 2 1 0 7 6 5 4 &  &  \\
+128B & 0 & 0 1 2 3 4 5 6 7 & Yes & 1024 B \\
+ & 1 & 1 0 3 2 5 4 7 6 &  &  \\
+ & 2 & 2 3 0 1 6 7 4 5 &  &  \\
+ & 3 & 3 2 1 0 7 6 5 4 &  &  \\
+ & 4 & 4 5 6 7 0 1 2 3 &  &  \\
+ & 5 & 5 4 7 6 1 0 3 2 &  &  \\
+ & 6 & 6 7 4 5 2 3 0 1 &  &  \\
+ & 7 & 7 6 5 4 3 2 1 0 &  &  \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Notice how row width interacts with the 128 B bank line across the three TMA modes:
+in 128B mode (1 row per 128 B line), the pattern spans 8 lines (1,024 B); in 64B mode (64 B/row, 2 rows per 128 B line), adjacent rows $r$ and $r+1$ already occupy the lower and upper 64 B halves of the same line (banks 0–15 vs.\ 16–31) and never collide with each other, so the swizzle only needs to separate the 4 row pairs across 4 lines (512 B); and in 32B mode (32 B/row, 4 rows per line), the pattern repeats every 2 lines (256 B).
+Tracing chunk $k$ across 8 rows in 64B mode (row $r$ starting at byte $64r$) confirms that logical column $k_0$ visits all 8 physical 4-bank groups once each:
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Row r} & \textbf{Byte address 64r (B)} & \textbf{k0} & \textbf{k1} & \textbf{k2} & \textbf{k3} & \textbf{Bank of k0} \\
+\midrule
+0 & 0 & 0 & 1 & 2 & 3 & 0–3 \\
+1 & 64 & 4 & 5 & 6 & 7 & 16–19 \\
+2 & 128 & 1 & 0 & 3 & 2 & 4–7 \\
+3 & 192 & 5 & 4 & 7 & 6 & 20–23 \\
+4 & 256 & 2 & 3 & 0 & 1 & 8–11 \\
+5 & 320 & 6 & 7 & 4 & 5 & 24–27 \\
+6 & 384 & 3 & 2 & 1 & 0 & 12–15 \\
+7 & 448 & 7 & 6 & 5 & 4 & 28–31 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At each mode’s natural FP16 row width (1, 2, or 4 rows per 128 B line $\Rightarrow$ 8-, 4-, or 2-way unswizzled conflict), swizzling reduces \texttt{ldmatrix.x4} to 1-way (4 ideal wavefronts) while preserving 1-way row reads and 16 B vectors:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}ll}
+\toprule
+\textbf{Mode} & \textbf{Row width (FP16 elements per row, B per row)} & \textbf{ldmatrix.x4, no swizzle (conflict degree, wavefronts per warp)} & \textbf{ldmatrix.x4, with swizzle (conflict degree, wavefronts per warp)} & \textbf{Row read (16 B per lane), with swizzle} & \textbf{16 B vectors kept} \\
+\midrule
+128B & 64 elements/row (128 B/row) & 8-way (32 wavefronts) & 1-way (4 wavefronts) & 1-way & Yes \\
+64B & 32 elements/row (64 B/row) & 4-way (16 wavefronts) & 1-way (4 wavefronts) & 1-way & Yes \\
+32B & 16 elements/row (32 B/row) & 2-way (8 wavefronts) & 1-way (4 wavefronts) & 1-way & Yes \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Modes added on Blackwell: the 32B atom, 96B, and other encodings}
+Blackwell’s Driver API and PTX ISA add larger-atom 128B modes (\texttt{SWIZZLE\_128B\_ATOM\_32B}, \texttt{\_ATOM\_32B\_FLIP\_8B}, \texttt{\_ATOM\_64B}) and a 96B mode; the 32B-atom 128B mode corresponds to byte-level \texttt{make\_swizzle(2, 5, 2)} ($M=5$ preserves 32 B chunks, $B=2$ mixes four chunks across 128 B from bit 7).
+Never copy descriptor integers across generations: Hopper’s 2-bit \texttt{LayoutType} uses INTERLEAVE = 0, B128 = 1, B64 = 2, B32 = 3, whereas Blackwell \texttt{tcgen05}’s 3-bit field (CuTe DSL docs, \xref{ch08}{Chapter 9}) uses SWIZZLE\_128B = 2, 64B = 4, 32B = 6.
+\end{callout}
+
+\begin{practice}{3}{A TMA buffer that fails without a crash: 128B swizzle physical addresses and the alignment bug}
+\label{ch06:p06}
+TMA writes a tile into shared memory with \texttt{SWIZZLE\_128B}.
+A consumer then reads the tile.
+The consumer assumes the buffer base is aligned to 1024 B, and it applies \texttt{make\_swizzle(3, 4, 3)} to the offset from the base.
+
+The TMA hardware applies the same swizzle to the absolute shared memory address (section~\ref{ch06:tma-modes}).
+The logical position is $\text{addr}_{\text{log}} = \text{base} + 128 r + 16 k$.
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) With base = 0 B, what are the logical and physical addresses of row 13, chunk 5?
+\item (b) With base = 1,024 B, what is the physical address of row 9, chunk 0?
+\item (c) Take the 8 rows × 8 chunks = 64 positions.
+For bases of 0, 1,024, 2,048, 128, 256, and 512 B, how many positions do the consumer and TMA point to at different addresses?
+\item (d) With base = 128 B, where does the consumer read and where does TMA write for row 0, chunk 0?
+\item (e) How do you fix it?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the logical and physical addresses of row 13, chunk 5, with base = 0 B. Why: TMA changes the chunk bits, so the physical address can differ from the logical one.
+
+The key comes from bits 7 to 9 of the address, which equal (address ÷ 128) mod 8.
+The key is XORed into the chunk bits 4 to 6.
+
+Answer: logical address \textbf{1,744 B}, physical address \textbf{1,664 B}.
+
+Logical address = base + 128 B per row × 13 rows + 16 B per chunk × 5 chunks = 0 + 1,664 B + 80 B = 1,744 B.
+
+The key = whole part of (1,744 B ÷ 128 B) mod 8. 1,744 ÷ 128 = 13.6, so the whole part is 13, and 13 mod 8 = 5.
+The logical chunk is also 5.
+
+5 XOR 5 = 0, so the physical chunk is 0.
+Physical address = 128 B per row × 13 rows + 16 B per chunk × 0 = 1,664 B.
+
+\textbf{(b)} Goal: find the physical address of row 9, chunk 0, with base = 1,024 B. Why: this base is not 0, and the hardware takes the key from the absolute address, so you must first find that address.
+
+Answer: \textbf{2,192 B}.
+
+Absolute address = 1,024 B + 128 B per row × 9 rows + 16 B per chunk × 0 = 1,024 B + 1,152 B = 2,176 B.
+
+Key = (2,176 B ÷ 128 B) mod 8 = 17 mod 8 = 1.
+Then chunk 0 XOR 1 = 1, so the physical address = 2,176 B + 16 B × 1 = 2,192 B.
+
+Compare with base 0: row 9 sits at 1,152 B + 16 B = 1,168 B. Also, 2,192 B − 1,024 B = 1,168 B, so the position inside the buffer is the same.
+This works because 1,024 B = 8 rows × 128 B, and adding 8 to the row number does not change the key mod 8.
+
+\textbf{(c)} Goal: count the positions where the consumer and TMA disagree, for six base addresses.
+Why: the two sides build the key in different ways, so the difference depends only on the base.
+
+Answer: 0 positions differ for bases 0, 1,024, and 2,048 B, and 64 positions differ for bases 128, 256, and 512 B.
+
+The consumer assumes the base is 1,024-aligned, so it builds the key from the relative offset: key = row mod 8.
+
+TMA builds the key from the absolute address: key = (base ÷ 128 + row) mod 8.
+So the two keys differ by $\Delta y = \lfloor \text{base} / 128 \rfloor \bmod 8$.
+
+Bases 0, 1,024, and 2,048 B give base ÷ 128 = 0, 8, and 16.
+Each is a multiple of 8, so the keys match and \textbf{0 positions} differ.
+
+Bases 128, 256, and 512 B give base ÷ 128 = 1, 2, and 4.
+None is a multiple of 8, so the keys differ in every row.
+
+For one chunk number k, two different keys y$_{1}$ and y$_{2}$ give k $\oplus$ y$_{1}$ ≠ k $\oplus$ y$_{2}$. So every position differs.
+There are 8 rows × 8 chunks = 64 positions, and bases 128, 256, and 512 B each give \textbf{64 differing positions}.
+
+\textbf{(d)} Goal: find where each side reads or writes for row 0, chunk 0, with base = 128 B. Why: the two sides compute different addresses for the same position, so the data is wrong without a crash.
+
+Answer: the consumer reads \textbf{128 B}, and TMA writes to \textbf{144 B}.
+
+The consumer applies the swizzle to relative offset 0.
+Swizzle(0 B) = 0 B, so the consumer reads base + 0 = 128 B.
+
+TMA uses the absolute address 128 B. Key = (128 ÷ 128) mod 8 = 1.
+Then chunk 0 XOR 1 = 1, so TMA writes at 128 B + 16 B × 1 = 144 B.
+
+The consumer reads a different 16 B chunk than the one TMA wrote, so it gets wrong data.
+
+\textbf{(e)} Goal: remove the mismatch.
+Why: the consumer assumes the base is aligned to 1,024 B, so you can either make that assumption true or remove it.
+
+\textbf{Make it true.} Pass \texttt{alignment=1024} (\texttt{smem.allocate\_tensor(..., 1024)}) on each shared-memory buffer.
+When you pack dynamic shared memory, round the start of each piece up to a multiple of 1,024.
+Check \texttt{(base\_addr \& 0x3FF) == 0} whenever computing manual byte offsets.
+
+\textbf{Remove it.} If the consumer is WGMMA, put the key of the start address in the \texttt{base\_offset} field of the descriptor.
+That key is (start address ÷ 128) mod 8.
+
+If the consumer is an ordinary load such as \texttt{ldmatrix}, apply the byte swizzle \texttt{make\_swizzle(3, 4, 3)} to the absolute SMEM byte address (\texttt{base\_addr + offset\_bytes}) so producer and consumer use the identical key for any 128 B-aligned base.
+
+\textbf{Common wrong answer.} “The swizzle is wrong, so the kernel must crash” is wrong.
+The chunk order changes only inside the same 128 B row, so every address stays in range.
+
+The error appears quietly as wrong numbers.
+To find it, write a position marker into the buffer (value = row × 1,000 + column), then read it back and compare.
+
+\end{solution}
+
+\end{practice}
+
+\section{Composing Swizzle with a Layout}\label{ch06:compose}
+
+CuTe’s \texttt{ComposedLayout} evaluates the coordinate-to-offset \texttt{Layout} \emph{first} and applies \texttt{Swizzle} to the resulting integer offset:
+
+\begin{formula}
+$\operatorname{physical}(r, c) = \operatorname{Swizzle}\bigl(\operatorname{Layout}(r, c)\bigr)$ \quad (CuTe DSL docs: $\text{composed} = \text{inner} \circ \text{offset} \circ \text{outer}$, applied outer $\to$ offset $\to$ inner)
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Row-major \texttt{(8, 64):(64, 1)} at \texttt{(5, 18)}}: $\operatorname{Layout}(5, 18) = 338 \to \operatorname{Swizzle}_{3,3,3}(338) =$ \textbf{378} (bits $[8:6] = r = 5$).
+\item \textbf{Column-major \texttt{(8, 64):(1, 8)} at \texttt{(5, 18)}}: $\operatorname{Layout}(5, 18) = 5 + 144 = 149 = \texttt{010\,010\,101}_{2} \to 149 \oplus 16 =$ \textbf{133} (bits $[8:6]$ read column bits, not row $r$).
+\item \textbf{Wide row \texttt{(8, 128):(128, 1)} at \texttt{(4, 0)}} (256 B-row trap): $\operatorname{Layout}(4, 0) = 512 = \texttt{10\,0000\,0000}_{2}$, bits $[8:6] = \texttt{000}_{2} \to$ \textbf{512} (collides 2-way with row 0; \texttt{make\_swizzle(3, 3, 4)} gives \textbf{544}).
+\end{itemize}
+
+Because \texttt{make\_swizzle(3, 3, 3)} always reads bits $[8:6]$ of that offset, changing the outer \texttt{Layout} changes what the swizzle mixes: at $(r, c) = (1, 0)$ in an $8 \times 64$ tile, row-major \texttt{(8, 64):(64, 1)} produces offset $64 = \texttt{0 0100 0000}_{2}$ (bit 6 set $\Rightarrow 64 \oplus 8 = 72$), whereas column-major \texttt{(8,64):(1,8)} places row bits in $[2:0]$ and produces offset $1$ (bits $[8:6] = 0 \Rightarrow$ unchanged $1$).
+The two listings below construct and verify both the FP16 element-offset layout (\texttt{make\_swizzle(3, 3, 3)}) and its 1,024 B-aligned TMA byte-address twin (\texttt{make\_swizzle(3, 4, 3)}) in CuTe Python and in our pure-Python CPU verifier: \texttt{cute.tile\_to\_shape(atom, trg\_shape, order)} replicates the $8 \times 64$ swizzled atom 16 times along $M$ to reach $(128, 64)$ using explicit mode order \texttt{(0, 1)}:
+
+\begin{lstlisting}[language=Python,title={smem\_layouts.py · CuTe Python element \& byte ComposedLayouts (labs/ch06\_swizzle\_cute\_b300.py) · verified on B300}]
+import cutlass
+import cutlass.cute as cute
+
+@cute.jit
+def build_layouts():
+    # (a) Element-offset swizzle: 8 x 64 FP16/BF16 K-major atom tiled to (128, 64)
+    atom_elem = cute.make_composed_layout(
+        cute.make_swizzle(3, 3, 3), 0, cute.make_layout((8, 64), stride=(64, 1))
+    )
+    sA = cute.tile_to_shape(atom_elem, (128, 64), (0, 1))
+    print("sA =", sA)          # S<3,3,3> o 0 o ((8,16),(64,1)):((64,512),(1,0))
+
+    # (b) Byte-address swizzle (TMA SWIZZLE_128B on 1024 B-aligned SMEM): 8 x 128 B tiled to (128, 128)
+    atom_bytes = cute.make_composed_layout(
+        cute.make_swizzle(3, 4, 3), 0, cute.make_layout((8, 128), stride=(128, 1))
+    )
+    sA_bytes = cute.tile_to_shape(atom_bytes, (128, 128), (0, 1))
+    print("sA_bytes =", sA_bytes)  # S<3,4,3> o 0 o ((8,16),(128,1)):((128,1024),(1,0))
+    # At (5, 18): crd2idx((5, 18), sA) == 378, and crd2idx((5, 36), sA_bytes) == 756 == 2 * 378
+
+build_layouts()
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={swz\_check.py · pure Python (a short version of this chapter's reference model) · runs on a CPU}]
+def swizzle(o, B, M, S):                     # exact model of cute.make_swizzle(B, M, S)
+    assert abs(S) >= B
+    yyy = ((1 << B) - 1) << (M + max(0, S))
+    t = o & yyy
+    return o ^ (t >> S if S >= 0 else t << -S)
+
+def bank(byte_addr):
+    return (byte_addr // 4) % 32
+
+def layout_80(r, c):                        # tile_to_shape(make_swizzle(3,3,3) o (8,64):(64,1), (128,64))
+    return swizzle(r * 64 + c, 3, 3, 3)     # rows past 8 use the same formula, because bits 8-6 = r mod 8
+
+def ldsm_phase_ways(rows, k):               # one phase: 8 rows x 16 B (chunk k)
+    words = {}
+    for r in rows:
+        a = 2 * layout_80(r, 8 * k)         # fp16 -> byte
+        for w in range(a // 4, a // 4 + 4):
+            words.setdefault(w % 32, set()).add(w)
+    return max(len(s) for s in words.values())
+
+assert layout_80(5, 18) == 378
+assert all(ldsm_phase_ways(range(r0, r0 + 8), k) == 1 for r0 in (0, 8, 64) for k in range(8))
+assert all(2 * swizzle(o, 3, 3, 3) == swizzle(2 * o, 3, 4, 3) for o in range(1 << 14))
+print("make_swizzle(3, 3, 3) o (128,64):(64,1): ldmatrix 1-way, byte and element forms match OK")
+\end{lstlisting}
+
+Comparing the two representations in \texttt{smem\_layouts.py}:
+\begin{itemize}
+\item \textbf{Relative element-offset composition (\texttt{sA}):} \texttt{make\_composed\_layout(make\_swizzle(3, 3, 3), 0, ...)} mixes the FP16/BF16 element offset relative to the buffer start, remaining position-independent at any 16 B alignment for software \texttt{TiledCopy} + \texttt{ldmatrix}.
+\item \textbf{Absolute byte-address TMA swizzle (\texttt{sA\_bytes}):} Hardware TMA \texttt{SWIZZLE\_128B} mixes the shared-memory byte address via \texttt{make\_swizzle(3, 4, 3)}. Both forms map every element to the identical physical bytes iff the buffer base satisfies \texttt{(base\_addr \& 0x3FF) == 0} (\texttt{smem.allocate\_tensor(..., 1024)}).
+\end{itemize}
+
+\subsection*{Pitfall: a row wider than 128 B with the swizzle used as is}
+
+On a 256 B-wide FP16 row ($K = 128$, $\text{offset} = 128r + c$, 2 bank lines/row so every row starts at bank 0), applying \texttt{make\_swizzle(3, 3, 3)} unchanged leaves a \textbf{2-way} \texttt{ldmatrix} conflict: row bits start at bit 7 while YYY ($[8:6]$) captures column bit 6 ($c \ge 64$) plus only two row bits $(r_1, r_0, 0)$, giving chunk-0 keys \texttt{0, 2, 4, 6, 0, 2, 4, 6} for $r = 0\dots 7$ and colliding row pairs $(0,4), (1,5), (2,6), (3,7)$.
+Either raise $S$ to 4 (\texttt{make\_swizzle(3, 3, 4)}, reading bits $[9:7] = r$) or tile the $8 \times 64$ atom twice along $K$ via \texttt{tile\_to\_shape}:
+
+\begin{tablewrap}
+\begin{tabular}{lrlrlr}
+\toprule
+\textbf{Row r} & \textbf{Row start (B)} & \textbf{\texttt{make\_swizzle(3,3,3)}: key, slot} & \textbf{Banks} & \textbf{\texttt{make\_swizzle(3,3,4)}: key, slot} & \textbf{Banks} \\
+\midrule
+0 & 0 & 0, slot 0 & 0–3 & 0, slot 0 & 0–3 \\
+1 & 256 & 2, slot 2 & 8–11 & 1, slot 1 & 4–7 \\
+2 & 512 & 4, slot 4 & 16–19 & 2, slot 2 & 8–11 \\
+3 & 768 & 6, slot 6 & 24–27 & 3, slot 3 & 12–15 \\
+4 & 1,024 & 0, slot 0 & 0–3 & 4, slot 4 & 16–19 \\
+5 & 1,280 & 2, slot 2 & 8–11 & 5, slot 5 & 20–23 \\
+6 & 1,536 & 4, slot 4 & 16–19 & 6, slot 6 & 24–27 \\
+7 & 1,792 & 6, slot 6 & 24–27 & 7, slot 7 & 28–31 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth}l>{\raggedright\arraybackslash}p{0.20\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Layout} & \textbf{ldmatrix.x4 @ (0, 0) (conflict degree)} & \textbf{ldmatrix.x4 @ (0, 64) (conflict degree)} & \textbf{Total wavefronts / ideal (wavefronts, calls)} \\
+\midrule
+Row of 64 elements (128 B), \texttt{make\_swizzle(3,3,3)} & 1-way & N/A (column range exceeded) & 4 / 4 (1 call) \\
+Row of 128 elements (256 B), no swizzle & 8-way & 8-way & 64 / 8 (2 calls) \\
+Row of 128 elements (256 B), \texttt{make\_swizzle(3,3,3)} as is & 2-way & 2-way & 16 / 8 (2 calls) \\
+Row of 128 elements (256 B), \texttt{make\_swizzle(3,3,4)} & 1-way & 1-way & 8 / 8 (2 calls) \\
+8×64 atom tiled twice along K + \texttt{make\_swizzle(3,3,3)} & 1-way & 1-way & 8 / 8 (2 calls) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{practice}{5}{Compose a layout with a swizzle: one swizzle, two layouts, two offsets}
+\label{ch06:p11}
+A tile of 8 rows and 64 fp16 elements uses \texttt{make\_swizzle(3, 3, 3)}.
+The team asks whether the layout should be row-major or column-major, so it tests both.
+Row-major is \texttt{(8, 64):(64, 1)}, with offset \texttt{64r + c}.
+Column-major is \texttt{(8, 64):(1, 8)}, with offset \texttt{r + 8c}.
+
+CuTe applies the layout first and the swizzle second, so the physical offset is $\operatorname{Swizzle}(\operatorname{Layout}(r, c))$ (section~\ref{ch06:compose}).
+
+Answer these questions for the coordinates (1, 0), (3, 2), (5, 18), and (7, 63).
+
+\begin{itemize}
+\item (a) For row-major, find the offset before the swizzle and the physical offset after it.
+\item (b) Do the same for column-major.
+\item (c) Which bits of the offset hold the row number in each layout?
+Use this to explain the different results.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the row-major offsets.
+Why: the layout gives the offset first, and the swizzle then XORs bits 8 to 6 into bits 5 to 3.
+
+\begin{itemize}
+\item (1, 0): offset 64.
+Bits 8 to 6 are \texttt{001}, so the key is 8.
+Physical offset = 64 $\oplus$ 8 = \textbf{72}.
+\item (3, 2): offset 194 = \texttt{011000010}$_{2}$. Bits 8 to 6 are \texttt{011}, so the key is 24.
+Physical offset = 194 $\oplus$ 24 = \textbf{218}.
+\item (5, 18): offset 338 = \texttt{101010010}$_{2}$. Bits 8 to 6 are \texttt{101}, so the key is 40.
+Physical offset = 338 $\oplus$ 40 = \textbf{378}.
+\item (7, 63): offset 511 = \texttt{111111111}$_{2}$. Bits 8 to 6 are \texttt{111}, so the key is 56.
+Physical offset = 511 $\oplus$ 56 = \textbf{455}.
+\end{itemize}
+
+\textbf{(b)} Goal: find the column-major offsets.
+Why: the same swizzle reads different bits, because the layout put the row in other bits.
+
+\begin{itemize}
+\item (1, 0): offset 1 = \texttt{000000001}$_{2}$. Bits 8 to 6 are 0, so nothing changes.
+Physical offset = \textbf{1}.
+\item (3, 2): offset 3 + 16 = 19.
+Bits 8 to 6 are 0, so physical offset = \textbf{19}.
+\item (5, 18): offset 5 + 144 = 149 = \texttt{010010101}$_{2}$. Bits 8 to 6 are \texttt{010}, so the key is 16.
+Physical offset = 149 $\oplus$ 16 = \textbf{133}.
+\item (7, 63): offset 7 + 504 = 511.
+Physical offset = 511 $\oplus$ 56 = \textbf{455}.
+\end{itemize}
+
+\textbf{(c)} Goal: explain the different results.
+Why: the key comes from bits 8 to 6, so the bits that sit there decide the change.
+
+In row-major, the row sits in bits 6 to 8, so the key is the row number mod 8.
+In column-major, the row sits in bits 0 to 2, and the column sits in bits 3 and up.
+Then bits 6 to 8 hold column bits, so the key comes from the column and not from the row.
+
+\textbf{Common wrong answer.} Applying the swizzle to the coordinate instead of the offset.
+The swizzle only accepts an offset, so the layout must come first.
+
+\end{solution}
+
+\end{practice}
+
+\section{Interactive lab: \texttt{make\_swizzle(B, M, S)} bank-conflict matrix and 9-bit XOR transform explorer}\label{ch06:lab}
+
+The explorer below evaluates row-major logical offset $o = r(C + P) + c$ (row width $C$, row padding $P$, element bytes $E$), maps physical bytes as $\operatorname{Swizzle}(o) \cdot E$ (element mode) or $\operatorname{Swizzle}(o \cdot E)$ (byte mode) via $\operatorname{apply}(o) = o \oplus ((o \mathbin{\&} \texttt{yyy\_msk}) \gg S)$ (left shift when $S < 0$), and counts per-128 B-phase wavefronts across 32 (4 B), 16 (8 B), or 8 (16 B) lanes using bank $\lfloor \text{byte} / 4 \rfloor \bmod 32$.
+
+\duallab{ch06-fig05}{\texttt{make\_swizzle(B, M, S)} bank-conflict matrix and live XOR transform explorer}
+
+\begin{callout}{Things to try in the lab}
+\begin{enumerate}
+\item Select “32×32 fp32 column read”: $P = 0$ gives 32-way, $P = 1$ drops to 1-way, and $P = 2$ gives $\gcd(34, 32) = 2$-way.
+\item Select “fp16 ldmatrix, no swizzle” and set $(B, M, S) = (3, 3, 3)$ to scatter $k_0$ along the diagonal; switch unit to byte and raise $M \to 4$ to match (section~\ref{ch06:cute-swizzle}).
+\item Select the “256 B row” preset and raise $S$ from 3 to 4; in panel ③, inspect offset $338 \to 378$ (Figure~\ref{ch06-fig03}) and test $S = 2$ to trigger the $|S| \ge B$ assertion.
+\end{enumerate}
+\end{callout}
+
+\section{Pitfalls and Field Lessons}\label{ch06:pitfalls}
+
+\begin{itemize}
+\item \textbf{Eliminating bank conflicts helps only when SMEM is the bottleneck:} Pure SMEM column-read test [A2] on B300 speeds up $19.3\times$--$19.8\times$ and raw \texttt{LdMatrix8x8x16bOp(x4)} speeds up $7.84\times$ (section~\ref{ch06:labs-drills}), whereas a kernel stalled on GMEM latency gains little until memory traffic is pipelined—always verify Nsight Compute \emph{L1 Wavefronts Shared Excessive} and warp stall reasons (\xref{ch11}{Chapter 5}).
+\item \textbf{Silent contract mismatches and double-swizzling:} Writing SMEM via TMA \texttt{SWIZZLE\_128B} while reading unswizzled—or software-swizzling data already swizzled by TMA (which self-inverts back to linear via $\operatorname{Swizzle}\circ\operatorname{Swizzle}=\operatorname{id}$, while TMA stores also un-swizzle SMEM $\to$ GMEM automatically; Gordić)—produces silent wrong numbers without crashing. Debug with sentinel values \texttt{value = row·1000 + column} to spot intra-row 16 B chunk swaps.
+\item \textbf{Dynamic SMEM misalignment:} Packing multiple buffers often places the second buffer off a 1,024 B boundary, corrupting absolute-address YYY bits $[9:7]$ unless aligned via \texttt{smem.allocate\_tensor(..., 1024)} in CuTe Python (or compensated via Hopper \texttt{wgmma}’s \texttt{base\_offset}).
+\item \textbf{Undersized $M$, wide elements, and scalar formulas:} Setting \texttt{make\_swizzle(3, 0, 3)} on FP16 scrambles individual elements inside 16 B vectors across rows (violating $M = \log_{2}(\text{elements per vector})$, lab preset “Pitfall: MBase=0”); 8 B and 16 B per-lane reads require at least 2 and 4 phase wavefronts (256 B and 512 B); and scalar transpose swizzles (\texttt{make\_swizzle(5, 0, 5)} for $32\times 32$ FP32, or \texttt{make\_swizzle(5, 0, 6)} to avoid 2-way on $32\times 64$ FP32; Lei Mao) must never be copied onto Tensor Core paths needing $M \ge 4$ in bytes.
+\end{itemize}
+
+\begin{callout}{The inner box dimension is larger than the swizzle span}
+Hardware TMA descriptor creation fails whenever the innermost TMA box byte width exceeds the swizzle span (32, 64, or 128 B)—for example, a 64-element (256 B) FP32 inner box paired with \texttt{SWIZZLE\_128B}.
+Split wide rows into span-sized 128 B inner boxes via \texttt{cute.tile\_to\_shape} so \xref{ch07}{Chapter 8}’s \texttt{make\_tiled\_tma\_atom} chains legal 128 B transfers automatically.
+\end{callout}
+
+\section{Self-check}\label{ch06:quiz}
+
+\begin{quiz}{Q1. A warp reads a \texttt{float} array.
+Lane t reads \texttt{data[2*t]}.
+What is the conflict degree?}
+\incorrect{1-way (no conflict)}{Words $0, 2, \dots, 62$ hit only the 16 even banks, placing two distinct words on each.}
+\correct{2-way}{$\gcd(\text{stride}, 32) = \gcd(2, 32) = 2$: lanes $t$ and $t + 16$ read distinct words $2t$ and $2t + 32$ in the same bank (2 wavefronts).}
+\incorrect{16-way}{16 is the count of active even banks, not the distinct words per bank (2).}
+\incorrect{32-way}{32-way occurs only when stride is a multiple of 32 (e.g., \texttt{data[32*t]}).}
+\end{quiz}
+
+\begin{quiz}{Q2. All 32 lanes of a warp read the same address \texttt{tile[(0, 0)]} (4 B).
+What is the cost?}
+\incorrect{32-way conflict, 32 wavefronts}{Conflicts require \emph{distinct} word addresses in one bank; identical addresses broadcast.}
+\correct{broadcast, 1 wavefront}{All 32 lanes request 1 distinct 4 B word, which hardware broadcasts in 1 wavefront (Best Practices Guide).}
+\incorrect{2 wavefronts (32 lanes / 16)}{Wavefronts equal the max distinct words in one bank (1), not lanes divided by 16.}
+\incorrect{Undefined behavior}{Uniform/same-address normal loads are valid (undefined behavior applies to divergent \texttt{ldmatrix}).}
+\end{quiz}
+
+\begin{quiz}{Q3. What does \texttt{make\_swizzle(3, 3, 3)} give for offset 64?
+(\texttt{yyy\_msk = 0x1C0})}
+\incorrect{64 (no change)}{$64 = \texttt{0b001000000}$ sets bit 6 inside YYY ($[8:6]$), flipping bit 3 in ZZZ.}
+\correct{72}{\texttt{64 \& 0x1C0 = 64}, \texttt{64 >> 3 = 8}, and \texttt{64 \textasciicircum{} 8 = 72} (row 1, chunk $0 \to 1 \oplus 0 = 1$; Exercise ex06 problem 4).}
+\incorrect{8}{8 is the shifted XOR mask; \texttt{apply} XORs 8 into 64 ($64 \oplus 8 = 72$) without clearing YYY.}
+\incorrect{128}{Swizzling modifies only ZZZ bits $[5:3]$ and stays inside row 1 (bits $[8:6] = \texttt{001}$).}
+\end{quiz}
+
+\begin{quiz}{Q4. A TMA \texttt{CU\_TENSOR\_MAP\_SWIZZLE\_64B} (swizzle the 16 B chunks inside a 64 B span) is written as a CuTe swizzle on byte addresses.
+Which one is it?}
+\correct{make\_swizzle(2, 4, 3)}{$M = 4$ keeps 16 B chunks, $B = 2$ mixes 4 chunks across 64 B, and $S = 3$ shifts from bit 7.}
+\incorrect{make\_swizzle(3, 4, 3)}{$B = 3$ mixes 8 chunks (128B mode).}
+\incorrect{make\_swizzle(2, 3, 3)}{\texttt{make\_swizzle(2, 3, 3)} is the FP16 element-offset form; byte addresses shift $M \to 4$ (section~\ref{ch06:cute-swizzle}).}
+\incorrect{make\_swizzle(6, 0, 3)}{$B$ counts chunk-index bits (2), not bytes (64), and $|S| \ge B$ fails.}
+\end{quiz}
+
+\begin{quiz}{Q5. What property does the constraint $|S| \ge B$ in \texttt{make\_swizzle(B, M, S)} protect?}
+\incorrect{It makes the shift finish in one clock cycle}{It guards bit-field disjointness and invertibility, not shift latency.}
+\correct{It keeps YYY and ZZZ from overlapping, so the map is an involution and therefore a bijection}{Disjoint YYY $[M+S, M+S+B)$ and ZZZ $[M, M+B)$ ($S \ge B$) leave YYY intact, guaranteeing $\operatorname{Swizzle}\circ\operatorname{Swizzle} = \operatorname{id}$ (involution $\Rightarrow$ bijection).}
+\incorrect{It makes the shared memory address 16 B aligned}{Alignment is governed by $M$ and buffer base alignment (\texttt{smem.allocate\_tensor(..., 1024)}).}
+\incorrect{It limits B to 5 (= $\log_{2}$ 32)}{The assert constrains only $|S| \ge B$ (e.g., $B = 1$ in 32B mode is valid).}
+\end{quiz}
+
+\begin{quiz}{Q6. A \texttt{make\_swizzle(3, 3, 3)} that was verified on rows of 64 fp16 (128 B) was used unchanged on a row-major tile with rows of 128 fp16 (256 B).
+What is the conflict degree of one ldmatrix phase, and what is the right fix?}
+\incorrect{1-way, it is fine as it is}{At $\text{offset} = 128r + c$, row bits start at bit 7, so YYY $[8:6]$ misses row bit 2.}
+\correct{2-way, use make\_swizzle(3, 3, 4) or tile the 8×64 atom}{YYY $[8:6]$ reads column bit 6 plus only two row bits, pairing rows into a 2-way conflict; raising $S \to 4$ (\texttt{make\_swizzle(3, 3, 4)}) or tiling the $8\times 64$ atom via \texttt{tile\_to\_shape} restores 1-way.}
+\incorrect{8-way, only padding can fix it}{8-way is unswizzled; mixing two row bits cuts conflicts to 2-way.}
+\incorrect{4-way, raise M to 4}{Raising $M \to 4$ shifts ZZZ to $[6:4]$ without fixing the YYY-to-ZZZ distance $S$; conflict degree is 2-way.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch06:labs-drills}
+
+Work through the chapter’s CPU reference script and exercise set \textbf{ex06} (\texttt{ex06\_swizzle\_banks.md}) in order—starting from manual bank and odd-pitch padding calculations, writing exhaustive bijection/involution checks, implementing \texttt{make\_swizzle(5, 0, 5)} and 128 B-phase \texttt{ldmatrix} conflict counters, tracing \texttt{make\_swizzle(3, 3, 3)} by hand (matching Q3’s $64 \to 72$ in problem 4), and diagnosing the 256 B-row stride bug—before tackling the eleven \hyperref[ch06:practice]{practice problems}.
+\texttt{labs/ch06\_swizzle\_verifier.py} prints the exact swizzle bit tables, bank mappings, and conflict degrees used throughout sections 1–9 so you can cross-check every hand calculation on any CPU:
+
+\begin{lstlisting}[language=bash,title={Run commands (from the book root, CPU only)}]
+python labs/ch06_swizzle_verifier.py                 # print the swizzle and bank tables
+python -m pytest -q exercises/test_part1.py -k ex06   # tests for the ex06 solutions
+\end{lstlisting}
+
+\subsection*{Measured: this lab on NVIDIA B300}\label{ch06:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (compute capability 10.3, \texttt{sm\_103a}), 148 SMs, 275040 MiB HBM3e, max SM clock 2.032 GHz; Driver 580.178.04, CUDA 13.4 (\texttt{ptxas} / \texttt{nvcc} 13.4.92, \texttt{sm\_103a}), Python 3.13.5, PyTorch 2.13.0+cu130, Triton 3.7.1, Nsight Compute 2025.3.1, \texttt{nvidia-cutlass-dsl} 4.9.0 (\texttt{cutlass.cute}).
+\end{callout}
+
+Every number below is \textbf{measured on B300} (kept strictly separate from sections 1–9’s analytical conflict models).
+Run the primary CuTe Python benchmarks \texttt{labs/ch06\_swizzle\_cute\_b300.py} and \texttt{labs/ch06\_tma\_wavefronts\_cute\_b300.py} directly under \texttt{nvidia-cutlass-dsl 4.9.0}:
+
+\begin{lstlisting}[language=bash,title={Run CuTe Python B300 benchmarks \& Nsight Compute wavefront checks · B300 (sm\_103a)}]
+python labs/ch06_swizzle_cute_b300.py
+python labs/ch06_tma_wavefronts_cute_b300.py --only ldmatrix
+
+# Hardware SMEM wavefront verification across strides 1..33 and broadcast (Nsight Compute 2025.3.1)
+ncu --target-processes all --kernel-name regex:smem_stride_kernel \
+    --metrics l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum,smsp__inst_executed_op_shared_ld.sum \
+    python labs/ch06_tma_wavefronts_cute_b300.py --only stride_32
+\end{lstlisting}
+
+\begin{lstlisting}[title={labs/ch06\_swizzle\_cute\_b300.log + ch06\_tma\_wavefronts\_cute\_b300.log · B300 output}]
+device: NVIDIA B300 SXM6 PC cc 10.3, 148 SMs | env: python 3.13.5, torch 2.13.0+cu130, cutlass 4.9.0
+[A] CuTe Python transpose 4096x4096 fp32 (64.0 MiB read + 64.0 MiB written), tile 32x32, block 32x8, 7 trials after 1 warm-up
+  plain  stride=(32,1)     median   0.0835 ms   min   0.0806   max   0.0992   max|err|=0     1608 GB/s
+  pad    stride=(33,1)     median   0.0346 ms   min   0.0317   max   0.0418   max|err|=0     3880 GB/s
+  swz    Swizzle(5,0,5)    median   0.0335 ms   min   0.0317   max   0.0401   max|err|=0     4006 GB/s
+[A2] CuTe Python colread: 592 blocks x 256 threads, each thread 4096 x 4 smem column reads
+  plain  stride=(32,1)     median   8.2707 ms   min   8.2695   max   8.2799
+  pad    stride=(33,1)     median   0.4280 ms   min   0.4257   max   0.4613   (x19.33 vs plain)
+  swz    Swizzle(5,0,5)    median   0.5913 ms   min   0.5896   max   0.6028   (x13.99 vs plain)
+  colread results identical across layouts: yes
+[B] CuTe Python LdMatrix8x8x16bOp(x4) on 128x64 fp16 tile (128 B row), 65536 iters/warp, 1184 blocks x 1 warp
+  ldmatrix none            median   4.1706 ms   min   4.1492   max   4.2229   mismatches=0
+  ldmatrix swz(3,3,3)      median   0.5318 ms   min   0.5294   max   0.5374   mismatches=0
+  ldmatrix none / swz(3,3,3) time ratio = 7.84
+[C] CuTe Python Swizzle<3,3,3> + ComposedLayout + ldmatrix.x4 offsets
+  build_layouts sA = S<3,3,3> o 0 o ((8,16),(64,1)):((64,512),(1,0))
+  build_layouts sA_bytes = S<3,4,3> o 0 o ((8,16),(128,1)):((128,1024),(1,0))
+  ldmatrix.x4 k0=0 matrix-1 swizzled offsets (lanes 8..15): [512, 584, 656, 728, 800, 872, 944, 1016] (matches chapter)
+  (5, 18) swizzled offsets: elem=378, byte=756 (= 2 * 378) PASS
+ALL CHECKS PASSED
+\end{lstlisting}
+
+Test [A] transposes $4096 \times 4096$ FP32 (64.0 MiB read + 64.0 MiB write = $2 \times 67{,}108{,}864\text{ B}$, $32\times 32$ tiles, $32\times 8$ blocks, 7 trials after 1 warm-up, reporting GB/s in $10^{9}$ B/s; preserved CUDA C++ reference \texttt{labs/ch06\_swizzle\_b300.cu} shown in the rightmost column):
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{CuTe Python SMEM layout} & \textbf{Median (ms)} & \textbf{Min (ms)} & \textbf{Max (ms)} & \textbf{CuTe Python (GB/s)} & \textbf{C++ ref (GB/s)} & \textbf{max abs error} \\
+\midrule
+plain \texttt{stride=(32, 1)} & 0.0835 & 0.0806 & 0.0992 & 1608 & 1697 (0.0791 ms) & 0 \\
+padded \texttt{stride=(33, 1)} & 0.0346 & 0.0317 & 0.0418 & 3880 & 4462 (0.0301 ms) & 0 \\
+\texttt{make\_swizzle(5, 0, 5)} & 0.0335 & 0.0317 & 0.0401 & 4006 & 4505 (0.0298 ms) & 0 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Test [A2] isolates pure SMEM column reads (592 blocks $\times$ 256 threads $\times 4096 \times 4$ reads, bit-identical across layouts): CuTe Python measures 8.2707 ms plain, 0.4280 ms padded ($19.33\times$), and 0.5913 ms swizzled ($13.99\times$; C++ reference: 8.2650 ms plain vs.\ 0.4213 ms padded [$19.62\times$] and 0.4179 ms swizzled [$19.78\times$]).
+Test [B] runs 65,536 \texttt{warp.LdMatrix8x8x16bOp(x4)} iterations/warp on a $128\times 64$ FP16 tile (128 B pitch, 1184 single-warp blocks, 0 mismatches): unswizzled \textbf{4.1706 ms} (4.1492–4.2229) vs.\ \texttt{make\_swizzle(3, 3, 3)} \textbf{0.5318 ms} (0.5294–0.5374, \textbf{7.84$\times$} speedup; C++ inline-PTX loop: 8.2738 ms vs.\ 1.1244 ms, $7.36\times$).
+Test [C] verifies \texttt{crd2idx((5, 18), sA) = 378}, \texttt{crd2idx((5, 36), sA\_bytes) = 756}, and exact match across all offsets; under Nsight Compute (locked clocks, \texttt{gpu\_\_time\_duration.sum} = 131,584 ns), unswizzled $32\times 32$ transpose (grid $128\times 128$, block $32\times 8$) logs 16,378,381 load bank conflicts, 35,006 store conflicts, 16,902,669 shared-load wavefronts, and 559,294 store wavefronts:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Case} & \textbf{Model (wavefronts or time floor)} & \textbf{Measured on B300} & \textbf{What the model leaves out} \\
+\midrule
+Column read, shared memory only ([A2]) & 32 wavefronts against 1 per request: 32× & 19.33× padded / 13.99× swizzled in CuTe Python (19.62× / 19.78× C++) & Fixed instruction-issue and loop-overhead cycles that do not shrink with bank conflicts \\
+\texttt{LdMatrix8x8x16bOp(x4)} ([B]) & 32 wavefronts against 4 per warp: 8× & 7.84× in CuTe Python (7.36× C++) & The 4 ideal wavefronts and loop issue overhead, pulling the ratio just under 8× \\
+Full transpose ([A]) & HBM floor is $2 \times 64\text{ MiB}$ (134,217,728 B) $\div 6720.7\text{ GB/s} = 19.97\ \mu\text{s}$ & 83.5 $\mu$s plain $\to$ 33.5 $\mu$s swizzled ($2.49\times$, 4006 GB/s; C++ 79.1 $\to$ 29.8 $\mu$s, 4505 GB/s) & Global memory traffic: removing bank conflicts cannot eliminate HBM reads and writes \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Hardware \texttt{ncu} wavefront verification across strides and broadcast (\texttt{labs/ch06\_tma\_wavefronts\_cute\_b300.py}, log \texttt{labs/ch06\_tma\_wavefronts\_cute\_b300.log}; C++ twin \texttt{labs/pass\_c1\_evidence/ch06\_tma\_wavefronts\_b300.log}):}
+Profiling a fixed $303{,}104$ shared-load instructions (\texttt{smsp\_\_inst\_executed\_op\_shared\_ld.sum}) on B300 confirms the exact power-of-two conflict formula $\gcd(s, 32)$: odd strides ($s \in \{1, 3, 17, 33\}$) and uniform broadcast all emit exactly \textbf{303,104 wavefronts} ($1.00$ wavefront/instruction, zero conflicts), whereas even strides scale linearly—$606{,}208$ ($2.00\times$) at $s=2$, $1{,}212{,}416$ ($4.00\times$) at $s=4$, $2{,}424{,}832$ ($8.00\times$) at $s=8$, $4{,}849{,}664$ ($16.00\times$) at $s=16$, and $9{,}699{,}328$ (\textbf{32.00$\times$}) at $s=32$.
+
+\section{Practice problems}\label{ch06:practice}
+
+Work each problem on paper using the 128 B phase model (section~\ref{ch06:conflict-cost}) before opening the solution; Practice~\ref{ch06:p10}’s swizzled \texttt{ldmatrix} generator is verified on B300, and all 11 problems across the chapter are tested on CPU (\texttt{ex06\_extra\_practice.md} and \texttt{ex06\_extra\_solutions.md} cover Quick Drills~\ref{ch06:p01}, \ref{ch06:p02}, \ref{ch06:p03}, and \ref{ch06:p11}—workbook numbers 1–3 and 11— including stride, lane 13, $338 \to 378$, and mask \texttt{0x1BF}):
+
+\begin{callout}{How to run}
+\begin{lstlisting}[language=bash,title={Practice tests · from the book root}]
+python -m pytest -q exercises/test_practice_ch06.py exercises/test_practice_ch06_extra.py
+\end{lstlisting}
+\end{callout}
+
+\begin{practice}{2}{Read a B300 Nsight report: find the average conflict degree, then fix the stride}
+\label{ch06:p04}
+A teammate profiled the plain transpose from section~\ref{ch06:labs-drills} (the \texttt{transpose<0>} kernel, a 4096 × 4096 fp32 matrix, 32 × 32 tiles, block 32 × 8, on B300).
+Each column read of a tile uses a stride of 32 words.
+The Nsight Compute counters for the shared loads are below.
+
+\begin{lstlisting}[title={ncu excerpt · B300 · transpose<0> · shared load counters}]
+l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum      : 16,902,669
+l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum  : 16,378,381
+(ideal: a 4 B access takes 1 wavefront per request)
+\end{lstlisting}
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) Find the average conflict degree, the number of excessive wavefronts, and the share of all wavefronts that is wasted.
+\item (b) If the stride is a whole number, which strides of 64 or less cause a conflict degree of 8?
+\item (c) What is the smallest change to stride 8?
+\item (d) In one phase, 8 lanes request the words \texttt{0, 0, 0, 0, 32, 64, 1, 33}.
+What is the conflict degree?
+\item (e) Write code that finds the answer to (b).
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the average wavefronts per request, the excess wavefronts, and the wasted share.
+Why: the excess shows how much time the layout costs (section~\ref{ch06:conflict-cost}).
+
+The ideal count is one wavefront for each request.
+The request count is not in the excerpt, so get it from the ideal count: ideal = actual − excess = 16,902,669 − 16,378,381 = \textbf{524,288}.
+This matches the number of warp requests in the kernel: 4096 × 4096 elements ÷ 32 elements/warp = 524,288 warp requests, so each request takes 1 ideal wavefront.
+
+Average wavefronts per request = 16,902,669 ÷ 524,288 = \textbf{32.24}.
+A column read of a 32-bank tile with a 32-word stride is 32-way, which is the 32-way conflict of section~\ref{ch06:row-vs-col}.
+
+Excess wavefronts = \textbf{16,378,381}, and the wasted share = 16,378,381 ÷ 16,902,669 = \textbf{96.9\%}.
+
+Check with a second method: each request has 32 wavefronts, and 31 of them are extra.
+Then 31 ÷ 32 = 0.969, which is 96.9\%, so the two methods agree.
+
+\textbf{(b)} Goal: find the strides of 64 or less that give a conflict degree of 8.
+Why: the rule from section~\ref{ch06:intuition} turns each stride into one number, so a short calculation can test every stride.
+
+Answer: \textbf{stride = 8, 24, 40, or 56}.
+Here is how to get it.
+
+For a float read at \texttt{data[tid*stride]}, the conflict degree is gcd(stride, 32).
+The gcd (greatest common divisor) is the largest whole number that divides both numbers.
+
+The number 32 is the bank count, so you need gcd(stride, 32) = 8.
+The stride must be a multiple of 8, and it must not be a multiple of 16.
+A multiple of 16 gives a gcd of 16 or 32.
+
+The multiples of 8 up to 64 are 8, 16, 24, 32, 40, 48, 56, and 64.
+Remove the multiples of 16 (16, 32, 48, and 64), and 8, 24, 40, and 56 remain.
+
+Make sure that stride 8 works.
+Lane t uses bank (8t) mod 32, so the banks are 0, 8, 16, 24, 0, 8, and so on.
+
+Only 4 banks serve 32 lanes, so each bank gets 32 ÷ 4 = 8 lanes.
+Each lane reads a different word, and the conflict degree is 8.
+
+\textbf{(c)} Goal: find the smallest change to stride 8 that removes the conflict.
+Why: stride 8 shares the factor 8 with 32, so the fix must make the gcd equal to 1.
+Change the stride from 8 to 9, and the conflict degree becomes \textbf{1}.
+
+gcd(9, 32) = 1, because 9 is odd and 32 is $2^{5}$. Lane t uses bank (9t) mod 32.
+As t runs from 0 to 31, the values 9t mod 32 cover each bank from 0 to 31 once, so all 32 lanes use different banks.
+
+If the array shape cannot change, add one 4 B padding element at the end of each row.
+This makes the effective stride odd (section~\ref{ch06:padding}).
+
+\textbf{(d)} Goal: find the conflict degree of this phase.
+Why: the conflict degree counts the different words that hit one bank, not the lanes.
+Answer: \textbf{3}, which means 3 wavefronts.
+
+Lanes that read the same word share one read, which is a broadcast.
+So the four lanes that read word 0 count as one word.
+A bank is the word number mod 32, so group the words by bank first.
+
+Bank 0 holds words 0, 32, and 64, so it has \textbf{3 different words}.
+Bank 1 holds words 1 and 33, so it has \textbf{2 different words}.
+
+The largest count is 3, so the conflict degree is \textbf{3}.
+If you count the 8 lanes, you get 8, which is wrong.
+Lanes do not count, and words do.
+
+\textbf{(e)} Goal: write code for (b) and (d).
+Why: code lets you test every stride at once and compare with your hand work.
+
+Part (b) needs one loop over the strides 1 to 64, and the loop keeps the strides whose gcd with 32 is 8.
+Part (d) needs a second function that puts the word numbers of each bank in a set.
+A set keeps only different values, so the conflict degree is the size of the largest set.
+
+\begin{lstlisting}[language=Python,title={Solution code · plain Python}]
+import math
+
+def strides_with_ways(ways, max_stride=64):
+    return [s for s in range(1, max_stride + 1) if math.gcd(s, 32) == ways]
+
+def phase_ways(byte_addrs, access_bytes=4):
+    words = {}
+    for a in byte_addrs:                                  # for each access, the 4 B words it touches
+        for w in range(a // 4, (a + access_bytes - 1) // 4 + 1):
+            words.setdefault(w % 32, set()).add(w)        # per bank: a set of different words
+    return max(len(v) for v in words.values())            # the most crowded bank
+\end{lstlisting}
+
+Expected result: with gcd 8, the first function returns [8, 24, 40, 56].
+For stride 8, the phase function returns 8 when you give it the 32 lane addresses.
+
+For stride 9, it returns 1.
+The word list in (d), with address = 4 B × word number, gives 3.
+
+\textbf{Common wrong answers.} A large stride looks safe because it is far apart, but stride 64 is a multiple of 32 and its conflict degree is 32.
+
+Another wrong idea is that the conflict degree equals the number of lanes.
+This is wrong too, because lanes that read the same word share one read.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{8192×8192 transpose: is shared memory time or HBM time the bottleneck?}
+\label{ch06:p07}
+A kernel transposes an 8192 × 8192 float matrix in 32 × 32 tiles.
+For one tile, a warp writes 32 rows (32 requests) and then reads 32 columns (32 requests).
+A request is one warp access.
+
+Compare three layouts: row pitch 32 (plain), row pitch 33 (padded), and \texttt{make\_swizzle(5, 0, 5)}.
+
+Use this model: 148 SMs on the B300, the maximum SM clock of 2.032 GHz, and 1 wavefront per cycle per SM for shared memory.
+
+The HBM bandwidth is the measured peak of 6720.7 GB/s from \xref{ch01}{Chapter 1}.
+The vendor value is 8 TB/s.
+The transpose reads $8192^{2}$ elements × 4 B per element, and it writes the same amount.
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) What is the sum of wavefronts per tile for each of the three layouts?
+\item (b) How many tiles are there, and what is the total wavefront count for plain?
+\item (c) What are the shared memory times (plain and padded) and the HBM time, in μs?
+\item (d) Which one is the bottleneck, and how does that change after padding?
+\item (e) Where is this model least reliable?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find the wavefront sum for one tile in each layout.
+Why: shared memory time grows with the wavefront count (section~\ref{ch06:conflict-cost}), so the sum shows which layout is fastest.
+
+Answer: \textbf{1,056 wavefronts per tile} for plain, \textbf{64} for padded, and \textbf{64} for \texttt{make\_swizzle(5, 0, 5)}. One tile issues 32 write requests and 32 read requests.
+
+\textbf{Plain (row pitch 32):} In the row writes, lane c writes word 32r + c.
+The lanes use different banks, so one request takes 1 wavefront, and 32 requests × 1 wavefront per request = 32 wavefronts per tile.
+
+In the column reads, lane r reads word 32r + c.
+Every lane uses bank c, so the conflict degree is 32 and one request takes 32 wavefronts.
+Then 32 requests × 32 wavefronts per request = 1,024 wavefronts per tile.
+
+Sum: 32 + 1,024 = \textbf{1,056 wavefronts per tile}.
+
+\textbf{Padded (row pitch 33):} The writes are the same as plain, so they take 32 wavefronts.
+In the column reads, the word for lane r is 33r + c, and its bank is (33r + c) mod 32 = (r + c) mod 32.
+
+As r changes, every bank is different, so one request takes 1 wavefront.
+Then 32 requests × 1 wavefront per request = 32 wavefronts per tile, and the sum is 32 + 32 = \textbf{64 wavefronts per tile}.
+
+\textbf{\texttt{make\_swizzle(5, 0, 5)}:} The key is the row number, so the physical column is c $\oplus$ r (section~\ref{ch06:cute-swizzle}).
+In the writes, r is fixed and c changes, and the map c $\oplus$ r is a permutation of the 32 columns, so each request takes 1 wavefront.
+
+In the reads, c is fixed and r changes, so c $\oplus$ r is different for every r, and each request takes 1 wavefront.
+The sum is 32 + 32 = \textbf{64 wavefronts per tile}.
+
+\textbf{(b)} Goal: count the tiles and the total plain wavefronts.
+Why: the per-tile sum is useful only once you know how many tiles the matrix needs.
+
+Answer: \textbf{65,536 tiles}, and \textbf{69,206,016 wavefronts} for plain.
+
+The matrix is 8,192 × 8,192 and each tile is 32 × 32.
+Along one side, there are 8,192 ÷ 32 = 256 tiles, so the total is 256 × 256 = 65,536 tiles.
+
+The plain total wavefront count = 1,056 wavefronts per tile × 65,536 tiles = 69,206,016 wavefronts.
+
+\textbf{(c)} Goal: convert the wavefront counts into times in μs.
+Why: the kernel time is set by the slower of the shared memory time and the HBM time, so both must be in the same unit.
+
+Answer: plain shared memory takes \textbf{230.12 μs}, padded shared memory takes \textbf{13.95 μs}, and HBM takes \textbf{79.88 μs} at the measured peak (67.11 μs at the vendor 8 TB/s).
+
+First, the model.
+The 148 SMs share the tiles equally.
+Each SM runs at 2.032 GHz and handles 1 wavefront per cycle.
+
+\textbf{Plain:} Wavefronts per SM = 69,206,016 ÷ 148 = 467,608.2 wavefronts.
+At 1 wavefront per cycle, that is 467,608.2 cycles.
+Time = 467,608.2 cycles ÷ (2.032 × $10^{9}$ cycles/s) = 2.3012 × $10^{-4}$ s = \textbf{230.12 μs}.
+
+\textbf{Padded:} Total wavefronts = 64 wavefronts/tile × 65,536 tiles = 4,194,304 wavefronts.
+Per SM, 4,194,304 wavefronts ÷ 148 SMs = 28,339.9 wavefronts/SM. At 1 wavefront/cycle, that takes 28,339.9 cycles.
+Time = 28,339.9 cycles ÷ (2.032 × $10^{9}$ cycles/s) = 1.3947 × $10^{-5}$ s = \textbf{13.95 μs}.
+
+\textbf{HBM:} The transpose reads the whole matrix once and writes it once.
+Bytes = $2 \times 8,192^{2} \times 4\text{ B} = 536,870,912\text{ B}$. At the measured peak of 6720.7 GB/s, time = $536,870,912\text{ B} / (6720.7 \times 10^{9}\text{ B/s}) = 7.988 \times 10^{-5}\text{ s} = \mathbf{79.88\,\mu\text{s}}$.
+At the vendor value of 8 TB/s (8 × $10^{12}$ B/s), time = 67.11 μs.
+
+\textbf{(d)} Goal: find the bottleneck and how padding changes it.
+Why: shared memory and HBM work at the same time, so the slower one sets the total time.
+
+Answer: plain is limited by \textbf{shared memory}, and after padding or swizzle the limit moves to \textbf{HBM}.
+
+Plain: 230.12 μs is greater than 79.88 μs, so \textbf{shared memory is the bottleneck}.
+In this model, the kernel takes about 230 μs.
+
+After padding or swizzle: 13.95 μs is less than 79.88 μs, so the bottleneck moves to \textbf{HBM}.
+The kernel time then comes close to the HBM limit, about 80 μs.
+
+The expected gain is 230.12 ÷ 79.88 = \textbf{2.88} at the measured peak, or 3.43 at the vendor bandwidth.
+The measured ratio of test [A] in section~\ref{ch06:labs-drills} is 2.41--2.49 in CuTe Python (2.63 in the C++ reference), which is close.
+Once HBM is the bottleneck, the gain stops, even though the shared memory time drops by about 16 times.
+
+\textbf{(e)} Goal: name the weak points of the model.
+Why: a model is only as good as its inputs, so you must know which inputs are guesses.
+
+The model is least reliable in three places.
+
+First, 1 wavefront per cycle per SM is a simplified throughput rate.
+Second, 2.032 GHz is the maximum SM clock rather than the sustained running clock.
+Third, the max() in (d) is a lower bound because it assumes shared memory and HBM overlap fully.
+
+If they ran one after the other, plain takes 230.12 + 79.88 = 310.00 μs, and the padded layout takes 13.95 + 79.88 = 93.83 μs.
+A real run falls between these values.
+Sync and launch overhead add more time, and the model ignores several blocks that run at the same time on one SM.
+
+So trust the comparison and the ratio of the two times more than any single number.
+For the final step, measure the excessive wavefronts with Nsight Compute.
+
+\textbf{Common wrong answer.} “The conflict degree of 32 is gone, so the kernel is 32 times faster” is wrong.
+Removing conflicts cuts only the shared memory time, and the new bottleneck sets the total time.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Code review: find the bugs in three swizzle implementations}
+\label{ch06:p08}
+For an fp16 tile with 128-byte rows (8 rows × 64 elements), the correct function is \texttt{offset \textasciicircum{} ((offset \& 0x1C0) >> 3)}, which is \texttt{make\_swizzle(3, 3, 3)}.
+The review found three implementations.
+
+\begin{lstlisting}[language=Python,title={Three candidates (plain Python pseudocode)}]
+def A(o): return o ^ ((o & 0x1C0) << 3)           # direction?
+def B(o): return o ^ ((o & 0x038) >> 3)           # mask?
+def C(byte_addr): return swizzle(byte_addr, 3, 3, 3)   # unit? (make_swizzle(3, 3, 3))
+\end{lstlisting}
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) On the inputs 0 to 511, are the three functions in range, one-to-one (bijection), and self-inverse (involution)?
+\item (b) Where does A send offsets 64 and 448?
+\item (c) What is the conflict degree of one fp16 ldmatrix phase (8 rows × chunk k) for each function?
+C takes a byte address.
+\item (d) For each bug, write one sentence on its cause and symptom, and fix it.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: test each function with three questions.
+Why: a correct swizzle keeps every output in range, gives each input a different output, and returns the input when it is applied twice.
+
+The three questions are: is every output in range?
+Are all outputs different (a bijection)?
+Does applying the function twice return the input (an involution)?
+
+The tile has 8 rows × 64 elements = 512 elements, so A and B are tested on inputs 0 to 511.
+C takes a byte address, so it is tested on 512 elements × 2 B = 1,024 bytes, from 0 to 1,023.
+
+Answer: A is in range \textbf{no}, a bijection \textbf{no}, and an involution \textbf{yes}.
+B and C are \textbf{yes, yes, yes}.
+
+\textbf{Function A} moves bits 6 to 8 (YYY) to the left by 3 places.
+They land in bits 9 to 11, so the output can reach 512 or more.
+
+Offsets 0 to 63 have bits 6 to 8 all equal to 0, so XOR leaves them unchanged.
+Offsets 64 to 511 have at least one bit set in bits 6 to 8.
+
+Shifting left by 3 moves that bit to bit 9 or higher, and the input bits 9 to 11 are 0, so the output is 512 or more.
+So all \textbf{448} values from 64 to 511 (511 − 63 = 448) leave the range.
+
+Result for A: in range, \textbf{no}.
+Bijection, \textbf{no}, because some outputs are outside 0 to 511, so the map cannot rearrange 0 to 511.
+Involution, \textbf{yes}, because bits 6 to 8 never change, so applying it twice returns the input.
+
+\textbf{Function B} uses mask 0x038 (bits 3 to 5), which it reads and XORs into bits 0 to 2.
+
+The two fields do not overlap, so the output stays in range, the map is one-to-one, and applying it twice undoes it.
+Result: \textbf{yes, yes, yes}.
+
+\textbf{Function C} has the same form on byte addresses.
+It reads bits 6 to 8 and XORs them into bits 3 to 5, and the fields do not overlap.
+Result: \textbf{yes, yes, yes}.
+
+Passing the three tests does not prove that a swizzle removes conflicts.
+Parts (b) and (c) test that.
+
+\textbf{(b)} Goal: find where A sends offsets 64 and 448.
+Why: these two cases show the out-of-range values in a concrete form.
+
+Answer: offset 64 goes to \textbf{576}, and offset 448 goes to \textbf{4,032}.
+Both are outside the 512-element buffer.
+
+Offset 64: the mask 0x1C0 is 0b0001\_1100\_0000, which covers bits 6 to 8.
+The number 64 is 0b0000\_0100\_0000, which has only bit 6 set, so 64 \& 0x1C0 = 64.
+
+Shift left by 3: 64 << 3 = 512.
+The bits do not overlap, so XOR works like addition: 64 $\oplus$ 512 = 576.
+
+Offset 448: 448 \& 0x1C0 = 448, because 448 = 0b000111000000 has bits 6 to 8 set.
+Shift left by 3 gives 448 << 3 = 3,584, which is 0b111000000000 in binary.
+
+The bits do not overlap, so 448 $\oplus$ 3,584 = 448 + 3,584 = \textbf{4,032}.
+
+\textbf{(c)} Goal: find the conflict degree of each function on one fp16 ldmatrix phase.
+Why: the conflict degree counts how many rows share one chunk number, and a correct swizzle gives each row a different chunk.
+
+Answer: A gives \textbf{8}, B gives \textbf{8}, and C gives \textbf{2}.
+The correct swizzle gives 1.
+
+\textbf{A:} One phase reads chunk k in 8 rows, and the row offset is 64r.
+A changes only bits 9 and up.
+
+The bank comes from bits 1 to 5 of the element offset, and A leaves those bits unchanged.
+So all 8 rows still share the same banks, which is 8-way.
+
+\textbf{B:} In chunk k, the element offset is 64r + 8k.
+Bits 3 to 5 hold k for every row, and B XORs k into bits 0 to 2.
+
+The start 64r + 8k is a multiple of 8, so bits 0 to 2 are 000.
+XOR with k then gives the same result as adding k, so the offset becomes 64r + 9k.
+Bits 3 to 5 still hold k, so all 8 rows still share chunk k, which is 8-way.
+
+\textbf{C:} The byte address is 128r + 16k + e, where e is the byte inside the chunk.
+Bits 7 and up hold the row, bits 4 to 6 hold the chunk number, and bits 0 to 3 hold the byte inside the chunk.
+
+\texttt{make\_swizzle(3, 3, 3)} reads bits 6 to 8 and XORs them into bits 3 to 5.
+Bit 8 moves to bit 5, bit 7 moves to bit 4, and bit 6 moves to bit 3.
+
+Bits 4 and 5 are chunk bits, so only the low two bits of the row number (r mod 4) change the chunk.
+Rows 0 to 7 give 0, 1, 2, 3, 0, 1, 2, 3, so each value repeats twice, which is 2-way.
+
+\textbf{(d)} Goal: name the cause, symptom, and fix of each bug.
+Why: a bug that only changes addresses can give wrong results without a crash, so each one needs a clear fix.
+
+\textbf{A:} The cause is that the shift goes the wrong way.
+The symptom is that offsets go past 512, so the code reads and writes outside the buffer, and if the address stays inside shared memory, the error is silent.
+The fix is to change \texttt{<< 3} to \texttt{>> 3}.
+
+\textbf{B:} The cause is the mask 0x038 (bits 3 to 5) instead of 0x1C0 (bits 6 to 8), so the code becomes \texttt{make\_swizzle(3, 0, 3)}.
+The symptom is that the permutation test passes, but the 8-way conflict remains.
+
+Chunk 0 does not move, and chunks 1 to 7 move to offsets such as 64r + 9k, which are not multiples of 8, so 16 B alignment breaks too.
+The fix is to restore the mask to 0x1C0.
+
+\textbf{C:} The cause is that the byte address uses \texttt{make\_swizzle(3, 3, 3)}, which is the element-unit form.
+The symptom is that a 2-way conflict remains, and in chunks 4 to 7 bit 3 flips, so a 16 B vector starts 8 B into its chunk and alignment breaks.
+
+The fix is to use \texttt{make\_swizzle(3, 4, 3)} on byte addresses and \texttt{make\_swizzle(3, 3, 3)} on element offsets.
+
+\textbf{Common wrong answer.} “It is a bijection, so it is correct.” B and C pass all three tests.
+A bijection is necessary, but it is not enough.
+
+Whether conflicts go away depends on which bits mix into which bits, so you must test that separately.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{5}{Write an ldmatrix.x4 address generator and count wavefronts}
+\label{ch06:p10}
+Write a new kernel that uses \texttt{ldmatrix.x4} on an fp16 tile.
+The row pitch is 64 elements/row (128 B/row at 2 B/element), and the lane rule from section~\ref{ch06:ldmatrix} applies.
+
+Answer these questions.
+
+\begin{itemize}
+\item (a) For k0 = 0, what is the element offset of lane 13?
+For k0 = 16, what is it for lane 16?
+\item (b) After \texttt{make\_swizzle(3, 3, 3)}, what are the offsets of lanes 8 to 15?
+\item (c) For k0 = 0, 16, 32, and 48, what is the total wavefront count for one warp under three cases: no swizzle, \texttt{make\_swizzle(3, 3, 3)}, and 8-element padding (pitch 72)?
+\item (d) Write the code.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Goal: find which row and column each of two lanes covers.
+Why: the element offset is the address the lane reads, so the lane rule decides where each lane looks.
+
+Answer: lane 13 is at element \textbf{832}, and lane 16 is at element \textbf{24}.
+
+First, find the matrix number and the row.
+Let j = lane ÷ 8 (whole part), which is the matrix number from 0 to 3, and let i = lane mod 8, which is the row inside that matrix.
+
+Matrices 1 and 3 (odd j) cover the lower 8 rows.
+Matrices 2 and 3 (j ≥ 2) cover the right 8 columns.
+The element offset = row × 64 + column, where 64 is the row pitch in elements.
+
+\textbf{Lane 13, k0 = 0:} j = 1 and i = 5, so row = (1 mod 2) × 8 + 5 = 13.
+
+Column = 0 + (1 ÷ 2, whole part) × 8 = 0, so offset = 13 × 64 + 0 = \textbf{832}.
+
+\textbf{Lane 16, k0 = 16:} j = 2 and i = 0, so row = 0 × 8 + 0 = 0.
+
+Column = 16 + 1 × 8 = 24, because matrix 2 covers the right 8 columns.
+So offset = 0 × 64 + 24 = \textbf{24}.
+
+\textbf{(b)} Goal: find the eight offsets of lanes 8 to 15 after the swizzle.
+Why: these lanes cover rows 8 to 15 in column 0, so the swizzle key changes from row to row.
+
+Answer: \textbf{[512, 584, 656, 728, 800, 872, 944, 1016]}.
+For example, lane 13 moves from offset 832 to offset 872.
+
+The formula from section~\ref{ch06:xor-derivation}: \texttt{make\_swizzle(3, 3, 3)} XORs bits 6 to 8 (the row number mod 8) into bits 3 to 5.
+Lanes 8 to 15 cover rows 8 to 15 in column 0, so each offset is 64 × row = 512, 576, 640, 704, 768, 832, 896, and 960.
+
+The key for each offset is row mod 8, which gives 0, 1, 2,..., 7.
+Moved to bits 3 to 5, the key value is key × 8 = 0, 8, 16, 24, 32, 40, 48, 56.
+
+The column-0 offsets are multiples of 64, so bits 3 to 5 are 000 before the XOR. So the XOR gives the same result as adding the key.
+
+512 $\oplus$ 0 = 512, 576 $\oplus$ 8 = 584, 640 $\oplus$ 16 = 656, 704 $\oplus$ 24 = 728, 768 $\oplus$ 32 = 800, 832 $\oplus$ 40 = 872, 896 $\oplus$ 48 = 944, and 960 $\oplus$ 56 = 1,016.
+
+\textbf{(c)} Goal: count the wavefronts for one warp in three cases.
+Why: ldmatrix.x4 reads 512 B per warp in 4 phases, so the ideal count is 4 wavefronts.
+
+Answer: \textbf{32} wavefronts with no swizzle, \textbf{4} with \texttt{make\_swizzle(3, 3, 3)}, and \textbf{4} with 8-element padding, for every k0.
+
+First, count the phases.
+Each lane reads 16 B, so one warp reads 32 lanes × 16 B = 512 B. One phase is 128 B, so 512 B ÷ 128 B per phase = 4 phases (section~\ref{ch06:conflict-cost}).
+
+Each matrix is one phase.
+With no conflict, each phase takes 1 wavefront, so the ideal total is 4 wavefronts.
+
+\textbf{No swizzle:} In each phase, all 8 rows share the same bank group, so each phase takes 8 wavefronts.
+So 4 phases × 8 wavefronts per phase = 32 wavefronts per warp.
+
+\textbf{\texttt{make\_swizzle(3, 3, 3)}:} In each phase, the 8 rows go to different chunks, so each phase takes 1 wavefront.
+So 4 phases × 1 wavefront per phase = 4 wavefronts per warp.
+
+\textbf{Padding of 8 elements (pitch 72 elements/row, or 144 B/row at 2 B/element):} The chunk number of row r is 9r mod 8 = r mod 8.
+Eight consecutive rows give 0 to 7 in some order, so each phase takes 1 wavefront and the total is 4 wavefronts per warp.
+
+These values hold for k0 = 0, 16, 32, and 48.
+Changing k0 shifts all the columns by the same amount, so the chunk relation between the 8 rows does not change.
+
+\textbf{(d)} Goal: write the code for (a) and (c).
+Why: the Python code tests your hand work on the CPU.
+
+The first function builds the 32 lane offsets.
+The second function converts them to byte addresses and counts wavefronts.
+An fp16 element is 2 B, so byte address = 2 × offset.
+
+\begin{lstlisting}[language=Python,title={Solution code · plain Python}]
+def ldsm_x4_offsets(k0, row_elems=64, sw=None):
+    out = []
+    for lane in range(32):
+        j, i = lane >> 3, lane & 7        # matrix number, row inside the matrix
+        r = (j & 1) * 8 + i               # matrices 1 and 3 cover the lower 8 rows
+        c = k0 + (j >> 1) * 8             # matrices 2 and 3 cover the right 8 columns
+        off = r * row_elems + c
+        out.append(sw(off) if sw else off)
+    return out
+
+def x4_wavefronts(k0, row_elems=64, sw=None):
+    offs = ldsm_x4_offsets(k0, row_elems, sw)
+    addrs = [2 * o for o in offs]                       # fp16 to byte
+    return sum(phase_ways(addrs[p:p + 8], 16) for p in range(0, 32, 8))   # 16 B access, 4 phases
+\end{lstlisting}
+
+In CuTe Python, composing \texttt{cute.make\_swizzle(3, 3, 3)} with the $16 \times 64$ row-major tile applies the exact same XOR automatically via \texttt{cute.crd2idx((r, c), comp)} (verified on B300 in \texttt{labs/ch06\_swizzle\_cute\_b300.py}; in C++/PTX \texttt{ldmatrix} code, pass the resulting offset into \texttt{\_\_cvta\_generic\_to\_shared(sA + off)}).
+The same swizzle must also apply to the code that writes the tile into shared memory, such as \texttt{cp.async} or \texttt{st.shared} addresses.
+
+The writer and the reader must use the same function (section~\ref{ch06:pitfalls}).
+If you forget this, the numbers are wrong, and no crash occurs.
+
+\begin{lstlisting}[language=Python,title={ldsm\_row\_addr\_sw.py · CuTe Python with Swizzle(3, 3, 3) (labs/ch06\_swizzle\_cute\_b300.py) · verified on B300}]
+@cute.kernel
+def ldsm_row_offset_sw(gOut: cute.Tensor, k0: cutlass.Int32):
+    lane, _, _ = arch.thread_idx()
+    sw = cute.make_swizzle(3, 3, 3)
+    outer = cute.make_layout((16, 64), stride=(64, 1))   # row pitch 64 half = 128 B
+    comp = cute.make_composed_layout(sw, 0, outer)       # XOR bits 8-6 into bits 5-3
+    j = lane >> 3                                        # matrix number 0..3
+    i = lane & 7                                         # row 0..7 inside that matrix
+    r = (j & 1) * 8 + i                                  # matrices 1 and 3 cover lower 8 rows
+    c = k0 + (j >> 1) * 8                                # matrices 2 and 3 cover right 8 cols
+    gOut[lane] = cute.crd2idx((r, c), comp)              # swizzled element offset (lane 13 -> 872)
+\end{lstlisting}
+
+Expected result: lane 13 is at element 832, and lane 16 (k0 = 16) is at element 24.
+For k0 = 0, 16, 32, and 48, one warp takes 32 wavefronts with no swizzle, 4 wavefronts with \texttt{make\_swizzle(3, 3, 3)}, and 4 wavefronts with the 72-element pitch.
+
+In C++/PTX, the equivalent one-line XOR is \texttt{off \textasciicircum{}= (off \& 0x1C0) >> 3}, which is the exact same formula as \texttt{cute.make\_swizzle(3, 3, 3)}.
+
+\textbf{Common wrong answer.} “After swizzle, 4 wavefronts is a conflict degree of 4.” This is wrong.
+For a 16 B access, the ideal count is 4 wavefronts per warp (section~\ref{ch06:conflict-cost}), so 4 wavefronts after the swizzle means no conflict.
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch06:summary}
+
+Shared memory maps byte addresses across 32 four-byte banks via $\operatorname{bank}(\text{addr}) = \lfloor \text{addr} / 4 \rfloor \bmod 32 = \text{addr}[6:2]$ (128 B lines): within each 128 B phase, wavefront count equals the maximum distinct 4 B words targeting any bank, so row reads take 1 wavefront, same-word reads broadcast at zero penalty, and column reads at 128 B-multiple pitches serialize 32-way (scalar) or 8-way (\texttt{ldmatrix}).
+Eliminating conflicts requires turning co-accessed addresses into a bank permutation: odd-pitch padding achieves this at the cost of SMEM stage capacity, 16 B vector alignment, and TMA incompatibility, whereas XOR swizzling XORs row bits into chunk bits to form a zero-space, alignment-preserving Latin square.
+
+CuTe Python’s \texttt{cute.make\_swizzle(B, M, S)} ($\operatorname{apply}(o) = o \oplus ((o \mathbin{\&} \texttt{yyy\_msk}) \gg S)$) preserves $M$ low bits, mixes $B$ bits, and shifts from $S$ bits away: $|S| \ge B$ guarantees disjoint fields, making the map an involution and bijection bounded within $2^{M+B}$ for $S \ge 0$ and $2^{M+|S|+B}$ for $S < 0$ (e.g., $8\text{ B} \to 72\text{ B}$ under \texttt{make\_swizzle(3, 3, -3)}, exceeding a $2^{3+3} = 64\text{ B}$ buffer).
+FP16/BF16 element swizzles \texttt{make\_swizzle(3, 3, 3)}, \texttt{(2, 3, 3)}, and \texttt{(1, 3, 3)} match byte-address swizzles \texttt{make\_swizzle(3, 4, 3)}, \texttt{(2, 4, 3)}, and \texttt{(1, 4, 3)} and TMA/descriptor 128B, 64B, and 32B modes when aligned to their 1,024, 512, and 256 B repeat periods.
+Three engineering rules close the chapter:
+\begin{enumerate}
+\item Treat swizzling as a strict producer–consumer contract across TMA descriptors, SMEM base alignment, and \texttt{ldmatrix}/\texttt{wgmma}/\texttt{tcgen05} consumers—mismatches silently corrupt numbers without crashing.
+\item Derive $(B, M, S)$ from element size, vector width ($M = \log_2(\text{elements/vector})$), row byte pitch, and outer \texttt{Layout}; never copy constants blindly across dtypes or row widths.
+\item Profile first in Nsight Compute (\emph{L1 Wavefronts Shared Excessive} and warp stalls): swizzling accelerates kernels only when SMEM throughput limits execution.
+\end{enumerate}
+
+\begin{callout}{Bridge to the next chapter: putting layouts, profiling, and swizzling to work in GEMM}
+\xref{ch04}{Chapter 7} climbs the full GEMM optimization ladder in CuTe Python on B300—from a naive global-memory loop through SMEM tiling, 2D outer-product register tiling, 128-bit \texttt{TiledCopy}, and \texttt{cp.async} double buffering up to conflict-free \texttt{make\_swizzle(3, 3, 3)} + \texttt{LdMatrix8x8x16bOp} + \texttt{make\_tiled\_mma} Tensor Cores and Blackwell’s \texttt{tcgen05} + TMEM rung (\xref{ch07}{Chapter 8} and \xref{ch08}{Chapter 9} then unpack multi-stage 3D TMA + \texttt{mbarrier} pipelines and \texttt{tcgen05}/TMEM in full).
+\end{callout}
+
+\section{Further reading}\label{ch06:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/cutlass/media/docs/pythonDSL/cute_dsl_general/dsl_introduction.html}{NVIDIA CUTLASS}{CuTe DSL Python Reference}{Official specification of \texttt{cute.make\_swizzle(B, M, S)} and \texttt{cute.make\_composed\_layout} (section~\ref{ch06:cute-swizzle}).}
+\refcard{https://leimao.github.io/blog/CuTe-Swizzle/}{Lei Mao}{CuTe Swizzle}{Bijection proof, $(B, M, S)$ derivation from dtype/vector width, and \texttt{make\_swizzle(5, 0, 6)} counterexamples (sections~\ref{ch06:cute-swizzle} and~\ref{ch06:pitfalls}).}
+\refcard{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{NVIDIA}{CUDA C++ Best Practices Guide}{32-bank $\times$ 32-bit organization, broadcast/multicast rules, and the 199.4 GB/s padded $C = AA^{T}$ benchmark.}
+\refcard{https://developer.nvidia.com/blog/using-shared-memory-cuda-cc/}{NVIDIA Developer Blog}{Using Shared Memory in CUDA C/C++}{Classic transpose bank-conflict walkthrough plus historical 16-bank / 8 B-bank notes.}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html\#warp-level-matrix-instructions-ldmatrix}{NVIDIA PTX ISA}{ldmatrix: warp-level matrix load}{Per-lane row-address rules (\texttt{.x1}, \texttt{.x2}, \texttt{.x4}), 16 B alignment, \texttt{.trans}, and PTX version matrix (section~\ref{ch06:ldmatrix}).}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html}{NVIDIA PTX ISA}{Parallel Thread Execution ISA (§5.5.7 Swizzling Modes, stmatrix)}{16 B chunk placement tables for TMA 32B/64B/128B modes, 1024/512/256 B repeat boundaries, base-offset formula, and \texttt{stmatrix} (section~\ref{ch06:tma-modes}).}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html\#warp-level-matrix-instructions-mma}{NVIDIA PTX ISA}{mma: matrix multiply-accumulate}{Register fragment layouts consumed from \texttt{ldmatrix} $8 \times 8$ \texttt{b16} loads.}
+\refcard{https://research.colfax-intl.com/tutorial-hopper-tma/}{Colfax Research}{Mastering the NVIDIA Tensor Memory Accelerator (TMA)}{CuTe TMA load, store, and multicast examples; pair it with section~\ref{ch06:tma-modes} here as preparation for \xref{ch07}{Chapter 8}.}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/01_layout.md}{NVIDIA CUTLASS}{CuTe docs: 01\_layout}{Core \texttt{Shape:Stride} \texttt{Layout} specification underlying \texttt{ComposedLayout} in section~\ref{ch06:compose}.}
+\refcard{https://github.com/NVIDIA/cutlass}{NVIDIA}{NVIDIA/cutlass}{Canonical headers under \texttt{include/cute}: \texttt{mma\_traits\_sm90\_gmma.hpp}, \texttt{mma\_sm90\_desc.hpp}, and \texttt{pointer\_flagged.hpp}.}
+\end{refcards}

@@ -1,0 +1,972 @@
+\chapter{Mixture-of-Experts, NVFP4 \& Grouped GEMM on Blackwell}\label{ch15}
+
+\begin{chapterlead}
+Frontier language models decouple total parameter capacity from active compute per token by replacing one dense feed-forward network with dozens or hundreds of routed experts.
+That single architectural change splits execution into two opposite hardware regimes: small-batch decode streams cold expert weights from HBM at single-digit arithmetic intensity, whereas prefill packs ragged, skewed token buckets onto Tensor Cores.
+On NVIDIA B300 (\texttt{sm\_103a}), dual-level \texttt{NVFP4} quantization and \texttt{tcgen05} grouped GEMM cut expert weight memory and decode traffic by $3.56\times$ while opening a 13,500 TFLOP/s per GPU dense FP4 ceiling.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Compute the parameter footprint, active-expert count, HBM bandwidth floor, and decode-to-prefill roofline crossover of a routed + shared Mixture-of-Experts (MoE) layer on B300.
+\item Implement both classic softmax Top-$K$ routing and DeepSeek-V3 auxiliary-loss-free grouped sigmoid + bias routing, including the FP32 underflow denominator guard.
+\item Build GPU token-permutation maps without host synchronization and keep the three token counts ($R$, $M_{\text{post\_pad}}$, and $M_{\text{alloc}}$) distinct under CUDA Graph capture.
+\item Quantize weights and activations into dual-level \texttt{NVFP4} (\texttt{E2M1} + \texttt{UE4M3} + FP32 global scale), prove SM100 and SM103 512-byte scale-atom equivalence via CuTe \texttt{coalesce}, and budget 512 TMEM columns per SM.
+\item Trace SM103’s $K = 96$ (\texttt{TileK = 768}) circular shared-memory descriptors (\texttt{UTCOMMA.BLOCK16}), choose between regular (\texttt{tile\_M = 128}) and Swap-AB (\texttt{MMA\_N = 16}) grouped GEMMs, and overlap the shared expert inside a multi-stream CUDA Graph.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Earlier chapters this chapter builds on}
+This chapter combines Chapter 1’s roofline (\xref{ch01:roofline}{section 6}), Chapter 2’s CuTe \texttt{coalesce} algebra (\xref{ch05:coalesce}{section 6}), Chapter 3’s GPU prefix scan and atomics (\xref{ch02:scan}{sections 5–6}), Chapters 6 and 8’s 128 B TMA swizzle and persistent warp-specialized pipelines (\xref{ch07:warp-spec}{Chapter 8, sections 7–8}), Chapter 9’s \texttt{tcgen05}, 512-column TMEM, SM103 $K = 96$ Ultra MMA, and \texttt{NVFP4} formats (\xref{ch08:sm103}{Chapter 9, sections 7–8}), Chapter 10’s HBM-elision fusion, Chapter 12’s \texttt{--enable-tvm-ffi} CuTe Python compilation (\xref{ch13:torch-tvmffi}{Chapter 12, section 7.3}), and Chapter 14’s expert parallelism, stream contention, and CUDA Graphs (\xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}).
+\end{callout}
+
+\section{Why MoE Breaks Dense GEMM Assumptions: Capacity, Sparsity, and Two Regimes}\label{ch15:why-moe}
+
+A dense Transformer feed-forward network (FFN) applies the same weight matrices to every token in the batch.
+Doubling dense FFN capacity doubles FLOPs per token and halves prefill throughput.
+A \textbf{Mixture-of-Experts (MoE)} layer breaks that coupling by replacing one wide FFN with $E$ smaller routed experts (plus $S_{\text{shared}}$ always-active shared experts) and routing each token $x_{t} \in \mathbb{R}^{H}$ to only $K \ll E$ experts $\mathcal{I}_{t} = (\mathcal{I}_{t,1}, \dots, \mathcal{I}_{t,K})$, so capacity scales with $E$ while active FLOPs scale only with $K + S_{\text{shared}}$:
+
+\begin{equation}
+y_{t} = x_{t} + \sum_{s=1}^{S_{\text{shared}}} \operatorname{FFN}_{s}^{\text{shared}}(x_{t}) + \sum_{k=1}^{K} w_{t,k}\,\operatorname{FFN}_{\mathcal{I}_{t,k}}(x_{t}).
+\end{equation}
+
+\subsection{Parameter capacity vs active FLOPs per token}\label{ch15:capacity-vs-flops}
+
+Each gated SwiGLU expert with hidden dimension $H$ and intermediate dimension $I$ holds three projections: \texttt{up} ($I \times H$), \texttt{gate} ($I \times H$), and \texttt{down} ($H \times I$).
+It multiplies the elementwise SiLU-gated branch $\operatorname{SiLU}(z) = z\,\sigma(z) = z / (1 + e^{-z})$ against the linear \texttt{up} branch before projecting back to $H$, $\operatorname{FFN}_{e}(x) = \big(\operatorname{SiLU}(x W_{\text{gate},e}^{\mathsf{T}}) \odot (x W_{\text{up},e}^{\mathsf{T}})\big) W_{\text{down},e}^{\mathsf{T}}$.
+Concatenating \texttt{up} and \texttt{gate} into one $2I \times H$ matrix \texttt{W1} alongside the $H \times I$ matrix \texttt{W2} stores $2IH + HI = 3HI$ parameters per expert ($3EHI$ per layer), yet each token touches only $K$ routed experts for $6KHI$ multiply-add FLOPs.
+
+\dualfigure{ch15-fig01}{End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on \texttt{aux\_stream} and routed Top-$K$ path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.}
+
+Fitting $3EHI$ parameters per layer into HBM is the first reason B300’s \texttt{NVFP4} format (\xref{ch08:formats}{Chapter 9, section 8}) transforms MoE serving.
+Whereas BF16 costs $2\text{ B/parameter}$, \texttt{NVFP4} pairs a $4$-bit \texttt{E2M1} value ($0.5\text{ B}$) with one $8$-bit \texttt{UE4M3} micro-scale per 16 $K$-elements ($0.0625\text{ B}$), totaling $0.5625\text{ B/parameter}$ ($4.5\text{ bits}$) plus two 4 B FP32 scalars per expert—a $3.56\times$ compression that collapses multi-GPU BF16 deployments onto one B300 (\xref{ch12:memory}{Chapter 14, section 4}).
+
+\begin{itemize}
+\item \textbf{Routed-only layer ($E = 64, S_{\text{shared}} = 0, K = 8, H = 4096, I = 1536$)}: $3 E H I = 1{,}207{,}959{,}552$ parameters ($648.0\text{ MiB}$ in \texttt{NVFP4} data + micro-scales), active $6 K H I = 301{,}989{,}888\text{ FLOP/token}$ ($12.5\%$ active).
+\item \textbf{Shared + routed layer ($E = 256, S_{\text{shared}} = 1, K = 8, H = 7168, I = 2048$)}: $3(E + S_{\text{shared}})H I = 11{,}318{,}329{,}344$ parameters, active $6(K + S_{\text{shared}})H I = 792{,}723{,}456\text{ FLOP/token}$ ($9 / 257 = 3.50\%$ active).
+\item \textbf{SwiGLU $3HI$ vs standard $2HI$ trap ($E = 64, H = 4096, I = 1536$)}: using $2 E H I = 805{,}306{,}368$ forgets the separate \texttt{gate} projection and undercounts capacity and HBM bytes by $33.3\%$.
+\end{itemize}
+
+\subsection{Prefill vs decode on the B300 roofline}\label{ch15:prefill-vs-decode}
+
+Recall from \xref{ch01:roofline}{Chapter 1, section 6} that arithmetic intensity ($\text{AI} = \text{FLOP} / \text{bytes}$) places a kernel in either the HBM-bandwidth roof or the Tensor Core compute roof.
+Whereas $T = 16$ dense decode tokens reuse one FFN matrix 16 times, an MoE layer ($E = 128, K = 8$) scatters $R = T \cdot K = 128$ expert selections across $E$ experts; under uniform routing without replacement per token, each token misses an expert with probability $1 - K / E$, giving expected active experts:
+
+\begin{equation}
+E_{\text{active}}(T, K, E) = E \left(1 - \left(1 - \frac{K}{E}\right)^{T}\right).
+\end{equation}
+
+\begin{itemize}
+\item \textbf{Single-token decode ($T = 1, K = 8, E = 128$)}: $128\bigl(1 - (120/128)^{1}\bigr) = 8.0$ active experts ($6.25\%$ of the layer).
+\item \textbf{Small decode batch ($T = 16, K = 8, E = 128$)}: $128\bigl(1 - (120/128)^{16}\bigr) = 82.4$ active experts ($64.4\%$ of the layer streamed for just $16$ tokens).
+\item \textbf{Medium batch saturation ($T = 128, K = 8, E = 128$)}: $128\bigl(1 - (120/128)^{128}\bigr) = 127.97 \approx 128$ active experts ($99.97\%$, not $K = 8$).
+\end{itemize}
+
+Even $T = 16$ activates $82.4$ experts uniformly ($65$–$80$ under Zipf skew), streaming each active expert’s full $3HI$ weights for an average of $128 / 80 = 1.6$ tokens.
+Decode is therefore pinned to HBM bandwidth at single-digit AI, whereas prefill ($T = 8192$, $\bar{m}_{e} = 512$ tokens/expert) amortizes every weight byte across hundreds of tokens and crosses into Tensor Core compute.
+
+\begin{workedexample}{116B MoE capacity and decode vs prefill roofline on one B300}
+Take a 48-layer MoE stack with $E = 128$, Top-$K = 8$, $H = 4096$, and $I = 1536$.
+Each expert holds $3 \times 4096 \times 1536 = 18,874,368$ parameters ($2,415,919,104$ per layer; $115,964,116,992$ = $115.96 \times 10^{9}$ across 48 layers).
+
+\textbf{Capacity on one B300 (268.6 GiB HBM3e).}
+BF16 ($2\text{ B/param}$) occupies $231,928,233,984\text{ B} = \mathbf{216.00\text{ GiB}}$ ($80.4\%$ of HBM3e), whereas \texttt{NVFP4} ($0.5625\text{ B/param}$) takes $65,229,815,808\text{ B} = \mathbf{60.75\text{ GiB}}$ ($3.56\times$ smaller, freeing $207.85\text{ GiB}$ for KV cache).
+
+\textbf{Decode at $T = 16$ ($R = 128$ pairs, $E_{\text{active}} = 80$ under Zipf skew).}
+Routed compute is $2 \times 128 \times 18,874,368 = 4.8318\text{ GFLOP/layer}$.
+Streaming 80 BF16 experts reads $3,019,898,880\text{ B} = \mathbf{2,880.0\text{ MiB}}$ ($\text{AI} = \mathbf{1.60\text{ FLOP/B}}$), setting a $\mathbf{449.3\text{ µs}}$ floor at B300’s measured 6,720.7 GB/s peak (\xref{ch01:b300-measured}{Chapter 1, section 10.1}).
+\texttt{NVFP4} shrinks those 80 experts to $849,346,560\text{ B} = \mathbf{810.0\text{ MiB}}$ ($\text{AI} = \mathbf{5.69\text{ FLOP/B}}$), cutting the HBM floor $3.56\times$ to $\mathbf{126.4\text{ µs}}$—still $190\times$ below B300’s 1,085.3 FLOP/B measured NVFP4 ridge.
+
+\textbf{Prefill at $T = 8192$ ($R = 65,536$ pairs, all $128$ experts active, $\bar{m}_{e} = 512$).}
+Routed compute rises to $2,473.90\text{ GFLOP}$.
+BF16 reads all 128 experts ($4,608.0\text{ MiB}$) plus activations ($1,600.0\text{ MiB}$) for $6,208.0\text{ MiB}$ ($\mathbf{380.0\text{ FLOP/B}}$ total; $512.0\text{ FLOP/B}$ weight-only), crossing B300’s 263.5 FLOP/B BF16 ridge (270.7 FLOP/B at $16{,}384^{3}$).
+In \texttt{NVFP4}, weight-only AI reaches $1,820.4\text{ FLOP/B}$, while compulsory $2\text{ B}$ BF16 epilogue writes pull grouped-GEMM AI to $\mathbf{1,129.9\text{ FLOP/B}}$ (FC1), $\mathbf{788.0\text{ FLOP/B}}$ (FC2), and $\mathbf{987.2\text{ FLOP/B}}$ combined—well above our 636.6 FLOP/B empirical grouped NVFP4 ridge yet slightly below the 1,085.3 FLOP/B dense SM103 ridge, making epilogue fusion critical.
+\end{workedexample}
+
+\begin{practice}{1}{NVFP4 storage and B300 decode bandwidth floor}
+\label{ch15:p01}
+An MoE layer has $E = 64$ experts, Top-$K = 8$, hidden size $H = 4096$, and intermediate size $I = 2048$ (SwiGLU: $3HI$ parameters/expert).
+Compute (a) the exact weight footprint in MiB and GiB for BF16, MXFP8 (\texttt{E4M3} + \texttt{UE8M0}/32), MXFP4 (\texttt{E2M1} + \texttt{UE8M0}/32), and NVFP4 (\texttt{E2M1} + \texttt{UE4M3}/16 + two FP32 scalars/expert), and (b) at $T = 16$ uniform decode tokens on B300 (6,720.7 GB/s measured HBM), the expected active experts $E_{\text{active}}$ and ideal active-weight HBM floor (µs).
+
+\begin{solution}
+Each expert holds $3 \times 4096 \times 2048 = 25,165,824$ parameters ($24 \times 2^{20}$), so $64$ experts hold $1,610,612,736$ parameters.
+
+\textbf{(a) Exact footprints.}
+BF16 ($2\text{ B/param}$): $3,221,225,472\text{ B} = \mathbf{3,072.0\text{ MiB}} = \mathbf{3.000\text{ GiB}}$.
+MXFP8 ($1 + 1/32 = 1.03125\text{ B/param}$): $1,660,944,384\text{ B} = \mathbf{1,584.0\text{ MiB}} = \mathbf{1.547\text{ GiB}}$.
+MXFP4 ($0.5 + 1/32 = 0.53125\text{ B/param}$): $855,638,016\text{ B} = \mathbf{816.0\text{ MiB}} = \mathbf{0.797\text{ GiB}}$.
+NVFP4 ($0.5 + 1/16 = 0.5625\text{ B/param}$ + $64 \times 8\text{ B} = 512\text{ B}$ global FP32 scales): $905,969,664 + 512 = 905,970,176\text{ B} = \mathbf{864.0005\text{ MiB}} = \mathbf{0.844\text{ GiB}}$.
+
+\textbf{(b) Decode floor at $T = 16$.}
+From the coupon-collector curve $E_{\text{active}} = E(1 - (1 - K/E)^{T})$ (section~\ref{ch15:prefill-vs-decode}), $E_{\text{active}} = 64 \times (1 - (56/64)^{16}) = \mathbf{56.44}$ active experts ($88.2\%$ of the layer).
+Dividing $E_{\text{active}} / 64$ of each byte total by $6,720.7 \times 10^{9}\text{ B/s}$ gives active-expert HBM floors of $\mathbf{422.7\text{ µs}}$ (BF16), $\mathbf{218.0\text{ µs}}$ (MXFP8), $\mathbf{112.3\text{ µs}}$ (MXFP4), and $\mathbf{118.9\text{ µs}}$ (NVFP4, $3.56\times$ faster than BF16).
+\end{solution}
+\end{practice}
+
+\section{MoE Routing Mathematics: Classic Top-K Softmax vs DeepSeek-V3 Grouped Sigmoid}\label{ch15:routing}
+
+Given token hidden states $X \in \mathbb{R}^{T \times H}$ and a small router matrix $W_{g} \in \mathbb{R}^{E \times H}$, the router computes logits $\ell = X W_{g}^{\mathsf{T}} \in \mathbb{R}^{T \times E}$ in FP32 and selects $K$ expert indices and scalar combining weights per token.
+Although $W_{g}$ costs negligible FLOPs compared with the experts, numerical subtleties in the router can collapse training load balance or inject \texttt{NaN}s during inference.
+
+\subsection{Softmax Top-K and auxiliary load-balancing loss}\label{ch15:router-softmax}
+
+Classic Switch and Mixtral routers cast logits $\ell_{t} \in \mathbb{R}^{E}$ to FP32, apply a full softmax $p_{t,e} = \exp(\ell_{t,e} - \max_{j} \ell_{t,j}) / \sum_{j=0}^{E-1} \exp(\ell_{t,j} - \max_{j'} \ell_{t,j'})$, pick the $K$ largest probabilities $\mathcal{I}_{t} = \operatorname{arg\,top}_K(p_{t})$, and renormalize over the chosen set:
+
+\begin{equation}
+w_{t,k} = \frac{p_{t, \mathcal{I}_{t,k}}}{\sum_{j=1}^{K} p_{t, \mathcal{I}_{t,j}}}, \qquad k = 1, \dots, K.
+\end{equation}
+
+Because greedy Top-$K$ selection is non-differentiable outside the chosen experts, an unconstrained router rapidly collapses onto a handful of popular experts, starving the rest and creating severe wave-tail stragglers.
+Earlier models fought collapse by adding an auxiliary load-balancing term $\mathcal{L}_{\text{aux}} = \alpha_{\text{aux}} E \sum_{e=0}^{E-1} f_{e} P_{e}$ to the training loss, where $f_{e} = \frac{1}{TK}\sum_{t=1}^{T}\sum_{k=1}^{K} \mathbf{1}[\mathcal{I}_{t,k} = e]$ is the fraction of routed assignments sent to expert $e$ and $P_{e} = \frac{1}{T}\sum_{t=1}^{T} p_{t,e}$ is its mean router probability.
+Pushing $\alpha_{\text{aux}}$ high balances GPU load, but it forces the router gradients to fight the language-modeling objective and degrades validation perplexity.
+
+\begin{itemize}
+\item \textbf{Renormalized Top-2 ($E = 4, K = 2$, $\ell = [2, 1, 0, -1]$)}: full softmax $p = [0.6439, 0.2369, 0.0871, 0.0321]$; Top-2 sum $= 0.8808 \to w = [0.7311, 0.2689]$.
+\item \textbf{Uniformly balanced batch ($E = 4$, $f_{e} = P_{e} = 0.25$)}: $E \sum_{e} f_{e} P_{e} = 4 \times 4(0.0625) = 1.00$ (the global minimum).
+\item \textbf{Collapsed routing ($E = 4$, $f = [1, 0, 0, 0]$, $P = [0.90, 0.04, 0.03, 0.03]$)}: $E \sum_{e} f_{e} P_{e} = 4 \times 0.90 = 3.60$ ($3.6\times$ penalty).
+\end{itemize}
+
+\subsection{Auxiliary-loss-free sigmoid + dynamic bias grouped Top-K}\label{ch15:router-dsv3}
+
+DeepSeek-V3 (\href{https://arxiv.org/abs/2412.19437}{arXiv:2412.19437}) decouples \emph{which} experts win from \emph{how} their outputs are weighted, eliminating the auxiliary loss completely.
+First, each logit maps independently through an FP32 sigmoid to produce an unbiased token-expert affinity $s_{t,e} = \sigma(\ell_{t,e}) = 1 / (1 + e^{-\ell_{t,e}})$.
+Second, a learned or controller-updated per-expert bias vector $b \in \mathbb{R}^{E}$ (nudged up for under-loaded experts and down for over-loaded experts after each training step) shifts the \emph{selection score} only:
+
+\begin{equation}
+\tilde{s}_{t,e} = s_{t,e} + b_{e}, \qquad e \in \{0, \dots, E - 1\}.
+\end{equation}
+
+Third, to bound cross-node traffic when experts span multiple nodes, the $E$ experts are partitioned into $G$ equal groups of $E / G$ experts (in DeepSeek-V3, $E = 256$, $G = 8$, $32$ experts/group).
+Each group $g \in \{0, \dots, G - 1\}$ (with expert index set $\mathcal{G}_{g}$) receives a group score equal to the sum of its top-2 biased scores, $g_{t,g} = \max^{(1)}_{e \in \mathcal{G}_{g}} \tilde{s}_{t,e} + \max^{(2)}_{e \in \mathcal{G}_{g}} \tilde{s}_{t,e}$.
+Only the top $G_{\text{top}}$ groups ($G_{\text{top}} = 4$) survive; all experts in the remaining $G - G_{\text{top}}$ groups are masked to $-\infty$, and the global top-$K$ ($K = 8$) indices $\mathcal{I}_{t}$ are chosen from the surviving biased scores $\tilde{s}_{t,e}$.
+
+Fourth—and most critically for both quality and IEEE-754 safety—the combining weights gather the \textbf{unbiased} affinities $s_{t, \mathcal{I}_{t,k}}$ (never $\tilde{s}$), normalize them with an explicit $\varepsilon = 10^{-20}$ floor, and multiply by the routed scaling factor $\gamma_{\text{routed}}$ ($2.5$ in DeepSeek-V3):
+
+\begin{equation}
+w_{t,k} = \gamma_{\text{routed}} \cdot \frac{s_{t, \mathcal{I}_{t,k}}}{\sum_{j=1}^{K} s_{t, \mathcal{I}_{t,j}} + 10^{-20}}.
+\end{equation}
+
+Although mathematically $\sigma(\ell) > 0$ for every real $\ell$, IEEE-754 FP32 rounds $\sigma(\ell_{t,e})$ to exact $+0.0\text{f}$ whenever $e^{\ell} < 2^{-149} \approx 1.4 \times 10^{-45}$, which occurs for $\ell \le -103.97$.
+On a dense softmax router, at least one logit equals $\max_{j} \ell_{t,j}$, so $\exp(0) = 1.0\text{f}$ guarantees a positive denominator.
+In biased sigmoid routing, however, positive load-balancing biases $b_{e} > 0$ can lift a group of under-utilized experts into the Top-$K$ even when all of their raw logits sit below $-104$.
+Without $+ 10^{-20}$, every chosen $s_{t, \mathcal{I}_{t,k}}$ is $0.0\text{f}$ and $0.0\text{f} / 0.0\text{f}$ poisons the entire batch with \texttt{NaN}.
+
+\begin{lstlisting}[language=Python,title={labs/ch15/exp\_p2\_cute\_py\_kernels\_b300.py · DeepSeek-V3 grouped sigmoid + dynamic bias CuTe Python router}]
+@cute.kernel
+def dsv3_grouped_router_kernel(
+    gLogits: cute.Tensor, gBias: cute.Tensor, gWeights: cute.Tensor, gIds: cute.Tensor,
+    routed_scale: cutlass.Float32,
+    E: cutlass.Constexpr[int], G: cutlass.Constexpr[int],
+    TOPK_GROUP: cutlass.Constexpr[int], K: cutlass.Constexpr[int], USE_EPS: cutlass.Constexpr[int],
+):
+    tid, _, _ = cute.arch.thread_idx()
+    t, _, _ = cute.arch.block_idx()
+    t64, E_PER_G = cutlass.Int64(t), E // G
+    smem = cutlass.memory.SmemAllocator()
+    s_aff    = smem.allocate_tensor(cutlass.Float32, cute.make_layout((E,)), 16)
+    s_biased = smem.allocate_tensor(cutlass.Float32, cute.make_layout((E,)), 16)
+    s_gscore = smem.allocate_tensor(cutlass.Float32, cute.make_layout((G,)), 16)
+    s_keep   = smem.allocate_tensor(cutlass.Int32,   cute.make_layout((G,)), 16)
+    s = cutlass.Float32(1.0) / (cutlass.Float32(1.0) + cute.math.exp(-cutlass.Float32(gLogits[t64, tid])))
+    s_aff[tid], s_biased[tid] = s, s + cutlass.Float32(gBias[tid])   # unbiased s vs biased s + bias
+    cute.arch.sync_threads()
+    if tid < G:                                      # top-2 biased score sum per group
+        m1, m2 = cutlass.Float32(-1e30), cutlass.Float32(-1e30)
+        for j in cutlass.range_constexpr(E_PER_G):
+            v = s_biased[tid * E_PER_G + j]
+            if v > m1: m2, m1 = m1, v
+            elif v > m2: m2 = v
+        s_gscore[tid], s_keep[tid] = m1 + m2, cutlass.Int32(0)
+    cute.arch.sync_threads()
+    if tid == 0:
+        for _ in cutlass.range_constexpr(TOPK_GROUP):
+            best_g, best_v = cutlass.Int32(0), cutlass.Float32(-1e30)
+            for g in cutlass.range_constexpr(G):
+                if s_gscore[g] > best_v: best_v, best_g = s_gscore[g], cutlass.Int32(g)
+            s_keep[best_g], s_gscore[best_g] = cutlass.Int32(1), cutlass.Float32(-1e30)
+        denom = cutlass.Float32(1e-20) if USE_EPS != 0 else cutlass.Float32(0.0)
+        picked_s = cute.make_rmem_tensor(cute.make_layout((K,)), cutlass.Float32)
+        for k in cutlass.range_constexpr(K):
+            best_e, best_v = cutlass.Int32(0), cutlass.Float32(-1e30)
+            for e in cutlass.range_constexpr(E):
+                if s_keep[e // E_PER_G] != 0 and s_biased[e] > best_v:
+                    best_v, best_e = s_biased[e], cutlass.Int32(e)
+            s_biased[best_e] = cutlass.Float32(-1e30)
+            gIds[t64, k] = best_e
+            picked_s[k] = s_aff[best_e]              # gather UNBIASED s, never s + bias
+            denom = denom + picked_s[k]
+        for k in cutlass.range_constexpr(K):
+            gWeights[t64, k] = (picked_s[k] / denom) * routed_scale
+\end{lstlisting}
+
+\begin{workedexample}{Hand-tracing DeepSeek-V3 grouped sigmoid routing and the $-105$ underflow trap}
+Take $E = 8$ experts split into $G = 2$ groups of $4$ ($\{0,1,2,3\}$ and $\{4,5,6,7\}$), $G_{\text{top}} = 1$, $K = 2$, and $\gamma_{\text{routed}} = 2.5$ for raw logits $\ell = [-1.5, 0.0, 1.0, -0.5, -105.0, -108.0, -2.0, -3.0]$.
+
+\textbf{Step 1 (FP32 sigmoid affinities).}
+Evaluating $s_{e} = 1 / (1 + \exp(-\ell_{e}))$ in FP32 gives:
+$s_{0..3} = [0.182426, 0.500000, 0.731059, 0.377541]$ and $s_{4..7} = [0.000000, 0.000000, 0.119203, 0.047426]$, where $\ell_{4} = -105.0$ and $\ell_{5} = -108.0$ underflow below $2^{-149}$ to exact $0.0\text{f}$.
+
+\textbf{Step 2 (Mild bias $b = [0.05, -0.10, -0.20, 0.15, 0, 0, 0, 0]$).}
+Adding $b$ gives $\tilde{s}_{0..3} = [0.2324, 0.4000, 0.5311, 0.5275]$ (top-2 sum $= 0.5311 + 0.5275 = 1.0586$) vs Group 1’s top-2 sum $0.1192 + 0.0474 = 0.1666$.
+Group 0 wins ($G_{\text{top}} = 1$), experts $(2, 3)$ win, and gathering \emph{unbiased} $s_{2} = 0.731059$ and $s_{3} = 0.377541$ (sum $= 1.108600$) yields $w = 2.5 \times [0.731059, 0.377541] / 1.108600 = \mathbf{[1.6486, 0.8514]}$ (summing to $2.5$).
+
+\textbf{Step 3 (Starved-expert bias $b_{4} = +0.90, b_{5} = +0.85$).}
+Now Group 1’s biased scores become $\tilde{s}_{4..7} = [0.9000, 0.8500, 0.1192, 0.0474]$, lifting its top-2 sum to $0.9000 + 0.8500 = \mathbf{1.7500} > 1.0586$.
+Group 1 wins and selects experts $(4, 5)$, whose unbiased FP32 affinities are $s_{4} = 0.0\text{f}$ and $s_{5} = 0.0\text{f}$.
+Without $+ 10^{-20}$, $2.5 \times 0.0 / 0.0 = \texttt{[nan, nan]}$; with the $+ 10^{-20}$ denominator guard above, the weights evaluate cleanly to $\mathbf{[0.0, 0.0]}$ and leave the residual stream intact.
+\end{workedexample}
+
+\begin{practice}{2}{DeepSeek-V3 grouped sigmoid router by hand ($E = 16$)}
+\label{ch15:p03}
+Trace $E = 16, G = 4$ ($4$ experts/group), $G_{\text{top}} = 2, K = 4, \gamma_{\text{routed}} = 2.5$ when groups 0 and 1 have top-2 biased sums below $1.80$, while groups 2 and 3 have logits $\ell_{8..15} = -110.0$ with starved biases $b_{8} = +0.95, b_{9} = +0.90, b_{12} = +0.92, b_{13} = +0.88$ (and $0.0$ on the remaining experts).
+State the selected experts and weights with and without $+ 10^{-20}$.
+
+\begin{solution}
+For $\ell = -110.0 < -103.97$, FP32 $\sigma(-110.0) = 0.0\text{f}$, so the top biased scores in group 2 are $0.95$ and $0.90$ (top-2 sum $1.85$) and in group 3 are $0.92$ and $0.88$ (top-2 sum $1.80$).
+Because both exceed groups 0 and 1, $G_{\text{top}} = 2$ keeps groups $\{2, 3\}$ and global top-$4$ sorting on $\tilde{s}$ selects experts $[8, 12, 9, 13]$.
+Gathering unbiased affinities gives $[0.0, 0.0, 0.0, 0.0]$; without $+ 10^{-20}$ all four weights become \texttt{NaN}, whereas $+ 10^{-20}$ produces exact finite $[0.0, 0.0, 0.0, 0.0]$.
+\end{solution}
+\end{practice}
+
+\section{Token Permutation, Tile Alignment, and CUDA-Graph Static Sizing}\label{ch15:permute-align}
+
+Tensor Cores cannot execute \texttt{tcgen05.mma} on scattered token rows.
+Before FC1 can run, the $R = T \cdot K$ \texttt{(token, slot)} assignments in \texttt{topk\_ids[T, K]} must be grouped contiguously by expert ID $e \in \{0, \dots, E - 1\}$ and padded to the MMA tile boundary, all on the GPU with zero host-device synchronization.
+
+\subsection{Histogram, exclusive prefix sum, and scatter map}\label{ch15:histogram-scan}
+
+On the GPU, \texttt{moe\_align\_block\_size} builds the permutation in three short passes using the histogram and scan primitives from \xref{ch02:scan}{Chapter 3, section 5} and \xref{ch02:atomics}{Chapter 3, section 6}.
+First, threads scan the flattened $R = T \cdot K$ expert IDs and accumulate per-expert counts $m_{e} = \texttt{expert\_counts}[e]$ for $e = 0, \dots, E - 1$.
+Second, one warp or block computes two exclusive prefix sums simultaneously: the unpadded offsets $\texttt{offs}[e] = \sum_{j < e} m_{j}$ and the tile-aligned offsets $\texttt{offs\_padded}[e] = \sum_{j < e} \operatorname{align\_up}(m_{j}, \text{tile\_M})$, where $\operatorname{align\_up}(x, M) = \lceil x / M \rceil \cdot M$ (so $m_{e} = 0$ stays $0$ and launches zero tiles).
+Third, a scatter kernel places each flattened assignment $r \in [0, R)$ (representing token $t = \lfloor r / K \rfloor$, slot $k = r \bmod K$) into its padded destination slot in \texttt{sorted\_token\_ids}, fills unused padding slots with the sentinel value $R$, and writes expert ID $e$ into $\texttt{expert\_ids}[\tau]$ for each active tile $\tau$.
+
+\begin{itemize}
+\item \textbf{Empty expert ($m_{e} = 0, \text{tile\_M} = 128$)}: $\operatorname{align\_up}(0, 128) = 0$ rows ($0$ tiles launched, $0$ sentinel slots).
+\item \textbf{Exact tile multiple ($m_{e} = 128, \text{tile\_M} = 128$)}: $\operatorname{align\_up}(128, 128) = 128$ rows ($1$ full tile, $0$ sentinel slots).
+\item \textbf{One-over-boundary cliff ($m_{e} = 129, \text{tile\_M} = 128$)}: $\operatorname{align\_up}(129, 128) = 256$ rows ($2$ tiles, $127$ sentinel slots filled with $R$).
+\end{itemize}
+
+\dualfigureunnumbered{ch15-moe-permute}{Token permutation of the worked example ($T = 512$, $K = 2$, $E = 8$, $\text{tile\_M} = 128$): the counts $m_e$, their exclusive prefix sum, the counts rounded up to 128, the padded offsets, and the sentinel slots that fill $M_{\text{post\_pad}} = 1{,}536$ rows against the static bound $M_{\text{alloc}} = 2{,}040$. The HTML edition animates the steps.}
+
+\subsection{The three token counts you must never conflate}\label{ch15:three-counts}
+
+Every production MoE engine tracks three distinct row counts, and mixing any two of them causes either out-of-bounds memory corruption or catastrophic CUDA Graph failure:
+
+\begin{enumerate}
+\item \textbf{Logical routed assignments ($R = T \cdot K$).}
+Known on the host from the batch shape; equals $\sum_{e=0}^{E-1} m_{e}$ with zero tile padding.
+\item \textbf{Runtime padded rows ($M_{\text{post\_pad}} = \sum_{e=0}^{E-1} \operatorname{align\_up}(m_{e}, \text{tile\_M})$).}
+Depends on dynamic routing and lives only in a 1-element GPU \texttt{int32} tensor \texttt{num\_tokens\_post\_pad}.
+Reading \texttt{.item()} on the host forces a driver-level \texttt{cudaStreamSynchronize} (named here because the CUDA Runtime blocks stream capture on host-device syncs) and is illegal during \texttt{torch.cuda.CUDAGraph} capture (\xref{ch12:inference}{Chapter 14, section 6}).
+\item \textbf{Static worst-case buffer capacity ($M_{\text{alloc}} = T \cdot K + E \cdot (\text{tile\_M} - 1)$).}
+Every expert can add at most $\text{tile\_M} - 1$ padding rows (occurring when $m_{e} \equiv 1 \pmod{\text{tile\_M}}$).
+Summing that worst-case remainder across all $E$ experts yields a routing-independent host integer $M_{\text{alloc}}$ used to pre-allocate workspace tensors before \texttt{CUDAGraph} capture.
+\end{enumerate}
+
+\dualfigure{ch15-fig02}{Token permutation, sentinel padding, and Swap-AB tile utilization under skewed expert routing: \texttt{tile\_M = 128} pads 1,024 routed tokens to 1,536 slots (50.0\% overhead), whereas Swap-AB \texttt{MMA\_N = 16} cuts \texttt{M\_post\_pad} to 1,072 slots (4.7\% overhead).}
+
+\begin{workedexample}{Histogram, prefix-sum, and padding amplification ($T = 512, K = 2, E = 8$)}
+Suppose $T = 512$ tokens with Top-$K = 2$ ($R = 1,024$ logical assignments) route across $E = 8$ experts with skewed counts $m = [310, 0, 45, 128, 19, 512, 3, 7]$.
+
+\textbf{Unpadded prefix sum.}
+Accumulating $m$ gives $\texttt{offs} = [0, 310, 310, 355, 483, 502, 1014, 1017]$ with total $R = 1,024$.
+
+\textbf{Regular tile alignment ($\text{tile\_M} = 128$).}
+Rounding each count up to a multiple of 128 gives $m_{\text{pad}} = [384, 0, 128, 128, 128, 512, 128, 128]$ (notice empty expert 1 contributes $0$ tiles, while expert 6 with $m_{6} = 3$ expands $42.7\times$ to $128$ rows).
+Summing $m_{\text{pad}}$ yields $\texttt{offs\_padded} = [0, 384, 384, 512, 640, 768, 1280, 1408]$ and $M_{\text{post\_pad}} = \mathbf{1,536}$ ($12$ tiles of $128$, or $\mathbf{+50.0\%}$ padding overhead), while the CUDA-Graph static allocation bound is $M_{\text{alloc}} = 1,024 + 8 \times 127 = \mathbf{2,040}$ rows ($15$ tiles max, since $\lfloor 2040 / 128 \rfloor = 15$).
+
+\textbf{Swap-AB tile alignment ($\text{MMA\_N} = 16$, section~\ref{ch15:swap-ab}).}
+Rounding the same counts to multiples of 16 gives $[320, 0, 48, 128, 32, 512, 16, 16]$, shrinking $M_{\text{post\_pad}}$ to $\mathbf{1,072}$—cutting wasted Tensor Core slots from $50.0\%$ down to $\mathbf{4.7\%}$.
+\end{workedexample}
+
+\begin{practice}{2}{Three token counts and when $M_{\text{post\_pad}}$ reaches $M_{\text{alloc}}$}
+\label{ch15:p04}
+Given $T = 256, K = 4, E = 16, \text{tile\_M} = 128$, compute $R$ and $M_{\text{alloc}}$, find the exact achievable minimum and maximum of $M_{\text{post\_pad}}$, and state the modular condition under which $M_{\text{post\_pad}} = M_{\text{alloc}}$ is achievable.
+
+\begin{solution}
+$R = 256 \times 4 = \mathbf{1,024}$ and $M_{\text{alloc}} = 1,024 + 16 \times 127 = \mathbf{3,056}$.
+The minimum $M_{\text{post\_pad}} = \mathbf{1,024}$ occurs whenever every expert count $m_{e}$ is a multiple of $128$ (for example, $8$ experts with $128$ tokens each and $8$ empty experts).
+
+To maximize $M_{\text{post\_pad}}$ subject to $0 \le m_{e} \le T = 256$, note that $M_{\text{post\_pad}}$ is a multiple of $\text{tile\_M} = 128$, so $M_{\text{post\_pad}} \le \lfloor M_{\text{alloc}} / 128 \rfloor \times 128 = \lfloor 3,056 / 128 \rfloor \times 128 = 23 \times 128 = \mathbf{2,944}$ (achieved by giving $7$ experts $m_{e} = 129 \to 7 \times 256 = 1,792$, $1$ expert $m_{e} = 113 \to 128$, and $8$ experts $m_{e} = 1 \to 8 \times 128 = 1,024$, obeying $m_{e} \le 256$ with $\sum m_{e} = 1,024$ and $\sum m_{\text{pad}} = 2,944$).
+In general, $M_{\text{post\_pad}}$ can reach $M_{\text{alloc}}$ if and only if every expert can sit at $m_{e} \equiv 1 \pmod{\text{tile\_M}}$, which requires $E \le R \le E\big(1 + \lfloor (T - 1) / \text{tile\_M} \rfloor \cdot \text{tile\_M}\big)$ and $R - E \equiv 0 \pmod{\text{tile\_M}}$.
+\end{solution}
+\end{practice}
+
+\subsection{Sentinel masking, 64-bit pointer arithmetic, and tiny-work fast paths}\label{ch15:permute-safety}
+
+Three engineering invariants keep the permutation path fast and memory-safe at scale.
+First, every slot $p \in [M_{\text{post\_pad}}, M_{\text{alloc}})$ (and every intra-tile pad slot) holds the sentinel index $R$ in \texttt{sorted\_token\_ids} and $-1$ in \texttt{expert\_ids}.
+Persistent tile CTAs read $\texttt{expert\_ids}[\tau]$ first and exit immediately on $-1$, while gather/scatter threads predicate loads on $\texttt{id} < R$ and write explicit zeros into padded activation and scale-factor rows.
+
+Second, always cast row indices to 64-bit signed integers (\texttt{cutlass.Int64(row)} in CuTe Python) \emph{before} multiplying by row strides.
+At $T = 16,384$, $K = 8$ ($R = 131,072$) and $2I = 32,768$, the element offset $r \times 32,768$ reaches $2^{31}$ at row $r = 65,536$, wrapping 32-bit signed arithmetic to $-2,147,483,648$ and silently corrupting the upper half of the batch.
+Third, when $R = T \cdot K$ is tiny ($4TK \le E$, such as single-request decode $T = 1, K = 8, E = 256$), a single-CTA scan finishes in 6.21–8.24 µs in CuTe Python (11.6 µs in Triton), avoiding multi-kernel histogram launch overhead:
+
+\begin{lstlisting}[language=Python,title={labs/ch15/exp\_p2\_cute\_py\_kernels\_b300.py · Single-CTA CuTe Python moe\_align\_block\_size fast path}]
+@cute.kernel
+def align_small_fused_kernel(
+    gTopkIds: cute.Tensor, gCounts: cute.Tensor, gOffs: cute.Tensor, gOffsPad: cute.Tensor,
+    gPostPad: cute.Tensor, gSortedIds: cute.Tensor, gExpertIds: cute.Tensor,
+    R: cutlass.Int32, M_alloc: cutlass.Int32, max_tiles: cutlass.Int32, tile_M: cutlass.Int32,
+    E: cutlass.Constexpr[int], BLOCK_THREADS: cutlass.Constexpr[int],
+):
+    tid, _, _ = cute.arch.thread_idx()
+    smem = cutlass.memory.SmemAllocator()
+    s_counts   = smem.allocate_tensor(cutlass.Int32, cute.make_layout((E,)), 16)
+    s_offs_pad = smem.allocate_tensor(cutlass.Int32, cute.make_layout((E,)), 16)
+    s_cursor   = smem.allocate_tensor(cutlass.Int32, cute.make_layout((E,)), 16)
+    pos = tid
+    while pos < M_alloc:
+        gSortedIds[pos] = R; pos = pos + BLOCK_THREADS                 # sentinel R for padded slots
+    pos = tid
+    while pos < max_tiles:
+        gExpertIds[pos] = cutlass.Int32(-1); pos = pos + BLOCK_THREADS # sentinel -1 exits CTAs
+    if tid < E: s_counts[tid] = cutlass.Int32(0)
+    cute.arch.sync_threads()
+    r = tid
+    while r < R:
+        ev = gTopkIds[r]
+        if ev >= 0 and ev < E:
+            cute.arch.atomic_add(s_counts.iterator + ev, cutlass.Int32(1))
+        r = r + BLOCK_THREADS
+    cute.arch.sync_threads()
+    if tid == 0:
+        run, run_pad = cutlass.Int32(0), cutlass.Int32(0)
+        for e in cutlass.range_constexpr(E):
+            c = s_counts[e]
+            gCounts[e], gOffs[e] = c, run; run = run + c
+            pad_c = ((c + tile_M - cutlass.Int32(1)) // tile_M) * tile_M  # m_e = 0 -> 0 tiles
+            s_offs_pad[e], gOffsPad[e], s_cursor[e] = run_pad, run_pad, run_pad
+            run_pad = run_pad + pad_c
+        gPostPad[0] = run_pad                                          # device-only M_post_pad
+    cute.arch.sync_threads()
+    # ... parallel fill gExpertIds[t0..t0+n_tiles) and scatter valid r -> gSortedIds[s_cursor[ev]++] ...
+\end{lstlisting}
+
+\begin{itemize}
+\item \textbf{Last safe 32-bit row ($r = 65{,}535$, stride $2I = 32{,}768$)}: \texttt{int32} $65{,}535 \times 32{,}768 = 2{,}147{,}450{,}880 < 2^{31}$ (in bounds).
+\item \textbf{32-bit sign-bit wrap ($r = 65{,}536$, stride $32{,}768$)}: \texttt{int32} $65{,}536 \times 32{,}768$ overflows to $-2{,}147{,}483{,}648$ (negative pointer offset).
+\item \textbf{64-bit promoted index ($r = 100{,}000$, stride $32{,}768$)}: \texttt{int64} $100{,}000 \times 32{,}768 = 3{,}276{,}800{,}000$ (exact element offset).
+\end{itemize}
+
+\section{Dual-Level NVFP4 Quantization and Scale-Factor Layout on SM100 vs SM103}\label{ch15:nvfp4-layout}
+
+MoE activations after SwiGLU exhibit sharp channel and token outliers.
+Representing both weights and routed activations in 4 bits without collapsing model accuracy requires \texttt{NVFP4}’s two-level scaling hierarchy and Blackwell’s hardware TMEM scale-factor broadcast (\xref{ch08:tmem}{Chapter 9, section 3} and \xref{ch13:nvfp4}{Chapter 12, section 6.5}).
+
+\subsection{Why single-level FP4 fails and how dual-level NVFP4 fixes it}\label{ch15:dual-scale}
+
+Recall from \xref{ch08:formats}{Chapter 9, section 8} that 4-bit \texttt{E2M1} holds only eight positive magnitudes $\{0, 0.5, 1, 1.5, 2, 3, 4, 6\}$ ($\max = 6.0$).
+In OCP \texttt{MXFP4}, each 32-element block shares one power-of-two \texttt{UE8M0} scale $2^{p}$.
+Whenever a block’s peak sits just above $6 \times 2^{p}$ (for example, $9.60 > 6.0$), \texttt{UE8M0} must jump to the next power of two ($2.0$), wasting nearly half of the \texttt{E2M1} dynamic range ($9.60 / 2.0 = 4.8 \to 4.0$, clipping $9.60$ down to $8.00$) while crushing all 31 smaller elements in the block toward zero.
+
+\texttt{NVFP4} fixes both defects at once: it narrows the micro-block from $32$ to $16$ elements and replaces coarse powers of two with fractional 8-bit \texttt{UE4M3} micro-scales ($\max = 448.0$), backed by an FP32 per-tensor (or per-expert) global encode scale $s_{\text{enc}} = (6.0 \times 448.0) / \max |X| = 2688.0 / \max |X|$ (equivalently global decode multiplier $g_{X} = 1 / s_{\text{enc}} = \max |X| / 2688.0$):
+
+\begin{align}
+s_{\text{fp8}}(b) &= \operatorname{round\_UE4M3}\!\left(\frac{\max_{i \in b} |x_{i}|}{6.0} \cdot s_{\text{enc}}\right), \qquad s_{\text{real}}(b) = \frac{s_{\text{fp8}}(b)}{s_{\text{enc}}}, \nonumber\\
+q_{i} &= \operatorname{round\_E2M1}\!\left(\frac{x_{i}}{s_{\text{real}}(b)}\right), \qquad \hat{x}_{i} = q_{i} \cdot s_{\text{fp8}}(b) \cdot g_{X}.
+\end{align}
+
+Notice the critical order of operations in this two-level quantization formula: you must divide $x_{i}$ by the \textbf{already-rounded} scale $s_{\text{real}}(b) = s_{\text{fp8}}(b) / s_{\text{enc}}$, \emph{not} by the unrounded FP32 block max $\max |x_{i}| / 6.0$.
+Dividing by $s_{\text{real}}(b)$ lets individual elements step up or down to compensate for \texttt{UE4M3} rounding error.
+
+\begin{workedexample}{Step-by-step dual-level NVFP4 vs MXFP4 on a 16-element outlier block}
+Quantize $x = [0.18,$ $-0.42,$ $0.75,$ $-1.10,$ $0.33,$ $0.62,$ $-0.88,$ $1.25,$ $-0.15,$ $0.51,$ $-0.94,$ $0.44,$ $-0.29,$ $0.83,$ $-0.67,$ $9.60]$ with tensor-wide $\max |X| = 48.0$.
+
+\textbf{NVFP4 path.}
+First compute $s_{\text{enc}} = 2688.0 / 48.0 = 56.0$.
+The block maximum is $|x_{15}| = 9.60$, so the unrounded \texttt{UE4M3} target is $(9.60 / 6.0) \times 56.0 = 89.6$.
+Adjacent \texttt{UE4M3} grid values in $[64, 128)$ step by $8$ ($80, 88, 96$), so $89.6$ rounds to $s_{\text{fp8}} = \mathbf{88.0}$, giving real block scale $s_{\text{real}} = 88.0 / 56.0 = 11/7 \approx \mathbf{1.571429}$.
+Dividing $x$ by $1.571429$ maps $x_{15} = 9.60 \to 6.109 \to \texttt{E2M1 } 6.0$ (restoring $6.0 \times 1.571429 = \mathbf{9.4286}$) and $x_{7} = 1.25 \to 0.795 \to \texttt{E2M1 } 1.0$ (restoring $\mathbf{1.5714}$), yielding signal energy $\sum_{i=0}^{15} x_{i}^{2} = 99.6969$, quantization error energy $\sum_{i=0}^{15} (x_{i} - \hat{x}_{i})^{2} = 0.8861$, and signal-to-quantization-noise ratio $\operatorname{SQNR}_{\text{dB}} = 10 \log_{10}\!\big(\sum_{i} x_{i}^{2} / \sum_{i} (x_{i} - \hat{x}_{i})^{2}\big) = 10 \log_{10}(99.6969 / 0.8861) = \mathbf{20.51\text{ dB}}$.
+
+\textbf{MXFP4 (\texttt{UE8M0}) comparison.}
+With $\lfloor \log_{2} 9.60 \rfloor - 2 = 3 - 2 = 1$, the power-of-two scale is $2^{1} = \mathbf{2.0}$.
+Now $9.60 / 2.0 = 4.8$ rounds down to \texttt{E2M1} $4.0$ (restoring only $\mathbf{8.0000}$, a $-1.60$ error on the spike alone), while $-0.42$ and $0.44$ collapse to $0.0$, dropping SQNR to $\mathbf{14.12\text{ dB}}$—a $\mathbf{+6.39\text{ dB}}$ win for dual-level \texttt{NVFP4}.
+\end{workedexample}
+
+\begin{practice}{1}{Hand quantization in dual-level NVFP4 and scale-rounding compensation}
+\label{ch15:p02}
+Quantize the 8-element vector $x = [0.25, -0.60, 1.10, -0.45, 0.89, -1.30, 0.15, 7.20]$ (padded with zeros to 16 elements) given tensor-wide $\max |X| = 36.0$.
+Compare dividing $x$ by the rounded \texttt{UE4M3} scale $s_{\text{real}}$ against dividing by the unrounded FP32 scale $\max |x| / 6.0$.
+
+\begin{solution}
+First compute $s_{\text{enc}} = 2688.0 / 36.0 = 224 / 3 \approx 74.6667$.
+With block peak $7.20$, the raw scale is $(7.20 / 6.0) \times 74.6667 = 89.6$, which rounds to \texttt{UE4M3} $s_{\text{fp8}} = \mathbf{88.0}$, giving $s_{\text{real}} = 88.0 / (224/3) = 33/28 \approx \mathbf{1.178571}$ (versus unrounded $7.20 / 6.0 = 1.20$).
+
+Look at $x_{4} = 0.89$: dividing by rounded $s_{\text{real}} = 1.178571$ gives $0.89 / 1.178571 = \mathbf{0.75515} > 0.75$, which rounds up across the midpoint to \texttt{E2M1} $1.0$ (restoring $1.1786$, error $+0.2886$).
+Dividing by unrounded $1.20$ gives $0.89 / 1.20 = \mathbf{0.74167} < 0.75$, which rounds down to \texttt{E2M1} $0.5$ (restoring $0.5 \times 1.1786 = 0.5893$, error $-0.3007$).
+Across the 8 elements, dividing by $s_{\text{real}}$ yields \texttt{E2M1} $[0.0, -0.5, 1.0, -0.5, 1.0, -1.0, 0.0, 6.0]$ and $\text{SQNR} = \mathbf{23.97\text{ dB}}$, beating unrounded division ($\mathbf{23.83\text{ dB}}$).
+\end{solution}
+\end{practice}
+
+\subsection{The 512-byte scale-factor atom in GMEM, SMEM, and TMEM}\label{ch15:sf-atom}
+
+In a naive row-major scale matrix $[M, K / 16]$, one row’s four consecutive scale bytes sit 1 B apart while row $m + 32$ sits $(K / 16)$ bytes away.
+Blackwell’s \texttt{tcgen05.cp} (\texttt{.cta\_group::1} in 1-CTA mode or \texttt{.cta\_group::2} in 2-CTA mode, \texttt{.32x128b.warpx4}; named at the PTX ISA level because it defines the hardware SMEM-to-TMEM quadrant broadcast) copies 128 rows $\times$ 4 scale columns ($512\text{ B}$ = four 128-bit chunks across 32 lanes) from SMEM into all four 32-lane TMEM quadrants in one instruction.
+To make TMA copy those 512 bytes straight from GMEM to SMEM without any warp permute, CuTe Python stores scale factors in the 512-byte \texttt{SWIZZLE\_32\_4\_4} atom (\texttt{Sm1xxBlockScaledBasicChunk} in \texttt{cutlass.cute}):
+
+\begin{equation}
+L_{\text{SM100}} = \big((32, 4), (16, 4)\big) : \big((16, 4), (\underline{0}, 1)\big),
+\end{equation}
+
+where the inner $16$ with stride $0$ represents the 16 data elements sharing one scale byte, so scale coordinates $(m \in [0, 128), k_{\text{sf}} \in [0, 4))$ decompose as $m = m_{0} + 32 m_{1}$ ($m_{0} \in [0, 32), m_{1} \in [0, 4)$) and map to byte offset:
+
+\begin{equation}
+\text{offset}_{\text{atom}}(m, k_{\text{sf}}) = 16\,(m \bmod 32) + 4\,\lfloor m / 32 \rfloor + k_{\text{sf}} \;\in\; [0, 512).
+\end{equation}
+
+\begin{itemize}
+\item \textbf{Contiguous K-scales in lane 0 ($m = 0, k_{\text{sf}} = 3$)}: $16(0) + 4(0) + 3 = 3\text{ B}$ (bytes $0..3$ pack one 32-bit TMEM cell).
+\item \textbf{Quadrant jump across 32 rows ($m = 32, k_{\text{sf}} = 0$)}: $16(0) + 4(1) + 0 = 4\text{ B}$ (adjacent 4-byte word, not row-major $32 \times 4 = 128\text{ B}$).
+\item \textbf{Atom end corner ($m = 127, k_{\text{sf}} = 3$)}: $16(31) + 4(3) + 3 = 496 + 12 + 3 = 511\text{ B}$ (completes the $512\text{ B}$ atom).
+\end{itemize}
+
+In CuTe Python (\texttt{Sm103GroupedBlockScaledGemmKernel.Sm103BlockScaledBasicChunk} in \texttt{labs/ch15/kernels/sm103\_grouped\_blockscaled\_gemm.py}), SM103 writes the scale atom as $L_{\text{SM103}} = \big((8, 4, 4), (16, 4)\big) : \big((16, 128, 4), (\underline{0}, 1)\big)$, yet B300 needs \textbf{zero} checkpoint re-packing on disk.
+Applying Chapter 2’s \texttt{coalesce} check (\xref{ch05:coalesce}{Chapter 2, section 6}) to $(d_{0}, d_{1}, d_{2}):(s_{0}, s_{1}, s_{2}) = (8, 4, 4):(16, 128, 4)$ finds $d_{0} \cdot s_{0} = 8 \times 16 = 128 = s_{1}$, merging $(8, 4):(16, 128) \to (d_{0} d_{1}):s_{0} = 32 : 16$ and recovering $(32, 4):(16, 4)$ identically across all $8,192$ pairs.
+SM103 splits $32$ into $(8, 4)$ solely to slice 4 scale sub-buffers per $\text{TileK} = 768$ SMEM stage while reading identical B200/B300 GMEM weights.
+
+\begin{lstlisting}[language=Python,title={labs/ch15/exp4\_fused\_swiglu\_nvfp4\_quant\_b300.py \& sm103\_grouped\_blockscaled\_gemm.py · 512 B scale atom}]
+def to_blocked_1d(sf_2d: torch.Tensor) -> torch.Tensor:
+    """Pack row-major [M, K // 16] UE4M3 scales into 512 B SWIZZLE_32_4_4 atoms."""
+    rows, cols = sf_2d.shape
+    rm, rk = (rows + 127) // 128, (cols + 3) // 4
+    u8 = sf_2d.view(torch.uint8)
+    if rm * 128 != rows or rk * 4 != cols:
+        u8 = F.pad(u8, (0, rk * 4 - cols, 0, rm * 128 - rows), value=0)
+    return u8.view(rm, 4, 32, rk, 4).permute(0, 3, 2, 1, 4).contiguous().reshape(-1).view(sf_2d.dtype)
+
+# In Sm103GroupedBlockScaledGemmKernel.Sm103BlockScaledBasicChunk (CuTe DSL):
+#   atom_shape  = ((8, 4, 4), (sf_vec_size, 4))
+#   atom_stride = ((16, 128, 4), (0, 1))   # coalesces (8, 4):(16, 128) -> 32:16 == SM100!
+\end{lstlisting}
+
+\dualfigure{ch15-fig03}{Dual-level NVFP4 quantization (\texttt{E2M1} data + \texttt{UE4M3} micro-scale per 16 elements + FP32 global scale) and the 512-byte 128 × 4 scale-factor atom (\texttt{SWIZZLE\_32\_4\_4}) broadcast into the four TMEM warp quadrants via \texttt{tcgen05.cp...32x128b.warpx4}.}
+
+Because $\text{offset}_{\text{atom}}(m, k_{\text{sf}})$ interleaves \textbf{128 rows} into one 512-byte atom, every expert $e$’s activation scale slice \texttt{SFA}$_{e}$ in a grouped GEMM must start on a 128-row (512-byte) boundary ($\operatorname{align\_up}(m_{e}, 128)$).
+Even when Swap-AB or a smaller data tile pads $m_{e}$ to 16 or 64 rows, leaving \texttt{SFA}$_{e}$ unaligned shifts the next expert’s TMA descriptor into the middle of an atom and corrupts every subsequent expert.
+
+\begin{practice}{2}{512-byte scale-factor atom address and CuTe coalesce proof}
+\label{ch15:p05}
+In a scale matrix of shape $M = 256, K_{\text{sf}} = 16$ stored in \texttt{SWIZZLE\_32\_4\_4} ($4$ atoms per 128-row strip), (a) find the exact byte offset of logical scale $(m = 77, k_{\text{sf}} = 9)$, and (b) prove algebraically via Chapter 2 \texttt{coalesce} that $(8, 4, 4):(16, 128, 4)$ equals $(32, 4):(16, 4)$.
+
+\begin{solution}
+\textbf{(a)} Row $m = 77$ lies in row-tile $r_{m} = \lfloor 77 / 128 \rfloor = 0$ with $m \bmod 32 = 13$ and $\lfloor 77 / 32 \rfloor = 2$.
+Scale column $k_{\text{sf}} = 9$ lies in $K$-atom $r_{k} = \lfloor 9 / 4 \rfloor = 2$ with $k_{\text{sf}} \bmod 4 = 1$.
+Inside the $(0, 2)$ atom (which starts at $(0 \times 4 + 2) \times 512 = 1,024\text{ B}$), $\text{offset}_{\text{atom}}(m, k_{\text{sf}}) = 16\,(m \bmod 32) + 4\,\lfloor m / 32 \rfloor + k_{\text{sf}}$ (section~\ref{ch15:sf-atom}) gives $16 \times 13 + 4 \times 2 + 1 = 208 + 8 + 1 = \mathbf{217\text{ B}}$, so the global byte offset is $1,024 + 217 = \mathbf{1,241\text{ B}}$.
+
+\textbf{(b)} In $L = (d_{0}, d_{1}, d_{2}):(s_{0}, s_{1}, s_{2}) = (8, 4, 4):(16, 128, 4)$, check adjacent modes $0$ and $1$: $d_{0} \cdot s_{0} = 8 \times 16 = 128 = s_{1}$, so modes $0$ and $1$ coalesce into $(d_{0} d_{1}) : s_{0} = (8 \times 4) : 16 = 32 : 16$.
+Next check the merged mode $32 : 16$ against mode $2$ ($d_{2}:s_{2} = 4 : 4$): $32 \times 16 = 512 \ne s_{2} = 4$, so mode $2$ stays separate, yielding $(32, 4):(16, 4)$ identically.
+\end{solution}
+\end{practice}
+
+\subsection{TMEM column budget and overlapping accumulators}\label{ch15:tmem-budget}
+
+In \texttt{tcgen05.mma...block\_scale}, both accumulator matrix $D$ and the block scales \texttt{SFA}/\texttt{SFB} reside inside the SM’s 512-column ($256\text{ KiB}$) Tensor Memory (\xref{ch08:tmem}{Chapter 9, section 3} and \xref{ch13:tmem-numbers}{Chapter 12, section 6.6}).
+Because \texttt{tcgen05.cp...32x128b.warpx4} replicates one 512-byte scale atom ($32\text{ lanes} \times 16\text{ B} = 32\text{ lanes} \times 4\text{ columns}$) across all four 32-lane TMEM warp quadrants ($2{,}048\text{ B}$ in TMEM), each 512-byte atom occupies \textbf{4 TMEM columns}, while SM103’s 2-CTA FP4 Ultra kernel ($\text{MMA\_M} = 256, \text{MMA\_N} = 256$, \texttt{cta\_group::2}) holds $128 \times 256$ FP32 accumulators $= \mathbf{256\text{ columns}}$ (\texttt{[0..255]}).
+TMEM holds one active $K_{\text{sf}} = 192$ sub-stage ($192 / 16 = 12$ scale blocks $= 3$ K-atoms, overwritten 4 times per $\text{TileK} = 768$ step via $4 \times (3 + 6) = 36$ \texttt{UTCCP} copies): \texttt{SFA} ($M_{\text{per\_SM}} = 128$, 1 row atom) uses $1 \times 3 \times 4 = \mathbf{12\text{ columns}}$ (\texttt{[256..267]}), and \texttt{SFB} ($N = 256$, 2 N-atoms) uses $2 \times 3 \times 4 = \mathbf{24\text{ columns}}$ (\texttt{[268..291]}).
+
+One accumulator stage plus scales fits in $256 + 12 + 24 = \mathbf{292\text{ columns}} \le 512$ ($146.0\text{ KiB}$ active), whereas naive 2-stage accumulator double-buffering needs $2 \times 256 + 36 = \mathbf{548\text{ columns}} > 512$ (+36 overflow).
+Production kernels (\texttt{moe\_swap\_ab\_kernel.py}) either keep $\text{MMA\_N} \le 128$ ($2 \times 128 + 36 = 292 \le 512$) or drain \texttt{epi\_tile\_n = 32}-column subtiles early so scale columns overlap freed accumulator space.
+
+\begin{practice}{3}{TMEM column budget and overlapping accumulator epilogue}
+\label{ch15:p07}
+For 2-CTA NVFP4 ($\text{MMA\_M} = 256, \text{MMA\_N} = 256$, 12 \texttt{SFA} + 24 \texttt{SFB} columns), how many \texttt{epi\_tile\_n = 32}-column subtiles of stage-0 accumulator must drain to SMEM before stage-1’s scale and accumulator columns can fit inside 512 TMEM columns?
+
+\begin{solution}
+Two full 256-column accumulators plus 36 scale columns require $512 + 36 = 548$ columns, exceeding 512 by $\mathbf{36\text{ columns}}$.
+Draining one 32-column epilogue subtile frees only 32 columns ($548 - 32 = 516 > 512$, still 4 columns over).
+Draining \textbf{2 subtiles} frees $2 \times 32 = \mathbf{64\text{ columns}}$, dropping peak TMEM residency to $548 - 64 = \mathbf{484\text{ columns}} \le 512$.
+\end{solution}
+\end{practice}
+
+\section{SM103 FP4 Ultra Mechanics: K = 96, TileK = 768, and Circular SMEM Descriptors}\label{ch15:sm103-ultra}
+
+Why does B300’s dense and grouped FP4 ceiling (13,500 TFLOP/s vendor; 7,293.7 TFLOP/s NVFP4 and 7,683.3 TFLOP/s MXFP4 measured in Chapter 9) rise $1.5\times$ per clock over SM100’s $K = 64$ instruction?
+Because SM103 widens the native \texttt{tcgen05} FP4 inner product from $K_{\text{inst}} = 64$ ($32\text{ B}$) to $K_{\text{inst}} = 96$ ($48\text{ B}$) per MMA instruction (\xref{ch08:sm103}{Chapter 9, section 7}).
+That non-power-of-two $48\text{ B}$ stride creates an alignment mismatch against Blackwell’s 128-byte swizzled TMA shared-memory atoms (\xref{ch06:tma-modes}{Chapter 6, section 8}).
+
+\subsection{Instruction descriptor encoding and UTCOMMA.BLOCK16}\label{ch15:idesc-utcomma}
+
+When CuTe Python lowers \texttt{tcgen05.SM103MmaMXF4NVF4Op}, it encodes a 32-bit immediate hardware instruction descriptor \texttt{idesc} (inspected here at the PTX/SASS bitfield level because SM103 silicon decodes these exact bits on every Tensor Core step) specifying both the scale format and the $K$ width:
+
+\begin{itemize}
+\item \textbf{Bit 23 (\texttt{scale\_format})}: \texttt{0} selects \texttt{UE4M3} (\texttt{NVFP4} with \texttt{.block16}), whereas \texttt{1} selects \texttt{UE8M0} (\texttt{MXFP4} / \texttt{MXFP8}).
+\item \textbf{Bit 31 (\texttt{k\_size})}: \texttt{0} selects $K_{\text{inst}} = 64$ (valid on both \texttt{sm\_100a} and \texttt{sm\_103a}), whereas \texttt{1} selects SM103’s Ultra $K_{\text{inst}} = 96$ (valid only on \texttt{sm\_103a}/\texttt{sm\_107a}).
+\item \textbf{Bits \texttt{[4:6)} and \texttt{[29:31)} (\texttt{b\_sf\_id}, \texttt{a\_sf\_id})}: select which of the 4 bytes inside a 32-bit TMEM scale column feeds the current MMA step.
+\end{itemize}
+
+At the PTX level, CuTe DSL lowers \texttt{SM103MmaMXF4NVF4Op} on \texttt{sm\_103a} to \texttt{tcgen05.mma.cta\_group::2.kind::mxf4nvf4.block\_scale.block16}, which \texttt{ptxas} compiles to native SASS \texttt{UTCOMMA.BLOCK16} paired with \texttt{UTCCP} (\texttt{tcgen05.cp}) scale transfers.
+Across consecutive MMAs inside one $K_{\text{sf}} = 192$ sub-stage, the compiler updates \texttt{a\_sf\_id} and \texttt{b\_sf\_id} in \texttt{idesc} so each $K_{\text{inst}} = 96$ step reads its 6 scale bytes without reloading TMEM.
+
+\begin{workedexample}{Decoding \texttt{idesc} scale-format, $K$-width, and scale-byte selector bits}
+Compare three 32-bit block-scaled \texttt{idesc} configurations within one $K_{\text{sf}} = 192$ sub-stage ($192 / 16 = 12$ scale blocks $= 3$ four-byte TMEM scale columns per operand):
+\begin{itemize}
+\item \textbf{SM100 \texttt{NVFP4} ($K_{\text{inst}} = 64$, \texttt{UE4M3})}: \texttt{k\_size = 0} (bit 31) and \texttt{scale\_format = 0} (bit 23) clear bits 31 and 23 (\texttt{0x00000000} mask), consuming $64 / 16 = 4$ scale bytes (one full 32-bit TMEM column, \texttt{sf\_id = 0}) per MMA.
+\item \textbf{SM103 \texttt{NVFP4} Ultra step 0 ($K \in [0, 96)$, \texttt{UE4M3})}: \texttt{k\_size = 1} sets bit 31 (\texttt{0x80000000}) with \texttt{a\_sf\_id = b\_sf\_id = 0}, consuming $96 / 16 = 6$ scale bytes (column 0 bytes $0..3$ plus column 1 bytes $0..1$).
+\item \textbf{SM103 \texttt{NVFP4} Ultra step 1 ($K \in [96, 192)$, \texttt{UE4M3})} vs \textbf{\texttt{MXFP4} (\texttt{UE8M0})}: step 1 advances \texttt{a\_sf\_id = b\_sf\_id = 2} to start mid-column at column 1 byte 2 (consuming column 1 bytes $2..3$ plus column 2 bytes $0..3$ without reloading TMEM), whereas switching to \texttt{MXFP4} sets bit 23 (\texttt{0x80800000}).
+\end{itemize}
+\end{workedexample}
+
+\subsection{Why K = 96 forces lcm(256, 96) = 768 and dual circular SMEM descriptors}\label{ch15:circular-smem}
+
+Each 128-byte swizzled TMA shared-memory atom (\texttt{Layout\_K\_SW128\_Atom}) holds $128\text{ B} \times 2\text{ FP4/B} = 256$ FP4 elements along $K$.
+On SM100 ($K_{\text{inst}} = 64$ elements $= 32\text{ B}$), four MMAs divide one $128\text{ B}$ buffer evenly ($4 \times 32\text{ B} = 128\text{ B}$).
+On SM103 ($K_{\text{inst}} = 96$ elements $= 48\text{ B}$), $48$ does \textbf{not} divide $128$.
+
+The least common multiple is $\operatorname{lcm}(256, 96) = \mathbf{768\text{ FP4 elements}} = \mathbf{384\text{ B}}$, which spans \textbf{three} $128\text{ B}$ SMEM buffers (\texttt{buf0}, \texttt{buf1}, \texttt{buf2}) and \textbf{eight} $48\text{ B}$ MMA instructions (\texttt{MMA0}..\texttt{MMA7}).
+Two of those eight instructions—\texttt{MMA2} and \texttt{MMA5}—straddle the boundary between consecutive $128\text{ B}$ SMEM buffers.
+SM103 hardware solves this without copying SMEM data via the \textbf{leading-byte-offset wrap mode} (\texttt{lbo\_mode = 1} in PTX ISA 9.5 §9.7.18.4.1.1), which repurposes the single 64-bit SMEM descriptor’s 14-bit \texttt{leading\_byte\_offset} field (\texttt{bits [16:30)}) to store \texttt{next\_src >> 4} so the Tensor Core wraps from the end of $\texttt{buf}_{i}$ into the start of $\texttt{buf}_{i+1}$ mid-instruction.
+
+\dualfigure{ch15-fig04}{SM103 FP4 Ultra $K = 96$ circular shared-memory descriptor wrap across \texttt{TileK = 768} (three 128 B swizzled SMEM buffers = 384 B consumed by eight 48 B \texttt{UTCOMMA.BLOCK16} instructions, with \texttt{MMA2} and \texttt{MMA5} straddling buffer boundaries via \texttt{lbo\_mode = 1}).}
+
+\begin{workedexample}{Tracing all eight SM103 $K = 96$ circular SMEM windows across $\text{TileK} = 768$}
+Track $[48m, 48(m + 1))$ for $\texttt{MMA}_{m}$ ($m = 0, \dots, 7$), starting in buffer $b_{\text{cur}}(m) = \lfloor 48m / 128 \rfloor$ at offset $\text{off}_{\text{cur}}(m) = 48m \bmod 128$ and straddling into $b_{\text{cur}}(m) + 1$ whenever $(48m \bmod 128) + 48 > 128$, across \texttt{buf0} ($[0..128)\text{ B}$), \texttt{buf1} ($[128..256)\text{ B}$), and \texttt{buf2} ($[256..384)\text{ B}$):
+
+\begin{tablewrap}
+\begin{tabular}{rlllrr}
+\toprule
+\textbf{Step} & \textbf{Logical $K$ elements} & \textbf{Tile byte window} & \textbf{Physical SMEM buffer slice(s)} & \textbf{Straddles?} & \textbf{\texttt{lbo\_mode}} \\
+\midrule
+\texttt{MMA0} & $[0, 96)$ & $[0, 48)\text{ B}$ & \texttt{buf0}$[0..48)$ & No & \texttt{0} \\
+\texttt{MMA1} & $[96, 192)$ & $[48, 96)\text{ B}$ & \texttt{buf0}$[48..96)$ & No & \texttt{0} \\
+\texttt{MMA2} & $[192, 288)$ & $[96, 144)\text{ B}$ & \texttt{buf0}$[96..128)$ + \texttt{buf1}$[0..16)$ & \textbf{Yes} ($32+16\text{ B}$) & \textbf{\texttt{1}} \\
+\texttt{MMA3} & $[288, 384)$ & $[144, 192)\text{ B}$ & \texttt{buf1}$[16..64)$ & No & \texttt{0} \\
+\texttt{MMA4} & $[384, 480)$ & $[192, 240)\text{ B}$ & \texttt{buf1}$[64..112)$ & No & \texttt{0} \\
+\texttt{MMA5} & $[480, 576)$ & $[240, 288)\text{ B}$ & \texttt{buf1}$[112..128)$ + \texttt{buf2}$[0..32)$ & \textbf{Yes} ($16+32\text{ B}$) & \textbf{\texttt{1}} \\
+\texttt{MMA6} & $[576, 672)$ & $[288, 336)\text{ B}$ & \texttt{buf2}$[32..80)$ & No & \texttt{0} \\
+\texttt{MMA7} & $[672, 768)$ & $[336, 384)\text{ B}$ & \texttt{buf2}$[80..128)$ & No & \texttt{0} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Because \texttt{A}/\texttt{B} step in 3 buffers per $\text{TileK} = 768$ while \texttt{SFA}/\texttt{SFB} step in 4 sub-buffers ($4 \times 192 = 768$), \texttt{Sm103GroupedBlockScaledGemmKernel} uses a \textbf{7-warp (224-thread) CTA}: warps \texttt{0..3} run the epilogue, warp \texttt{4} issues \texttt{UTCOMMA.BLOCK16}, warp \texttt{5} drives the 3-buffer \texttt{A}/\texttt{B} TMA ring, and warp \texttt{6} drives the 4-buffer \texttt{SFA}/\texttt{SFB} TMA ring (\xref{ch07:warp-spec}{Chapter 8, section 7}).
+\end{workedexample}
+
+\begin{lstlisting}[language=Python,title={labs/ch15/kernels/sm103\_grouped\_blockscaled\_gemm.py · Circular next\_src SMEM wrap on MMA2 \& MMA5}]
+# Inside Sm103GroupedBlockScaledGemmKernel MMA warp (warp 4):
+# Three 128 B SMEM buffers (ab_full0, ab_full1, ab_full2) feed eight 48 B UTCOMMA.BLOCK16 steps:
+#   MMA0: cur=(..., 0, ab_full0), next=(..., 0, ab_full0)  # [0..48) B of buf0
+#   MMA1: cur=(..., 3, ab_full0), next=(..., 0, ab_full0)  # [48..96) B of buf0
+ab_full1 = ab_consumer.wait_and_advance(peek_ab_full_status)
+#   MMA2 straddles buf0[96..128) + buf1[0..16) -> next_src points to ab_full1.index (lbo_mode=1)!
+k_block_coord_cur  = (None, 0, 6, ab_full0.index)
+k_block_coord_next = (None, 0, 0, ab_full1.index)
+self.make_desc_and_call_mma(
+    tiled_mma, tCtAcc,
+    sA[k_block_coord_cur], sA[k_block_coord_next],
+    sB[k_block_coord_cur], sB[k_block_coord_next], tCtAcc,
+)
+# Likewise MMA5 straddles buf1[112..128) + buf2[0..32) via cur=(..., 7, ab_full1), next=(..., 0, ab_full2).
+\end{lstlisting}
+
+\begin{practice}{3}{Diagnosing a broken \texttt{lbo\_mode = 0} descriptor on SM103}
+\label{ch15:p08}
+In Worked Example 6 (section~\ref{ch15:circular-smem}), suppose a buggy custom PTX generator leaves \texttt{lbo\_mode = 0} on all eight instructions of $\text{TileK} = 768$.
+Which $K$-elements are corrupted, and what fraction of the 768-element dot product is wrong?
+
+\begin{solution}
+Only the overflow tails of the two straddling instructions read wrong bytes: on \texttt{MMA2} ($[96..144)\text{ B}$), the last $16\text{ B}$ ($32$ FP4 elements, $K \in [256, 288)$) step past the end of \texttt{buf0} using relative \texttt{LBO} instead of wrapping into \texttt{buf1}$[0..16)$; on \texttt{MMA5} ($[240..288)\text{ B}$), the last $32\text{ B}$ ($64$ FP4 elements, $K \in [512, 576)$) fail to wrap into \texttt{buf2}$[0..32)$.
+In total, $32 + 64 = \mathbf{96}$ of the $768$ $K$-elements ($\mathbf{12.5\%}$) multiply wrong SMEM bytes, silently corrupting every output tile without raising a memory fault.
+\end{solution}
+\end{practice}
+
+\section{Grouped GEMM Architectures: Ragged Contiguous, Pointer-Array, and Swap-AB Decode}\label{ch15:grouped-gemm}
+
+Once tokens are grouped by expert, we must execute $E$ variable-$M$ matrix multiplications $C_{e} = A_{e} B_{e}^{\mathsf{T}}$ ($m_{e} \times K$ by $N \times K$, with entries $C_{e}[i, j] = \sum_{u=0}^{K-1} A_{e}[i, u]\,B_{e}[j, u]$) in a single persistent launch (\xref{ch07:persistent}{Chapter 8, section 8}).
+In CuTe Python, grouped MoE kernels index ragged token slices via \texttt{gOffsets[expert\_id]}, broadcast \texttt{NVFP4} \texttt{UE4M3} micro-scales into TMEM quadrants via \texttt{tcgen05.cp}, and update circular SMEM/TMA descriptors on device (\texttt{TensorMapUpdateMode.SMEM}) without host syncs.
+Two memory contracts dominate production engines: ragged contiguous \texttt{2Dx3D} tensors for fixed-shape experts and pointer arrays for heterogeneous groups.
+
+\subsection{Ragged contiguous (2Dx3D) vs pointer-array grouped GEMM}\label{ch15:ragged-vs-ptrarray}
+
+\begin{itemize}
+\item \textbf{Ragged contiguous (\texttt{2Dx3D}).}
+All routed tokens sit in one contiguous 2D matrix $A \in \mathbb{R}^{M_{\text{pad}} \times K}$, all expert weights sit in one stacked 3D tensor $B \in \mathbb{R}^{E \times N \times K}$, and a 1D \texttt{int32} offset array \texttt{offs}$[E]$ marks each expert’s row range.
+PyTorch’s \texttt{F.grouped\_mm(A, B, offs=offs)} (for BF16) and FlashInfer’s \texttt{CuteDslMoEWrapper} (for \texttt{NVFP4}) use this layout because one TMA descriptor covers the contiguous tensor without per-group descriptor rewrites.
+\item \textbf{Pointer-array grouped GEMM (\texttt{Sm100}/\texttt{Sm103GroupedBlockScaledGemmKernel}).}
+Each group $e$ has independent \texttt{(M\_e, N\_e, K\_e)} shapes and base pointers \texttt{(ptr\_A[e], ptr\_B[e], ptr\_C[e], ptr\_SFA[e], ptr\_SFB[e])}.
+When a persistent CTA advances from expert $e_{0}$ to $e_{1}$, its TMA producer warps update the 128-byte tensormap in shared memory (\texttt{TensorMapUpdateMode.SMEM}), issue the hardware async-proxy tensormap fence \texttt{tensormap.cp\_fenceproxy.global.shared::cta} + \texttt{fence.proxy.tensormap::generic.acquire.gpu} (\xref{ch03:proxy}{Chapter 4, section 8}; named in PTX because it orders generic-proxy SMEM writes before the TMA engine’s tensormap cache read), and then issue the next TMA load.
+\end{itemize}
+
+\dualfigureunnumbered{ch15-grouped-tiles}{The 12 tiles of the same example as the grouped-GEMM tile list \texttt{expert\_ids[$\tau$]}: blue rows are real, rose rows are sentinel padding, and expert 1 ($m_1 = 0$) owns no tile. The HTML edition animates the steps.}
+
+Our B300 benchmarks in section~\ref{ch15:b300-measured} expose a direct pipeline-depth trade-off: in pointer-array grouped GEMMs with $m_{e} = 256$ (one 2-CTA tile per group), every tile transition pays a tensormap update and pipeline drain.
+Because SM103’s $\text{TileK} = 768$ consumes $3\times$ more SMEM per stage than SM100’s $\text{TileK} = 256$ (fitting fewer stages per SM), SM100’s deeper $\text{TileK} = 256$ pipeline hides frequent group transitions better at $m_{e} = 256$, whereas ragged contiguous \texttt{2Dx3D} kernels keep TMA descriptors fixed across all $E$ experts.
+
+\begin{workedexample}{SMEM stage footprint and descriptor updates across $E = 32$ groups ($m_{e} = 256$)}
+Consider $E = 32$ groups with $m_{e} = 256$ rows each ($\sum m_{e} = 8{,}192$) and $2\text{-CTA}$ tiles ($\text{MMA\_M} = 256 \Rightarrow 128\text{ rows/CTA}$, $\text{MMA\_N} = 256 \Rightarrow 128\text{ cols/CTA}$, $0.5\text{ B}$/FP4 element):
+\begin{itemize}
+\item \textbf{Ragged contiguous (\texttt{2Dx3D})}: $0$ in-kernel tensormap rewrites across all $32$ experts; one TMA descriptor spans the stacked buffer.
+\item \textbf{Pointer-array on \texttt{Sm100} ($\text{TileK} = 256$)}: each stage holds $(128 + 128) \times 256 \times 0.5\text{ B} = 32{,}768\text{ B}$ ($32\text{ KiB}$) of \texttt{A}+\texttt{B} per CTA, fitting deep multi-stage buffering across the $31$ group transitions (\texttt{tensormap.replace} + \texttt{cp\_fenceproxy}).
+\item \textbf{Pointer-array on \texttt{Sm103} ($\text{TileK} = 768$)}: each stage triples to $(128 + 128) \times 768 \times 0.5\text{ B} = 98{,}304\text{ B}$ ($96\text{ KiB}$) per CTA, leaving fewer SMEM stages to hide those $31$ per-group descriptor stalls when $m_{e} = 256$ launches only $1$ M-tile per group.
+\end{itemize}
+\end{workedexample}
+
+\subsection{Swap-AB for low-latency MoE decode}\label{ch15:swap-ab}
+
+In standard token-on-A MoE (\texttt{swap\_ab=False}), routed tokens occupy \texttt{tcgen05} operand A, whose hardware minimum tile height is $\text{MMA\_M} = 128$ rows.
+During decode ($T = 4, K = 8, E = 64$), an active expert typically receives $m_{e} = 1$ or $2$ tokens, so padding $m_{e} = 2 \to 128$ wastes $126 / 128 = \mathbf{98.4\%}$ of Tensor Core MMA rows.
+
+\textbf{Swap-AB} (\texttt{moe\_swap\_ab.py} in FlashInfer) exploits the transpose identity:
+
+\begin{equation}
+C_{e} = X_{e} W_{e}^{\mathsf{T}} \quad \Leftrightarrow \quad C_{e}^{\mathsf{T}} = W_{e} X_{e}^{\mathsf{T}}.
+\end{equation}
+
+By placing expert weights $W_{e}$ ($N \times K$, where $N = 2I = 3072$ or $H = 4096$ is a large multiple of $128$) on operand A ($\text{MMA\_M} = 128$, \textbf{0\% channel waste}) and placing routed tokens $X_{e}$ on operand B, we shrink operand B’s tile width down to $\text{MMA\_N} = 16$ (\texttt{route\_tile = 16}).
+At $m_{e} = 2$, padding drops $8\times$ from $128$ down to $16$ rows; once average tokens per active expert exceed $\bar{m}_{e} \ge 32$–$64$ (around $T \ge 512$), regular $\text{tile\_M} = 128$ regains the lead because larger $\text{MMA\_N} = 128$ tiles multiply weight reuse per SMEM load:
+
+\begin{lstlisting}[language=Python,title={labs/ch15/exp5\_e2e\_moe\_shared\_overlap\_cudagraph\_b300.py · Regular (tile\_M=128) vs Swap-AB (MMA\_N=16) MoE}]
+qcfg = QuantConfig(QuantFormat.NVFP4, QuantFormat.NVFP4, QuantFormat.BF16)
+v_reg = prepare_cute_dsl_weights(w1_bf16, w2_bf16, quant=qcfg, num_local_experts=E,
+                                 hidden_size=H, intermediate_size=I, swap_ab=False)
+v_swp = prepare_cute_dsl_weights(w1_bf16, w2_bf16, quant=qcfg, num_local_experts=E,
+                                 hidden_size=H, intermediate_size=I, swap_ab=True)
+moe_reg = CuteDslMoEWrapper(num_experts=E, top_k=K_TOP, hidden_size=H, intermediate_size=I,
+                            quant_mode="w4a4", swap_ab=False, use_cuda_graph=True)
+moe_swp = CuteDslMoEWrapper(num_experts=E, top_k=K_TOP, hidden_size=H, intermediate_size=I,
+                            quant_mode="w4a4", swap_ab=True, use_cuda_graph=True)
+# Decode tactic: route_tile=16, FC1/FC2 MMA=(128, 16), cluster=(1, 1) -> 8x less token padding!
+tactic_swp16 = (16, ((128, 16), (1, 1), False), ((128, 16), (1, 1), False), (4, 4), True)
+\end{lstlisting}
+
+\begin{practice}{3}{Swap-AB decode efficiency and SMEM traffic crossover}
+\label{ch15:p09}
+Compare SMEM tile bytes loaded per expert ($H = 4096, 2I = 3072$, NVFP4 $0.5625\text{ B/elem}$) between regular token-on-A ($\text{MMA\_M} = 128, \text{MMA\_N} = 128$) and Swap-AB weight-on-A ($\text{MMA\_M} = 128, \text{MMA\_N} = 16$) across $m_{e} \in \{1, 2, 8, 16, 17, 32, 128\}$.
+At what exact token count $m_{e}$ does regular layout load fewer total SMEM bytes than $\text{MMA\_N} = 16$ Swap-AB?
+
+\begin{solution}
+At $m_{e} \in [1, 16]$, Swap-AB needs $\lceil m_{e} / 16 \rceil = 1$ token tile, reading $W_{1}$ once ($3072 \times 4096 \times 0.5625 = 7,077,888\text{ B} = 6.75\text{ MiB}$) plus $24$ channel tiles $\times 16 \times 4096 \times 0.5625 = 884,736\text{ B}$ ($0.84\text{ MiB}$) of tokens, totaling $7,962,624\text{ B} = \mathbf{7.59\text{ MiB}}$.
+Regular $\text{MMA\_M} = 128$ needs 1 M-tile, reading $W_{1}$ once ($6.75\text{ MiB}$) plus $24 \times 128 \times 4096 \times 0.5625 = 7,077,888\text{ B}$ ($6.75\text{ MiB}$) of padded tokens, totaling $14,155,776\text{ B} = \mathbf{13.50\text{ MiB}}$ ($1.78\times$ more SMEM traffic and $8\times$ more MMA instructions).
+At $m_{e} = \mathbf{17}$, Swap-AB with fixed $\text{MMA\_N} = 16$ jumps to $\lceil 17 / 16 \rceil = 2$ tiles and reads $W_{1}$ \emph{twice} ($15,925,248\text{ B} = \mathbf{15.19\text{ MiB}} > 13.50\text{ MiB}$), which is why production Swap-AB tuners step $\text{MMA\_N}$ through $\{16, 32, 64, 128\}$ as $m_{e}$ grows.
+\end{solution}
+\end{practice}
+
+\section{Fused End-to-End MoE Pipeline: FC1 + SwiGLU + NVFP4 Re-Quantization + FC2 + Shared Expert}\label{ch15:end-to-end}
+
+A full MoE layer transforms $[T, H] \to [M_{\text{pad}}, 2I] \to [M_{\text{pad}}, I] \to [T, H]$ on the routed branch while evaluating $[T, H] \to [T, 2 S_{\text{shared}} I] \to [T, H]$ on the shared expert.
+Eliminating the $[M_{\text{pad}}, 2I]$ HBM round-trip (\xref{ch10:fusion}{Chapter 10, section 1}) and overlapping the shared expert behind router setup (\xref{ch12:sm-contention-fusion}{Chapter 14, section 5.4}) govern end-to-end latency.
+
+\subsection{Fusing SwiGLU and dynamic NVFP4 quantization between FC1 and FC2}\label{ch15:swiglu-quant-fusion}
+
+Between FC1 ($[M_{\text{pad}}, 2I]$) and FC2 ($[M_{\text{pad}}, I] \to [M_{\text{pad}}, H]$), an unfused PyTorch pipeline reads $[M_{\text{pad}}, 2I]$ BF16, writes $[M_{\text{pad}}, I]$ BF16 after SwiGLU, reads it again for \texttt{amax}, reads it a third time to quantize into \texttt{E2M1x2}, and launches extra permute kernels to swizzle \texttt{UE4M3} scales into \texttt{SWIZZLE\_32\_4\_4}.
+Fusing SwiGLU + block \texttt{amax} + \texttt{UE4M3} rounding + \texttt{E2M1x2} bit-packing + direct \texttt{SWIZZLE\_32\_4\_4} scale stores into one kernel (or directly into FC1’s epilogue, as \texttt{CuteDslMoEWrapper} does) cuts intermediate HBM writes from $2.0\text{ B/elem}$ (BF16) to $0.5625\text{ B/elem}$ (\texttt{NVFP4}) in a single pass while avoiding intermediate BF16 mantissa truncation:
+
+\begin{lstlisting}[language=Python,title={labs/ch15/exp\_p2\_cute\_py\_kernels\_b300.py · Fused CuTe Python SwiGLU + NVFP4 quant + SWIZZLE\_32\_4\_4}]
+@cute.kernel
+def fused_swiglu_nvfp4_quant_swizzle_kernel(
+    gFc1: cute.Tensor, gOutFp4: cute.Tensor, gOutSf: cute.Tensor, gSEnc: cute.Tensor,
+    R_valid: cutlass.Int32, M_pad: cutlass.Int32,
+    I: cutlass.Constexpr[int], BLOCK_BLK: cutlass.Constexpr[int], rk_blocks: cutlass.Constexpr[int],
+):
+    tid, _, _ = cute.arch.thread_idx()
+    row_i, blk_tile, _ = cute.arch.block_idx()
+    blk = blk_tile * BLOCK_BLK + tid                                   # 1 thread = one 16-elem NVFP4 block
+    if row_i < M_pad and blk < (I // 16):
+        row = cutlass.Int64(row_i)                                     # 64-bit row index safety!
+        swz_off = ((((row // 128) * rk_blocks + (blk // 4)) * 32 + (row % 32)) * 4 + ((row % 128) // 32)) * 4 + (blk % 4)
+        if row_i < R_valid:
+            s_enc = cutlass.Float32(gSEnc[0])
+            r_act = cute.make_rmem_tensor(cute.make_layout((16,)), cutlass.Float32)
+            amax = cutlass.Float32(0.0)
+            for j in cutlass.range_constexpr(16):
+                up = cutlass.Float32(gFc1[row, cutlass.Int64(blk * 16 + j)])
+                gt = cutlass.Float32(gFc1[row, cutlass.Int64(I + blk * 16 + j)])
+                act = (gt / (cutlass.Float32(1.0) + cute.math.exp(-gt))) * up
+                r_act[j] = act
+                if cute.math.absf(act) > amax: amax = cute.math.absf(act)
+            sf_fp32 = (amax / cutlass.Float32(6.0)) * s_enc
+            if sf_fp32 > cutlass.Float32(448.0): sf_fp32 = cutlass.Float32(448.0)
+            sf_e4m3 = cutlass.Float8E4M3FN(sf_fp32)
+            real_scale = cutlass.Float32(sf_e4m3) / s_enc              # divide by ROUNDED UE4M3 scale!
+            inv_scale = cutlass.Float32(1.0) / real_scale if real_scale > cutlass.Float32(0.0) else cutlass.Float32(0.0)
+            for p in cutlass.range_constexpr(8):
+                q_e = _round_e2m1_nibble(r_act[2 * p] * inv_scale)
+                q_o = _round_e2m1_nibble(r_act[2 * p + 1] * inv_scale)
+                gOutFp4[row, cutlass.Int64(blk * 8 + p)] = q_e | (q_o << cutlass.Uint8(4))
+            gOutSf[swz_off] = sf_e4m3
+        else:                                                          # zero-fill padded rows
+            for p in cutlass.range_constexpr(8):
+                gOutFp4[row, cutlass.Int64(blk * 8 + p)] = cutlass.Uint8(0)
+            gOutSf[swz_off] = cutlass.Float8E4M3FN(0.0)
+\end{lstlisting}
+
+Never multiply routed tokens by the router weight $w_{t,k}$ \emph{before} FC1 to save an epilogue multiply.
+Because SwiGLU multiplies the gated branch by the linear branch, scaling the input by $\alpha = w_{t,k}$ scales the output non-linearly:
+
+\begin{equation}
+\operatorname{SwiGLU}(\alpha x) = \big((\alpha x_{g}) \cdot \sigma(\alpha x_{g})\big) \odot (\alpha x_{u}) = \alpha^{2}\,\sigma(\alpha x_{g})\,(x_{g} \odot x_{u}) \;\neq\; \alpha \operatorname{SwiGLU}(x).
+\end{equation}
+Unlike ReLU (where $\operatorname{ReLU}(\alpha x) = \alpha \operatorname{ReLU}(x)$ for $\alpha \ge 0$), gated activations require router weights $w_{t,k}$ to multiply \textbf{after} FC2 during the unpermute reduction (\texttt{routing\_weights\_before\_fc2=False}).
+
+\begin{practice}{2}{Router weight placement bug hunt}
+\label{ch15:p06}
+Derive the elementwise ratio $\operatorname{SwiGLU}(\alpha x) / (\alpha \operatorname{SwiGLU}(x))$ for $\alpha \in (0, 1)$, and evaluate it at gate pre-activation $x_{g} = 1.0$ for router weights $\alpha \in \{0.8, 0.5, 0.25, 0.1\}$.
+
+\begin{solution}
+Dividing $\operatorname{SwiGLU}(\alpha x) = \alpha^{2}\,\sigma(\alpha x_{g})\,(x_{g} \odot x_{u})$ (section~\ref{ch15:swiglu-quant-fusion}) by $\alpha \operatorname{SwiGLU}(x) = \alpha x_{g} \sigma(x_{g}) x_{u}$ cancels $x_{g} x_{u}$ and leaves the exact ratio:
+$\rho(\alpha, x_{g}) = \alpha \cdot \sigma(\alpha x_{g}) / \sigma(x_{g})$.
+At $x_{g} = 1.0$ ($\sigma(1.0) = 0.731059$), evaluating $\rho(\alpha, 1.0)$ at $\alpha = [0.8, 0.5, 0.25, 0.1]$ gives $[0.8 \times 0.68997 / 0.73106, \; 0.5 \times 0.62246 / 0.73106, \; 0.25 \times 0.56218 / 0.73106, \; 0.1 \times 0.52498 / 0.73106] = \mathbf{[0.7550, 0.4257, 0.1922, 0.0718]}$ (and at $x_{g} = 2.0$: $\mathbf{[0.7557, 0.4150, 0.1767, 0.0624]}$), severely suppressing multi-expert contributions.
+\end{solution}
+\end{practice}
+
+\subsection{Overlapping the shared expert on an auxiliary CUDA stream inside CUDA Graphs}\label{ch15:shared-expert-overlap}
+
+In DeepSeek-V3 and Qwen3-MoE architectures, the layer output is $y = x + \operatorname{SharedMLP}(x) + \operatorname{RoutedMoE}(x)$.
+$\operatorname{SharedMLP}(x)$ depends \emph{only} on the layer input $x$—it does not wait for router logits, Top-$K$, histogram scan, or token permutation.
+
+By recording \texttt{fork\_ev} on \texttt{main\_stream} right before the router, waiting on \texttt{fork\_ev} in \texttt{aux\_stream}, running \texttt{SharedMLP(x)} on \texttt{aux\_stream} while \texttt{main\_stream} executes \texttt{router -> quantize -> CuteDslMoEWrapper}, and joining via \texttt{join\_ev} right before the residual add, both branches capture cleanly into a single multi-stream \texttt{torch.cuda.CUDAGraph} DAG:
+
+\begin{lstlisting}[language=Python,title={labs/ch15/exp5\_e2e\_moe\_shared\_overlap\_cudagraph\_b300.py · Dual-stream shared-expert CUDA Graph}]
+def step_dual_stream():
+    main_s = torch.cuda.current_stream()
+    fork_ev.record(main_s)                    # fork aux_stream BEFORE router & permutation
+    with torch.cuda.stream(aux_stream):
+        aux_stream.wait_event(fork_ev)
+        s_out = shared_mlp_bf16(x, w_sh_ug, w_sh_dn)
+        join_ev.record(aux_stream)
+    r_out = run_routed_only()                 # router + fp4_quantize + CuteDslMoEWrapper
+    main_s.wait_event(join_ev)                # join right before residual add
+    torch.add(x, r_out, out=out_ovl)
+    out_ovl.add_(s_out)
+    return out_ovl
+\end{lstlisting}
+
+At small-to-medium decode batches ($T \le 128$), the sequential router and permutation kernels leave most of B300’s 148 SMs idle, so \texttt{aux\_stream} hides the shared MLP behind routed setup.
+Once $T$ grows past $T^{*}$ (measured in section~\ref{ch15:b300-measured}) so that routed GEMMs saturate all 148 SMs and HBM bandwidth, concurrent streams compete for SMs and sequential execution overtakes dual-stream overlap.
+
+\begin{workedexample}{Dual-stream overlap gain vs SM contention from Experiment 5 (\texttt{exp5\_e2e\_overlap.log})}
+Using the logged CUDAGraph medians from section~\ref{ch15:b300-measured} ($E = 64, S_{\text{shared}} = 2, H = 4096, I = 1536$ on 148 B300 SMs):
+\begin{itemize}
+\item \textbf{Decode $T = 1$ (\texttt{SwapAB-16})}: sequential 1-stream graph runs in $105.6\text{ µs}$ and standalone shared MLP takes $31.4\text{ µs}$; dual-stream graph finishes in $91.4\text{ µs}$, hiding $105.6 - 91.4 = 14.2\text{ µs}$ behind router/permutation setup ($1.15\times$ speedup).
+\item \textbf{Crossover $T^{*} = 128$ (\texttt{Regular-128})}: sequential $238.8\text{ µs}$ vs dual-stream $235.1\text{ µs}$ ($3.7\text{ µs}$ net gain, $1.02\times$).
+\item \textbf{Saturated $T = 512$ (\texttt{Regular-128})}: routed GEMMs fill all 148 SMs, so concurrent \texttt{aux\_stream} contention slows dual-stream to $317.5\text{ µs}$ vs $287.9\text{ µs}$ sequential ($+29.6\text{ µs}$ penalty, $0.91\times$).
+\end{itemize}
+\end{workedexample}
+
+\section{Interactive Lab: MoE Routing, Padding, and NVFP4 Roofline Simulator}\label{ch15:lab}
+
+Vary batch size $T$, expert count $E$, Top-$K$, routing skew, tile size ($\text{tile\_M} = 128$ vs Swap-AB $\text{MMA\_N} = 16$), and precision (BF16 vs NVFP4) in the simulator below to watch $E_{\text{active}}$, $M_{\text{post\_pad}}$, $M_{\text{alloc}}$, TMEM column occupancy, and B300 roofline position update live.
+Five built-in presets reproduce our 116B decode floor ($126.4\text{ µs}$ / $\text{AI } 5.69$ weight-only, $126.7\text{ µs}$ / $\text{AI } 5.67$ including activation traffic), 116B prefill point, $T = 4$ Swap-AB decode, the 548-column TMEM double-buffering overflow, and section~\ref{ch15:three-counts}’s skewed 8-expert histogram.
+
+\duallab{ch15-fig06}{Interactive MoE Routing, Tile-Padding, TMEM Scale Budget \& B300 Roofline Explorer}
+
+\section{Production Pitfalls and Field Debugging Checklist}\label{ch15:pitfalls}
+
+\begin{enumerate}
+\item \textbf{Applying router weights before SwiGLU.}
+Produces finite, plausible-looking tensors with $>70\%$ relative L2 error (\texttt{exp4\_swiglu\_quant.log}) because $\operatorname{SwiGLU}(\alpha x)$ (section~\ref{ch15:swiglu-quant-fusion}) scales small weights as $\alpha^{2}$ instead of $\alpha$. Always apply $w_{t,k}$ after FC2 for gated activations.
+\item \textbf{Unzeroed padded scale-factor slots.}
+If padded rows $r \in [m_{e}, \operatorname{align\_up}(m_{e}, \text{tile\_M}))$ contain uninitialized \texttt{0x7F} (\texttt{NaN} in \texttt{E4M3}) in \texttt{SFA}, \texttt{UTCOMMA.BLOCK16} multiplies \texttt{0.0 * NaN = NaN} inside TMEM and corrupts valid rows sharing the tile or atomic scatter buffer. Always zero-fill padded \texttt{SFA} slots.
+\item \textbf{Packing per-expert scale factors without 128-row alignment.}
+Even if Swap-AB pads token rows to 16, each 512-byte \texttt{SWIZZLE\_32\_4\_4} scale atom spans 128 rows. Starting expert $e + 1$’s scale pointer at row $m_{0} = 37$ misaligns TMA by $9,472\text{ B}$ instead of $32,768\text{ B}$ (Practice~\ref{ch15:p10}). Pad every expert’s scale row count to $\operatorname{align\_up}(m_{e}, 128)$.
+\item \textbf{32-bit signed integer overflow in \texttt{[M\_alloc, 2I]} gather/scatter offsets.}
+At $R = 131,072$ and stride $32,768$, \texttt{int32} wraps at row $65,536$. Promote row IDs to \texttt{int64} before multiplying by hidden or intermediate strides.
+\item \textbf{Calling \texttt{F.scaled\_grouped\_mm} with NVFP4 on standard PyTorch wheels.}
+In PyTorch \texttt{2.13.0+cu130}, \texttt{F.grouped\_mm} supports BF16/FP16, while \texttt{aten::\_f4\_f4\_bf16\_grouped\_mm} requires a custom \texttt{USE\_MSLK} build. Use CuTe DSL (\texttt{Sm103GroupedBlockScaledGemmKernel} or FlashInfer \texttt{CuteDslMoEWrapper}) on B300.
+\end{enumerate}
+
+\section{Self-Check}\label{ch15:quiz}
+
+\begin{quiz}{Q1. An MoE layer with $E = 128, K = 8, H = 4096, I = 1536$ decodes $T = 16$ tokens activating 80 unique experts on one B300 (6,720.7 GB/s measured HBM). Why does NVFP4 speed up decode by $\approx 3.5\times$ over BF16 even though $T \cdot K = 128$ rows barely use Tensor Core peak?}
+\incorrect{Because NVFP4’s 13,500 TFLOP/s Tensor Core roof is $6\times$ higher than BF16’s 2,250 TFLOP/s roof.}{At $T = 16$, arithmetic intensity is $1.60$ FLOP/B (BF16) and $5.69$ FLOP/B (NVFP4), over $190\times$ below the Tensor Core ridge, so peak FLOP/s does not set runtime.}
+\correct{Because decode is HBM-weight-streaming bound, and NVFP4 ($0.5\text{ B}$ data + $0.0625\text{ B}$ \texttt{UE4M3} scale $= 0.5625\text{ B/param}$) shrinks the 80 streamed experts from 2,880.0 MiB to 810.0 MiB ($3.56\times$).}{Cutting compulsory HBM weight traffic by $2.0 / 0.5625 = 3.556\times$ lowers the HBM bandwidth floor from 449.3 µs to 126.4 µs.}
+\incorrect{Because NVFP4 skips inactive experts while BF16 must read all 128 experts.}{Both formats skip inactive experts (\texttt{0} tiles when $m_{e} = 0$); both read only the 80 active experts.}
+\end{quiz}
+
+\begin{quiz}{Q2. In DeepSeek-V3 grouped sigmoid routing, why must the normalization denominator add $+ 10^{-20}$ even though mathematically $\sigma(\ell) > 0$ for every finite $\ell$?}
+\incorrect{Because $\sigma(0) = 0$ when logits are zero-initialized.}{At $\ell = 0$, $\sigma(0) = 0.5$.}
+\correct{Because logits $\ell \le -104$ underflow $\sigma(\ell)$ to exact $0.0\text{f}$ in FP32, while positive load-balance biases $b_{e} > 0$ can still select those experts into the Top-$K$, causing $0.0 / 0.0 = \texttt{NaN}$ without $+ 10^{-20}$.}{Selection uses $\tilde{s}_{e} = \sigma(\ell_{e}) + b_{e}$ whereas combining weights gather unbiased $\sigma(\ell_{e})$, making an all-zero numerator and denominator reachable on real hardware.}
+\incorrect{Because \texttt{UE4M3} cannot represent numbers smaller than $10^{-20}$.}{Router normalization runs in FP32 before any \texttt{NVFP4} quantization.}
+\end{quiz}
+
+\begin{quiz}{Q3. Why does SM103’s FP4 Ultra grouped GEMM tile $K$ by $\text{TileK} = 768$ elements ($384\text{ B}$) and enable \texttt{lbo\_mode = 1} on \texttt{MMA2} and \texttt{MMA5}?}
+\incorrect{Because TMEM holds 768 columns on SM103 instead of 512 on SM100.}{SM103 TMEM still has 512 columns ($256\text{ KiB}$/SM).}
+\correct{Because one 128 B swizzled TMA SMEM atom holds 256 FP4 elements while one SM103 instruction consumes $K_{\text{inst}} = 96$ elements ($48\text{ B}$); $\operatorname{lcm}(256, 96) = 768$ spans three 128 B buffers across eight MMAs, and \texttt{MMA2} ($[96..144)\text{ B}$) and \texttt{MMA5} ($[240..288)\text{ B}$) straddle buffer boundaries.}{\texttt{lbo\_mode = 1} wraps the SMEM read from the end of one 128 B buffer into the start of the next without extra copies.}
+\incorrect{Because \texttt{UE4M3} block scales cover 96 elements each on SM103.}{Each \texttt{UE4M3} scale still covers 16 elements (\texttt{.block16}); one $K = 96$ instruction simply consumes $96 / 16 = 6$ scales per row.}
+\end{quiz}
+
+\begin{quiz}{Q4. Why must CUDA Graph preparation allocate $M_{\text{alloc}} = T \cdot K + E \cdot (\text{tile\_M} - 1)$ rows instead of reading $M_{\text{post\_pad}}$ from \texttt{moe\_align\_block\_size}?}
+\correct{Because $M_{\text{post\_pad}}$ depends on runtime router decisions and sits in GPU memory; reading it on the host requires a stream sync (illegal during graph capture), whereas $M_{\text{alloc}}$ is a routing-independent host upper bound.}{Fixed-address workspace buffers of size $M_{\text{alloc}}$ let the graph replay arbitrary token-to-expert skews safely via sentinel predication.}
+\incorrect{Because \texttt{tcgen05.mma} requires every expert to process the exact same number of tiles.}{Empty experts launch 0 tiles, and active experts process $\lceil m_{e} / \text{tile\_M} \rceil$ tiles dynamically on the device.}
+\incorrect{Because $M_{\text{post\_pad}}$ is always larger than $M_{\text{alloc}}$.}{$M_{\text{post\_pad}} \le M_{\text{alloc}}$ holds for every possible routing assignment.}
+\end{quiz}
+
+\section{Labs \& B300 Measurements}\label{ch15:labs-drills}
+
+All Chapter 15 code lives under \texttt{labs/ch15/} and \texttt{exercises/}.
+On any CPU machine, run \texttt{python3 labs/ch15/ch15\_moe\_nvfp4\_cpu.py} and \texttt{python3 -m pytest -q exercises/test\_practice\_ch15.py} to verify Worked Examples 1–4 and 6 and all 18 exercise/practice tests (\texttt{ALL CHECKS PASSED}).
+On a B300 node, \texttt{bash labs/ch15/run\_ch15\_exp.sh <1..5>} (or \texttt{run\_ch15\_b300\_part\_a.sh} and \texttt{run\_ch15\_b300\_part\_b.sh}) reproduces all five GPU experiments and Nsight Compute logs kept in \texttt{labs/ch15/logs/}.
+
+\subsection{Measured on NVIDIA B300}\label{ch15:b300-measured}
+
+Every GPU number in this chapter comes from single-GPU runs on an NVIDIA B300 SXM6 PC (\texttt{sm\_103a}, compute capability 10.3, 148 SMs, 275,040 MiB = 268.6 GiB HBM3e, 2,032 MHz max SM clock, 3,996 MHz max memory clock, 1,100.00 W power limit).
+All benchmarks ran under driver \texttt{580.178.04}, CUDA / \texttt{nvcc} / \texttt{ptxas} \texttt{13.4.92}, \texttt{nvdisasm} \texttt{13.5} (\texttt{cuda\_13.5.r13.5/compiler.39125733\_0}), Nsight Compute \texttt{2025.3.1.0}, GCC \texttt{11.4.0}, Python \texttt{3.13.5}, PyTorch \texttt{2.13.0+cu130} (cuDNN \texttt{92000}), Triton \texttt{3.7.1}, \texttt{nvidia-cutlass-dsl} \texttt{4.9.0}, \texttt{cuda-tile} \texttt{1.7.0}, FlashInfer \texttt{0.7.6.post1}, and \texttt{NVVM 23.0.0} (\texttt{nvidia-nvvm 13.4.92} plus Triton’s embedded \texttt{sm\_103a} LLVM backend; \texttt{labs/ch15/logs/env\_ch15.log}).
+
+\subsubsection*{Experiment 1: SM103 ($K = 96$, $\text{TileK} = 768$) vs SM100 ($K = 64$, $\text{TileK} = 256$) pointer-array grouped GEMM}
+
+\texttt{labs/ch15/exp1\_nvfp4\_sm103\_vs\_sm100\_grouped\_b300.py} (\texttt{labs/ch15/logs/exp1\_sm103\_grouped.log}) audits and benchmarks CuTe DSL’s pointer-array grouped NVFP4 kernels (\texttt{Float4E2M1FN} $\times$ \texttt{Float4E2M1FN} + \texttt{Float8E4M3FN} $\text{VS} = 16 \to$ BF16).
+Disassembling the compiled cubins confirms \texttt{Sm100GroupedBlockScaledGemmKernel} emits \textbf{4} \texttt{tcgen05.mma} (\texttt{UTCOMMA.BLOCK16}) and \textbf{12} \texttt{tcgen05.cp} (\texttt{UTCCP}) instructions per $\text{TileK} = 256$ mainloop step, whereas \texttt{Sm103GroupedBlockScaledGemmKernel} (7 warps = 224 threads) emits \textbf{8} \texttt{tcgen05.mma} and \textbf{36} \texttt{tcgen05.cp} instructions per $\text{TileK} = 768$ step, and all five 1-CTA / 2-CTA variants pass FP32 dequantized reference verification.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.27\linewidth}lrrrrr}
+\toprule
+\textbf{Grouped distribution} & \textbf{$(N, K)$} & \textbf{SM100 1-CTA} & \textbf{SM100 2-CTA} & \textbf{SM103 1-CTA} & \textbf{SM103 2-CTA (pad)} & \textbf{SM103 2-CTA ($K_{768}$)} \\
+\midrule
+Uniform $G = 8$ ($M = 2{,}048$) & $3072 \times 4096$ & 2,057.1 (25.1 µs) & \textbf{2,435.6} (21.2 µs) & 1,766.4 (29.2 µs) & 2,037.3 (25.3 µs) & 1,857.1 (26.0 µs) \\
+Uniform $G = 32$ ($M = 8{,}192$) & $3072 \times 4096$ & 2,497.3 (82.6 µs) & \textbf{3,270.7} (63.0 µs) & 2,121.1 (97.2 µs) & 2,523.1 (81.7 µs) & 2,633.6 (73.4 µs) \\
+Uniform $G = 64$ ($M = 16{,}384$) & $3072 \times 4096$ & 2,734.9 (150.8 µs) & \textbf{3,529.8} (116.8 µs) & 2,318.0 (177.9 µs) & 2,673.7 (154.2 µs) & 2,804.7 (137.8 µs) \\
+Zipf $G = 32$ ($\sum M = 16{,}384$) & $3072 \times 4096$ & 3,315.4 (124.4 µs) & \textbf{3,662.7} (112.6 µs) & 2,633.5 (156.6 µs) & 2,651.6 (155.5 µs) & 2,816.8 (137.2 µs) \\
+Zipf $G = 64$ ($\sum M = 24{,}576$) & $3072 \times 4096$ & 3,285.5 (188.2 µs) & \textbf{3,487.9} (177.3 µs) & 2,600.4 (237.8 µs) & 2,521.5 (245.3 µs) & 2,668.2 (217.3 µs) \\
+Zipf $G = 32$ DeepSeek ($\sum M = 16{,}384$) & $4096 \times 7168$ & 3,832.6 (251.0 µs) & \textbf{4,278.1} (224.9 µs) & 3,145.3 (305.9 µs) & 3,079.3 (312.4 µs) & 3,233.5 (286.9 µs) \\
+Zipf $G = 64$ DeepSeek ($\sum M = 24{,}576$) & $4096 \times 7168$ & 3,712.1 (388.8 µs) & \textbf{3,974.1} (363.1 µs) & 3,051.5 (472.9 µs) & 2,896.7 (498.2 µs) & 3,028.2 (459.5 µs) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Compare this pointer-array grouped result (cells report TFLOP/s and median µs; $K_{768} = 3,840$ or $6,912$) with Chapter 9’s dense $8192^{3}$ sweep (\xref{ch08:sm103}{Chapter 9, section 7}), where \texttt{Sm103} beat \texttt{Sm100} by 21.6\% (7,293.7 vs 6,000.4 TFLOP/s).
+Why does \texttt{Sm100} 2-CTA (\textbf{4,278.1 TFLOP/s} at $4096 \times 7168$) beat experimental pointer-array \texttt{Sm103} 2-CTA (\textbf{3,079.3 TFLOP/s} padded at $4096 \times 7168$; \textbf{3,233.5 TFLOP/s} at $K_{768} = 6,912$) on 32–64 ragged groups?
+Nsight Compute (\texttt{labs/ch15/logs/ncu\_exp1\_sm100\_2cta.txt} vs \texttt{ncu\_exp1\_sm103\_2cta.txt}) pinpoints the cause: \texttt{Sm100} sustains \textbf{68.27\%} Tensor Core pipe utilization (\texttt{sm\_\_pipe\_tensor\_cycles\_active}, 62.00\% \texttt{sm\_\_throughput}, 567.58 MiB = 595.15 MB DRAM read, 2.20 GiB = 2.36 GB L2).
+On \texttt{Sm103}, the $3\times$ wider $\text{TileK} = 768$ SMEM stage leaves fewer pipeline stages to hide per-group \texttt{tensormap.replace} and \texttt{tensormap.cp\_fenceproxy} stalls, dropping Tensor Core active cycles to \textbf{32.51\%} (34.04\% \texttt{sm\_\_throughput}, 547.29 MiB = 573.87 MB DRAM read, 2.71 GiB = 2.91 GB L2).
+
+Removing TMA padding waste ($K = 4096 \to 3840$ and $7168 \to 6912$) recovers 4.4\%–6.2\% at $G \ge 32$ on \texttt{Sm103}.
+PTX inspection also uncovered an upstream CuTe DSL 4.9.0 quirk: \texttt{Sm103GroupedBlockScaledGemmKernel} builds \texttt{tma\_atom\_a} as \texttt{Uint8} yet writes logical $K$ instead of $K / 2$ into \texttt{global\_dim[0]}, reading $+256\text{ B}$ past row $M - 1$ when $K \bmod 768 \ne 0$ (guarded by an 8 KiB zeroed tail in \texttt{exp1}).
+
+\subsubsection*{Experiment 2: DeepSeek-V3 grouped sigmoid router and GPU \texttt{moe\_align\_block\_size}}
+
+\texttt{labs/ch15/exp2\_router\_permute\_align\_b300.py} (\texttt{labs/ch15/logs/exp2\_router\_align.log}) verifies bit-exact GPU token alignment across all \textbf{120} $(E, T, \text{tile\_M}, \text{skew})$ configurations (\texttt{mismatches = 0}) and confirms on B300 hardware that $\ell = -108.0, b = +0.90$ produces \texttt{NaN} without $+ 10^{-20}$ and exact \texttt{0.0} with $+ 10^{-20}$.
+Our primary CuTe Python kernels in \texttt{labs/ch15/exp\_p2\_cute\_py\_kernels\_b300.py} (\texttt{labs/ch15/logs/exp\_p2\_cute\_py\_kernels.log}, compiled with \texttt{--enable-tvm-ffi}) match the FP32 router oracle (\texttt{ids\_eq=True}, $\max|\Delta w| = 8.94 \times 10^{-8}$) and CPU alignment oracle bit-for-bit, running the grouped sigmoid router in \textbf{6.18–8.25 µs} ($E = 64, T \le 1,024$; 32.79 µs at $T = 8,192$) and \textbf{10.28–12.34 µs} ($E = 256, T \le 1,024$; 69.57 µs at $T = 8,192$)—\textbf{11.2$\times$–21.6$\times$ faster} than \texttt{torch.compile} (\textbf{16.1$\times$–21.6$\times$} at $E = 64$ and \textbf{11.2$\times$–13.4$\times$} at $E = 256$, vs 131.70–138.37 µs at $T \le 1,024$ and 214.95–265.91 µs at $T = 8,192$)—and running single-CTA \texttt{align\_small\_fused\_kernel} in \textbf{6.21–8.24 µs} ($T = 1$) and \textbf{12.34–12.36 µs} ($T = 16$) across $\text{tile\_M} \in \{16, 64, 128, 256\}$.
+For secondary comparison, the Triton \texttt{dsv3\_grouped\_router\_kernel} runs in \textbf{10.05–10.81 µs} for $T \le 1,024$ (\textbf{12.4$\times$–13.8$\times$} over \texttt{torch.compile} and within 1.5 µs of softmax Top-8 at 8.80–9.85 µs, scaling to 26.91 µs at $E = 64$ and 45.35 µs at $E = 256$ for $T = 8,192$), while Triton \texttt{moe\_align\_block\_size} runs in \textbf{11.4–14.4 µs} ($T \le 16$), \textbf{31.3–36.0 µs} ($T \in \{128, 1024\}$), and \textbf{82.3 µs} ($E = 64$) / \textbf{120.1–120.3 µs} ($E = 256$) at $T = 8,192$.
+At Zipf decode $T = 16, E = 64$ ($R = 128$, $E_{\text{active}} = 43$), $\text{tile\_M} = 128$ inflates $M_{\text{post\_pad}}$ $43.00\times$ to $5,504$ rows, whereas Swap-AB $\text{tile\_M} = 16$ cuts $M_{\text{post\_pad}}$ $8\times$ to \textbf{688 rows} ($5.38\times$).
+
+\subsubsection*{Experiment 3: Decode-to-prefill MoE crossover and Swap-AB ($\text{MMA\_N} = 16$)}
+
+\texttt{labs/ch15/exp3\_decode\_vs\_prefill\_roofline\_b300.py} (\texttt{labs/ch15/logs/exp3\_decode\_prefill.log}, plotted in Figure~\ref{ch15-fig05}) sweeps $T \in \{1, 4, 16, 64, 256, 1024, 4096, 8192\}$ for a 64-expert layer ($K = 8, H = 4096, I = 1536$: 2,304.0 MiB in BF16 vs \textbf{648.0 MiB} in NVFP4).
+At $T = 64$, CuTe DSL NVFP4 regular and Swap-AB agree to \textbf{0.999995} cosine similarity, match the exact 2-layer W4A4 dequantized oracle to \textbf{0.998482}, and match unquantized BF16 \texttt{F.grouped\_mm} to \textbf{0.97201}.
+
+\begin{tablewrap}
+\begin{tabular}{rrrrrrrrcr}
+\toprule
+\textbf{$T$} & \textbf{$E_{\text{act}}$} & \textbf{BF16 \texttt{grouped\_mm}} & \textbf{BF16 Triton} & \textbf{NVFP4 Reg} & \textbf{NVFP4 Swap-AB} & \textbf{NVFP4 / BF16} & \textbf{Swap / Reg} & \textbf{Best GB/s} & \textbf{Best TFLOP/s} \\
+\midrule
+1 & 8 & 250.0 µs & 268.2 µs & 474.9 µs & 441.4 µs & 0.57$\times$ & \textbf{1.08$\times$} & 192.7 & 0.7 \\
+4 & 18 & 317.5 µs & 318.7 µs & 470.8 µs & 441.9 µs & 0.72$\times$ & \textbf{1.07$\times$} & 433.7 & 2.7 \\
+16 & 32 & 418.8 µs & 397.2 µs & 473.8 µs & 442.2 µs & 0.95$\times$ & \textbf{1.07$\times$} & 773.0 & 10.9 \\
+64 & 52 & 591.9 µs & 539.7 µs & 473.9 µs & \textbf{447.0 µs} & \textbf{1.32$\times$} & \textbf{1.06$\times$} & 1,253.9 & 43.2 \\
+256 & 61 & 744.3 µs & 732.1 µs & 477.1 µs & \textbf{447.4 µs} & \textbf{1.66$\times$} & \textbf{1.07$\times$} & 1,523.3 & 172.8 \\
+1024 & 64 & 1,284.0 µs & 1,418.0 µs & \textbf{500.2 µs} & 506.5 µs & \textbf{2.57$\times$} & 0.99$\times$ & 1,628.8 & 618.2 \\
+4096 & 64 & 3,272.7 µs & 4,027.7 µs & \textbf{586.2 µs} & 1,729.1 µs & \textbf{5.58$\times$} & 0.34$\times$ & 2,082.3 & \textbf{2,110.3} \\
+8192 & 64 & 6,067.8 µs & — & \textbf{886.8 µs} & 3,345.8 µs & \textbf{6.84$\times$} & 0.27$\times$ & 1,986.5 & \textbf{2,789.8} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Three hardware lessons stand out in this table (with all multi-run logs archived in \texttt{labs/ch15/logs/runs/}; under 256 MiB L2-flushed cold decode, $T = 64$ runs in 613.0 µs BF16 at 3,218.3 GB/s vs 468.1 µs NVFP4 Swap-AB, $1.31\times$, spanning 1.28$\times$–1.35$\times$ across the five kept runs).
+First, in \emph{eager} Python (\texttt{use\_cuda\_graph=False}), multi-kernel TVM-FFI host dispatch pins \texttt{CuteDslMoEWrapper} around $\approx 441\text{–}447\text{ µs}$ for $T \le 256$—hiding NVFP4’s HBM advantage until $T = 64$ ($1.32\times$) and proving why CUDA Graph capture (Experiment 5 below, which drops $T = 1$ to \textbf{91.4 µs}) is mandatory for W4A4 decode.
+Second, Swap-AB ($\text{MMA\_N} = 16$) consistently beats regular $\text{tile\_M} = 128$ by \textbf{1.06$\times$–1.08$\times$} across $T = 1..256$, crosses $1.0\times$ right at $T = 1,024$ ($0.99\times$), and falls $2.95\times$–$3.77\times$ behind at $T = 4,096..8,192$ (where NVFP4 regular runs in \textbf{586.2 µs} / \textbf{2,110.3 TFLOP/s} = \textbf{5.58$\times$} BF16 at $T = 4,096$, reproducing at 585.2–590.4 µs / 2,095.2–2,113.6 TFLOP/s across four steady-state runs vs one initial cold-GPU boost run at 526.8 µs / 2,347.9 TFLOP/s in \texttt{exp3\_job7244849\_initial.log}) as fixed 16-token tiles reload weights repeatedly.
+Third, in prefill ($T = 8,192$), contiguous ragged NVFP4 reaches \textbf{2,789.8 TFLOP/s} end-to-end (886.8 µs vs 6,067.8 µs BF16 \texttt{F.grouped\_mm} at 407.7 TFLOP/s, \textbf{6.84$\times$}; 885.6–889.5 µs / 2,781.4–2,793.4 TFLOP/s across steady-state runs, and 853.0 µs / 2,900.3 TFLOP/s in \texttt{exp3\_job7244849\_initial.log}), including routing, quantization, SwiGLU, and unpermute.
+
+\dualfigure{ch15-fig05}{Measured NVIDIA B300 MoE roofline and decode-to-prefill crossover across batch sizes $T = 1$ to $8,192$ comparing BF16 \texttt{F.grouped\_mm} against CuTe DSL \texttt{NVFP4} regular (\texttt{tile\_M = 128}) and Swap-AB (\texttt{MMA\_N = 16}).}
+
+\subsubsection*{Experiment 4: Fused SwiGLU + dynamic NVFP4 quantization + \texttt{SWIZZLE\_32\_4\_4} bridge}
+
+\texttt{labs/ch15/exp4\_fused\_swiglu\_nvfp4\_quant\_b300.py} (\texttt{labs/ch15/logs/exp4\_swiglu\_quant.log}) first verifies that applying router weights before SwiGLU corrupts MoE outputs with a \textbf{72.76\%} relative L2 error.
+On $1,024 \times 1,536$ activations ($R_{\text{valid}} = 900$, rows $900..1023$ padded), dual-level NVFP4 achieves \textbf{20.88 dB} SQNR vs MXFP4’s 16.71 dB (\textbf{+4.17 dB}) on Gaussian inputs and \textbf{24.53 dB} vs 16.52 dB (\textbf{+8.00 dB}) under 1\% $12\times$ heavy-tail outliers.
+Our primary CuTe Python fused kernel (\texttt{labs/ch15/exp\_p2\_cute\_py\_kernels\_b300.py}, \texttt{labs/ch15/logs/exp\_p2\_cute\_py\_kernels.log}) matches the direct FP32 oracle bit-for-bit (\texttt{exact\_fp4=True}, \texttt{exact\_sf=True}, poisoned padded rows zeroed) across all six $M_{\text{post\_pad}} \in \{1024, 8192, 32768\} \times I \in \{1536, 4096\}$ shapes while avoiding the 1.58\%–2.34\% rounding drift of an intermediate BF16 store.
+
+Fused CuTe Python runs in \textbf{8.3 µs} (863.9 GB/s) at $1{,}024 \times 1{,}536$ and \textbf{14.5 µs} (1,322.8 GB/s) at $1{,}024 \times 4{,}096$ up to \textbf{256.4 µs} (\textbf{2,388.5 GB/s}, \textbf{33.57$\times$} faster than unfused PyTorch’s 8,608.3 µs and \textbf{1.26$\times$} faster than fused Triton, 584.00 MiB minimum traffic) at $32{,}768 \times 4{,}096$.
+For secondary comparison, fused Triton (\texttt{pad\_max = 0.0}, 0.00 relative L2 difference) runs in \textbf{26.1–26.4 µs} at $M_{\text{post\_pad}} = 1,024$ (\textbf{12.25$\times$} and \textbf{15.13$\times$} over unfused PyTorch; 26.0–26.7 µs across five reruns in \texttt{labs/ch15/logs/runs/}, 22.7–23.0 µs initial boost in \texttt{exp4\_job7244850\_initial.log}) up to \textbf{324.1 µs} (\textbf{1,889.3 GB/s}; 1,886.8–1,897.7 GB/s across reruns, 1,914.9 GB/s initial, \textbf{26.56$\times$} over unfused and \textbf{1.48$\times$–2.48$\times$} over \texttt{torch.compile}, with \textbf{2.22$\times$–2.48$\times$} above $1{,}024 \times 1{,}536$) at $32{,}768 \times 4{,}096$.
+At $M_{\text{post\_pad}} = 8,192, I = 4,096$ (89.4 µs fused vs 198.4 µs \texttt{torch.compile} vs 2,271.0 µs unfused, \textbf{25.39$\times$}), Nsight Compute (\texttt{ncu\_exp4\_unfused.txt} vs \texttt{ncu\_exp4\_fused.txt}) records \textbf{52} ATen kernel launches and \textbf{7,514.06 MiB} (7,879.06 MB) of DRAM traffic unfused vs \textbf{2} launches and \textbf{129.25 MiB} (135.53 MB) fused—a \textbf{58.1$\times$ physical HBM traffic reduction}.
+
+\subsubsection*{Experiment 5: End-to-end MoE block with dual-stream shared-expert CUDA Graphs}
+
+\texttt{labs/ch15/exp5\_e2e\_moe\_shared\_overlap\_cudagraph\_b300.py} (\texttt{labs/ch15/logs/exp5\_e2e\_overlap.log}) benchmarks a complete single-GPU DeepSeek-style MoE block ($E = 64$, $S_{\text{shared}} = 2 \Rightarrow I_{\text{shared}} = 3,072$, $K = 8, H = 4096, I = 1536$, using Swap-AB for $T \le 32$ and regular $\text{tile\_M} = 128$ for $T \ge 128$):
+
+\begin{tablewrap}
+\begin{tabular}{rlrrrrrrrr}
+\toprule
+\textbf{$T$} & \textbf{Routed mode} & \textbf{Routed eager} & \textbf{Shared eager} & \textbf{Eager 1-str} & \textbf{Eager 2-str} & \textbf{Graph 1-str} & \textbf{Graph 2-str} & \textbf{Graph / Eager} & \textbf{2-str / 1-str} \\
+\midrule
+1 & \texttt{SwapAB-16} & 945.2 µs & 31.4 µs & 1,052.9 µs & 1,097.4 µs & 105.6 µs & \textbf{91.4 µs} & \textbf{12.00$\times$} & \textbf{1.15$\times$} \\
+8 & \texttt{SwapAB-16} & 948.0 µs & 32.3 µs & 1,072.9 µs & 1,102.1 µs & 162.9 µs & \textbf{148.5 µs} & \textbf{7.42$\times$} & \textbf{1.10$\times$} \\
+32 & \texttt{SwapAB-16} & 1,063.3 µs & 40.8 µs & 1,200.7 µs & 1,239.1 µs & 199.3 µs & \textbf{192.7 µs} & \textbf{6.43$\times$} & \textbf{1.03$\times$} \\
+128 & \texttt{Regular-128} & 1,110.0 µs & 41.0 µs & 1,234.6 µs & 1,269.3 µs & 238.8 µs & \textbf{235.1 µs} & \textbf{5.40$\times$} & \textbf{1.02$\times$} \\
+512 & \texttt{Regular-128} & 1,086.1 µs & 47.7 µs & 1,236.0 µs & 1,272.6 µs & \textbf{287.9 µs} & 317.5 µs & \textbf{4.01$\times$} & 0.91$\times$ \\
+2048 & \texttt{Regular-128} & 1,093.2 µs & 127.2 µs & 1,244.3 µs & 1,277.8 µs & 565.2 µs & \textbf{547.5 µs} & \textbf{2.33$\times$} & 1.03$\times$ \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In eager mode, host Python event and stream dispatch makes dual-stream execution slightly slower than sequential (1,097.4 µs vs 1,052.9 µs at $T = 1$).
+Once captured into a multi-stream \texttt{CUDAGraph} (36 CUDA kernel launches per step—180 across 5 profiled replays in Kineto—replayed as one hardware DAG), $T = 1$ latency drops \textbf{12.00$\times$} to \textbf{91.4 µs}.
+Within Experiment 5, that 91.4 µs full-block graph replay (including shared MLP + residual join) is \textbf{1.15$\times$ faster} than single-stream graph replay (105.6 µs, hiding 14.2 µs of the 31.4 µs shared MLP behind router and permutation setup) and \textbf{10.34$\times$ faster} than Experiment 5’s own eager routed-only NVFP4 path (945.2 µs)—and even \textbf{2.74$\times$ faster} than Experiment 3’s eager BF16 \texttt{F.grouped\_mm} routed-only latency at $T = 1$ (250.0 µs; 243.8–251.2 µs across the kept runs in \texttt{labs/ch15/logs/runs/}).
+Dual-stream overlap wins up to the empirical crossover threshold \textbf{$T^{*} = 128$} ($1.02\times$); at $T = 512$, routed GEMMs saturate all 148 SMs and concurrent stream contention slows dual-stream to 317.5 µs vs \textbf{287.9 µs} sequential ($0.91\times$).
+
+\section{Practice Problems}\label{ch15:practice}
+
+Having worked the nine single-concept drills inline across sections~\ref{ch15:why-moe}--\ref{ch15:end-to-end}, tackle the three integrative debugging, coding, and system-design problems below on paper before opening each solution.
+
+\begin{practice}{3}{Auditing 32-bit stride overflow and unaligned expert scale pointers}
+\label{ch15:p10}
+A CuTe Python kernel processes $T = 16,384, K = 8$ ($R = 131,072$) with $2I = 32,768$ using \texttt{offset = cutlass.Int32(row) * two\_I}, and (with FC1 hidden width $H = 4,096$, i.e.\ $256\text{ scale B/row}$) starts expert 1’s \texttt{SFA} pointer immediately after expert 0’s $m_{0} = 37$ rows ($37 \times 256\text{ B} = 9,472\text{ B}$).
+Find the exact row where \texttt{offset} overflows and the correct byte offset for expert 1’s \texttt{SFA} base.
+
+\begin{solution}
+With \texttt{two\_I = 32768} ($2^{15}$), \texttt{cutlass.Int32(row) * 32768} reaches $2^{31} = 2,147,483,648$ at \texttt{row = 65536} ($2^{16}$), wrapping signed 32-bit \texttt{cutlass.Int32} to \texttt{-2,147,483,648} and corrupting all $65,536$ rows in \texttt{[65536, 131072)}; cast first via \texttt{cutlass.Int64(row) * two\_I}.
+For \texttt{SFA} ($I = 16,384$, so $1,024$ scale cols $= 256$ atoms of 4 cols along $K$), one 128-row scale strip occupies $256 \times 512\text{ B} = 131,072\text{ B}$ ($128.0\text{ KiB}$, or $32,768\text{ B} = \mathbf{32.0\text{ KiB}}$ at $I = 4,096$ where $64$ atoms $\times 512\text{ B} = \mathbf{32,768\text{ B}}$).
+Padding $m_{0} = 37 \to \operatorname{align\_up}(37, 128) = 128$ rows (zeroing the $91$ padded rows) places expert 1 at byte $\mathbf{32,768}$ ($32.0\text{ KiB}$ at $I = 4,096$, or $131,072\text{ B} = 128.0\text{ KiB}$ at $I = 16,384$), aligned to both 16 B TMA and the 512 B atom.
+\end{solution}
+\end{practice}
+
+\begin{practice}{4}{Coding: fused SwiGLU + dynamic NVFP4 quantizer + 128x4 swizzler}
+\label{ch15:p11}
+Write a vectorized NumPy/PyTorch function taking \texttt{fc1\_out[M\_pad, 2I]} (\texttt{up} in \texttt{[:I]}, \texttt{gate} in \texttt{[I:]}) and boolean \texttt{valid\_mask[M\_pad]}, returning packed \texttt{uint8} \texttt{E2M1x2} \texttt{[M\_pad, I // 2]}, flattened \texttt{SWIZZLE\_32\_4\_4} \texttt{UE4M3} scales, and scalar \texttt{global\_scale}, with zeroed padded rows and SQNR $> 19.5\text{ dB}$.
+
+\begin{solution}
+\textbf{(a) Masked SwiGLU and global scale.}
+Slice \texttt{up = fc1\_out[:, :I]} and \texttt{gate = fc1\_out[:, I:]}, evaluate $\texttt{act} = \operatorname{silu}(\texttt{gate}) \odot \texttt{up}$ where \texttt{valid\_mask[:, None]} holds and $0.0$ elsewhere (so uninitialized pad rows never inflate the tensor peak), and set $s_{\text{enc}} = 2688.0 / \max |\texttt{act}|$ with $\texttt{global\_scale} = 1.0 / s_{\text{enc}}$.
+
+\textbf{(b) Dual-level 16-element quantization and nibble packing.}
+Reshape \texttt{act} to \texttt{[M\_pad, I // 16, 16]}, round each block’s $(\max |x| / 6.0) \cdot s_{\text{enc}}$ to \texttt{UE4M3} ($\le 448.0$, $0.0$ on masked rows), divide block elements by the already-rounded $s_{\text{real}} = s_{\text{fp8}} / s_{\text{enc}}$, round-to-nearest-even onto the 4-bit \texttt{E2M1} grid, and pack adjacent nibbles via \texttt{codes[:, 0::2] | (codes[:, 1::2] << 4)}.
+
+\textbf{(c) 512-byte \texttt{SWIZZLE\_32\_4\_4} scale packing.}
+Reshape the 2D \texttt{[M\_pad, I // 16]} scale array ($M_{\text{pad}}$ a multiple of $128$, $I / 16$ a multiple of $4$) to \texttt{(M\_pad // 128, 4, 32, (I // 16) // 4, 4)}, transpose to \texttt{(0, 3, 2, 1, 4)}, and flatten so every 512-byte atom matches \texttt{tcgen05.cp...32x128b.warpx4}.
+\end{solution}
+\end{practice}
+
+\begin{practice}{4}{System design: CUDA-Graph token bucketing and dual-stream threshold}
+\label{ch15:p12}
+Given $E = 64, K = 8, H = 4096, I = 1536$ ($\text{tile\_M} = 128$) on one B300 with a $2.0\text{ GiB}$ total CUDA-Graph workspace budget and Experiment 5’s measured CUDAGraph curve (section~\ref{ch15:b300-measured}: dual-stream wins through $T = 128$ at $235.1\text{ µs}$ vs $238.8\text{ µs}$ and loses by $T = 512$ at $317.5\text{ µs}$ vs $287.9\text{ µs}$ once routed GEMMs saturate all 148 SMs), design an 8-bucket CUDA-Graph schedule $\{2, 8, 32, 128, 256, 512, 1024, 4096\}$, choose \texttt{SHARED\_EXPERTS\_STREAM\_TOKEN\_THRESHOLD}, and verify total workspace bytes across all four per-bucket intermediate buffers (\texttt{[M\_alloc, H]} NVFP4, \texttt{[M\_alloc, 2I]} BF16, \texttt{[M\_alloc, I]} NVFP4, and \texttt{[M\_alloc, H]} BF16).
+
+\begin{solution}
+Set \texttt{SHARED\_EXPERTS\_STREAM\_TOKEN\_THRESHOLD = 128}: capture dual-stream \texttt{main\_stream + aux\_stream} graphs for buckets $\{2, 8, 32, 128\}$ (using Swap-AB for $T \le 32$) and single-stream sequential graphs for $\{256, 512, 1024, 4096\}$.
+Each padded workspace row consumes $4096 \times 0.5625 + 3072 \times 2 + 1536 \times 0.5625 + 4096 \times 2 = 2,304 + 6,144 + 864 + 8,192 = \mathbf{17,504\text{ B/row}}$.
+Summing $M_{\text{alloc}}(T) = 8T + 64 \times 127 = 8T + 8,128$ across the 8 buckets ($\sum T = 6,058$) gives $8 \times 6,058 + 8 \times 8,128 = \mathbf{113,488\text{ rows}}$, or $113,488 \times 17,504\text{ B} = 1,986,493,952\text{ B} = \mathbf{1.850\text{ GiB}} \le 2.0\text{ GiB}$ (and sharing one graph memory pool across mutually exclusive buckets lowers peak residency to the single $T = 4096$ bucket at $40,896 \times 17,504\text{ B} = \mathbf{0.667\text{ GiB}}$).
+\end{solution}
+\end{practice}
+
+\section{Summary and Bridge to Chapter 16}\label{ch15:summary}
+
+\begin{itemize}
+\item Mixture-of-Experts decouples model capacity ($3EHI$) from active FLOPs per token ($6KHI$), turning small-batch decode into an HBM weight-streaming workload ($E_{\text{active}} = E(1 - (1 - K/E)^{T})$) and prefill into a ragged Tensor Core workload.
+\item DeepSeek-V3’s grouped sigmoid + bias router eliminates auxiliary load-balancing loss by selecting experts with biased $\tilde{s} = \sigma(\ell) + b$ while weighting outputs with unbiased $\sigma(\ell)$ guarded by $+ 10^{-20}$ against FP32 underflow at $\ell \le -104$.
+\item GPU token permutation separates logical assignments $R = TK$, device-only padded rows $M_{\text{post\_pad}}$, and static CUDA-Graph capacity $M_{\text{alloc}} = TK + E(\text{tile\_M} - 1)$, using 64-bit offsets and zeroed padded scale rows.
+\item Dual-level \texttt{NVFP4} ($0.5625\text{ B/param}$) compresses expert weights $3.56\times$, gains $+6.39\text{ dB}$ SQNR over \texttt{MXFP4} on outlier blocks, and shares an identical 512-byte \texttt{SWIZZLE\_32\_4\_4} GMEM layout across SM100 and SM103 via CuTe \texttt{coalesce}.
+\item SM103’s $K_{\text{inst}} = 96$ (\texttt{UTCOMMA.BLOCK16}) tiles $\operatorname{lcm}(256, 96) = 768$ FP4 elements across three 128 B SMEM buffers using \texttt{lbo\_mode = 1} wrap on \texttt{MMA2} and \texttt{MMA5}, while Swap-AB ($\text{MMA\_N} = 16$) slashes decode tile-padding waste by up to $8\times$.
+\end{itemize}
+
+\begin{callout}{Bridge to Chapter 16: from multi-kernel MoE graphs to persistent megakernels}
+Even inside a captured CUDA Graph, a 60-layer MoE decode step still crosses hundreds of kernel boundaries and global barriers between attention, routing, FC1, FC2, and communication.
+Chapter 16 asks the next question: how do we collapse those boundaries into a single persistent megakernel using Blackwell Cluster Launch Control (\texttt{UGETNEXTWORKID}) and GPU release-acquire barriers?
+\end{callout}
+
+\section{Further Reading}\label{ch15:further}
+
+\begin{refcards}
+\refcard{https://arxiv.org/abs/2412.19437}{DeepSeek-AI}{DeepSeek-V3 Technical Report (arXiv:2412.19437)}{Introduces auxiliary-loss-free sigmoid + dynamic-bias grouped Top-K routing, fine-grained routed + shared experts, and multi-stream communication/compute overlap.}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html}{NVIDIA}{PTX ISA 9.5 (§9.7.18 tcgen05.mma, .kind::mxf4nvf4, lbo\_mode)}{Specifies SM100 and SM103 block-scaled MMA instructions, TMEM quadrant layout, \texttt{tcgen05.cp...warpx4}, and SM103 circular SMEM descriptor wrap.}
+\refcard{https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/}{NVIDIA Technical Blog}{Inside NVIDIA Blackwell Ultra}{Architecture overview of B300 (SM103), 268.6 GiB HBM3e (275,040 MiB device-reported), 256 KiB TMEM/SM, and dense NVFP4 throughput.}
+\refcard{https://docs.nvidia.com/cutlass/latest/index.html}{NVIDIA CUTLASS}{CUTLASS \& CuTe Python DSL Documentation}{Guides for block-scaled \texttt{tcgen05} GEMMs, \texttt{Sm1xxBlockScaledBasicChunk}, and \texttt{Sm103GroupedBlockScaledGemmKernel}.}
+\refcard{https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/examples/python/CuTeDSL/cute/blackwell/kernel/blockscaled_grouped_gemm/sm103_grouped_blockscaled_gemm.py}{NVIDIA CUTLASS · GitHub}{sm103\_grouped\_blockscaled\_gemm.py (commit b2f249ac)}{Reference CuTe DSL implementation of 7-warp SM103 $K = 96$, $\text{TileK} = 768$ grouped NVFP4 GEMM.}
+\refcard{https://github.com/flashinfer-ai/flashinfer}{FlashInfer Team}{FlashInfer Blackwell CuTe-DSL Fused MoE \& Swap-AB}{Production W4A4 \texttt{CuteDslMoEWrapper} and 16-row Swap-AB decode tactics on SM100 and SM103.}
+\end{refcards}

@@ -1,0 +1,51 @@
+$ $T/v/bin/python tools/runwithdump.py k4_cutile_attention kernels/official/cutile_AttentionFMHA.py
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+--- Running cuTile Fused Multi-Head Attention (FMHA) Sample ---
+  Configuration:
+  Batch Size: 2
+  Number of Heads: 8
+  Query Sequence Length: 128
+  KV Sequence Length: 128
+  Head Dimension (D_k): 64
+  Value Dimension (D_v): 64
+  Data Type: torch.float16
+Input Q shape: torch.Size([2, 8, 128, 64])
+Input K shape: torch.Size([2, 8, 128, 64])
+Input V shape: torch.Size([2, 8, 128, 64])
+
+--- Test 1: Non-Causal Attention ---
+cuTile FMHA Output shape (Non-Causal):torch.Size([2, 8, 128, 64]),
+        dtype:torch.float16
+Correctness check disabled
+
+--- Test 2: Causal Attention ---
+cuTile FMHA Output shape (Causal): torch.Size([2, 8, 128, 64]),
+            dtype: torch.float16
+Correctness check disabled
+
+--- Test 3: Causal Attention with autotuning and performance benchmarking ---
+New Configuration:
+Input Q shape: torch.Size([8, 16, 1024, 64])
+Input K shape: torch.Size([8, 16, 1024, 64])
+Input V shape: torch.Size([8, 16, 1024, 64])
+9 succeeded, 0 failed
+* namespace(TILE_M=128, TILE_N=128, num_ctas=1, occupancy=2):   41.5±0.4 us (15 samples)
+  namespace(TILE_M=64, TILE_N=64, num_ctas=1, occupancy=4)  :   52.9±0.5 us (15 samples)
+  namespace(TILE_M=128, TILE_N=128, num_ctas=1, occupancy=1):   58.2±0.1 us ( 5 samples)
+  namespace(TILE_M=256, TILE_N=32, num_ctas=2, occupancy=2) :   66.5±0.1 us ( 5 samples)
+  namespace(TILE_M=128, TILE_N=128, num_ctas=2, occupancy=2):   68.6±0.0 us ( 5 samples)
+  namespace(TILE_M=64, TILE_N=32, num_ctas=1, occupancy=2)  :   75.4±0.6 us (10 samples)
+  namespace(TILE_M=256, TILE_N=128, num_ctas=1, occupancy=2):   79.1±0.4 us (10 samples)
+  namespace(TILE_M=32, TILE_N=32, num_ctas=1, occupancy=1)  :  293.9±0.0 us ( 5 samples)
+  namespace(TILE_M=64, TILE_N=64, num_ctas=2, occupancy=1)  : 1102.5±0.8 us ( 5 samples)
+cuTile FMHA Output shape (Causal): torch.Size([8, 16, 1024, 64]),
+            dtype: torch.float16
+Correctness check disabled
+Benchmark results:
+  cuTile FMHA with tuned parameters: 0.03583 ms
+  torch FMHA: 0.03695 ms
+Speedup with autotuned parameters: 1.031x
+
+--- cuTile Fused Multi-Head Attention (FMHA) Sample execution complete ---
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k4_cutile_attention.cubin']
+[exit=0]

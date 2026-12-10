@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" role="img" aria-label="Default state of Parallelism Estimator lab: 70B model on 64 B300 GPUs (tp=8, pp=1, dp=8, ZeRO-1)" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <text x="20" y="24" font-size="15" font-weight="700" fill="#111827">Parallelism &amp; Overlap Estimator — Default Preset: 70B on 64 × B300 (tp=8, pp=1, dp=8, ZeRO-1)</text>
+  <text x="20" y="43" font-size="12" fill="#64748b">NVLink 5 = 720 GB/s/GPU (intra-node TP) · InfiniBand = 40 GB/s/GPU (inter-node DP, 8 buckets) · T = 4M tok/step · assumed MFU 0.40</text>
+
+  <!-- Left Panel: Per-GPU Memory Stack -->
+  <rect x="20" y="56" width="236" height="266" rx="6" fill="#f8fafc" stroke="#dfe1e6" stroke-width="1"/>
+  <text x="34" y="76" font-size="12.5" font-weight="700" fill="#111827">(a) Memory per GPU (GiB)</text>
+  <line x1="40" x2="152" y1="82.5" y2="82.5" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <text x="156" y="86.5" font-size="11" font-weight="600" fill="#dc2626">268.6 GiB B300</text>
+
+    <rect x="52" y="253.0" width="84" height="11.0" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+  <rect x="52" y="242.0" width="84" height="11.0" fill="#e2e8f0" stroke="#64748b" stroke-width="1"/>
+  <rect x="52" y="233.7" width="84" height="8.3" fill="#d1fae5" stroke="#059669" stroke-width="1"/>
+  <rect x="52" y="221.1" width="84" height="12.6" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <line x1="40" x2="152" y1="264.0" y2="264.0" stroke="#94a3b8" stroke-width="1.2"/>
+
+  <g font-size="11" fill="#334155">
+    <text x="144" y="196">act: 18.6 GiB</text>
+    <text x="144" y="214">opt: 12.2 GiB</text>
+    <text x="144" y="232">grad: 16.3 GiB</text>
+    <text x="144" y="250">param: 16.3 GiB</text>
+  </g>
+  <text x="138" y="288" text-anchor="middle" font-size="13" font-weight="700" fill="#059669">Total: 63.4 GiB — Fits (23.6%)</text>
+  <text x="138" y="307" text-anchor="middle" font-size="11" fill="#64748b">ZeRO-1 shards 12B/p Adam across dp=8</text>
+
+  <!-- Right Panel: Step Timeline & KPI Readouts -->
+  <rect x="270" y="56" width="630" height="266" rx="6" fill="#f8fafc" stroke="#dfe1e6" stroke-width="1"/>
+  <text x="285" y="76" font-size="12.5" font-weight="700" fill="#111827">(b) Step Timeline: Serial vs FIFO-Overlapped Backward AllReduce</text>
+
+  <text x="285" y="102" font-size="12" font-weight="600" fill="#334155">Serial: 36,303.8 ms  (Compute 29,166.7 ms + TP 6,371.6 ms + DP 765.6 ms)</text>
+  <rect x="285.0" y="110" width="464.1" height="34" fill="#d1fae5" stroke="#059669" stroke-width="1.2"/>
+  <text x="517.1" y="131" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">Compute 29,167 ms</text>
+  <rect x="749.1" y="110" width="101.4" height="34" fill="#dbeafe" stroke="#2563eb" stroke-width="1.2"/>
+  <text x="799.8" y="131" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">TP 6,372 ms</text>
+  <rect x="850.5" y="110" width="12.2" height="34" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+
+  <text x="285" y="172" font-size="12" font-weight="600" fill="#334155">Overlapped: 35,968.9 ms  (Exposed DP = 430.7 ms: final RS bucket + post-step param AG)</text>
+  <rect x="285.0" y="180" width="464.1" height="34" fill="#d1fae5" stroke="#059669" stroke-width="1.2"/>
+  <text x="517.1" y="197" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">Compute 29,167 ms</text>
+  <text x="517.1" y="210" text-anchor="middle" font-size="10.5" fill="#059669">(hides 7 of 8 ZeRO-1 RS buckets)</text>
+  <rect x="749.1" y="180" width="101.4" height="34" fill="#dbeafe" stroke="#2563eb" stroke-width="1.2"/>
+  <text x="799.8" y="201" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">TP 6,372 ms</text>
+  <rect x="850.5" y="180" width="6.9" height="34" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+
+  <!-- Summary KPI Cards -->
+  <g text-anchor="middle">
+    <rect x="285" y="234" width="142" height="72" rx="5" fill="#ffffff" stroke="#dfe1e6"/>
+    <text x="356" y="262" font-size="14.5" font-weight="700" fill="#111827">30.63×10^9 B</text>
+    <text x="356" y="282" font-size="11" fill="#64748b">28.52 GiB DP / GPU</text>
+    <text x="356" y="297" font-size="10.5" fill="#64748b">(765.6 ms pre-overlap)</text>
+
+    <rect x="438" y="234" width="142" height="72" rx="5" fill="#ffffff" stroke="#dfe1e6"/>
+    <text x="509" y="262" font-size="15" font-weight="700" fill="#d97706">430.7 ms</text>
+    <text x="509" y="282" font-size="11" fill="#64748b">Exposed DP comm</text>
+    <text x="509" y="297" font-size="10.5" fill="#64748b">(382.8 ms AG post-opt)</text>
+
+    <rect x="591" y="234" width="142" height="72" rx="5" fill="#ffffff" stroke="#dfe1e6"/>
+    <text x="662" y="262" font-size="15" font-weight="700" fill="#059669">111,207 tok/s</text>
+    <text x="662" y="282" font-size="11" fill="#64748b">Cluster throughput</text>
+    <text x="662" y="297" font-size="10.5" fill="#64748b">Effective MFU: 32.4%</text>
+
+    <rect x="744" y="234" width="142" height="72" rx="5" fill="#ffffff" stroke="#dfe1e6"/>
+    <text x="815" y="262" font-size="15" font-weight="700" fill="#2563eb">4.86 ms</text>
+    <text x="815" y="282" font-size="11" fill="#64748b">2×10^9 B Ring (8 B300)</text>
+    <text x="815" y="297" font-size="10.5" fill="#64748b">busbw = 720.0 GB/s</text>
+  </g>
+</svg>

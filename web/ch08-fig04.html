@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>(A) WGMMA vs tcgen05/TMEM Comparator</title>
+<link rel="stylesheet" href="book.css">
+<style>
+/* ch08 page-local styles (only what book.css lacks) */
+  .c8-svg { width: 100%; height: auto; color: var(--text); }
+  .c8-lab-svg { width: 100%; height: auto; display: block; margin-top: 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .c8-mono { font-family: var(--font-mono); }
+  .c8-small { font-size: 0.86em; color: var(--muted); }
+  .c8-readout { font-family: var(--font-mono); font-size: 0.85em; white-space: pre-wrap; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: 10px; overflow-x: auto; }
+  .c8-lab-section { margin-top: 18px; padding-top: 12px; border-top: 1px dashed var(--border); }
+  .c8-lab-section h4 { margin: 0 0 8px 0; }
+  .c8-input-wide { width: 100%; min-width: 220px; }
+  .c8-ok { color: var(--green); }
+  .c8-bad { color: var(--rose); }
+</style>
+</head>
+<body>
+<div id="ch08-fig04"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">(A) WGMMA vs tcgen05/TMEM Comparator</span></div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c8-preset">Preset</label>
+            <select class="lab-select" id="c8-preset">
+              <option value="base" selected>Base: BF16 128×256, 1-CTA, 2 stages</option>
+              <option value="pair">2-CTA: BF16 256×256 pair</option>
+              <option value="n192">Trap: N=192 (not a power of two)</option>
+              <option value="fp4">Trap: NVFP4 128×256, 2 stages (560 columns)</option>
+              <option value="sm103">Trap: SM103 NVFP4 K_inst=96, 2 stages (548 columns)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c8-dtype">A/B dtype</label>
+            <select class="lab-select" id="c8-dtype">
+              <option value="bf16" selected>BF16/FP16 (.kind::f16, K=16)</option>
+              <option value="fp8">FP8 E4M3 (.kind::f8f6f4, K=32)</option>
+              <option value="fp4">NVFP4 E2M1 (.kind::mxf4nvf4, K=64)</option>
+              <option value="fp4u">NVFP4 E2M1 (K=96, sm_103a only)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c8-cg">CtaGroup (cta_group)</label>
+            <select class="lab-select" id="c8-cg">
+              <option value="1" selected>CtaGroup.ONE (M=128, 1 CTA)</option>
+              <option value="2">CtaGroup.TWO (M=256, CTA pair)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c8-n">N (output tile width, elements): <span id="c8-n-val" class="c8-mono">256</span></label>
+            <input class="lab-input" type="range" id="c8-n" min="8" max="256" step="8" value="256">
+            <div class="c8-small">CtaGroup.ONE steps N by 8; CtaGroup.TWO steps N by 16.</div>
+          </div>
+          <div class="control-group">
+            <label for="c8-bk">BK (K tile, elements)</label>
+            <select class="lab-select" id="c8-bk">
+              <option value="64" selected>64</option>
+              <option value="128">128</option>
+              <option value="192">192</option>
+              <option value="256">256</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c8-stages">accumulator stages</label>
+            <select class="lab-select" id="c8-stages">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-4">
+          <div class="stat-card"><div class="stat-value" id="c8-h-regs">–</div><div class="stat-label">Hopper accumulator reg/thread</div><div class="stat-sub" id="c8-h-regs-sub"></div></div>
+          <div class="stat-card"><div class="stat-value" id="c8-b-cols">–</div><div class="stat-label">TMEM used / allocated (cols/CTA of 512/SM)</div><div class="stat-sub" id="c8-b-cols-sub"></div></div>
+          <div class="stat-card"><div class="stat-value" id="c8-b-ai">–</div><div class="stat-label">FLOP/B (per byte loaded into SMEM, per CTA)</div><div class="stat-sub" id="c8-b-ai-sub"></div></div>
+          <div class="stat-card"><div class="stat-value" id="c8-b-mma">–</div><div class="stat-label">MMA issues per K tile (count per K tile)</div><div class="stat-sub" id="c8-b-mma-sub"></div></div>
+        </div>
+        <svg id="c8-cmp-svg" class="c8-lab-svg" viewBox="0 0 760 250" role="img" aria-label="Chart of Hopper register use and Blackwell TMEM allocation"></svg>
+        <div class="c8-readout" id="c8-cmp-out"></div>
+
+        <div class="c8-lab-section">
+          <h4>(B) Cluster multicast mask calculator</h4>
+          <div class="lab-controls">
+            <div class="control-group">
+              <label for="c8-cx">cluster X (M direction)</label>
+              <select class="lab-select" id="c8-cx">
+                <option value="1">1</option><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="c8-cy">cluster Y (N direction)</label>
+              <select class="lab-select" id="c8-cy">
+                <option value="1">1</option><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="c8-mcg">MMA atom</label>
+              <select class="lab-select" id="c8-mcg">
+                <option value="1">CtaGroup.ONE (1SM atom 1×1)</option>
+                <option value="2" selected>CtaGroup.TWO (2SM atom 2×1)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="c8-rank">cluster rank</label>
+              <input class="lab-input" type="number" id="c8-rank" min="0" max="15" value="0">
+            </div>
+          </div>
+          <svg id="c8-cl-svg" class="c8-lab-svg" viewBox="0 0 760 230" role="img" aria-label="CTA grid inside a cluster, with the multicast target CTAs marked"></svg>
+          <div class="c8-readout" id="c8-cl-out"></div>
+        </div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+
+  // =====================================================================
+  // Pure calculation core (no DOM). Same formulas as sections 3, 5 and 7 of the text.
+  // When run directly in Node (no document), the script exposes core on globalThis and stops.
+  // =====================================================================
+
+  // ---- Value grid: built by decoding the code bits (code order = size order) ----
+  function buildE2M1Pos() {            // Sign 1 bit, exponent 2 bits, mantissa 1 bit, bias 1. Magnitudes of codes 0..7
+    var out = [];
+    for (var c = 0; c < 8; c++) {
+      var e = (c >> 1) & 3, m = c & 1;
+      out.push(e === 0 ? m * 0.5 : (1 + m / 2) * Math.pow(2, e - 1));
+    }
+    return out;                        // [0, .5, 1, 1.5, 2, 3, 4, 6]
+  }
+  function buildE4M3Pos() {            // Sign 1 bit, exponent 4 bits, mantissa 3 bits, bias 7. NaN = 1111.111, so codes 0..126
+    var out = [];
+    for (var c = 0; c < 127; c++) {
+      var e = (c >> 3) & 15, m = c & 7;
+      out.push(e === 0 ? (m / 8) * Math.pow(2, -6) : (1 + m / 8) * Math.pow(2, e - 7));
+    }
+    return out;                        // smallest 2^-9, largest 448
+  }
+  var E2M1_POS = buildE2M1Pos();
+  var E4M3_POS = buildE4M3Pos();
+  var E2M1_EMAX = 2, E4M3_EMAX = 8;
+
+  function lowerBound(arr, a) {        // first i with arr[i] >= a
+    var lo = 0, hi = arr.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < a) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  // RNE rounding with saturation. On a tie, the even index wins (mantissa LSB = 0)
+  function roundToGrid(x, pos) {
+    var a = Math.min(Math.abs(x), pos[pos.length - 1]);
+    var hi = lowerBound(pos, a);
+    hi = Math.max(1, Math.min(pos.length - 1, hi));
+    var lo = hi - 1, dLo = a - pos[lo], dHi = pos[hi] - a;
+    var pickHi = (dHi < dLo) || (dHi === dLo && hi % 2 === 0);
+    var v = pos[pickHi ? hi : lo];
+    return x < 0 ? -v : v;
+  }
+  function floorLog2(a) {              // exact floor(log2 a), a > 0
+    var e = Math.floor(Math.log2(a));
+    if (Math.pow(2, e) > a) e -= 1;
+    if (Math.pow(2, e + 1) <= a) e += 1;
+    return e;
+  }
+  function mxScaleExp(amax, emax) {
+    if (!(amax > 0)) return -127;
+    return Math.max(-127, Math.min(127, floorLog2(amax) - emax));
+  }
+  function maxAbs(arr) { var m = 0; for (var i = 0; i < arr.length; i++) m = Math.max(m, Math.abs(arr[i])); return m; }
+
+  // MX: elem 'e4m3' (MXFP8) | 'e2m1' (MXFP4), block 32, E8M0 scale
+  function quantizeMX(x, elem, block) {
+    block = block || 32;
+    var pos = elem === "e4m3" ? E4M3_POS : E2M1_POS;
+    var emax = elem === "e4m3" ? E4M3_EMAX : E2M1_EMAX;
+    var deq = new Array(x.length), scales = [];
+    for (var b = 0; b < x.length; b += block) {
+      var amax = maxAbs(x.slice(b, b + block));
+      var s = Math.pow(2, mxScaleExp(amax, emax));
+      scales.push(s);
+      for (var i = b; i < b + block; i++) deq[i] = roundToGrid(x[i] / s, pos) * s;
+    }
+    return { deq: deq, scales: scales, scaleDiv: 1, block: block, bits: (elem === "e4m3" ? 8 : 4) + 8 / block };
+  }
+  // NVFP4: E2M1, block 16, E4M3 block scale, optional FP32 tensor scale
+  function quantizeNVFP4(x, tensorScale, block) {
+    block = block || 16;
+    var amaxT = maxAbs(x);
+    var sEnc = (tensorScale && amaxT > 0) ? Math.fround(2688 / amaxT) : 1;
+    var deq = new Array(x.length), scales = [];
+    for (var b = 0; b < x.length; b += block) {
+      var amaxB = maxAbs(x.slice(b, b + block));
+      var target = (amaxB / 6) * sEnc;
+      var stored = roundToGrid(target, E4M3_POS);
+      var real = stored / sEnc;
+      scales.push(stored);
+      for (var i = b; i < b + block; i++) deq[i] = real > 0 ? roundToGrid(x[i] / real, E2M1_POS) * real : 0;
+    }
+    return { deq: deq, scales: scales, scaleDiv: 1 / sEnc, sEnc: sEnc, block: block, bits: 4 + 8 / block };   // bits = includes the block scale, excludes the tensor FP32 scale
+  }
+  function quantize(x, fmt) {
+    if (fmt === "mxfp8") return quantizeMX(x, "e4m3", 32);
+    if (fmt === "mxfp4") return quantizeMX(x, "e2m1", 32);
+    if (fmt === "nvfp4") return quantizeNVFP4(x, true, 16);
+    return quantizeNVFP4(x, false, 16);
+  }
+  function metrics(x, deq) {
+    var se = 0, sx = 0, mx = 0, zeroed = 0;
+    for (var i = 0; i < x.length; i++) {
+      var d = x[i] - deq[i];
+      se += d * d; sx += x[i] * x[i]; mx = Math.max(mx, Math.abs(d));
+      if (x[i] !== 0 && deq[i] === 0) zeroed++;
+    }
+    return { mse: se / x.length, sqnr: se === 0 ? Infinity : 10 * Math.log10(sx / se), maxErr: mx, zeroed: zeroed };
+  }
+
+  // ---- Comparator formulas (sections 1, 3, 5) ----
+  var DTYPES = {
+    bf16: { bytes: 2, kInst: 16, kind: ".kind::f16" },
+    fp8:  { bytes: 1, kInst: 32, kind: ".kind::f8f6f4" },
+    fp4:  { bytes: 0.5, kInst: 64, kind: ".kind::mxf4nvf4.block_scale.block16", sfRule: true },
+    fp4u: { bytes: 0.5, kInst: 96, kind: ".kind::mxf4nvf4.block_scale.block16 (K=96, sm_103a)", sfRule: true }
+  };
+  // NVFP4 scale factor TMEM columns (section 3.2): SFA = BK / 16, SFB = ceil(BN / 128) * BK / 16. 128 x 128 x 256 gives 16 + 16 = 32.
+  function sfColsNvfp4(BN, BK) { return (BK / 16) * (1 + Math.ceil(BN / 128)); }
+  function nextPow2Cols(c) { var n = 32; while (n < c) n *= 2; return n; }
+  function hopperModel(BN, dtype) {    // wgmma m64nBNk16: the 128 threads of a warpgroup hold 64×BN FP32 values between them
+    var fp4 = (dtype === "fp4" || dtype === "fp4u");   // Hopper has no FP4 wgmma
+    return { regsPerThread: 64 * BN / 128, issuers: 128, regLimit: 255, supported: !fp4,
+             kInst: dtype === "fp8" ? 32 : 16, instr: dtype === "fp8" ? "wgmma m64n" + BN + "k32 (e4m3)" : "wgmma m64n" + BN + "k16" };
+  }
+  function blackwellModel(p) {         // p: {cg, BN, BK, dtype, stages}
+    var dt = DTYPES[p.dtype];
+    var sfCols = dt.sfRule ? sfColsNvfp4(p.BN, p.BK) : 0;       // block scale factor columns (section 3.2)
+    var usedCols = p.BN * p.stages + sfCols;    // 128×BN FP32 accumulator = BN columns (128 lanes per SM) + SF columns
+    var allocCols = nextPow2Cols(usedCols);
+    var smemA = 128 * p.BK * dt.bytes; // A per CTA: 128 rows
+    var smemB = (p.BN / p.cg) * p.BK * dt.bytes;  // with 2-CTA, each CTA loads half of B
+    var flopsCta = 2 * 128 * p.BN * p.BK;
+    return {
+      usedCols: usedCols, allocCols: allocCols, fits: allocCols <= 512, sfCols: sfCols,
+      maxStages: Math.floor((512 - sfCols) / p.BN),
+      smemA: smemA, smemB: smemB, smemStage: smemA + smemB,
+      flopsCta: flopsCta, ai: flopsCta / (smemA + smemB),
+      mmaPerKTile: p.BK / dt.kInst, kInst: dt.kInst, kind: dt.kind, bytes: dt.bytes,
+      mInst: 128 * p.cg, issuers: 1
+    };
+  }
+  // ---- Multicast (§5.3): rank = x + cx*y ----
+  function multicastMasks(cx, cy, atomX, rank) {
+    var x = rank % cx, y = Math.floor(rank / cx), mA = 0, mB = 0, mC = 0;
+    for (var yy = 0; yy < cy; yy++) mA |= 1 << (x + cx * yy);                       // same x column
+    for (var xx = 0; xx < cx; xx++) {
+      if (atomX === 1 || (xx % 2) === (x % 2)) mB |= 1 << (xx + cx * y);           // same y row (2SM: same half)
+    }
+    for (var X = 0; X < cx; X++) for (var Y = 0; Y < cy; Y++) {
+      if (Math.floor(X / atomX) === Math.floor(x / atomX) || Y === y) mC |= 1 << (X + cx * Y);
+    }
+    return { x: x, y: y, maskA: mA, maskB: mB, maskC: mC, arrivals: cx / atomX + cy - 1 };
+  }
+
+  // ---- Input generation (fixed seed) ----
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function gaussian(n, seed, sigma) {
+    var r = mulberry32(seed), out = [];
+    while (out.length < n) {
+      var u = Math.max(r(), 1e-12), v = r();
+      var m = Math.sqrt(-2 * Math.log(u));
+      out.push(m * Math.cos(2 * Math.PI * v) * sigma);
+      if (out.length < n) out.push(m * Math.sin(2 * Math.PI * v) * sigma);
+    }
+    return out;
+  }
+  var WORKED16 = [10, 0.3, -2.2, 1.1, 0.05, -0.7, 4.4, 0.9, -1.6, 0.25, 2.7, -0.4, 0.15, 3.3, -5.1, 0.6];
+  function presetVector(name, customText) {
+    var v;
+    if (name === "worked") v = WORKED16.concat(WORKED16.map(function (t) { return t * 0.05; }));
+    else if (name === "gauss") v = gaussian(64, 8, 1);
+    else if (name === "outlier") { v = gaussian(64, 8, 1); v[37] = 40; }
+    else if (name === "tiny") v = gaussian(32, 3, 1e-4);
+    else if (name === "ten") v = [10, 0.3, -1.2, 2.5, 0.75, -4.1].concat(new Array(26).fill(0));
+    else if (name === "fifteen") v = [15, 10, 0.3, -1.2, 2.5, 0.75].concat(new Array(26).fill(0));
+    else v = parseCustom(customText);
+    return v;
+  }
+  function scaleInRange(x) {           // Does the FP32 tensor scale 2688/amax stay finite and nonzero?
+    var amaxT = maxAbs(x);
+    if (!(amaxT > 0)) return true;
+    var sc = Math.fround(2688 / amaxT);
+    return sc > 0 && isFinite(sc);
+  }
+  function parseCustom(text) {
+    var v = String(text || "").split(/[\s,;]+/).filter(function (s) { return s.length; })
+      .map(Number).filter(function (t) { return isFinite(t); });
+    if (!v.length) v = [0];
+    while (v.length % 32 !== 0) v.push(0);
+    return v.slice(0, 256);
+  }
+
+  var core = {
+    E2M1_POS: E2M1_POS, E4M3_POS: E4M3_POS, roundToGrid: roundToGrid, floorLog2: floorLog2,
+    mxScaleExp: mxScaleExp, quantizeMX: quantizeMX, quantizeNVFP4: quantizeNVFP4, quantize: quantize,
+    metrics: metrics, hopperModel: hopperModel, blackwellModel: blackwellModel, nextPow2Cols: nextPow2Cols,
+    multicastMasks: multicastMasks, presetVector: presetVector, gaussian: gaussian
+  };
+  if (typeof document === "undefined") { globalThis.CH08_LAB_CORE = core; return; }
+
+  // =====================================================================
+  // DOM / visualization
+  // =====================================================================
+  var $ = function (id) { return document.getElementById(id); };
+  var NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, text) {
+    var e = document.createElementNS(NS, tag);
+    for (var k in attrs) if (Object.prototype.hasOwnProperty.call(attrs, k)) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function clear(svg) { while (svg.firstChild) svg.removeChild(svg.firstChild); }
+  function kib(b) { return (b / 1024).toFixed(b % 1024 === 0 ? 0 : 1) + " KiB"; }
+  function hex16(m) { return "0x" + ("0000" + (m >>> 0).toString(16)).slice(-4); }
+  function fmtNum(v) {
+    if (v === 0) return "0";
+    var a = Math.abs(v);
+    if (a >= 1000 || a < 1e-3) return v.toExponential(3);
+    return String(Math.round(v * 1e6) / 1e6);
+  }
+
+  // ---------- (A) Comparator ----------
+  var PRESETS = {
+    base:  { dtype: "bf16", cg: 1, n: 256, bk: 64, st: 2 },
+    pair:  { dtype: "bf16", cg: 2, n: 256, bk: 64, st: 2 },
+    n192:  { dtype: "bf16", cg: 1, n: 192, bk: 64, st: 2 },
+    fp4:   { dtype: "fp4", cg: 1, n: 256, bk: 256, st: 2 },
+    sm103: { dtype: "fp4u", cg: 1, n: 256, bk: 192, st: 2 }
+  };
+  function applyPreset() {
+    var p = PRESETS[$("c8-preset").value];
+    $("c8-dtype").value = p.dtype; $("c8-cg").value = String(p.cg); $("c8-n").value = String(p.n);
+    $("c8-bk").value = String(p.bk); $("c8-stages").value = String(p.st);
+    renderCmp();
+  }
+  function renderCmp() {
+    var dtype = $("c8-dtype").value, cg = Number($("c8-cg").value), BN = Number($("c8-n").value);
+    var BK = Number($("c8-bk").value), stages = Number($("c8-stages").value);
+    var nStep = cg === 2 ? 16 : 8;
+    $("c8-n").min = String(nStep); $("c8-n").step = String(nStep);
+    BN = Math.max(nStep, Math.round(BN / nStep) * nStep); $("c8-n").value = String(BN);
+    $("c8-n-val").textContent = BN;
+    var h = hopperModel(BN, dtype);
+    var b = blackwellModel({ cg: cg, BN: BN, BK: BK, dtype: dtype, stages: stages });
+    var kOk = BK % b.kInst === 0;
+
+    $("c8-h-regs").textContent = h.supported ? h.regsPerThread : "–";
+    $("c8-h-regs-sub").textContent = h.supported ? "/ " + h.regLimit + " reg/thread (" + h.instr + ", accumulators only, 64×" + BN + " tile)" : "Hopper: no FP4 wgmma for this type";
+    $("c8-b-cols").textContent = b.usedCols + " / " + b.allocCols;
+    $("c8-b-cols-sub").innerHTML = b.fits ? '<span class="c8-ok">fits within 512</span>' : '<span class="c8-bad">over 512, not possible</span>';
+    if (b.sfCols) $("c8-b-cols-sub").innerHTML += " (SF " + b.sfCols + " columns included)";
+    $("c8-b-ai").textContent = b.ai.toFixed(1);
+    $("c8-b-ai-sub").textContent = "per CTA " + kib(b.smemStage) + " / stage" + (b.sfCols ? " · scale traffic excluded" : "");
+    $("c8-b-mma").textContent = kOk ? b.mmaPerKTile : "n/a";
+    $("c8-b-mma-sub").innerHTML = kOk ? ("K_inst = " + b.kInst + " elements, 1 issuing thread") : '<span class="c8-bad">BK is not a multiple of K_inst(' + b.kInst + ')</span>';
+
+    // 1-CTA baseline with the same N (for the 2-CTA comparison)
+    var b1 = blackwellModel({ cg: 1, BN: BN, BK: BK, dtype: dtype, stages: stages });
+    var lines = [];
+    lines.push(h.supported ? "Hopper " + h.instr + ": warpgroup collective of 128 threads, 64×" + BN + " FP32 → per thread " + h.regsPerThread + " reg (limit 255, other state excluded). 64×" + BN + " tile. It is not the same as the 128×" + BN + " TMEM tile shown below."
+      : "Hopper: no FP4 wgmma (FP4 block-scaled MMA exists only on Blackwell tcgen05)");
+    lines.push("Blackwell CtaGroup." + (cg === 2 ? "TWO" : "ONE") + " (tcgen05.mma.cta_group::" + cg + b.kind + ")" + "  M=" + b.mInst + ", N=" + BN + ", K=" + b.kInst + " elements  1 issuing thread, 0 accumulator reg/thread");
+    if (b.sfCols) lines.push("SF (scale factor): SFA " + (BK / 16) + " + SFB " + (Math.ceil(BN / 128) * BK / 16) + " = " + b.sfCols + " columns (BK / 16 for SFA, and BK / 16 for each 128 of N for SFB)");
+    lines.push("TMEM: 128×" + BN + " FP32 accumulator × " + stages + " stages" + (b.sfCols ? " + SF " + b.sfCols : "") + " = " + b.usedCols + " columns → tcgen05.alloc nCols = " + b.allocCols +
+      (b.fits && b.allocCols > b.usedCols ? " (" + (b.allocCols - b.usedCols) + " columns wasted: power-of-two rule)" : "") +
+      (b.fits ? "" : "  ✗ over 512") + " · N=" + BN + ", the maximum is " + b.maxStages + " stages");
+    lines.push("SMEM per stage (per CTA): A 128×" + BK + " = " + kib(b.smemA) + " + B " + (BN / cg) + "×" + BK + " = " + kib(b.smemB) + " = " + kib(b.smemStage) +
+      (dtype.indexOf("fp4") === 0 ? "  (assumes packed FP4; with the 16U4_ALIGN16B padding path, SMEM doubles; scale traffic excluded)" : ""));
+    lines.push("FLOP/CTA/stage = 2·128·" + BN + "·" + BK + " = " + b.flopsCta.toLocaleString("en-US") + " → " + b.ai.toFixed(2) + " FLOP/B" + (b.sfCols ? " (scale traffic excluded)" : "") +
+      (cg === 2 ? "  (1-CTA with the same N: " + b1.ai.toFixed(2) + " FLOP/B, " + (b.ai / b1.ai).toFixed(2) + "x)" : ""));
+    lines.push("epilogue: make_tmem_copy(Ld32x32bOp(x8)) / tcgen05.ld.32x32b.x8 → 8 reg/thread per call, " + (BN / 8) + " calls/warp/stage · 4 warps (quadrants 0..3)");
+    $("c8-cmp-out").textContent = lines.join("\n");
+    drawCmp(h, b, BN, stages);
+  }
+  function drawCmp(h, b, BN, stages) {
+    var svg = $("c8-cmp-svg"); clear(svg);
+    svg.appendChild(el("text", { x: 20, y: 22, fill: "currentColor", "font-size": 13, "font-weight": 700 }, "Hopper: regs/thread (limit 255)"));
+    svg.appendChild(el("rect", { x: 20, y: 34, width: 300, height: 26, rx: 4, fill: "none", stroke: "var(--border-strong)" }));
+    var w = h.supported ? Math.min(1, h.regsPerThread / 255) * 300 : 0;
+    svg.appendChild(el("rect", { x: 20, y: 34, width: w, height: 26, rx: 4, fill: "var(--rose)", opacity: 0.6 }));
+    svg.appendChild(el("text", { x: 20, y: 76, fill: "currentColor", "font-size": 12 }, h.supported ? h.regsPerThread + " reg/thread = 64×" + BN + " FP32 ÷ 128 thread" : "no FP4 wgmma for this type"));
+    svg.appendChild(el("text", { x: 20, y: 96, fill: "var(--muted)", "font-size": 10 }, "Blackwell main loop: 0 accum. regs/thread (in TMEM)"));
+
+    var X0 = 360, Y0 = 34, W = 380, H = 160;
+    svg.appendChild(el("text", { x: X0, y: 22, fill: "currentColor", "font-size": 13, "font-weight": 700 }, "TMEM: 128 lanes × 512 cols (256 KiB/SM)"));
+    svg.appendChild(el("rect", { x: X0, y: Y0, width: W, height: H, fill: "none", stroke: "currentColor" }));
+    var colW = W / 512;
+    svg.appendChild(el("rect", { x: X0, y: Y0, width: Math.min(b.allocCols, 512) * colW, height: H, fill: b.fits ? "var(--surface-2)" : "var(--rose)", opacity: b.fits ? 0.9 : 0.25 }));
+    var colors = ["var(--purple)", "var(--cyan)", "var(--green)", "var(--amber)"];
+    for (var s = 0; s < stages; s++) {
+      var x = X0 + s * BN * colW, ww = Math.min(BN, Math.max(0, 512 - s * BN)) * colW;
+      if (ww <= 0) break;
+      svg.appendChild(el("rect", { x: x, y: Y0, width: ww, height: H, fill: colors[s % 4], opacity: 0.35 }));
+      if (ww > 40) svg.appendChild(el("text", { x: x + ww / 2, y: Y0 + H / 2 + 4, "text-anchor": "middle", fill: "currentColor", "font-size": 11 }, "acc " + s));
+    }
+    for (var q = 1; q < 4; q++) svg.appendChild(el("line", { x1: X0, y1: Y0 + q * H / 4, x2: X0 + W, y2: Y0 + q * H / 4, stroke: "var(--border-strong)", "stroke-dasharray": "4 3" }));
+    for (var q2 = 0; q2 < 4; q2++) svg.appendChild(el("text", { x: X0 - 4, y: Y0 + q2 * H / 4 + H / 8 + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": 10 }, "w" + q2));
+    if (b.allocCols <= 512) {
+      var ax = X0 + b.allocCols * colW;
+      svg.appendChild(el("line", { x1: ax, y1: Y0 - 4, x2: ax, y2: Y0 + H + 4, stroke: "var(--amber)", "stroke-width": 2 }));
+      var nearLeft = (ax - X0) < 80;   // a small allocation overlaps the "col 0" label, so the label moves one line down
+      svg.appendChild(el("text", { x: Math.min(ax, X0 + W - 2), y: Y0 + H + (nearLeft ? 32 : 18), "text-anchor": "end", fill: "var(--amber)", "font-size": 11 }, "nCols = " + b.allocCols));
+    }
+    if (b.sfCols && stages * BN < 512) {
+      var sfx = X0 + stages * BN * colW, sfw = Math.min(b.sfCols, 512 - stages * BN) * colW;
+      svg.appendChild(el("rect", { x: sfx, y: Y0, width: Math.max(sfw, 2), height: H, fill: "var(--rose)", opacity: 0.5 }));
+    }
+    svg.appendChild(el("text", { x: X0, y: Y0 + H + 18, fill: "var(--muted)", "font-size": 10 }, "col 0"));
+    var txA = "A " + kib(b.smemA), txB = "B " + kib(b.smemB);
+    var tot0 = b.smemStage, wA0 = 300 * b.smemA / Math.max(tot0, 1), wB0 = 300 - wA0;
+    var fitA = wA0 >= txA.length * 6.4 + 8, fitB = wB0 >= txB.length * 6.4 + 8;   // if the labels do not fit inside the bars, write them on the title line
+    svg.appendChild(el("text", { x: 20, y: 120, fill: "currentColor", "font-size": 12 }, "SMEM per stage (per CTA): " + kib(b.smemStage) + ((fitA && fitB) ? "" : " = " + txA + " + " + txB)));
+    svg.appendChild(el("rect", { x: 20, y: 130, width: 300, height: 22, rx: 4, fill: "none", stroke: "var(--border-strong)" }));
+    var tot = b.smemStage, wa = 300 * b.smemA / Math.max(tot, 1);
+    svg.appendChild(el("rect", { x: 20, y: 130, width: wa, height: 22, rx: 4, fill: "var(--cyan)", opacity: 0.5 }));
+    svg.appendChild(el("rect", { x: 20 + wa, y: 130, width: 300 - wa, height: 22, rx: 4, fill: "var(--green)", opacity: 0.5 }));
+    if (fitA && fitB) {
+      svg.appendChild(el("text", { x: 20 + wa / 2, y: 145, "text-anchor": "middle", fill: "currentColor", "font-size": 11 }, txA));
+      svg.appendChild(el("text", { x: 20 + wa + (300 - wa) / 2, y: 145, "text-anchor": "middle", fill: "currentColor", "font-size": 11 }, txB));
+    }
+    svg.appendChild(el("text", { x: 20, y: 178, fill: "currentColor", "font-size": 12 }, "FLOP/B (SMEM): " + b.ai.toFixed(1) + (b.sfCols ? " (scale traffic excluded)" : "") + "   ·   MMA per K tile " + (b.mmaPerKTile % 1 === 0 ? b.mmaPerKTile : "n/a") + " calls"));
+    svg.appendChild(el("text", { x: 20, y: 236, fill: "var(--muted)", "font-size": 9.5 }, "Formulas: TMEM columns = N × stages (+SF), nCols = next power of two, FLOP/B = (2 FLOP/MAC · 128 · N · BK) / ((128 + N/CtaGroup) · BK · B/element)"));
+  }
+
+  // ---------- (B) Multicast ----------
+  function renderCluster() {
+    var cx = Number($("c8-cx").value), cy = Number($("c8-cy").value), atomX = Number($("c8-mcg").value);
+    var svg = $("c8-cl-svg"); clear(svg);
+    var out = [];
+    if (cx * cy > 16) {
+      out.push("cluster size " + (cx * cy) + " > 16: the Blackwell cluster maximum is 16 (portable maximum is 8, 16 needs opt-in). Reduce the size.");
+      $("c8-cl-out").textContent = out.join("\n"); return;
+    }
+    if (atomX === 2 && cx % 2 !== 0) {
+      out.push("The 2SM atom (2×1) needs cluster X to be a multiple of 2 (a CTA pair is two CTAs whose rank differs only in the last bit).");
+      $("c8-cl-out").textContent = out.join("\n"); return;
+    }
+    var rank = Math.max(0, Math.min(cx * cy - 1, Math.floor(Number($("c8-rank").value) || 0)));
+    $("c8-rank").max = String(cx * cy - 1); $("c8-rank").value = String(rank);
+    var m = multicastMasks(cx, cy, atomX, rank);
+    var cell = Math.min(46, 200 / Math.max(cx, cy)), gx = 30, gy = 30;
+    svg.appendChild(el("text", { x: gx, y: 18, fill: "currentColor", "font-size": 12, "font-weight": 700 }, "cluster " + cx + "×" + cy + " (x→, y↓), rank = x + " + cx + "·y"));
+    for (var y = 0; y < cy; y++) for (var x = 0; x < cx; x++) {
+      var r = x + cx * y, bit = 1 << r;
+      var fill = "none";
+      if (m.maskC & bit) fill = "var(--amber)";
+      svg.appendChild(el("rect", { x: gx + x * cell, y: gy + y * cell, width: cell - 4, height: cell - 4, rx: 4, fill: fill, opacity: (m.maskC & bit) ? 0.25 : 1, stroke: r === rank ? "var(--rose)" : "var(--border-strong)", "stroke-width": r === rank ? 3 : 1 }));
+      if (m.maskA & bit) svg.appendChild(el("circle", { cx: gx + x * cell + 9, cy: gy + y * cell + 9, r: 4, fill: "var(--cyan)" }));
+      if (m.maskB & bit) svg.appendChild(el("circle", { cx: gx + x * cell + 20, cy: gy + y * cell + 9, r: 4, fill: "var(--green)" }));
+      svg.appendChild(el("text", { x: gx + x * cell + (cell - 4) / 2, y: gy + y * cell + cell / 2 + 6, "text-anchor": "middle", fill: "currentColor", "font-size": 11 }, String(r)));
+    }
+    var lx = 300;
+    svg.appendChild(el("circle", { cx: lx, cy: 40, r: 5, fill: "var(--cyan)" }));
+    svg.appendChild(el("text", { x: lx + 12, y: 44, fill: "currentColor", "font-size": 12 }, "TMA A multicast  " + hex16(m.maskA) + "  (same x column)"));
+    svg.appendChild(el("circle", { cx: lx, cy: 66, r: 5, fill: "var(--green)" }));
+    svg.appendChild(el("text", { x: lx + 12, y: 70, fill: "currentColor", "font-size": 12 }, "TMA B multicast  " + hex16(m.maskB) + (atomX === 2 ? "  (same y row, same half of B)" : "  (same y row)")));
+    svg.appendChild(el("rect", { x: lx - 6, y: 84, width: 12, height: 12, fill: "var(--amber)", opacity: 0.4 }));
+    svg.appendChild(el("text", { x: lx + 12, y: 95, fill: "currentColor", "font-size": 12 }, "MMA-done multicast " + hex16(m.maskC) + "  (same MMA column or row)"));
+    svg.appendChild(el("text", { x: lx, y: 122, fill: "currentColor", "font-size": 12 }, "empty arrivals / consumer WG = " + cx + "/" + atomX + " + " + cy + "/1 − 1 = " + m.arrivals));
+    svg.appendChild(el("text", { x: lx, y: 146, fill: "var(--muted)", "font-size": 11 }, "red border = selected CTA (" + m.x + ", " + m.y + ")" + (atomX === 2 ? (m.x % 2 === 0 ? " · leader CTA" : " · peer CTA (leader = rank " + (rank - 1) + ")") : "")));
+    out.push("CTA rank " + rank + " = (x=" + m.x + ", y=" + m.y + ")");
+    out.push("tma_mcast_mask_a = " + hex16(m.maskA) + "   tma_mcast_mask_b = " + hex16(m.maskB) + "   mma_mcast_mask_c = " + hex16(m.maskC));
+    out.push("consumer arrival count = (cluster_x/atom_x) + (cluster_y/atom_y) − 1 = " + m.arrivals + "  (PipelineTmaUmma)");
+    if (cx === 4 && cy === 4 && atomX === 2 && rank === 0) out.push("✓ Matches the CTA 0 values printed by Colfax Part 2 (0x1111, 0x0005, 0x333f)");
+    $("c8-cl-out").textContent = out.join("\n");
+  }
+
+  // ---------- wiring ----------
+  $("c8-preset").addEventListener("change", applyPreset);
+  ["c8-dtype", "c8-cg", "c8-n", "c8-bk", "c8-stages"].forEach(function (id) {
+    $(id).addEventListener("input", renderCmp); $(id).addEventListener("change", renderCmp);
+  });
+  ["c8-cx", "c8-cy", "c8-mcg", "c8-rank"].forEach(function (id) {
+    $(id).addEventListener("input", renderCluster); $(id).addEventListener("change", renderCluster);
+  });
+  applyPreset();
+  renderCluster();
+})();
+
+</script>
+</body>
+</html>

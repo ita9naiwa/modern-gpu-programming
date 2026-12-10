@@ -1,0 +1,622 @@
+// $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k2p_add_rmsnorm_triton_D4000.cubin
+	.target	sm_103a
+
+	.elftype	@"ET_EXEC"
+
+
+//--------------------- .text._fused_add_rmsnorm_kernel --------------------------
+	.section	.text._fused_add_rmsnorm_kernel,"ax",@progbits
+	.align	128
+        .global         _fused_add_rmsnorm_kernel
+        .type           _fused_add_rmsnorm_kernel,@function
+        .size           _fused_add_rmsnorm_kernel,(.L_x_10 - _fused_add_rmsnorm_kernel)
+        .other          _fused_add_rmsnorm_kernel,@"STO_CUDA_ENTRY STV_DEFAULT"
+_fused_add_rmsnorm_kernel:
+.text._fused_add_rmsnorm_kernel:
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 15
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*0010*/                   S2R R52, SR_TID.X ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 16
+        /*0020*/                   S2UR UR6, SR_CTAID.X ;
+        /*0030*/                   LDCU.64 UR8, c[0x0][0x358] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0040*/                   CS2R R36, SRZ ;
+        /*0050*/                   CS2R R38, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0060*/                   CS2R R4, SRZ ;
+        /*0070*/                   CS2R R6, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 18
+        /*0080*/                   LDC R56, c[0x0][0x3b0] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0090*/                   LDC.64 R2, c[0x0][0x380] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*00a0*/                   LDC.64 R8, c[0x0][0x388] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*00b0*/                   SHF.L.U32 R29, R52, 0x3, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*00c0*/                   IMAD R53, R56, UR6, RZ ;
+        /*00d0*/                   CS2R R10, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*00e0*/                   CS2R R32, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*00f0*/                   LOP3.LUT R29, R29, 0x3f8, RZ, 0xc0, !PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0100*/                   CS2R R34, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0110*/                   CS2R R14, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0120*/                   CS2R R24, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 18
+        /*0130*/                   ISETP.GE.AND P1, PT, R29, R56, PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0140*/                   IMAD.WIDE R2, R53, 0x2, R2 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0150*/                   CS2R R26, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0160*/                   CS2R R18, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0170*/                   CS2R R20, SRZ ;
+        /*0180*/                   CS2R R22, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0190*/                   LDC.64 R70, c[0x0][0x390] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*01a0*/                   IMAD.WIDE.U32 R2, R29, 0x2, R2 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*01b0*/                   IMAD.WIDE R8, R53, 0x2, R8 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*01c0*/              @!P1 LDG.E.128 R36, desc[UR8][R2.64] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*01d0*/                   IMAD.WIDE.U32 R30, R29, 0x2, R8 ;
+        /*01e0*/              @!P1 LDG.E.128 R4, desc[UR8][R30.64] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*01f0*/                   LOP3.LUT R9, R29, 0x400, RZ, 0xfc, !PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 18
+        /*0200*/                   ISETP.GE.AND P4, PT, R9, R56, PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0210*/                   CS2R R8, SRZ ;
+        /*0220*/              @!P4 LDG.E.128 R8, desc[UR8][R2.64+0x800] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0230*/              @!P4 LDG.E.128 R32, desc[UR8][R30.64+0x800] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*0240*/                   LOP3.LUT R13, R29, 0x800, RZ, 0xfc, !PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 18
+        /*0250*/                   ISETP.GE.AND P3, PT, R13, R56, PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*0260*/                   CS2R R12, SRZ ;
+        /*0270*/              @!P3 LDG.E.128 R12, desc[UR8][R2.64+0x1000] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*0280*/              @!P3 LDG.E.128 R24, desc[UR8][R30.64+0x1000] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*0290*/                   LOP3.LUT R17, R29, 0xc00, RZ, 0xfc, !PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 18
+        /*02a0*/                   ISETP.GE.AND P2, PT, R17, R56, PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 19
+        /*02b0*/                   CS2R R16, SRZ ;
+        /*02c0*/              @!P2 LDG.E.128 R16, desc[UR8][R2.64+0x1800] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 20
+        /*02d0*/              @!P2 LDG.E.128 R20, desc[UR8][R30.64+0x1800] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*02e0*/                   HFMA2.BF16_V2 R4, R36, 1, 1, R4 ;
+        /*02f0*/                   HADD2.BF16_V2 R5, R37, R5 ;
+        /*0300*/                   PRMT R41, R4.reuse, 0x7632, R41 ;
+        /*0310*/                   PRMT R28, R5, 0x7632, R28 ;
+        /*0320*/                   PRMT R4, R4, 0x5410, R41 ;
+        /*0330*/                   IMAD.U32 R45, R41, 0x10000, RZ ;
+        /*0340*/                   HFMA2.BF16_V2 R6, R38, 1, 1, R6 ;
+        /*0350*/                   PRMT R5, R5, 0x5410, R28 ;
+        /*0360*/                   SHF.L.U32 R44, R4, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0370*/                   FMUL2 R36, R45.F32, R45.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0380*/                   SHF.L.U32 R2, R5, 0x10, RZ ;
+        /*0390*/                   IMAD.U32 R3, R28, 0x10000, RZ ;
+        /*03a0*/                   PRMT R43, R6, 0x7632, R43 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*03b0*/                   FFMA2 R36, R44.F32, R44.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*03c0*/                   HADD2.BF16_V2 R7, R39, R7 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*03d0*/                   FMUL2 R30, R3.F32, R3.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*03e0*/                   PRMT R6, R6, 0x5410, R43 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*03f0*/                   FFMA2 R36, R2.F32, R2.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0400*/                   IMAD.U32 R43, R43, 0x10000, RZ ;
+        /*0410*/                   PRMT R28, R7, 0x7632, R28 ;
+        /*0420*/                   SHF.L.U32 R42, R6, 0x10, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0430*/                   FADD2 R36, R30.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0440*/                   HFMA2.BF16_V2 R8, R8, 1, 1, R32 ;
+        /*0450*/                   PRMT R7, R7, 0x5410, R28 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0460*/                   FMUL2 R30, R43.F32, R43.F32 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0470*/                   FFMA2 R36, R42.F32, R42.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0480*/                   SHF.L.U32 R48, R7, 0x10, RZ ;
+        /*0490*/                   IMAD.U32 R49, R28, 0x10000, RZ ;
+        /*04a0*/                   PRMT R41, R8, 0x7632, R41 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*04b0*/                   FADD2 R36, R30.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*04c0*/                   HFMA2.BF16_V2 R9, R9, 1, 1, R33 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*04d0*/                   FMUL2 R30, R49.F32, R49.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*04e0*/                   PRMT R8, R8, 0x5410, R41 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*04f0*/                   FFMA2 R36, R48.F32, R48.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0500*/                   IMAD.U32 R41, R41, 0x10000, RZ ;
+        /*0510*/                   PRMT R28, R9.reuse, 0x7632, R28 ;
+        /*0520*/                   SHF.L.U32 R40, R8, 0x10, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0530*/                   FADD2 R36, R30.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0540*/                   HFMA2.BF16_V2 R10, R10, 1, 1, R34 ;
+        /*0550*/                   PRMT R9, R9, 0x5410, R28 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0560*/                   FMUL2 R30, R41.F32, R41.F32 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0570*/                   FFMA2 R36, R40.F32, R40.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0580*/                   SHF.L.U32 R46, R9, 0x10, RZ ;
+        /*0590*/                   IMAD.U32 R47, R28, 0x10000, RZ ;
+        /*05a0*/                   PRMT R39, R10, 0x7632, R39 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*05b0*/                   FADD2 R36, R30.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*05c0*/                   HFMA2.BF16_V2 R11, R11, 1, 1, R35 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*05d0*/                   FMUL2 R30, R47.F32, R47.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*05e0*/                   PRMT R10, R10, 0x5410, R39 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*05f0*/                   FFMA2 R36, R46.F32, R46.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0600*/                   IMAD.U32 R39, R39, 0x10000, RZ ;
+        /*0610*/                   PRMT R28, R11, 0x7632, R28 ;
+        /*0620*/                   SHF.L.U32 R38, R10, 0x10, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0630*/                   FADD2 R36, R30.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0640*/                   FMUL2 R30, R39.F32, R39.F32 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0650*/                   FFMA2 R36, R38.F32, R38.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0660*/                   IMAD.U32 R37, R28, 0x10000, RZ ;
+        /*0670*/                   HFMA2.BF16_V2 R12, R12, 1, 1, R24 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0680*/                   FADD2 R32, R30.F32, R36.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0690*/                   PRMT R11, R11, 0x5410, R28 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*06a0*/                   FMUL2 R30, R37.F32, R37.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*06b0*/                   SHF.L.U32 R36, R11, 0x10, RZ ;
+        /*06c0*/                   PRMT R31, R12, 0x7632, R31 ;
+        /*06d0*/                   HADD2.BF16_V2 R13, R13, R25 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*06e0*/                   FFMA2 R32, R36.F32, R36.F32, R32.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*06f0*/                   PRMT R12, R12, 0x5410, R31 ;
+        /*0700*/                   IMAD.U32 R55, R31, 0x10000, RZ ;
+        /*0710*/                   PRMT R24, R13, 0x7632, R24 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0720*/                   FADD2 R32, R30.F32, R32.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0730*/                   SHF.L.U32 R54, R12, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0740*/                   FMUL2 R30, R55.F32, R55.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0750*/                   PRMT R13, R13, 0x5410, R24 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0760*/                   FFMA2 R32, R54.F32, R54.F32, R32.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0770*/                   SHF.L.U32 R50, R13, 0x10, RZ ;
+        /*0780*/                   IMAD.U32 R51, R24, 0x10000, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0790*/                   FADD2 R30, R30.F32, R32.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*07a0*/                   HFMA2.BF16_V2 R14, R14, 1, 1, R26 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*07b0*/                   FMUL2 R24, R51.F32, R51.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*07c0*/                   HFMA2.BF16_V2 R15, R15, 1, 1, R27 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*07d0*/                   FFMA2 R30, R50.F32, R50.F32, R30.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*07e0*/                   PRMT R59, R14, 0x7632, R59 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*07f0*/                   FADD2 R30, R24.F32, R30.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0800*/                   PRMT R24, R15, 0x7632, R24 ;
+        /*0810*/                   PRMT R14, R14, 0x5410, R59 ;
+        /*0820*/                   IMAD.U32 R59, R59, 0x10000, RZ ;
+        /*0830*/                   IMAD.U32 R61, R24, 0x10000, RZ ;
+        /*0840*/                   SHF.L.U32 R58, R14, 0x10, RZ ;
+        /*0850*/                   HFMA2.BF16_V2 R16, R16, 1, 1, R20 ;
+        /*0860*/                   PRMT R15, R15, 0x5410, R24 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0870*/                   FMUL2 R24, R61.F32, R61.F32 ;
+        /*0880*/                   FMUL2 R26, R59.F32, R59.F32 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0890*/                   FFMA2 R30, R58.F32, R58.F32, R30.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*08a0*/                   SHF.L.U32 R60, R15, 0x10, RZ ;
+        /*08b0*/                   PRMT R25, R16, 0x7632, R25 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*08c0*/                   FADD2 R26, R26.F32, R30.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*08d0*/                   HFMA2.BF16_V2 R17, R17, 1, 1, R21 ;
+        /*08e0*/                   PRMT R16, R16, 0x5410, R25 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*08f0*/                   FFMA2 R26, R60.F32, R60.F32, R26.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0900*/                   IMAD.U32 R63, R25, 0x10000, RZ ;
+        /*0910*/                   PRMT R20, R17.reuse, 0x7632, R20 ;
+        /*0920*/                   SHF.L.U32 R62, R16, 0x10, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0930*/                   FADD2 R26, R24.F32, R26.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0940*/                   PRMT R17, R17, 0x5410, R20 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0950*/                   FMUL2 R24, R63.F32, R63.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0960*/                   HFMA2.BF16_V2 R18, R18, 1, 1, R22 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0970*/                   FFMA2 R26, R62.F32, R62.F32, R26.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0980*/                   SHF.L.U32 R64, R17, 0x10, RZ ;
+        /*0990*/                   IMAD.U32 R65, R20, 0x10000, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*09a0*/                   FADD2 R24, R24.F32, R26.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*09b0*/                   PRMT R67, R18, 0x7632, R67 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*09c0*/                   FMUL2 R20, R65.F32, R65.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*09d0*/                   HFMA2.BF16_V2 R19, R19, 1, 1, R23 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*09e0*/                   FFMA2 R24, R64.F32, R64.F32, R24.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*09f0*/                   PRMT R18, R18, 0x5410, R67 ;
+        /*0a00*/                   IMAD.U32 R67, R67, 0x10000, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0a10*/                   FADD2 R24, R20.F32, R24.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0a20*/                   SHF.L.U32 R66, R18, 0x10, RZ ;
+        /*0a30*/                   PRMT R20, R19, 0x7632, R20 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0a40*/                   FMUL2 R22, R67.F32, R67.F32 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0a50*/                   FFMA2 R24, R66.F32, R66.F32, R24.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0a60*/                   PRMT R19, R19, 0x5410, R20 ;
+        /*0a70*/                   IMAD.U32 R69, R20, 0x10000, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0a80*/                   FADD2 R22, R22.F32, R24.F32 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 22
+        /*0a90*/                   SHF.L.U32 R68, R19, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0aa0*/                   FMUL2 R20, R69.F32, R69.F32 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0ab0*/                   FFMA2 R22, R68.F32, R68.F32, R22.F32 ;
+        /*0ac0*/                   FADD2 R24, R20.F32, R22.F32 ;
+.L_x_1:
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0ad0*/                   SHFL.BFLY PT, R21, R24, 0x10, 0x1f ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0ae0*/                   FADD R25, R24, R21 ;
+.L_x_2:
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0af0*/                   SHFL.BFLY PT, R20, R25, 0x8, 0x1f ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0b00*/                   FADD R28, R25, R20 ;
+.L_x_3:
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0b10*/                   SHFL.BFLY PT, R31, R28, 0x4, 0x1f ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0b20*/                   CS2R R20, SRZ ;
+        /*0b30*/                   CS2R R22, SRZ ;
+        /*0b40*/                   IMAD.WIDE.U32 R70, R29, 0x2, R70 ;
+        /*0b50*/              @!P1 LDG.E.128 R20, desc[UR8][R70.64] ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0b60*/                   FADD R34, R28, R31 ;
+.L_x_4:
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0b70*/                   SHFL.BFLY PT, R33, R34, 0x2, 0x1f ;
+        /*0b80*/                   S2UR UR5, SR_CgaCtaId ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0b90*/                   CS2R R24, SRZ ;
+        /*0ba0*/                   CS2R R26, SRZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*0bb0*/                   LOP3.LUT R57, R52, 0x1f, RZ, 0xc0, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0bc0*/                   UMOV UR4, 0x400 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0bd0*/              @!P4 LDG.E.128 R24, desc[UR8][R70.64+0x800] ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0be0*/                   FADD R72, R34, R33 ;
+.L_x_5:
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0bf0*/                   SHFL.BFLY PT, R73, R72, 0x1, 0x1f ;
+        /*0c00*/                   ISETP.NE.U32.AND P0, PT, R57, RZ, PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0c10*/                   CS2R R28, SRZ ;
+        /*0c20*/                   CS2R R30, SRZ ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0c30*/                   ULEA UR4, UR5, UR4, 0x18 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0c40*/                   CS2R R32, SRZ ;
+        /*0c50*/                   CS2R R34, SRZ ;
+        /*0c60*/              @!P3 LDG.E.128 R28, desc[UR8][R70.64+0x1000] ;
+        /*0c70*/              @!P2 LDG.E.128 R32, desc[UR8][R70.64+0x1800] ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0c80*/                   FADD R73, R72, R73 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0c90*/                   SHF.R.U32.HI R72, RZ, 0x3, R52 ;
+        /*0ca0*/                   LOP3.LUT R72, R72, 0xc, RZ, 0xc0, !PT ;
+        /*0cb0*/              @!P0 STS [R72+UR4], R73 ;
+        /*0cc0*/                   BAR.SYNC.DEFER_BLOCKING 0x0 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*0cd0*/                   LOP3.LUT R57, R52, 0x7f, RZ, 0xc0, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0ce0*/                   ISETP.GE.U32.AND P5, PT, R57.reuse, 0x4, PT ;
+        /*0cf0*/                   LEA R70, R57, UR4, 0x2 ;
+        /*0d00*/              @!P5 LDS R0, [R70] ;
+.L_x_6:
+        /*0d10*/                   SHFL.BFLY PT, R71, R0, 0x2, 0x1f ;
+        /*0d20*/                   LOP3.LUT P0, RZ, R52, 0x3, RZ, 0xc0, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0d30*/                   FADD R71, R0, R71 ;
+.L_x_7:
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0d40*/                   SHFL.BFLY PT, R74, R71, 0x1, 0x1f ;
+        /*0d50*/                   ISETP.LT.U32.AND P0, PT, R57, 0x4, !P0 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 263
+        /*0d60*/                   FADD R57, R71, R74 ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0d70*/               @P0 STS [R70], R57 ;
+        /*0d80*/                   BAR.SYNC.DEFER_BLOCKING 0x0 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0d90*/                   I2FP.F32.S32 R56, R56 ;
+        /*0da0*/                   FSETP.GT.AND P0, PT, |R56|.reuse, 8.50705917302346158658e+37, PT ;
+        /*0db0*/                   FSETP.GEU.AND P5, PT, |R56|.reuse, 1.175494350822287508e-38, PT ;
+	//## File "$T/v/lib/python3.13/site-packages/triton/language/standard.py", line 293
+        /*0dc0*/                   LDS R72, [UR4] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0dd0*/               @P0 FMUL R56, R56, 0.25 ;
+        /*0de0*/                   LDCU UR4, c[0x0][0x3b4] ;
+        /*0df0*/              @!P5 FMUL R56, R56, 16777216 ;
+        /*0e00*/                   MUFU.RCP R71, R56 ;
+        /*0e10*/               @P0 FMUL R72, R72, 0.25 ;
+        /*0e20*/              @!P5 FMUL R72, R72, 16777216 ;
+        /*0e30*/                   FFMA R71, R71, R72, UR4 ;
+        /*0e40*/                   IMAD.MOV.U32 R57, RZ, RZ, 0x3e800000 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 27
+        /*0e50*/                   LDCU.64 UR4, c[0x0][0x3a8] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0e60*/                   MUFU.SQRT R70, R71 ;
+        /*0e70*/                   FSETP.GT.AND P0, PT, |R70|.reuse, 8.50705917302346158658e+37, PT ;
+        /*0e80*/                   FSETP.GEU.AND P5, PT, |R70|, 1.175494350822287508e-38, PT ;
+        /*0e90*/               @P0 FMUL R70, R70, 0.25 ;
+        /*0ea0*/              @!P5 FMUL R70, R70, 16777216 ;
+        /*0eb0*/                   MUFU.RCP R0, R70 ;
+        /*0ec0*/                   FSEL R57, R57, 1, P0 ;
+        /*0ed0*/              @!P5 FMUL R57, R57, 16777216 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0ee0*/                   PRMT R71, R21.reuse, 0x7632, R71 ;
+        /*0ef0*/                   SHF.L.U32 R56, R20, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 23
+        /*0f00*/                   FMUL R0, R0, R57 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0f10*/                   PRMT R57, R20, 0x7632, R57 ;
+        /*0f20*/                   IMAD.U32 R20, R21, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*0f30*/                   FMUL2 R44, R0.F32, R44.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0f40*/                   SHF.L.U32 R57, R57, 0x10, RZ ;
+        /*0f50*/                   IMAD.U32 R21, R71, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*0f60*/                   FMUL2 R70, R0.F32, R2.F32x2.HI_LO ;
+        /*0f70*/                   FMUL2 R2, R44.F32x2.HI_LO, R56.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0f80*/                   PRMT R57, R22, 0x7632, R57 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*0f90*/                   FMUL2 R42, R0.F32, R42.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0fa0*/                   SHF.L.U32 R56, R22, 0x10, RZ ;
+        /*0fb0*/                   IMAD.U32 R57, R57, 0x10000, RZ ;
+        /*0fc0*/                   PRMT R45, R23.reuse, 0x7632, R45 ;
+        /*0fd0*/                   IMAD.U32 R44, R23, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*0fe0*/                   FMUL2 R42, R42.F32x2.HI_LO, R56.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*0ff0*/                   SHF.L.U32 R45, R45, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*1000*/                   LDC.64 R56, c[0x0][0x3a0] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1010*/                   FMUL2 R48, R0.F32, R48.F32x2.HI_LO ;
+        /*1020*/                   FMUL2 R20, R70.F32x2.HI_LO, R20.F32x2.HI_LO ;
+        /*1030*/                   FMUL2 R70, R0.F32, R40.F32x2.HI_LO ;
+        /*1040*/                   FMUL2 R40, R48.F32x2.HI_LO, R44.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1050*/                   PRMT R45, R25.reuse, 0x7632, R45 ;
+        /*1060*/                   PRMT R23, R24.reuse, 0x7632, R23 ;
+        /*1070*/                   SHF.L.U32 R22, R24, 0x10, RZ ;
+        /*1080*/                   PRMT R48, R26, 0x7632, R48 ;
+        /*1090*/                   SHF.L.U32 R24, R25, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*10a0*/                   FMUL2 R46, R0.F32, R46.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*10b0*/                   SHF.L.U32 R25, R45, 0x10, RZ ;
+        /*10c0*/                   IMAD.U32 R44, R26, 0x10000, RZ ;
+        /*10d0*/                   PRMT R49, R27, 0x7632, R49 ;
+        /*10e0*/                   IMAD.U32 R45, R48, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*10f0*/                   FMUL2 R38, R0.F32, R38.F32x2.HI_LO ;
+        /*1100*/                   FMUL2 R24, R46.F32x2.HI_LO, R24.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1110*/                   SHF.L.U32 R26, R27, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1120*/                   FMUL2 R46, R0.F32, R36.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1130*/                   IMAD.U32 R27, R49, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1140*/                   FMUL2 R36, R38.F32x2.HI_LO, R44.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1150*/                   PRMT R44, R29, 0x7632, R44 ;
+        /*1160*/                   PRMT R39, R28, 0x7632, R39 ;
+        /*1170*/                   SHF.L.U32 R38, R28, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1180*/                   FMUL2 R26, R46.F32x2.HI_LO, R26.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1190*/                   SHF.L.U32 R28, R29, 0x10, RZ ;
+        /*11a0*/                   IMAD.U32 R46, R30, 0x10000, RZ ;
+        /*11b0*/                   SHF.L.U32 R29, R44, 0x10, RZ ;
+        /*11c0*/                   IMAD.U32 R48, R31.reuse, 0x10000, RZ ;
+        /*11d0*/                   PRMT R44, R30, 0x7632, R44 ;
+        /*11e0*/                   PRMT R49, R31, 0x7632, R49 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*11f0*/                   IMAD.WIDE R30, R53, 0x2, R56 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 26
+        /*1200*/                   LDC.64 R56, c[0x0][0x398] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*1210*/                   SHF.R.U32.HI R45, RZ, 0x5, R52 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1220*/                   SHF.L.U32 R47, R44, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 27
+        /*1230*/                   LOP3.LUT P0, RZ, R45, 0x1f, R52, 0xf8, !PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1240*/                   FMUL2 R44, R0.F32, R58.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*1250*/                   SHF.L.U32 R52, R52, 0x3, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1260*/                   IMAD.U32 R39, R39, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1270*/                   FMUL2 R54, R0.reuse.F32, R54.F32x2.HI_LO ;
+        /*1280*/                   FMUL2 R50, R0.F32, R50.F32x2.HI_LO ;
+        /*1290*/                   FMUL2 R44, R44.F32x2.HI_LO, R46.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 17
+        /*12a0*/                   LOP3.LUT R47, R52, 0x3f8, RZ, 0xc0, !PT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*12b0*/                   FMUL2 R38, R54.F32x2.HI_LO, R38.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*12c0*/                   PRMT R52, R32, 0x7632, R52 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*12d0*/                   FMUL2 R28, R50.F32x2.HI_LO, R28.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*12e0*/                   PRMT R46, R34, 0x7632, R46 ;
+        /*12f0*/                   PRMT R51, R33, 0x7632, R51 ;
+        /*1300*/                   PRMT R55, R35, 0x7632, R55 ;
+        /*1310*/                   IMAD.U32 R50, R33, 0x10000, RZ ;
+        /*1320*/                   SHF.L.U32 R54, R35, 0x10, RZ ;
+        /*1330*/                   IMAD.U32 R33, R52, 0x10000, RZ ;
+        /*1340*/                   SHF.L.U32 R32, R32, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1350*/                   FMUL2 R62, R0.F32, R62.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1360*/                   SHF.L.U32 R34, R34, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1370*/                   FMUL2 R66, R0.F32, R66.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*1380*/                   SHF.L.U32 R35, R46, 0x10, RZ ;
+        /*1390*/                   IMAD.U32 R23, R23, 0x10000, RZ ;
+        /*13a0*/                   SHF.L.U32 R49, R49, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*13b0*/                   FMUL2 R60, R0.reuse.F32, R60.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*13c0*/                   SHF.L.U32 R51, R51, 0x10, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*13d0*/                   FMUL2 R64, R0.F32, R64.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 21
+        /*13e0*/                   IMAD.U32 R55, R55, 0x10000, RZ ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*13f0*/                   FMUL2 R68, R0.F32, R68.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*1400*/                   IMAD.WIDE.U32 R30, R47, 0x2, R30 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1410*/                   FMUL2 R32, R62.F32x2.HI_LO, R32.F32x2.HI_LO ;
+        /*1420*/                   FMUL2 R34, R66.F32x2.HI_LO, R34.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 26
+        /*1430*/                   IMAD.WIDE R56, R53, 0x2, R56 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 24
+        /*1440*/                   FMUL2 R22, R70.F32x2.HI_LO, R22.F32x2.HI_LO ;
+        /*1450*/                   FMUL2 R48, R60.F32x2.HI_LO, R48.F32x2.HI_LO ;
+        /*1460*/                   FMUL2 R50, R64.F32x2.HI_LO, R50.F32x2.HI_LO ;
+        /*1470*/                   FMUL2 R54, R68.F32x2.HI_LO, R54.F32x2.HI_LO ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*1480*/              @!P1 STG.E.128 desc[UR8][R30.64], R4 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 26
+        /*1490*/                   F2FP.BF16.F32.PACK_AB R32, R33, R32 ;
+        /*14a0*/                   IMAD.WIDE.U32 R56, R47, 0x2, R56 ;
+        /*14b0*/                   F2FP.BF16.F32.PACK_AB R34, R35, R34 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*14c0*/              @!P4 STG.E.128 desc[UR8][R30.64+0x800], R8 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 26
+        /*14d0*/                   F2FP.BF16.F32.PACK_AB R33, R51, R50 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 27
+        /*14e0*/                   ULEA UR4, UP0, UR6, UR4, 0x2 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 26
+        /*14f0*/                   F2FP.BF16.F32.PACK_AB R35, R55, R54 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*1500*/              @!P3 STG.E.128 desc[UR8][R30.64+0x1000], R12 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 27
+        /*1510*/                   ULEA.HI.X UR6, UR6, UR5, URZ, 0x2, UP0 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 25
+        /*1520*/              @!P2 STG.E.128 desc[UR8][R30.64+0x1800], R16 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 26
+        /*1530*/                   F2FP.BF16.F32.PACK_AB R4, R3, R2 ;
+        /*1540*/                   F2FP.BF16.F32.PACK_AB R5, R21, R20 ;
+        /*1550*/                   F2FP.BF16.F32.PACK_AB R6, R43, R42 ;
+        /*1560*/                   F2FP.BF16.F32.PACK_AB R7, R41, R40 ;
+        /*1570*/                   F2FP.BF16.F32.PACK_AB R8, R23, R22 ;
+        /*1580*/                   F2FP.BF16.F32.PACK_AB R9, R25, R24 ;
+        /*1590*/                   F2FP.BF16.F32.PACK_AB R10, R37, R36 ;
+        /*15a0*/                   F2FP.BF16.F32.PACK_AB R11, R27, R26 ;
+        /*15b0*/                   F2FP.BF16.F32.PACK_AB R12, R39, R38 ;
+        /*15c0*/                   F2FP.BF16.F32.PACK_AB R13, R29, R28 ;
+        /*15d0*/                   F2FP.BF16.F32.PACK_AB R14, R45, R44 ;
+        /*15e0*/                   F2FP.BF16.F32.PACK_AB R15, R49, R48 ;
+        /*15f0*/              @!P1 STG.E.128 desc[UR8][R56.64], R4 ;
+        /*1600*/              @!P4 STG.E.128 desc[UR8][R56.64+0x800], R8 ;
+        /*1610*/              @!P3 STG.E.128 desc[UR8][R56.64+0x1000], R12 ;
+        /*1620*/              @!P2 STG.E.128 desc[UR8][R56.64+0x1800], R32 ;
+.L_x_8:
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2p_add_rmsnorm_pair.py", line 27
+        /*1630*/               @P0 EXIT ;
+        /*1640*/                   MOV R2, UR4 ;
+        /*1650*/                   MOV R3, UR6 ;
+        /*1660*/                   STG.E desc[UR8][R2.64], R0 ;
+.L_x_9:
+        /*1670*/                   EXIT ;
+.L_x_0:
+        /*1680*/                   BRA `(.L_x_0);
+        /*1690*/                   NOP;
+        /*16a0*/                   NOP;
+        /*16b0*/                   NOP;
+        /*16c0*/                   NOP;
+        /*16d0*/                   NOP;
+        /*16e0*/                   NOP;
+        /*16f0*/                   NOP;
+        /*1700*/                   NOP;
+        /*1710*/                   NOP;
+        /*1720*/                   NOP;
+        /*1730*/                   NOP;
+        /*1740*/                   NOP;
+        /*1750*/                   NOP;
+        /*1760*/                   NOP;
+        /*1770*/                   NOP;
+.L_x_10:
+
+
+//--------------------- SYMBOLS --------------------------
+
+	.type		.nv.reservedSmem.offset0,@object
+	.size		.nv.reservedSmem.offset0,0x4
+	.type		.nv.reservedSmem.cap,@object
+	.size		.nv.reservedSmem.cap,0x4

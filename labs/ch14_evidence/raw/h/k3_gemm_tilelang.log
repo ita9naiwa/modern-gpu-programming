@@ -1,0 +1,10 @@
+$ $T/v/bin/python tools/runwithdump.py k3_gemm_tilelang kernels/k3_gemm_official_driver.py tilelang
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+2026-12-07 05:57:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:129): TileLang begins to compile kernel `matmul` with `out_idx=[-1]`
+2026-12-07 05:57:38  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:137): TileLang completes to compile kernel `matmul`
+k3_gemm_tilelang: M=N=K=4096 torch.float16 (inputs randn), FLOP = 2MNK = 137.4 GFLOP, minimum traffic 100.7 MB -> arithmetic intensity 1365 FLOP/B
+check vs float64 matmul: max abs 1.261e-01, rel(max|ref|) 3.324e-04
+time: median 1214.058 us [min 1212.154, max 1229.626] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 113.2 TFLOP/s (median), 111.8..113.4 TFLOP/s (min..max time)
+torch.matmul (cuBLAS) same shape: median 87.765 us [min 87.109, max 88.173] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1566.0 TFLOP/s; this kernel = 7 % of torch.matmul
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k3_gemm_tilelang.cubin']
+[exit=0]

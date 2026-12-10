@@ -1,0 +1,96 @@
+--- Standalone cudaEvent ---
+cudaEvent copy_strided   : 1.0475 ms (512.5 GB/s)
+cudaEvent copy_coalesced : 0.0933 ms (5755.5 GB/s)
+cudaEvent transpose_naive    : 0.1175 ms (1141.9 GB/s)
+cudaEvent transpose_swizzled : 0.0689 ms (1948.1 GB/s)
+cudaEvent gemm_bf16_4096     : 0.0819 ms (1679.0 TFLOP/s)
+--- NCU --clock-control none: copy_strided ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        87.55
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         2.03
+    gpu__time_duration.sum                                                 ms         1.02
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %         3.43
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %            0
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        98.39
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         0.02
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         0.01
+--- NCU --clock-control base: copy_strided ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        83.20
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         1.09
+    gpu__time_duration.sum                                                 ms         1.11
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %         5.88
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %            0
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        98.45
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         0.02
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         0.01
+--- NCU --clock-control none: copy_coalesced ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        79.42
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         2.02
+    gpu__time_duration.sum                                                 us        87.74
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %         8.02
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %            0
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        97.35
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         0.24
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         0.13
+--- NCU --clock-control base: copy_coalesced ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        73.75
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         1.08
+    gpu__time_duration.sum                                                 us        86.56
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        15.21
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %            0
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        95.08
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         0.17
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         0.10
+--- NCU --clock-control none: transpose_naive ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        13.48
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         2.03
+    gpu__time_duration.sum                                                 us       113.92
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        21.48
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %        15.36
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        23.87
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %        10.16
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %        24.93
+--- NCU --clock-control base: transpose_naive ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %         7.09
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         1.09
+    gpu__time_duration.sum                                                 us       168.19
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        26.99
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %        14.13
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        21.09
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %        12.78
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %        26.78
+--- NCU --clock-control none: transpose_swizzled ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        23.26
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         2.03
+    gpu__time_duration.sum                                                 us        65.95
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        37.16
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %        27.66
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        44.72
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         8.45
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         6.53
+--- NCU --clock-control base: transpose_swizzled ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        13.80
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         1.08
+    gpu__time_duration.sum                                                 us        86.59
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        53.11
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %        22.65
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        36.90
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %        11.34
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         9.39
+--- NCU --clock-control none: gemm_bf16 ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %        13.09
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         1.90
+    gpu__time_duration.sum                                                 us        76.29
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        78.46
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %         0.90
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        88.18
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         0.02
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         2.54
+--- NCU --clock-control base: gemm_bf16 ---
+    dram__throughput.avg.pct_of_peak_sustained_elapsed                      %         9.44
+    gpc__cycles_elapsed.avg.per_second                                    Ghz         1.08
+    gpu__time_duration.sum                                                 us       132.45
+    sm__throughput.avg.pct_of_peak_sustained_elapsed                        %        79.59
+    smsp__warp_issue_stalled_barrier_per_warp_active.pct                    %         0.74
+    smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct            %        86.50
+    smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct               %         0.02
+    smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct           %         3.55

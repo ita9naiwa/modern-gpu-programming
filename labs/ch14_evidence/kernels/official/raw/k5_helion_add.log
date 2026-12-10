@@ -1,0 +1,8 @@
+$ python helion_add.py
+Traceback (most recent call last):
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/official/helion_add.py", line 18, in <module>
+    from helion._testing import DEVICE
+  File "$T/v/lib/python3.13/site-packages/helion/_testing/__init__.py", line 33, in <module>
+    import pytest
+ModuleNotFoundError: No module named 'pytest'
+[exit=1]

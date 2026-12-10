@@ -1,0 +1,122 @@
+# B300 Benchmark Environment (Chapter 16)
+date_utc: 2026-12-09T03:37:43Z
+hostname: slurm-b300-130-249
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.86.00.0B, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+nvcc: nvcc: NVIDIA (R) Cuda compiler driver Copyright (c) 2005-2026 NVIDIA Corporation Built on Tue_Sep_01_08:45:21_PDT_2026 Cuda compilation tools, release 13.4, V13.4.92 Build cuda_13.4.r13.4/compiler.38855100_0 
+nvdisasm: Build cuda_13.5.r13.5/compiler.39125733_0
+cuobjdump: Build cuda_13.5.r13.5/compiler.39125733_0
+ncu: Version 2025.3.1.0 (build 36398880) (public-release)
+gcc: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+flashinfer: 0.7.6.post1
+llvm/nvvm: NVVM 23.0.0 (nvidia-nvvm 13.4.92, Triton embedded LLVM target sm_103a)
+================================================================================
+$ nvcc -O3 -std=c++17 --expt-relaxed-constexpr -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK -gencode arch=compute_103a,code=sm_103a -Xptxas -v labs/ch16/exp2_cross_cta_sync_b300.cu -o /tmp/gbe-ch16-build-7247124-exp2/exp2_cross_cta_sync_b300 -L/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/nvidia/cu13/lib -lcudart -lcudadevrt
+================================================================================
+ptxas info    : 1 bytes gmem
+ptxas info    : Compiling entry function '_Z29memory_ordering_litmus_kernelILb1EEvPjS0_S0_S0_i' for 'sm_103a'
+ptxas info    : Function properties for _Z29memory_ordering_litmus_kernelILb1EEvPjS0_S0_S0_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 4.506 ms
+ptxas info    : Compiling entry function '_Z29memory_ordering_litmus_kernelILb0EEvPjS0_S0_S0_i' for 'sm_103a'
+ptxas info    : Function properties for _Z29memory_ordering_litmus_kernelILb0EEvPjS0_S0_S0_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 3.714 ms
+ptxas info    : Compiling entry function '_Z31persistent_sense_barrier_kernelILb1EEvPjS0_S0_iPm' for 'sm_103a'
+ptxas info    : Function properties for _Z31persistent_sense_barrier_kernelILb1EEvPjS0_S0_iPm
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers
+ptxas info    : Compile time = 6.160 ms
+ptxas info    : Compiling entry function '_Z31persistent_sense_barrier_kernelILb0EEvPjS0_S0_iPm' for 'sm_103a'
+ptxas info    : Function properties for _Z31persistent_sense_barrier_kernelILb0EEvPjS0_S0_iPm
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers
+ptxas info    : Compile time = 5.881 ms
+ptxas info    : Compiling entry function '_Z33persistent_chunked_handoff_kernelP13__nv_bfloat16S0_PjS1_ibPm' for 'sm_103a'
+ptxas info    : Function properties for _Z33persistent_chunked_handoff_kernelP13__nv_bfloat16S0_PjS1_ibPm
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers
+ptxas info    : Compile time = 11.155 ms
+ptxas info    : Compiling entry function '_Z32persistent_coop_grid_sync_kernelPjS_iPm' for 'sm_103a'
+ptxas info    : Function properties for _Z32persistent_coop_grid_sync_kernelPjS_iPm
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers
+ptxas info    : Compile time = 7.712 ms
+ptxas info    : Compiling entry function '_Z19step_64k_pdl_kernelPKjPjj' for 'sm_103a'
+ptxas info    : Function properties for _Z19step_64k_pdl_kernelPKjPjj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 3.821 ms
+ptxas info    : Compiling entry function '_Z15step_64k_kernelPKjPjj' for 'sm_103a'
+ptxas info    : Function properties for _Z15step_64k_kernelPKjPjj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 3.625 ms
+================================================================================
+$ cuobjdump --dump-sass /tmp/gbe-ch16-build-7247124-exp2/exp2_cross_cta_sync_b300 (SM103 Release-Acquire SASS)
+================================================================================
+        /*0200*/                   MEMBAR.ALL.GPU ;                                                  /* 0x0000000000007992 */
+        /*0240*/                   LDG.E.STRONG.GPU R10, desc[UR4][R2.64] ;                          /* 0x00000004020a7981 */
+        /*0250*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*02d0*/                   LDG.E.STRONG.SM R10, desc[UR4][R8.64] ;                           /* 0x00000004080a7981 */
+        /*0370*/               @P1 REDG.E.ADD.STRONG.GPU desc[UR4][R10.64], R13 ;                    /* 0x0000000d0a00198e */
+        /*03e0*/                   MEMBAR.ALL.GPU ;                                                  /* 0x0000000000007992 */
+        /*0460*/                   LDG.E.STRONG.GPU R10, desc[UR4][R4.64] ;                          /* 0x00000004040a7981 */
+        /*0470*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*0540*/                   MEMBAR.ALL.GPU ;                                                  /* 0x0000000000007992 */
+        /*0570*/                   REDG.E.ADD.STRONG.GPU desc[UR4][R2.64], R11 ;                     /* 0x0000000b0200798e */
+        /*0580*/                   LDG.E.STRONG.GPU R10, desc[UR4][R4.64+0x40] ;                     /* 0x00004004040a7981 */
+        /*0590*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*01e0*/              @!P0 MEMBAR.ALL.GPU ;                                                  /* 0x0000000000008992 */
+        /*0230*/                   LDG.E.STRONG.SM R10, desc[UR4][R8.64] ;                           /* 0x00000004080a7981 */
+        /*02d0*/               @P1 REDG.E.ADD.STRONG.GPU desc[UR4][R10.64], R13 ;                    /* 0x0000000d0a00198e */
+        /*0340*/                   MEMBAR.ALL.GPU ;                                                  /* 0x0000000000007992 */
+        /*03c0*/                   LDG.E.STRONG.GPU R10, desc[UR4][R4.64] ;                          /* 0x00000004040a7981 */
+        /*03d0*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*04a0*/                   REDG.E.ADD.STRONG.GPU desc[UR4][R2.64], R11 ;                     /* 0x0000000b0200798e */
+        /*04b0*/                   LDG.E.STRONG.GPU R10, desc[UR4][R4.64+0x40] ;                     /* 0x00004004040a7981 */
+        /*04c0*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*0610*/              @!P0 MEMBAR.ALL.GPU ;                                                  /* 0x0000000000008992 */
+        /*00f0*/                   MEMBAR.ALL.GPU ;                                                  /* 0x0000000000007992 */
+        /*0120*/                   ATOMG.E.ADD.STRONG.GPU PT, R7, desc[UR6][R4.64], R7 ;             /* 0x80000007040779a8 */
+        /*0130*/                   LDG.E.STRONG.GPU R6, desc[UR6][R4.64] ;                           /* 0x0000000604067981 */
+        /*0140*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*0180*/                   NANOSLEEP 0x14 ;                                                  /* 0x000000140000795d */
+        /*0190*/                   LDG.E.STRONG.GPU R6, desc[UR6][R4.64] ;                           /* 0x0000000604067981 */
+        /*01a0*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*0a20*/                   MEMBAR.ALL.GPU ;                                                  /* 0x0000000000007992 */
+        /*0a50*/                   ATOMG.E.ADD.STRONG.GPU PT, R14, desc[UR6][R12.64], R7 ;           /* 0x800000070c0e79a8 */
+        /*0a60*/                   LDG.E.STRONG.GPU R15, desc[UR6][R12.64] ;                         /* 0x000000060c0f7981 */
+        /*0a70*/                   CCTL.IVALL ;                                                      /* 0x00000000ff00798f */
+        /*0ab0*/                   NANOSLEEP 0x14 ;                                                  /* 0x000000140000795d */
+        /*0ac0*/                   LDG.E.STRONG.GPU R15, desc[UR6][R12.64] ;                         /* 0x000000060c0f7981 */
+================================================================================
+$ /tmp/gbe-ch16-build-7247124-exp2/exp2_cross_cta_sync_b300
+================================================================================
+=== Chapter 16 Experiment 2: Cross-CTA Sync & Memory Ordering on NVIDIA B300 SXM6 PC (148 SMs) ===
+  [Co-Residency Check] maxActiveBlocksPerSM = 8 (sense), 8 (coop); grid = 148 <= 1184 (SAFE)
+
+--- Part A: 1,000-Step Cross-CTA 64.0 KiB L2 Payload Synchronization Latency ---
+  (1) Eager Stream Kernel Launches       :   4097.2 ns/step (4.097 us/step)
+  (2) CUDA Graph Replay (1000 nodes)     :   1350.7 ns/step (1.351 us/step)
+  (3) CUDA Graph + PDL (griddepcontrol)  :   1170.7 ns/step (1.171 us/step)
+  (4) Coop Launch this_grid().sync()     :   1836.3 ns/step (3721.8 cyc/step)
+  (5) 0x80000000u Sense Barrier (hot)    :   1403.8 ns/step (2835.7 cyc/step)
+  (6) 0x80000000u Sense Barrier (+sleep) :   1348.9 ns/step (2738.7 cyc/step) [final_bar=0x00000000]
+
+--- Part B: 56.0 KiB Staggered Producer-Consumer Handoff (B=1, D=4096, I=14336) ---
+  Full-Grid Sense Barrier (2 syncs/step) :   2882.7 ns/step (5843.8 cyc/step)
+  4-Chunk .release.gpu/.acquire.gpu      :   2911.5 ns/step (5911.2 cyc/step) -> 0.99x speedup
+
+--- Part C: GPU Memory-Ordering Litmus Test (100,000 iterations x 74 SM pairs x 32 lanes) ---
+  Negative Control (relaxed atom.add + L1 ca read): 236800000 stale/corrupt reads out of 236800000 (100.0000%)
+  Positive Control (.release.gpu + .acquire.gpu)  : 0 stale/corrupt reads out of 236800000 (PASS)
+EXP2_CUDA_SUCCESS
+[exit_code=0]

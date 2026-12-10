@@ -1,0 +1,1913 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch09_flash_attention_sparse.html; hand-edited afterwards.
+\chapter{FlashAttention 1 to 4 \& Block-Sparse Attention}\label{ch09}
+
+\begin{chapterlead}
+Chapters 7 to 9 built high-throughput GEMM pipelines up to Blackwell’s \texttt{tcgen05} and TMEM, and Chapter 10 fused memory-bound operator chains so intermediate tensors never round-trip to HBM.
+Attention chains two GEMMs ($Q K^{\mathsf{T}}$ and $P V$) around a softmax, and naive implementations stall on off-chip HBM traffic from the $N \times N$ score matrix.
+This chapter derives online softmax, implements tiled attention in CuTe Python alongside Triton, traces how FlashAttention-1 through -4 eliminate successive hardware bottlenecks through Blackwell, and extends the tiled loop to block-sparse attention.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Compute HBM traffic for standard attention from $N$ and $d$, diagnose why it is memory-bound, and quantify how FlashAttention shifts arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$).
+\item Derive the online update rules for running max $m$, running sum $\ell$, and unnormalized output $O$, prove exactness by induction, and trace a two-tile hand calculation.
+\item Map each generation to its target bottleneck: FlashAttention-1 (SRAM tiling + backward recomputation) and FlashAttention-2 (cutting non-matmul FLOP + split-Q across warps).
+\item Analyze FlashAttention-3 (Hopper TMA warp specialization, ping-pong scheduling, incoherent FP8) and FlashAttention-4 (Blackwell TMEM, polynomial exp2 emulation ($2^{x}$), conditional rescaling, 2-CTA).
+\item Formulate block-sparse attention (causal, sliding window + sink, NSA, VSA) and merge split-KV partitions via logsumexp (LSE, $L = m + \ln \ell$).
+\item Guard against numerical pitfalls: fully masked $-\infty$ rows, FP16 overflow, accumulator precision, and backward atomic nondeterminism.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{How to read the numbers in this chapter}
+Every TFLOP/s figure, speedup, and cycle count cites its paper, vendor spec, or measured NVIDIA B300 (SM103) log; byte and FLOP counts such as the N = 8192 table follow directly from the formulas.
+\end{callout}
+
+\begin{callout}{Earlier chapters this chapter uses}
+Roofline analysis comes from \xref{ch01:roofline}{Chapter 1, section 6}, warp shuffle max/sum reductions from Chapter 3, \texttt{ncu} DRAM/L2 counters and ULP numerics from Chapter 5, GEMM tiling from \xref{ch04:step3}{Chapter 7, step 3}, Hopper TMA, \texttt{mbarrier} ring buffers, and \texttt{warpgroup\_reg\_dealloc}/\texttt{alloc} from \xref{ch07:warp-spec}{Chapter 8, section 7}, Blackwell \texttt{tcgen05}, \texttt{256 KiB/SM} TMEM, and 2-CTA clusters from \xref{ch08:tmem}{Chapter 9, section 3}, and HBM-elision fusion plus Triton \texttt{@triton.jit}/\texttt{tl.dot} from \xref{ch10:triton}{Chapter 10, section 2}; section~\ref{ch09:memory-bound} defines attention from scratch.
+\end{callout}
+
+\section{Starting point: why attention is memory-bound}\label{ch09:memory-bound}
+
+A Transformer maps $N$ input tokens to $d$-dimensional vectors and projects them into $N \times d$ query ($Q$), key ($K$), and value ($V$) matrices for each independent attention head.
+Softmax converts each score row into non-negative weights summing to 1 (section~\ref{ch09:safe-softmax-and-the-problem}).
+In the forward pass (followed in training by a gradient backward pass), one head executes $S = Q K^{\mathsf{T}} / \sqrt{d}$, $P = \operatorname{softmax}(S)$, and $O = P V$.
+Each GEMM costs $2N^{2}d$ FLOP (counting 1 multiply and 1 add separately), totaling $\text{FLOP}_{\text{fwd}} = 4 N^{2} d$ FLOP, yet runtime is dominated by materializing the $N \times N$ intermediates $S$ and $P$ in off-chip HBM.
+
+For one FP16 head (2 B/element) at N = 8192 and d = 128, $S$ holds $8192^{2}$ = 67,108,864 values = 134,217,728 B (128 MiB).
+Standard attention writes $S$, reads $S$ into softmax, writes $P$, and reads $P$ into $P V$: 4 × 128 MiB = 512 MiB of intermediate HBM traffic:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.31\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}l}
+\toprule
+\textbf{Item} & \textbf{Formula} & \textbf{Value (one head)} \\
+\midrule
+Size of one S matrix & $N^{2}$ × 2 B = $8192^{2}$ × 2 & 134,217,728 B = 128 MiB \\
+HBM traffic of standard attention (write S, read S, write P, read P) & 4 × 128 MiB & 536,870,912 B = 512 MiB \\
+Size of Q, K, V and O together & 4 × N·d × 2 B & 8,388,608 B = 8 MiB \\
+FLOP count & $4N^{2}$d & 3.436 × $10^{10}$ FLOP \\
+Math time at the B300 measured dense BF16 rate (1770.6 TFLOP/s per GPU) & 3.436 × $10^{10}$ FLOP ÷ (1770.6 × $10^{12}$ FLOP/s) & ≈ 19.4 µs \\
+HBM move time at the B300 measured peak bandwidth (6720.7 GB/s per GPU) & 536,870,912 B ÷ (6720.7 × $10^{9}$ B/s) & ≈ 79.9 µs \\
+Arithmetic intensity (standard) & 3.436 × $10^{10}$ FLOP ÷ 545,259,520 B (= 520 MiB) & ≈ 63 FLOP/B \\
+Arithmetic intensity (ideal upper bound: S never goes to HBM, and Q, K, V, O each move once) & $4N^{2}$d FLOP ÷ (4Nd · 2 B) = (N/2) FLOP/B & 4096 FLOP/B \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Dividing FLOP and bytes by measured B300 rates (1770.6 TFLOP/s dense BF16, 6720.7 GB/s HBM) gives 19.4 µs of compute vs.\ 79.9 µs of HBM transfer—a 4.1× memory bottleneck; using vendor peaks (2250 TFLOP/s—derived from the HGX B300 8-GPU 36 PFLOP/s 2:4 sparse spec divided by 8 and 2—and 8 TB/s) gives 15.3 µs vs.\ 67.1 µs (4.4×).
+
+\begin{mininote}
+Comparison note: an H100 has 3.35 TB/s per GPU of HBM bandwidth and 989 TFLOP/s per GPU of dense BF16 compute.
+On an H100, moving 512 MiB takes 536,870,912 B ÷ (3.35 TB/s per GPU) = 160 µs, and the math takes 3.436 × $10^{10}$ FLOP ÷ (989 TFLOP/s per GPU) = 34.7 µs.
+\end{mininote}
+
+\begin{callout}{On-chip SRAM tiling vs.\ off-chip HBM round trips}
+Off-chip HBM holds hundreds of gibibytes at multi-hundred-cycle latency, whereas on-chip SRAM (SMEM, registers, and TMEM) holds only a few hundred kibibytes per SM at single- to tens-of-cycle latency.
+Materializing all $N \times N$ score pairs in HBM takes about 80 µs on B300 against about 19 µs of Tensor Core math; FlashAttention keeps only one $B_{r} \times B_{c}$ score tile live in on-chip SRAM, consumes it immediately into the running output, and discards it without touching HBM.
+\end{callout}
+
+Recall that arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$, in FLOP/B) meets the compute roof at the ridge point ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$): 2250 TFLOP/s ÷ 8 TB/s = 281.3 FLOP/B vendor (1770.6 TFLOP/s ÷ 6720.7 GB/s = 263.5 FLOP/B measured) on B300.
+Standard attention sits at 63 FLOP/B (deeply memory-bound), whereas keeping $S$ and $P$ in SRAM raises ideal intensity to $\text{AI}_{\text{ideal}} = \frac{4 N^{2} d}{4 N d \cdot 2\text{ B}} = \frac{N}{2}\text{ FLOP/B}$ = 4096 FLOP/B at N = 8192, well into the compute-bound regime.
+
+\dualfigure{ch09-fig01}{Single-head HBM traffic at $N = 8192, d = 128$, FP16. Standard attention moves 512 MiB writing and reading $S$ and $P$ (520 MiB including $Q, K, V, O$), whereas FlashAttention keeps $S$ and $P$ in on-chip TMEM/SMEM/registers ($0\text{ MiB}$ intermediate HBM, $8\text{ MiB}$ compulsory $Q, K, V, O$).}
+
+Without L2 reuse, a tiled kernel re-reads $K$ and $V$ for each of the $T_{r} = \lceil N / B_{r} \rceil = 8192 / 128 = 64$ query tiles ($B_{r} = 128$):
+
+\begin{itemize}
+\item $K$ and $V$ across 64 $Q$ tiles: 64 × 2 × N·d × 2 B = 64 × 4,194,304 B = 268,435,456 B.
+\item $Q$ read once + $O$ written once: 2 × 2,097,152 B = 4,194,304 B.
+\item Total: 268,435,456 B + 4,194,304 B = 272,629,760 B (260 MiB; printed as 0.273 GB in \texttt{labs/ch09\_flash\_attention\_triton.py}, section~\ref{ch09:labs-drills}).
+\end{itemize}
+
+That halves standard traffic (545,259,520 B = 520 MiB, 2.0×) and lifts intensity to 3.436 × $10^{10}$ FLOP / 2.726 × $10^{8}$ B ≈ 126 FLOP/B (increasing $B_{r}$ cuts $K, V$ re-reads further).
+On B300, however, the 126 MiB L2 cache easily holds a single head’s 4 MiB of $K + V$, dropping HBM traffic toward the 8 MiB compulsory floor while L2-to-SM traffic remains near 260 MiB—a split verified directly with Nsight Compute’s \texttt{dram\_\_bytes\_read.sum} vs.\ \texttt{lts\_\_t\_bytes.sum} (\xref{ch11:ncu}{Chapter 5, section 3}).
+
+Asymptotically, for SRAM capacity $M$ elements ($d \le M \le N d$), standard attention performs $\Theta(N d + N^{2})$ HBM accesses, whereas FlashAttention performs $\Theta(N^{2} d^{2}/M)$ (Theorem 2)—which Proposition 3 proves optimal across all $M$ in that range.
+With 100 KiB of SRAM ($M$ = 51,200 FP16 or 25,600 FP32 elements), the factor $d^{2}/M$ shrinks the $N^{2}$ coefficient to 16,384 / 51,200 = 0.32 at $d = 128$ and 4,096 / 51,200 = 0.08 at $d = 64$.
+One obstacle remains: softmax couples an entire row via its global maximum and normalizer, whereas each tile exposes only a slice of that row.
+
+\begin{practice}{2}{One ncu summary: DRAM at 93\%, SM at 21\%, and what it means}
+\label{ch09:p01}
+A profile of a standard attention kernel group ran on one B300 SXM6.
+A standard attention kernel writes the full score matrix to HBM, the main memory of the GPU. The sequence length is N = 16384, the head dimension is d = 128, the data type is FP16, and there is one head.
+
+\begin{lstlisting}[title={ncu summary (example)}]
+kernels: qk_matmul, softmax, pv_matmul     (1 head)
+dram__throughput      93 %  of peak
+sm__throughput        21 %  of peak
+dram bytes (3 kernels, S·P only)  ~2.1 GB
+\end{lstlisting}
+
+(a) Find the size of one S matrix, and the bytes moved for S and P.
+
+(b) Find the memory time and the math time.
+Use the measured HBM peak of 6720.7 GB/s per GPU and the measured dense BF16 rate of 1770.6 TFLOP/s per GPU. Then give the ratio of the two times.
+
+(c) Find the arithmetic intensity, and compare it with the case where S is never written to HBM.
+
+(d) Check whether the two percentages in the profile agree with your numbers from (b).
+Then explain why a faster matmul does not help in this log.
+
+\begin{solution}
+(a) Start with the size of S. S is the score matrix, with one score for each query and key pair.
+So its shape is N × N, and each FP16 element takes 2 bytes (B).
+
+The matrix has 16384 × 16384 = 268,435,456 elements.
+That is 268,435,456 elements × 2 B = 536,870,912 B. One MiB is $2^{20}$ B = 1,048,576 B, so S is 536,870,912 B ÷ 1,048,576 B per MiB = 512 MiB.
+
+Next, count the bytes moved.
+The kernels pass S and P through HBM. P is the softmax of S, so P has the same size as S.
+
+The qk kernel writes S, which is one move of 512 MiB. The softmax kernel reads S and writes P, which is two moves.
+
+The pv kernel reads P, which is one more move.
+Four moves of 512 MiB make 4 × 512 MiB = 2,147,483,648 B, or 2 GiB.
+
+One GiB is $2^{30}$ B. In decimal units (1 GB = $10^{9}$ B), the total is about 2.15 GB. The profile shows about 2.1 GB, so the two values agree.
+
+The softmax kernel alone moves 512 MiB + 512 MiB = 1,073,741,824 B, which is 1 GiB.
+
+(b) To compare the two times, turn the FLOP and the bytes into time.
+One FLOP is one floating-point multiply or add.
+Time equals the work divided by the speed of the work.
+
+Each matmul costs 2 × $N^{2}$ × d FLOP, because each term needs one multiply and one add.
+The two matmuls, $Q K^{\mathsf{T}}$ and $P V$, cost 4 × $N^{2}$ × d FLOP in total.
+
+So the FLOP count is 4 × $16384^{2}$ × 128 = 4 × 268,435,456 × 128 = 137,438,953,472 FLOP, which is 1.374 × $10^{11}$ FLOP.
+
+The math time uses the measured dense BF16 rate of 1770.6 TFLOP/s per GPU, which is 1.7706 × $10^{15}$ FLOP/s per GPU. So the math time is 1.374 × $10^{11}$ FLOP ÷ 1.7706 × $10^{15}$ FLOP/s = 7.762 × $10^{-5}$ s, which is 77.62 µs.
+
+The memory time uses the measured HBM peak of 6720.7 GB/s per GPU, which is 6.7207 × $10^{12}$ B/s per GPU. So the memory time is 2,147,483,648 B ÷ 6.7207 × $10^{12}$ B/s = 3.195 × $10^{-4}$ s, which is 319.5 µs.
+
+The vendor peaks give a second pair of times.
+The math takes 1.374 × $10^{11}$ FLOP ÷ (2.25 × $10^{15}$ FLOP/s per GPU) = 61.08 µs.
+
+The memory takes 2,147,483,648 B ÷ (8 × $10^{12}$ B/s per GPU) = 268.4 µs.
+This solution uses the measured pair, and the vendor pair leads to the same conclusion.
+
+The ratio is 319.5 µs ÷ 77.62 µs = 4.12.
+The memory time is about 4.1 times the math time.
+On the vendor basis, the ratio is 268.4 µs ÷ 61.08 µs = 4.39.
+
+(c) Arithmetic intensity (AI) is the FLOP done for each byte moved through HBM. Its unit is FLOP/B. A kernel whose AI is below the ridge point is memory-bound, so memory traffic sets its speed.
+
+The ridge point is the peak FLOP/s divided by the bandwidth.
+With the vendor values, it is 2250 TFLOP/s per GPU ÷ 8 TB/s per GPU = 281.3 FLOP/B. With the measured values, it is 1770.6 TFLOP/s per GPU ÷ 6720.7 GB/s per GPU = 263.5 FLOP/B.
+
+In the standard method, the traffic is the S and P bytes plus the traffic of Q, K, V, and O. Each of these four matrices has N × d = 16384 × 128 = 2,097,152 elements, which is 4 MiB in FP16.
+
+Together, Q, K, V, and O move 16,777,216 B. The total traffic is 2,147,483,648 + 16,777,216 = 2,164,260,864 B.
+
+So AI = 137,438,953,472 FLOP ÷ 2,164,260,864 B = 63.5 FLOP/B.
+
+If S is never written to HBM, the traffic is only the 16,777,216 B of Q, K, V, and O. This is the smallest possible traffic, so the AI it gives is an upper bound.
+
+AI = 137,438,953,472 FLOP ÷ 16,777,216 B = 8192 FLOP/B. That value equals N/2, and it is 129 times the standard value of 63.5 FLOP/B.
+
+A real flash kernel reads K and V again for each block of Q rows.
+Take the Q tile height as Br = 128 rows.
+Then there are 16384 ÷ 128 = 128 Q tiles.
+
+One read of K and V costs 2 × 16384 × 128 × 2 B = 8,388,608 B, which is 8 MiB. Repeating that for 128 tiles costs 1 GiB, or 1,073,741,824 B.
+
+Reading Q and writing O adds 8 MiB. So the total traffic is 1,073,741,824 + 8,388,608 = 1,082,130,432 B.
+
+The tiled AI is 137,438,953,472 FLOP ÷ 1,082,130,432 B = 127.0 FLOP/B.
+
+Both values, 63.5 and 127.0 FLOP/B, are below the ridge point of 281.3 FLOP/B. The measured ridge point of 263.5 FLOP/B gives the same result.
+Both methods are memory-bound, and the tiled method has about two times the AI.
+
+(d) To check the percentages, first find the math time as a share of the memory time.
+The math time is 77.62 µs ÷ 319.5 µs = 0.243, so it is 24.3\%.
+
+The profile shows 21\% for the SM. The two values are close, but not equal.
+The profile metric is defined differently from this simple time ratio.
+
+The memory time is 4.1 times the math time.
+So the HBM stays busy at about 93\%, and the SM units wait most of the time.
+Both percentages point to the same cause, which is memory traffic.
+
+A faster matmul cuts only the 77.62 µs of math time.
+The 319.5 µs of memory time stays the same, so the total time does not drop by much.
+
+The fix is to stop writing S and P to HBM. FlashAttention does that by computing in tiles, so S and P never go to HBM. In the ideal case, the AI rises from 63.5 FLOP/B to 8192 FLOP/B.
+
+Common mistakes:
+
+\begin{itemize}
+\item Calling the kernel compute-bound because the FLOP count is large.
+In time, the memory part is 4.1 times longer.
+\item Counting S only once, as 512 MiB. S and P are each written and read, so there are four moves.
+\item Thinking that the head count changes the ratio.
+The head count scales both times, so the ratio stays the same.
+The ratio does depend on d, because the math time grows with d and the memory time does not.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{Online softmax: streaming one tile at a time}\label{ch09:online-softmax}
+
+\subsection{Safe softmax and the problem}\label{ch09:safe-softmax-and-the-problem}
+
+For scores $[100, 98]$, evaluating $e^{100}$ directly overflows FP32’s $3.4 \times 10^{38}$ ($e^{88.7}$) ceiling; subtracting the row max $m = 100$ yields $e^{0} = 1$ and $e^{-2} = 0.1353$ in $(0, 1]$, leaving the ratio unchanged because $e^{-m}$ cancels between numerator and denominator.
+Safe softmax therefore subtracts \texttt{m = max(x)} before exponentiating: $\operatorname{softmax}(x)_{i} = \dfrac{e^{x_{i} - m}}{\sum_{j=1}^{N} e^{x_{j} - m}}$, $m = \max_{j} x_{j}$.
+
+Naive safe softmax requires three row passes (max, exponential sum, division), which fails when $K$ and $V$ stream tile by tile and a later tile raises the row maximum.
+If tile 1 has local max $m = 3$ ($e^{3-3} = 1$) and a later tile introduces score 5, every previously accumulated $e^{x-3}$ term sits at the stale exponent reference 3; multiplying the running sums by the exact rescaling factor $\alpha = e^{3-5} = 0.1353$ shifts all prior terms to the new reference $m = 5$ in one step.
+
+\subsection{The update rule and the two-tile split}\label{ch09:the-update-rule-and-the-two-tile-spl}
+
+Splitting a score vector $x$ into sub-vectors $x^{(1)}$ and $x^{(2)}$ lets their local pairs $(\text{max}, \text{sum})$ combine via algebraic aggregation (Gray et al., cited in FlashAttention-1):
+
+\begin{align*}
+\text{max\_all} &= \max(\text{max\_1}, \text{max\_2}) \\
+\text{sum\_all} &= e^{\text{max\_1} - \text{max\_all}} \cdot \text{sum\_1} + e^{\text{max\_2} - \text{max\_all}} \cdot \text{sum\_2}
+\end{align*}
+
+Extending the state $(m, \ell)$ with unnormalized output $O$, tile $j$ with scores \texttt{S\_j} and values \texttt{V\_j} updates as:
+
+\begin{align*}
+m_{\text{new}} &= \max(m_{\text{old}}, \text{rowmax}(S_j)) \\
+\text{rescale} &= e^{m_{\text{old}} - m_{\text{new}}} \\
+l_{\text{new}} &= \text{rescale} \cdot l_{\text{old}} + \sum e^{S_j - m_{\text{new}}} \\
+O_{\text{new}} &= \text{rescale} \cdot O_{\text{old}} + e^{S_j - m_{\text{new}}} \cdot V_j \quad \text{(divide $O$ by $l$ at the end)}
+\end{align*}
+
+Here $m$ tracks the running row max, $l$ (written $\ell$ in the FlashAttention papers) tracks the unnormalized denominator $\sum e^{s-m}$, and $O$ tracks the unnormalized weighted value sum $\sum e^{s-m} V$; deferring $O / l$ to the epilogue yields $\operatorname{softmax}(S) V$.
+Because $m_{\text{new}} \ge m_{\text{old}}$, the rescaling factor $\alpha = e^{m_{\text{old}} - m_{\text{new}}}$ (\texttt{rescale = exp(m\_old - m\_new)} in code) lies in $[0, 1]$: $\alpha = 0$ on tile 1 ($m_{\text{old}} = -\infty$), $\alpha = 1$ when the max is unchanged, and $e^{S_{j} - m_{\text{new}}}$ already uses $m_{\text{new}}$.
+Crucially, $\alpha$ must scale both $l$ and $O$ (first item in section~\ref{ch09:checklist}); FlashAttention-4 writes the same recurrence over $(m_{j}, \ell_{j}, O_{j})$.
+Section~\ref{ch09:proof-by-induction} proves that these formulas are exact.
+
+\subsection{Proof by induction}\label{ch09:proof-by-induction}
+
+Induction over tiles proves that online softmax (introduced for softmax normalizers by Milakov and Gimelshein, NVIDIA 2018) is algebraically exact, not an approximation.
+Claim after tile $j$: $m_{j}$ is the max over all tokens $k$ seen so far, $\ell_{j} = \sum_{k} e^{s_{k} - m_{j}}$, and $O_{j} = \sum_{k} e^{s_{k} - m_{j}} v_{k}$.
+Base case (0 tiles): empty sums hold with $m = -\infty$, $\ell = 0$, $O = 0$.
+Inductive step (tile $j+1$ with local max $\tilde{m}$ and $m' = \max(m_{j}, \tilde{m})$):
+
+\begin{formula}
+$\ell' = e^{m_{j} - m'} \cdot \sum_{\text{old}} e^{s - m_{j}} + \sum_{\text{new}} e^{s - m'} = \sum_{\text{old}} e^{s - m'} + \sum_{\text{new}} e^{s - m'} = \sum_{\text{all}} e^{s - m'}$
+\end{formula}
+
+By $e^{a} \cdot e^{b} = e^{a+b}$, $e^{m_{j} - m'} \cdot e^{s - m_{j}} = e^{s - m'}$ shifts every old term to $m'$, and the identical identity holds for $O'$ with $v_{k}$ attached.
+After the final tile, $O_{\text{final}} / \ell_{\text{final}} = \frac{\sum_{k} e^{s_{k} - m} v_{k}}{\sum_{k} e^{s_{k} - m}} = \frac{\sum_{k} e^{s_{k}} v_{k}}{\sum_{k} e^{s_{k}}} = \operatorname{softmax}(s) \cdot V$ because $e^{-m}$ cancels, leaving only floating-point summation-order rounding differences.
+Numerically, score 1 in tile 1 has weight $e^{1-3} = e^{-2} = 0.135335$ under reference 3; when tile 2 raises the max to 5, rescaling gives $0.135335 \times e^{3-5} = e^{-4} = 0.018316$, matching direct evaluation $e^{1-5} = e^{-4}$.
+
+\subsection{By hand: two tiles}\label{ch09:by-hand-two-tiles}
+
+Trace scores \texttt{s = [1, 3 | 2, 5]} and scalar values \texttt{v = [2, −1 | 4, 0.5]} ($d = 1$) across tiles of size 2:
+
+\begin{tablewrap}
+\begin{tabular}{llll>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.29\linewidth}}
+\toprule
+\textbf{Step} & \textbf{m} & \textbf{Rescale factor $\alpha$} & \textbf{$e^{s-m_{\mathrm{new}}}$ of the new tile} & \textbf{l} & \textbf{O (not yet divided)} \\
+\midrule
+Start & −∞ & – & – & 0 & 0 \\
+Tile 1 (1, 3) & 3 & 0 (no earlier state) & $e^{-2}$, 1 = 0.135335, 1 & 1.135335 & 0.135335·2 + 1·(−1) = −0.729329 \\
+Tile 2 (2, 5) & 5 & $e^{3-5}$ = 0.135335 & $e^{-3}$, 1 = 0.049787, 1 & 0.135335·1.135335 + 1.049787 = 1.203438 & 0.135335·(−0.729329) + 0.049787·4 + 1·0.5 = 0.600444 \\
+Final & \multicolumn{3}{l}{O / l = 0.600444 / 1.203438} & \multicolumn{2}{l}{\textbf{0.498941}} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Tile 1 sets $m = 3$ ($\alpha = 0$) and accumulates $O = 0.135335 \cdot 2 + 1 \cdot (-1) = -0.729329$; tile 2 raises $m$ to 5, rescales old $l$ and $O$ by $\alpha = e^{3-5} = 0.135335$, adds new weights $e^{-3} \approx 0.0498$ and 1, and divides $O / l \approx 0.4989$ (0.49894).
+A single pass with global max 5 produces weights \texttt{[0.018316, 0.135335, 0.049787, 1]} (sum 1.203438), probabilities \texttt{[0.015219, 0.112457, 0.041371, 0.830953]}, and identical output \texttt{0.015219 × 2 + 0.112457 × (−1) + 0.041371 × 4 + 0.830953 × 0.5 = 0.498941}—confirming that tiling introduces zero approximation.
+Omitting $\alpha$ mixes incompatible reference bases: \texttt{l = 1.135335 + 1.049787 = 2.185122} and \texttt{O = −0.729329 + 0.199148 + 0.5 = −0.030181}, flipping the output sign to −0.0138.
+
+\begin{lstlisting}[language=Python,title={online\_attention.py · one query row, scalar V · needs only NumPy}]
+import numpy as np
+
+def online_attention_row(s, v, tile):
+    """Feed the scores s (N,) and values v (N,) of one query row through tiles of size tile. Returns the output and the log-sum L = m + log(l)."""
+    m, l, O = -np.inf, 0.0, 0.0                      # nothing seen yet
+    for j in range(0, len(s), tile):
+        sj, vj = s[j:j + tile], v[j:j + tile]
+        m_new = max(m, sj.max())
+        if m_new == -np.inf:                          # the whole tile is masked (-inf): leave the state alone
+            continue
+        alpha = 0.0 if m == -np.inf else np.exp(m - m_new)   # avoid (-inf) - (-inf) = NaN
+        p = np.exp(sj - m_new)                        # weights of this tile (relative to the new max)
+        l = alpha * l + p.sum()                       # move the running sum to the new reference point and add this tile
+        O = alpha * O + p @ vj                        # the running weighted sum moves with the same alpha
+        m = m_new
+    return (O / l if l > 0 else 0.0), (m + np.log(l) if l > 0 else -np.inf)
+
+s = np.array([1., 3., 2., 5.]); v = np.array([2., -1., 4., 0.5])
+out, L = online_attention_row(s, v, tile=2)
+w = np.exp(s - s.max()); print(out, (w / w.sum()) @ v)      # 0.49894076..., 0.49894076...
+\end{lstlisting}
+
+Mapping that row recurrence onto a GPU CTA in CuTe Python assigns each thread one query row (\texttt{BM = 64}), stages \texttt{BN = 32} rows of $K$ and $V$ into shared memory per step, and updates $(m_i, l_i, rO)$ in FP32 registers so $S$ never leaves the SM:
+
+\begin{lstlisting}[language=Python,title={flash\_fwd\_cute.py · CuTe Python primary teaching kernel (non-causal, one head) · verified on B300 in labs/ch09\_flash\_fwd\_cute\_b300.py}]
+import cutlass, cutlass.cute as cute
+
+@cute.kernel
+def flash_fwd_cute(
+    gQ: cute.Tensor, gK: cute.Tensor, gV: cute.Tensor,
+    gO: cute.Tensor, gL: cute.Tensor,
+    N: cutlass.Int32, scale: cutlass.Float32,
+    D: cutlass.Constexpr[int], BM: cutlass.Constexpr[int], BN: cutlass.Constexpr[int],
+):
+    tidx, _, _ = cute.arch.thread_idx()                       # one thread = one query row inside the CTA
+    bidx, _, _ = cute.arch.block_idx()                        # one CTA = BM query rows (FA2 loop order)
+    row = bidx * BM + tidx
+
+    smem = cutlass.memory.SmemAllocator()
+    sK = smem.allocate_tensor(cutlass.Float16, cute.make_layout((BN, D), stride=(D, 1)), 16)
+    sV = smem.allocate_tensor(cutlass.Float16, cute.make_layout((BN, D), stride=(D, 1)), 16)
+    rQ = cute.make_rmem_tensor(cute.make_layout((D,)), cutlass.Float32)
+    rO = cute.make_rmem_tensor(cute.make_layout((D,)), cutlass.Float32)
+    rS = cute.make_rmem_tensor(cute.make_layout((BN,)), cutlass.Float32)
+
+    for d in cutlass.range_constexpr(D):
+        rQ[d] = cutlass.Float32(gQ[row, d]) if row < N else cutlass.Float32(0.0)
+        rO[d] = cutlass.Float32(0.0)
+    m_i, l_i = cutlass.Float32(-1.0e38), cutlass.Float32(0.0)  # FP32 running max and exp sum
+
+    start = cutlass.Int32(0)
+    while start < N:                                          # stream K/V tiles through SMEM
+        k_row = start + tidx
+        if tidx < BN:
+            for d in cutlass.range_constexpr(D):
+                if k_row < N:
+                    sK[tidx, d], sV[tidx, d] = gK[k_row, d], gV[k_row, d]
+                else:
+                    sK[tidx, d], sV[tidx, d] = cutlass.Float16(0.0), cutlass.Float16(0.0)
+        cute.arch.sync_threads()
+
+        if row < N:
+            tile_max = cutlass.Float32(-1.0e38)
+            for j in range(BN):
+                if start + j < N:
+                    dot = cutlass.Float32(0.0)
+                    for d in cutlass.range_constexpr(D):
+                        dot = dot + rQ[d] * cutlass.Float32(sK[j, d])
+                    s_val = dot * scale
+                    rS[j] = s_val
+                    if s_val > tile_max:
+                        tile_max = s_val
+                else:
+                    rS[j] = cutlass.Float32(-1.0e38)
+            m_new = m_i if m_i > tile_max else tile_max
+            alpha = cute.math.exp(m_i - m_new) if l_i > cutlass.Float32(0.0) else cutlass.Float32(0.0)
+            l_i = l_i * alpha
+            for d in cutlass.range_constexpr(D):
+                rO[d] = rO[d] * alpha
+            for j in range(BN):
+                if start + j < N:
+                    p = cute.math.exp(rS[j] - m_new)
+                    l_i = l_i + p
+                    for d in cutlass.range_constexpr(D):
+                        rO[d] = rO[d] + p * cutlass.Float32(sV[j, d])
+            m_i = m_new
+        cute.arch.sync_threads()
+        start = start + BN
+
+    if row < N:
+        l_safe = l_i if l_i > cutlass.Float32(0.0) else cutlass.Float32(1.0)
+        inv_l = cutlass.Float32(1.0) / l_safe
+        for d in cutlass.range_constexpr(D):
+            gO[row, d] = cutlass.Float16(rO[d] * inv_l)
+        gL[row] = m_i + cute.math.log(l_safe)                 # logsumexp read by backward
+\end{lstlisting}
+
+In CuTe Python (\texttt{labs/ch09\_flash\_fwd\_cute\_b300.py}), each CTA owns \texttt{BM = 64} query rows (one thread per row), stages \texttt{BN = 32} rows of $K$ and $V$ into shared memory via \texttt{SmemAllocator} and \texttt{sync\_threads}, and keeps $rQ$, $rO$, $rS$, $m_i$, $l_i$, and $L = m_i + \ln l_i$ in FP32 registers while $S$ never leaves on-chip storage.
+Measured on B300 (\texttt{nvidia-cutlass-dsl 4.9.0}, log \texttt{labs/ch09\_evidence/raw/ch09\_flash\_fwd\_cute\_b300.log}), this scalar teaching kernel passes at $N = 1{,}000, 1{,}024, 4{,}096$ ($d = 64$, FP16, $\max|O - O_{\text{fp64}}| \le 1.05 \times 10^{-4}$, $\max|L - L_{\text{fp64}}| \le 3.51 \times 10^{-6}$) with medians 428.72 µs, 430.65 µs, and 1,692.08 µs (2.54 TFLOP/s at $N = 4{,}096$) because its inner dot products execute on SIMT FP32 FMAs rather than Tensor Cores.
+For comparison, the same algorithm in block-level Triton lowers \texttt{tl.dot} directly to Tensor Cores, showing why production Blackwell FlashAttention-4 (section~\ref{ch09:fa4}) combines CuTe Python’s explicit SMEM/register control with \texttt{tcgen05.mma} and TMEM:
+
+\begin{lstlisting}[language=Python,title={flash\_fwd\_sketch.py · teaching sketch (non-causal, one head) · the same kernel runs on B300 in labs/ch09\_flash\_fwd\_chapter\_b300.py}]
+import triton, triton.language as tl
+
+@triton.jit
+def flash_fwd(Q, K, V, O, L, stride_m, N, scale, D: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr):
+    pid = tl.program_id(0)                                    # one program = one block of query rows (the FA2 loop order)
+    offs_m = pid * BM + tl.arange(0, BM)
+    offs_d = tl.arange(0, D)
+    q = tl.load(Q + offs_m[:, None] * stride_m + offs_d[None, :], mask=offs_m[:, None] < N, other=0.0)
+    m_i = tl.full([BM], float("-inf"), tl.float32)           # running max (kept in FP32)
+    l_i = tl.zeros([BM], tl.float32)                         # running sum of exp (kept in FP32)
+    acc = tl.zeros([BM, D], tl.float32)                      # running weighted sum (kept in FP32)
+    for start in range(0, N, BN):                            # load K/V tiles into SRAM in order
+        offs_n = start + tl.arange(0, BN)
+        k = tl.load(K + offs_n[None, :] * stride_m + offs_d[:, None], mask=offs_n[None, :] < N, other=0.0)
+        v = tl.load(V + offs_n[:, None] * stride_m + offs_d[None, :], mask=offs_n[:, None] < N, other=0.0)
+        s = tl.dot(q, k) * scale                             # [BM, BN] scores: S exists only in registers or shared memory
+        s = tl.where(offs_n[None, :] < N, s, float("-inf"))   # mask columns outside the sequence with -inf
+        m_new = tl.maximum(m_i, tl.max(s, 1))
+        m_safe = tl.where(m_new == float("-inf"), 0.0, m_new)   # avoid (-inf) - (-inf) = NaN in a fully masked row
+        alpha = tl.exp(m_i - m_safe)                         # 0 when m_i is -inf
+        p = tl.exp(s - m_safe[:, None])
+        l_i = l_i * alpha + tl.sum(p, 1)
+        acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
+        m_i = m_new
+    l_safe = tl.where(l_i == 0.0, 1.0, l_i)                  # empty row gives output 0
+    tl.store(O + offs_m[:, None] * stride_m + offs_d[None, :], (acc / l_safe[:, None]).to(O.dtype.element_ty), mask=offs_m[:, None] < N)
+    tl.store(L + offs_m, m_i + tl.log(l_safe), mask=offs_m < N)   # logsumexp that the backward pass reads
+\end{lstlisting}
+
+In Triton (\xref{ch10:triton}{Chapter 10, section 2}), each program instance processes one \texttt{BM}-row query tile via \texttt{tl.load} and two \texttt{tl.dot} calls ($S = Q K^{\mathsf{T}}$ and $O \mathrel{+}= P V$), mirroring the float64 NumPy reference row loop (\texttt{m\_new}, \texttt{alpha}, \texttt{p}, \texttt{l\_i}, \texttt{acc}) across \texttt{BM} rows simultaneously.
+Even with FP16/BF16 inputs, \texttt{m\_i}, \texttt{l\_i}, \texttt{acc}, and the logsumexp $L = m + \ln \ell$ (section~\ref{ch09:backward-recompute-instead-of-store}) stay in FP32.
+2D pointer broadcasting adds \texttt{offs\_m[:, None] * stride\_m} (\texttt{BM×1}) to \texttt{offs\_d[None, :]} (\texttt{1×D}) for $Q$, while transposing \texttt{offs\_d[:, None]} and \texttt{offs\_n[None, :]} loads $K^{\mathsf{T}}$ as \texttt{[D, BN]} (with \texttt{other=0.0} zero-filling out-of-bounds reads).
+This minimal sketch omits causal masking, variable sequence lengths, backward passes, and \texttt{num\_warps}/\texttt{num\_stages} tuning (see \texttt{labs/ch09\_flash\_attention\_triton.py} and Dao-AILab/flash-attention); tested via \texttt{labs/ch09\_flash\_fwd\_chapter\_b300.py} on B300 at N = 1000, FP16, d = 64, it passes with a 17.66 µs median.
+
+\dualfigure{ch09-fig02}{Online softmax streaming across the two tiles of section~\ref{ch09:by-hand-two-tiles}: $s = [1, 3 \mid 2, 5]$ and $v = [2, -1 \mid 4, 0.5]$. When tile 1 raises $m$ from $3$ to $5$, $\alpha = e^{3-5} = 0.135335$ rescales tile 0’s $(l, O)$, yielding exact $O / l = 0.498941$ (whereas omitting $\alpha$ flips the sign to $-0.013812$).}
+
+\begin{practice}{3}{The output is 2 times or 16 times too big on long sequences: accumulator precision}
+\label{ch09:p02}
+Online softmax processes the scores in tiles.
+It keeps a running maximum m and a running sum l.
+A team stored l in FP16 to save memory, and another team stored it in BF16.
+
+Both versions pass the tests for short sequences (N ≤ 256).
+At N = 4096, a row where all scores are equal gives an output several times too big.
+
+In that row, every $e^{s-m}$ equals 1.0.
+So the exact value of \texttt{l} is 1.0 added N times.
+
+Assume every value in V is 1 and O accumulates exactly.
+Then the output is \texttt{O / l}.
+
+(a) Write code that adds 1.0 to a sum 4096 times in FP32, FP16, and BF16.
+Find the result of each.
+
+(b) Give the value where each sum stops.
+Explain the reason in terms of the mantissa bits.
+
+(c) Under the assumption above, how many times too big is the output?
+
+(d) Which test catches this bug, and what is the fix?
+
+\begin{solution}
+(a) Write the same loop for each data type.
+Only the data type changes, so the result shows which type stops early.
+FP32 and FP16 use the NumPy types directly.
+
+NumPy has no BF16 type.
+So the function \texttt{round\_bf16} copies it.
+It keeps the top 16 bits of a float32 and rounds to the nearest value, with ties going to the even value.
+
+\begin{lstlisting}[language=Python,title={Practice 2(a) solution code}]
+import numpy as np
+
+def round_bf16(x):
+    u = np.asarray(x, dtype=np.float32).view(np.uint32)
+    rounding = ((u >> 16) & np.uint32(1)) + np.uint32(0x7FFF)
+    return ((u + rounding) & np.uint32(0xFFFF0000)).view(np.float32)
+
+s32, s16, sbf = np.float32(0.0), np.float16(0.0), np.float32(0.0)
+for _ in range(4096):
+    s32 = np.float32(s32 + np.float32(1.0))
+    s16 = np.float16(s16 + np.float16(1.0))
+    sbf = round_bf16(sbf + np.float32(1.0))
+print(float(s32), float(s16), float(sbf))  # 4096.0 2048.0 256.0
+\end{lstlisting}
+
+The printed result is FP32 4096, FP16 2048, and BF16 256.
+The exact answer for adding 1.0 4096 times is 4096.
+So only FP32 gives the correct answer.
+
+(b) The sum stops because of the number of mantissa bits.
+The mantissa, also called the significand, holds the significant digits of a number.
+A format with fewer mantissa bits has wider gaps between the values it can store.
+
+FP16 stores 10 mantissa bits, or 11 bits with the hidden leading 1.
+So one range between two powers of 2 has $2^{10}$ = 1,024 steps.
+
+The range from 2048 to 4096 is 2048 wide.
+So each step is $2^{11}$ ÷ $2^{10}$ = 2.
+
+Once the sum reaches 2048, the next value 2049 cannot be stored.
+It lies exactly between 2048 and 2050.
+The tie goes to the even value, 2048, so the sum stops at 2048.0.
+
+BF16 stores only 7 mantissa bits, so one range has $2^{7}$ = 128 steps.
+The range from 256 to 512 is 256 wide, so each step is $2^{8}$ ÷ $2^{7}$ = 2.
+
+The value 257 lies exactly between 256 and 258.
+The tie goes to the even value, 256, so the sum stops at 256.0.
+The value 259 rounds to 260 for the same reason.
+
+This is not an overflow.
+The largest FP16 value is 65504, so 4096 is in range.
+
+The problem is the gap between values.
+The small value 1.0 disappears when it is added to a large sum.
+
+The stop values 2048 and 256 apply when 1.0 is added one at a time.
+A larger added value moves the stop point.
+
+(c) The assumption is that every value in V is 1 and that O accumulates exactly.
+Every $e^{s-m}$ is 1.0, so each term of O is 1.0 × 1.0.
+Then O = 4096.
+
+The output is O divided by l.
+A smaller l makes the output bigger.
+The correct answer is O / l = 4096 / 4096 = 1.
+
+In FP16, l is 2048, so the output is 4096 / 2048 = 2 times too big.
+In BF16, l is 256, so the output is 4096 / 256 = 16 times too big.
+
+Short sequences stay exact even in BF16, because their sums stay at or below 256.
+That is why the short-sequence tests pass.
+
+(d) The test that catches the bug uses a long N with a uniform score row.
+The correct sum is N, so the expected value is known in advance.
+For N = 4096, the sum must be 4096.
+
+Short sequences do not catch the bug, because BF16 is exact up to 256.
+
+The fix is to keep m, l, O, and L in FP32.
+Convert to the output data type only at the very end.
+The matmul accumulation also uses FP32.
+
+A running sum in FP16 or BF16 builds up rounding error.
+Some sums happen to stay exact.
+In FP16, adding 64.0 sixty-four times gives 4096.0, because every partial sum is a multiple of 64 that FP16 stores exactly.
+
+These cases are exceptions, so the fix is still FP32.
+
+Common mistakes:
+
+\begin{itemize}
+\item Thinking FP16 is enough because it reaches 65504.
+The problem is precision, not range.
+\item Testing only inputs with small score differences.
+A large uniform row shows the bug first.
+\item Not checking that l grows as N grows.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{FlashAttention-1: tiling and recomputation}\label{ch09:fa1}
+
+FlashAttention-1 (Dao et al., 2022, paper section 2.1) targets NVIDIA A100 (Ampere, SM80: 108 SMs, 40–80 GB = 37.3–74.5 GiB HBM at 1.5–2.0 TB/s, 192 KiB SMEM/L1 SRAM per SM).
+Aggregate A100 SRAM bandwidth is about 19 TB/s across 108 SMs—roughly 10× HBM bandwidth (19 ÷ 2.0 ≈ 9.5 to 19 ÷ 1.5 ≈ 12.7)—motivating one design rule: never materialize the $N \times N$ score matrix in HBM (section~\ref{ch09:the-shape-of-the-algorithm}).
+
+\subsection{The shape of the algorithm}\label{ch09:the-shape-of-the-algorithm}
+
+Holding four $B \times d$ blocks ($Q_{i}, K_{j}, V_{j}, O_{i}$) in SRAM of size $M$ elements requires $4 B d \le M$, or $B \le M / (4d)$: for $M = 100\text{ KiB} = 102,400\text{ B}$ (51,200 FP16 elements) and $d = 128$, $B_{c} = \lceil 51,200 / (4 \times 128) \rceil = 100$ tokens.
+That asymptotic bound omits the score tile and FP32 accumulators; on one B300 CTA (227 KiB max opt-in SMEM) at $B_{r} = B_{c} = d = 128$, single-buffered FP16 $Q, K, V$ take $3 \times (128 \times 128 \times 2\text{ B}) = 3 \times 32\text{ KiB} = 96\text{ KiB}$, FP32 $O$ and $S$ take $128 \times 128 \times 4\text{ B} = 64\text{ KiB}$ each, and FP32 $(m, \ell)$ take $2 \times 128 \times 4\text{ B} = 1\text{ KiB}$, totaling $96 + 64 + 64 + 1 = 225\text{ KiB} \le 227\text{ KiB}$ (multi-stage pipelining requires smaller tiles or TMEM).
+
+FlashAttention-1 Algorithm 1 sets $B_{c} = \lceil M / (4d) \rceil$ and $B_{r} = \min(\lceil M / (4d) \rceil, d)$, streaming $K_{j}, V_{j}$ in the outer loop and reading/writing $Q_{i}, O_{i}, \ell_{i}, m_{i}$ in the inner loop.
+Each inner step forms $S_{ij} = Q_{i} K_{j}^{\mathsf{T}}$ and $\tilde{P}_{ij} = \exp(S_{ij} - \tilde{m}_{ij})$ in SRAM, normalizes every row immediately via $O_{i} \leftarrow \operatorname{diag}(\ell_{i}^{\text{new}})^{-1}\bigl(\operatorname{diag}(\ell_{i})\, e^{m_{i} - m_{i}^{\text{new}}} O_{i} + e^{\tilde{m}_{ij} - m_{i}^{\text{new}}} \tilde{P}_{ij} V_{j}\bigr)$ (where $\operatorname{diag}(\ell)^{-1}$ divides each row by its own $\ell$; FlashAttention-2 defers this division to the epilogue, section~\ref{ch09:fa2}), and writes $O_{i}, \ell_{i}, m_{i}$ back to HBM.
+Because $S$ and $\tilde{P}$ stay on chip while $Q$ is swept $\Theta(N d / M)$ times, total HBM IO is $\Theta(N^{2} d^{2}/M)$ (Theorem 2), yielding 2–4× kernel speedups on A100, 15\% faster BERT-large (512 tokens) end-to-end training over the MLPerf 1.1 record, and 3× faster GPT-2 at 1K context.
+
+\subsection{Backward: recompute instead of store}\label{ch09:backward-recompute-instead-of-store}
+
+Standard backward attention stores the $N \times N$ matrix $P$ in HBM; FlashAttention-1 stores only $O$ and row statistics $(m, \ell)$, recomputing $S$ and $P$ tile by tile from $Q, K, V$ so lower HBM traffic outweighs the extra matmul FLOPs:
+
+\begin{lstlisting}[language=Python,title={recompute\_p.py · Restore P from L, then build dS from δ (NumPy, small sizes)}]
+import numpy as np
+rng = np.random.default_rng(0)
+N, d = 6, 4
+Q, K, V, dO = (rng.standard_normal((N, d)) for _ in range(4))
+S = Q @ K.T / np.sqrt(d)
+m = S.max(1, keepdims=True); l = np.exp(S - m).sum(1, keepdims=True)
+L = m + np.log(l)                                   # what the forward pass stores: one scalar per row
+P_naive = np.exp(S - m) / l
+P_re = np.exp(S - L)                                # probabilities recomputed in backward
+print(np.abs(P_re - P_naive).max())                 # ~1e-16
+O = P_naive @ V
+delta = (O * dO).sum(1, keepdims=True)              # δ = Σ_d O·dO  (one scalar per row)
+dP = dO @ V.T
+dS = P_re * (dP - delta)                            # without the softmax Jacobian
+print(np.abs(delta - (P_naive * dP).sum(1, keepdims=True)).max())   # check the identity Σ P·dP = Σ O·dO, ~1e-16
+\end{lstlisting}
+
+Both checks match to float64 machine precision (1e-16).
+FlashAttention-2 collapses $(m, \ell)$ into a single logsumexp scalar $L = m + \ln \ell$ ($L_{i} = \ln \sum_{j} e^{S_{ij}}$), reconstructing $P_{ij} = \exp(S_{ij} - L_{i})$ directly.
+Given $S = \text{scale} \cdot Q K^{\mathsf{T}}$, $P = \operatorname{softmax}(S)$, $O = P V$, and upstream gradient $dO$:
+
+\begin{formula}
+$dV = P^{\mathsf{T}} dO \quad dP = dO\, V^{\mathsf{T}} \quad dS = P \odot (dP - \delta),\; \delta_{i} = \sum_{j} P_{ij}\, dP_{ij} = \sum_{t} O_{it}\, dO_{it} \quad dQ = \text{scale}\cdot dS\, K,\; dK = \text{scale}\cdot dS^{\mathsf{T}} Q$
+\end{formula}
+
+From $O = P V$ follow $dV = P^{\mathsf{T}} dO$ and $dP = dO\, V^{\mathsf{T}}$; the softmax derivative $\frac{\partial P_{ij}}{\partial S_{ik}} = P_{ij}(\mathbf{1}_{[j=k]} - P_{ik})$ yields $dS_{ik} = P_{ik}(dP_{ik} - \delta_{i})$ without materializing the $N \times N$ Jacobian because $\sum_{j} P_{ij} dP_{ij} = \sum_{j} P_{ij} (dO\, V^{\mathsf{T}})_{ij} = \sum_{t} (P V)_{it} dO_{it} = \sum_{t} O_{it} dO_{it}$ precomputes $\delta_{i}$ (\texttt{row\_dot}) in one row pass; and $\partial S_{ik} / \partial Q_{it} = \text{scale} \cdot K_{kt}$ gives $dQ = \text{scale} \cdot dS\, K$ and $dK = \text{scale} \cdot dS^{\mathsf{T}} Q$.
+Every $N \times N$ tile ($S, P, dP, dS$) stays in SRAM, costing 5 Tensor Core MMAs per tile ($S, dP, dV, dQ, dK$) vs.\ 2 in forward—$5 \div 2 = 2.5\times$ forward FLOPs.
+
+LSE also merges \textbf{split-KV} partitions: on \texttt{[1, 3 | 2, 5]} and \texttt{[2, −1 | 4, 0.5]} (section~\ref{ch09:by-hand-two-tiles}), partition A yields $o_{A} = -0.64239$, $s_{A} = 3 + \ln 1.135335 = 3.12693$ and partition B yields $o_{B} = 0.66599$, $s_{B} = 5 + \ln 1.049787 = 5.04859$.
+Setting $m = \max(s_{A}, s_{B}) = 5.04859$, $a = e^{s_{A} - m} = 0.14636$, $b = e^{s_{B} - m} = 1$ gives $o = (a\, o_{A} + b\, o_{B}) / (a + b) = (0.146364 \cdot (-0.642391) + 0.665991) / 1.146364 = 0.498941$.
+Never guess the logarithm base of \texttt{lse} ($s_{2} = s_{e} / \ln 2$): feeding base-2 LSEs (4.5112 and 7.2836) into a natural-$e$ merge computes $a = e^{-2.7724} = 0.0625$ and $o = 0.5890$ (an 18\% silent error).
+Guard empty partitions explicitly: if both are $-\infty$, return 0 to avoid $-\infty - (-\infty) = \text{NaN}$; if one has $s = -\infty$, $e^{-\infty - s_{A}} = 0$ is safe when its $o = 0$, whereas $0 \div 0 = \text{NaN}$ requires skipping $s = -\infty$ partitions (Practice~\ref{ch09:p04}, part d).
+
+\subsection{FlashAttention-1: cost and remaining limit}\label{ch09:fa1-limit}
+
+Although storing only $(O, m, \ell)$ and recomputing $S, P$ removes the $N^{2}$ HBM bottleneck (Dao et al., 2022, paper section 3.1; section~\ref{ch09:backward-recompute-instead-of-store}), FlashAttention-1 reaches only 25–40\% of A100’s 312 TFLOP/s FP16/BF16 peak—0.25 × 312 = 78 to 0.40 × 312 = 124.8 TFLOP/s, leaving at least 1 − 0.40 = 60\% of compute idle (Dao, 2023) due to suboptimal CTA/warp partitioning, low occupancy, and cross-warp SMEM reductions.
+
+\section{FlashAttention-2: how to split the work}\label{ch09:fa2}
+
+FlashAttention-2 (Dao, 2023) targets CTA occupancy, non-matmul instructions, and intra-CTA SMEM traffic via three algorithmic changes plus whole-tile causal skipping:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Change} & \textbf{What, and why} \\
+\midrule
+① Fewer non-matmul FLOP & The A100 gives 312 TFLOP/s for FP16/BF16 matrix multiply but only 19.5 TFLOP/s for non-matmul FP32. One non-matmul FLOP therefore costs 16 times as much as one matrix-multiply FLOP. FlashAttention-2 keeps O unnormalized and divides once at the end (the formula in section~\ref{ch09:online-softmax}). It saves one value for backward, L = m + log $\ell$, instead of m and $\ell$. \\
+② Parallelism & FlashAttention-1 makes only batch × head CTAs. With few heads, many of the 108 SMs of the A100 sit idle. FlashAttention-2 also splits one head along the sequence length. The forward loop order is swapped, so the outer loop runs over blocks of query rows. In the backward pass, each column tile gets one CTA, and dQ is merged with atomic adds. \\
+③ Warp split inside a block & FlashAttention-1 splits K and V across 4 warps (split-K), and the partial results are merged through shared memory. FlashAttention-2 splits Q across the warps (split-Q). Every warp reads all of K and V, so the warps do not need to communicate. \\
+④ Causal mask & Causal attention lets each token see only itself and the tokens before it. Language models that write text one token at a time use this mask. Scores of later tokens are set to −∞, and tiles above the diagonal are skipped completely. This is about 1.7–1.8 times faster than attention without a mask. The mask step runs only on the diagonal tiles. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Quantifying each change: (①) A100 matmul-to-SIMT throughput is 312 ÷ 19.5 = 16×, and deferring normalization at $N = 8192, B_{c} = 128$ replaces 64 per-tile divisions of $O$ with 1; (②) at batch 1 and 16 heads on B300’s 148 SMs, launching by head alone occupies 16 ÷ 148 = 10.8\% of SMs, whereas 64 query blocks per head yield 16 × 64 = 1024 CTAs (6.9 CTAs/SM); (③) split-Q lets each warp accumulate its own query rows in registers without the SMEM cross-warp barrier reductions of split-K.
+
+On A100, FlashAttention-2 runs 2× faster than FlashAttention-1, reaching 50–73\% of theoretical peak FLOP/s and up to 225 TFLOP/s per GPU in GPT training ($\text{MFU} = \frac{\text{FLOP}_{\text{step}}}{t_{\text{step}} \cdot P_{\text{peak}}} = 225 \div 312 = 0.72 = 72\%$; \xref{ch12:overlap}{Chapter 14, section 5}).
+To balance SMEM reuse against register spilling, tile shapes (\{64, 128\} × \{64, 128\}) and warp counts (4 or 8) are tuned per $d$, while backward $dQ$ atomic adds introduce run-to-run bit variance unless deterministic mode is enabled.
+
+\subsection{Why the loop order flips: from K/V outer to Q outer}\label{ch09:fa2-loop}
+
+With $K, V$ outer and $Q$ inner (FlashAttention-1 Algorithm 1, lines 8, 12, 13; section~\ref{ch09:the-shape-of-the-algorithm}), every K/V step reads and writes $O_{i}, \ell_{i}, m_{i}$ in HBM and couples CTAs across $O_{i}$.
+Flipping $Q$ row blocks to the outer loop (\texttt{grid = (query\_row\_blocks, batch, head)}; Dao 2023, paper section 3.2) gives each CTA independent query rows, keeps $(O_{i}, \ell_{i}, m_{i})$ in registers, and writes $O_{i}$ once.
+At N = 8192, d = 128, FP16 (2 B/element, 2 MiB per tensor, 64 blocks of 128 tokens), uncached HBM traffic (ignoring $(m, \ell)$) drops 388 ÷ 260 ≈ 1.5× while exposing sequence parallelism to keep all 148 B300 SMs busy (section~\ref{ch09:fa2}, item ②):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}l}
+\toprule
+\textbf{Order} & \textbf{HBM reads and writes (one head)} & \textbf{Total} \\
+\midrule
+FlashAttention-1: K/V outer, Q inner & K and V once, 4 MiB. Q read 64 times, 128 MiB. O read and written 64 times, 256 MiB & 388 MiB \\
+FlashAttention-2: Q outer, K/V inner & Q once, 2 MiB. K and V read 64 times, 256 MiB. O written once, 2 MiB & 260 MiB \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigureunnumbered{ch09-loop-order}{Loop order and HBM traffic for one head (N = 8192, d = 128, FP16, 64 blocks of 128 tokens). FlashAttention-1 (K/V outer) re-reads Q and re-reads and writes O at every step: 388 MiB. FlashAttention-2 (Q outer) re-reads K and V and writes O once: 260 MiB. The HTML edition animates the sweep; the print edition shows the middle and the end.}
+
+\subsection{FlashAttention-2: cost and remaining limit}\label{ch09:fa2-limit}
+
+Beyond per-$d$ tile tuning and non-deterministic backward $dQ$ atomics, FlashAttention-2 relies on Ampere’s warp-synchronous $16 \times 8 \times 16$ MMA atom and thread-issued \texttt{cp.async}, reaching only ≈35\% of theoretical peak on Hopper H100 because TMA and WGMMA sit unused (section~\ref{ch09:fa3}).
+
+\section{FlashAttention-3: using Hopper’s asynchronous hardware}\label{ch09:fa3}
+
+Because FlashAttention-2 serializes loads, barriers, MMA, and softmax inside every warp—idling Tensor Cores during softmax and compute units during loads—it reaches only ≈35\% of peak on Hopper H100 SXM5 (SM90: 80 GB = 74.5 GiB HBM at 3.35 TB/s, 228 KiB SMEM and 256 KiB registers per SM, 50 MiB L2; Shah et al., 2024, Table 1).
+FlashAttention-3 overlaps those stages on Hopper’s two asynchronous engines: the dedicated TMA (Tensor Memory Accelerator) for GMEM-to-SMEM tile transfers and warpgroup-wide WGMMA (4 warps = 128 threads issuing asynchronous MMAs directly from SMEM; Shah et al., 2024, paper section 2.2), with end-to-end results in section~\ref{ch09:fa3-limit}.
+
+\subsection{Warp specialization}\label{ch09:warp-specialization}
+
+FlashAttention-3 splits warpgroups into dedicated data-movement producers and compute consumers that run concurrently over Chapter 8’s \texttt{mbarrier} ring buffer of $S$ SMEM stages.
+The producer warpgroup sheds registers dynamically via \texttt{setmaxnreg} (\texttt{arch.warpgroup\_reg\_dealloc}/\texttt{alloc} in CuTe Python, \xref{ch07:warp-spec}{Chapter 8, section 7}) and issues TMA loads for $Q_{i}$ followed by $K_{j}, V_{j}$, while two consumer warpgroups execute $S = Q K^{\mathsf{T}}$ (SS-GEMM from SMEM), online softmax, and $O \mathrel{+}= P V$ (RS-GEMM with $P$ in registers).
+Because TMA address generation needs minimal per-thread state whereas MMA fragments and FP32 softmax accumulators demand large register tiles, FlashAttention-3 assigns 24 registers/thread to the 128-thread producer and 240 to each 128-thread consumer: 24 × 128 + 2 × 240 × 128 = 3,072 + 61,440 = 64,512 registers $\le$ 64K (65,536) per SM—1.43× more per consumer thread (240 ÷ 168 ≈ 1.43) than an equal 384-thread split (65,536 ÷ 384 ≈ 170, rounded down to 168 at 8-register granularity).
+
+\subsection{Ping-pong scheduling: exp costs more than it looks}\label{ch09:ping-pong-scheduling-exp-costs-more-}
+
+Softmax evaluates \texttt{exp} on the MUFU (special function unit): on H100 SXM5 (132 SMs at 1,830 MHz = 1.83 × $10^{9}$ Hz), FP16 Tensor Cores reach 989 TFLOP/s while MUFU reaches only 16 ops/clk/SM × 132 × 1.83 × $10^{9}$ = 3.865 × $10^{12}$ ops/s (3.865 T ops/s, 989 ÷ 3.865 ≈ 256× lower).
+At $d = 128$, each score element costs $2d + 2d = 4d = 512$ matmul FLOP and 1 \texttt{exp}, giving a time ratio ($t_{\exp} / t_{\text{MMA}} = \frac{1 / R_{\exp}}{4 d / R_{\text{MMA}}}$) of (1/3.865) ÷ (512/989) = 0.2587 ÷ 0.5177 ≈ 0.5 (50\% of matmul time; 1.0 at $d = 64$, 0.25 at $d = 256$).
+Under CUDA Best Practices Table 5’s 16 ops/clk/SM rate on B300 (148 SMs × 16 × 2.032 × $10^{9}$ max clock = 4.81 × $10^{12}$ ops/s), that ratio rises to 0.91 (91\%) against the 2250 TFLOP/s vendor peak and 0.72 against the 1770.6 TFLOP/s measured GEMM rate (section~\ref{ch09:fa4-b300} measures SM103’s actual \texttt{EX2} rate).
+
+Ping-pong scheduling alternates two consumer warpgroups via \texttt{bar.sync} so one executes softmax on MUFU while the other occupies the Tensor Cores, lifting H100 FP16 forward ($d = 128, N = 8,192$) from ≈570 to 620–640 TFLOP/s (Shah et al., 2024):
+
+\dualfigure{ch09-fig03}{FlashAttention-3 ping-pong schedule across one producer warpgroup (blue TMA $K, V$ prefetch) and two consumer warpgroups. Alternating \texttt{bar.sync} turns let one consumer evaluate softmax \texttt{exp} on MUFU (amber) while the peer consumer occupies the Tensor Cores for \texttt{GEMM} (green), eliminating Tensor Core idle gaps.}
+
+Intra-warpgroup 2-stage pipelining buffers \texttt{S\_cur} and \texttt{S\_next} in registers so iteration $j$’s softmax overlaps iteration $j+1$’s WGMMA (a 3-stage variant stays in the paper’s appendix due to register pressure).
+In the paper’s non-causal FP16 ablation (batch 4, $N = 8,448$, 16 heads, $d = 128$), full FlashAttention-3 takes 3.538 ms (661 TFLOP/s), dropping to 4.021 ms (582 TFLOP/s) without GEMM-softmax pipelining and 4.105 ms (570 TFLOP/s) without warp specialization.
+
+\subsection{FP8: two techniques that protect accuracy}\label{ch09:fp8-two-techniques-that-protect-accu}
+
+FP8 E4M3 (4 exponent, 3 mantissa bits; ≈1/8 step spacing) suffers severe quantization loss when outlier channels dominate a tensor’s scale: in \texttt{[64, 0, 0, 0, 0, 0, 0, 0]}, scale 64 flushes smaller entries toward zero, whereas multiplying by a normalized $8 \times 8$ Hadamard matrix ($H_{8} / \sqrt{8}$, where $H_{8}$ has entries $\pm 1$) spreads the norm evenly across $\pm 64 / \sqrt{8} \approx \pm 22.6$.
+FlashAttention-3 combines per-block scaling with \textbf{incoherent processing}, multiplying $Q$ and $K$ in $\mathcal{O}(d \log d)$ time by the same random-sign Hadamard orthogonal matrix $R$ ($R^{\mathsf{T}} R = I$) before quantization so $(Q R)(K R)^{\mathsf{T}} = Q R R^{\mathsf{T}} K^{\mathsf{T}} = Q K^{\mathsf{T}}$ stays invariant.
+On synthetic outlier benchmarks, FP8 RMSE drops 2.6× from 2.4e-2 (baseline) to 9.1e-3 (9.3e-3 without block quantization, reverting to 2.4e-2 without incoherent processing; Shah et al., 2024).
+
+\subsection{FlashAttention-3: cost and remaining limit}\label{ch09:fa3-limit}
+
+On H100 SXM5 (CUDA 12.3, locked 1830 MHz, \texttt{hopper/} SM90 tree), FlashAttention-3 reaches 740 TFLOP/s in FP16 (740 ÷ 989 ≈ 75\% of peak, 1.5–2.0× over FlashAttention-2, leaving ≈25\% unused) and nearly 1.2 PFLOP/s in FP8 (at the cost of an extra Hadamard transform and compiler instruction-reordering sensitivity in 3-stage schedules).
+Ping-pong overlaps MUFU \texttt{exp} (≈50\% of matmul time, section~\ref{ch09:ping-pong-scheduling-exp-costs-more-}) without cutting \texttt{exp} count, and SM90 WGMMA cannot target Blackwell B200—where \texttt{tcgen05.mma} writes to TMEM and Tensor Core throughput doubles relative to MUFU and SMEM.
+
+\section{FlashAttention-4: Blackwell and asymmetric scaling}\label{ch09:fa4}
+
+FlashAttention-4 (\emph{Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling}, Zadouri et al., March 2026; Tri Dao / Together AI blog) redesigns attention around Blackwell’s asymmetric unit scaling.
+
+\subsection{The problem: only the Tensor Cores got twice as fast}\label{ch09:the-problem-only-the-tensor-cores-go}
+
+On Blackwell B200, BF16 Tensor Core MMA throughput doubles from Hopper’s 4,096 to 8,192 FLOP/clk/SM, while SMEM bandwidth stays at 128 B/clk/SM and B200’s MUFU \texttt{exp2} rate stays at 16 ops/clk/SM:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}lll}
+\toprule
+\textbf{Tile (M and N: tokens, d: head dimension)} & \textbf{MMA (cycles per SM per tile)} & \textbf{Shared memory (cycles per SM per tile)} & \textbf{exp (cycles per SM per tile)} \\
+\midrule
+M = N = d = 128 & 4·$128^{3}$/8192 = 1024 & 3·$128^{3}$/8192 = 768 & $128^{2}$/16 = 1024 \\
+M = 256, N = d = 128 & 2048 & 1536 & 2048 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+One forward tile executes $2 M N d + 2 M N d = 4 M N d$ FLOP ($T_{\text{MMA}} = 4 M N d / 8192$ cycles), $M N$ exponentials ($T_{\exp} = M N / 16$ cycles), and SMEM operand reads for $Q, K, V$ at 2 B/element and 128 B/clk ($T_{\text{smem}} = 3 M N d / 8192$ cycles; arXiv 2603.05451, eq. 2)—making SMEM + \texttt{exp} exceed MMA time by 25–60\% in typical B200 workloads.
+Because $T_{\exp} = M N / 16$ is independent of $d$, shrinking $d$ from 128 to 64 at $M = N = 128$ drops $T_{\text{MMA}}$ to 512 and $T_{\text{smem}}$ to 384 while $T_{\exp}$ stays at 1,024 ($2\times$ MMA); at $d = 256$, $T_{\text{MMA}}$ rises to 2,048 vs.\ 1,024 for $T_{\exp}$.
+
+In backward (5 MMAs: $T_{\text{MMA}} = 10 M N d / 8192 = 2,560$ cycles at $M = N = d = 128$, where $U = M N d / 8192 = 256$ cycles), 1-CTA SMEM traffic is $T_{\text{smem}} = 13 M N d / 8192 = 3,328$ cycles (1.3× MMA: $8U$ MMA reads + $1U$ $dS$ write + $4U$ FP32 $dQ$ R/W), whereas cooperative 2-CTA mode (section~\ref{ch09:three-techniques}) cuts it to $10.5 M N d / 8192 = 2,688$ cycles (1.05× MMA: $6U$ MMA reads + $1U$ $dS$ write + $1.5U$ peer-CTA \textbf{DSMEM} $dS$ exchange + $2U$ $dQ$ R/W; Table 3).
+
+\subsection{Three techniques}\label{ch09:three-techniques}
+
+FlashAttention-4 combines three co-designed mechanisms: TMEM-decoupled warp specialization, software \texttt{exp2} emulation with conditional rescaling, and 2-CTA cluster execution.
+
+\textbf{1. TMEM pipeline.} Moving accumulators out of registers into dedicated on-chip \textbf{TMEM} (Chapter 9) lets \texttt{tcgen05.mma} (UMMA, issued by a single warp) run $128 \times N$ tiles (vs.\ Hopper’s $64 \times N$) across two alternating 128-token $Q$ tiles (“high” and “low”).
+From \texttt{flash\_attn/cute/flash\_fwd\_sm100.py} (lines 449–455), 16 warps split into two 4-warp softmax warpgroups (8 warps, 128 threads each owning a full row without warp shuffles), one 4-warp $O$-correction warpgroup, and single warps for MMA, epilogue, and TMA load (section~\ref{ch09:fa3}):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Warps} & \textbf{Role in the forward kernel} \\
+\midrule
+0 to 3 & Softmax 0 (the first Q tile, one row per thread) \\
+4 to 7 & Softmax 1 (the second Q tile) \\
+8 to 11 & Correction (rescales O) \\
+12 & MMA (issues \texttt{tcgen05.mma}) \\
+13 & Epilogue (writes O to HBM) \\
+14 & Load (TMA) \\
+15 & Spare (no work in this layout) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch09-fig04}{FlashAttention-4 TMEM column map ($512\text{ cols} \times 128\text{ lanes} \times 4\text{ B} = 256\text{ KiB/SM}$, allocated by 1 CTA at $d = 128$). BF16 $P_{0}$ (\texttt{cols 64–127}) and $P_{1}$ (\texttt{cols 192–255}) alias the right half of $S_{0}$ and $S_{1}$ in place with zero extra TMEM columns.}
+
+Each SM provides 128 lanes × 512 columns × 4 B (32 bits/cell) = 262,144 B = 256 KiB of TMEM.
+At $d = 128$, each $128 \times 128$ FP32 tile occupies $128 \times 128 \times 4\text{ B} = 64\text{ KiB}$ (128 columns), filling all 512 columns ($4 \times 64\text{ KiB} = 256\text{ KiB}$) with $S_{0}$ (columns 0–127), $S_{1}$ (128–255), $O_{0}$ (256–383), and $O_{1}$ (384–511), while BF16 $P$ aliases columns 64+ inside each $S$ tile at zero extra TMEM cost (\texttt{flash\_fwd\_sm100.py}, lines 519–545).
+
+\textbf{2. Polynomial \texttt{exp2} emulation and conditional rescaling.} On B200, 10–25\% of each softmax row is offloaded from \texttt{MUFU.EX2} onto CUDA-core FMAs via Cody-Waite range reduction and $2^{x} = 2^{\lfloor x \rfloor} \cdot 2^{x - \lfloor x \rfloor}$: integer $\lfloor x \rfloor$ shifts IEEE exponent bits ($2^{3} = 8$), and fractional $f = x - \lfloor x \rfloor$ evaluates Horner cubic $p(f) = c_{0} + f(c_{1} + f(c_{2} + f c_{3}))$ with $c_{0} = 1.0$, $c_{1} = 0.695146$, $c_{2} = 0.227564$, $c_{3} = 0.077119$ (\texttt{flash\_attn/cute/utils.py}, lines 41–46).
+For $2^{3.7}$ ($3 + 0.7$), the three FMA steps yield $0.077119 \times 0.7 + 0.227564 = 0.281547$, $0.281547 \times 0.7 + 0.695146 = 0.892229$, and $0.892229 \times 0.7 + 1.0 = 1.624560$ vs.\ exact $2^{0.7} = 1.624505$ (relative error $0.000055 \div 1.624505 = 3.4 \times 10^{-5}$), giving $8 \times 1.624560 = 12.99648$ vs.\ $2^{3.7} = 12.99604$ (off by 0.00044).
+Across 4 million random inputs, max relative error is 1.41e-7 for \texttt{MUFU.EX2}, $8.77 \times 10^{-5}$ for degree 3, 3.05e-6 for degree 4, and 1.44e-7 for degree 5; after BF16 rounding, degree $\ge 3$ matches ideal error (3.89e-3 vs.\ 3.90e-3) within 1 BF16 ULP (unit in the last place; \xref{ch11:numerics}{Chapter 5, section 6}) on 99\% of inputs.
+
+To trim SIMT work further, FlashAttention-4 rescales $O$ only when $m_{\text{obs}} - m_{\text{ref}} > \tau$ (\texttt{m\_obs - m\_ref > threshold} in code, default $\tau = 8.0$ in $\log_{2}$ units so unrescaled weights stay $\le 2^{8} = 256$ and rescaling multiplies by $\le 2^{-8} = 1/256$; in base $e$, $e^{8} \approx 2981$), accumulating $O_{j} = O_{j-1} + e^{S_{j} - m_{\text{ref}}} V_{j}$ otherwise and normalizing by the exact final max and $\ell$ in the epilogue (preserving section~\ref{ch09:proof-by-induction}’s exactness).
+Comparing against the last rescale reference $m_{\text{ref}}$ rather than the previous tile max prevents unbounded drift: if $m_{\text{ref}} = 10$ and tile maxima climb to 13, 16, 19 (step 3 each), gaps from $m_{\text{ref}}$ are 3, 6 (skipped), and 9 $> 8$ (rescaled), whereas consecutive-max comparison would skip forever and hit $2^{9} = 512 > 256$.
+
+\textbf{3. Cooperative 2-CTA mode.} In backward, four $128 \times 128$ tiles fill all $4 \times 64\text{ KiB} = 256\text{ KiB}$ of TMEM ($S, P$ share one slot; $dP, dS, dQ$ share another).
+Blackwell’s 2-CTA cluster MMA (\xref{ch08:cta-pair}{Chapter 9, section 6}) spans $M = 256$ across two peer CTAs: each CTA loads half of operand $B$ (16 KiB of a $128 \times 128 \times 2\text{ B} = 32\text{ KiB}$ BF16 $K$ block; enabled in forward too via \texttt{is\_2cta\_eligible} in \texttt{config.py} line 968 and \texttt{flash\_fwd\_sm100.py} lines 325–331, where the leader CTA issues UMMA while both stay resident), exchanges half of $dS$ over cluster \textbf{DSMEM}, and halves both SMEM operand traffic and global $dQ$ atomic reductions (whose ordered deterministic semaphore mode retains ≈85–90\% of non-deterministic throughput).
+
+\subsection{Results and open points}\label{ch09:results-and-open-points}
+
+On B200 BF16, FlashAttention-4 reaches up to 1,613 TFLOP/s per GPU (≈71\% of peak, ≈29\% headroom remaining; Zadouri et al., 2026), running 1.1–1.3× faster than cuDNN 9.13 in forward (narrower on cuDNN 9.13/9.14 as techniques were adopted; appendix A.1) and 2.1–2.7× faster than Triton.
+Implemented in Python CuTe DSL (\xref{ch13}{Chapter 12}; \texttt{pip install flash-attn-4}), it compiles 20–30× faster than C++ templates; \texttt{flash\_attn/cute/flash\_fwd\_sm100.py} (commit 002acd59, lines 672 and 681–689) selects 1- vs.\ 2-CTA \texttt{tcgen05} MMA as follows:
+
+\begin{lstlisting}[language=Python,title={flash\_fwd\_sm100.py · lines 672 and 681–689 (CuTe DSL, indentation reduced)}]
+cta_group = tcgen05.CtaGroup.TWO if self.use_2cta_instrs else tcgen05.CtaGroup.ONE
+tiled_mma_qk = sm100_utils_basic.make_trivial_tiled_mma(
+    self.q_dtype,
+    self.q_dtype,
+    q_major_mode,
+    k_major_mode,
+    self.qk_acc_dtype,
+    cta_group,
+    self.mma_tiler_qk[:2],
+)
+\end{lstlisting}
+
+Here \texttt{make\_trivial\_tiled\_mma} binds element dtypes, tile major modes, the FP32 accumulator, \texttt{CtaGroup.TWO}/\texttt{ONE}, and \texttt{mma\_tiler\_qk[:2]}.
+Three caveats apply: (1) TMEM/\texttt{tcgen05} targets CC 10.x/11.x (Hopper uses a separate backend); (2) cubic \texttt{exp2} emulation carries 8.77e-5 max relative error vs.\ 1.41e-7 hardware; and (3) FP8 sets rescale threshold 0.0 (\texttt{flash\_fwd\_sm100.py}, line 2961), while SMEM bandwidth and backward atomics remain nonzero.
+
+\subsection{At a glance: bottleneck, fix, and reported result}\label{ch09:at-a-glance-bottleneck-fix-and-repor}
+
+Summary of bottlenecks, fixes, and author-reported results across hardware generations (A100, H100 SXM5, B200):
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.23\linewidth}}
+\toprule
+\textbf{Version} & \textbf{Reference hardware} & \textbf{Bottleneck it changed} & \textbf{Main technique} & \textbf{Result reported by the authors} \\
+\midrule
+FlashAttention-1 (2022) & A100 & HBM traffic (the $N^{2}$ of S and P) & tiling + online softmax + recomputation & 2–4 times the standard kernel. IO $\Theta(N^{2} d^{2}/M)$ \\
+FlashAttention-2 (2023) & A100 & low occupancy, non-matmul FLOP, communication between warps & unnormalized O, store L, parallel over the sequence, split-Q & About 2 times FlashAttention-1. 50–73\% of the theoretical maximum \\
+FlashAttention-3 (2024) & H100 SXM5 & asynchronous hardware unused, exp throughput & warp specialization, ping-pong, 2-stage pipeline, FP8 & FP16 up to 740 TFLOP/s (75\%). FP8 about 1.2 PFLOP/s \\
+FlashAttention-4 (2026) & B200 & Tensor Cores 2 times faster: exp, shared memory, atomics & polynomial exp2 emulation, conditional rescaling, TMEM, 2-CTA & BF16 up to 1,613 TFLOP/s (71\%) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{FlashAttention-1, -2, -3, and -4 in one table}\label{ch09:compare-fa1-4}
+
+Side-by-side architectural comparison (throughputs reflect each paper’s target GPU):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}}
+\toprule
+\textbf{Item} & \textbf{FlashAttention-1 (2022)} & \textbf{FlashAttention-2 (2023)} & \textbf{FlashAttention-3 (2024)} & \textbf{FlashAttention-4 (2026)} \\
+\midrule
+Target GPU (SM) & A100 (SM80) & A100 (SM80). The repository supports SM80–SM90 & H100 SXM5 (SM90) & B200 (SM100) for this section’s Blackwell kernel, which covers compute capability 10.x and 11.x. The FlashAttention-4 package also supports Hopper (its README). B300 (SM103) needs its own tuning (section~\ref{ch09:fa4-b300}) \\
+Bottleneck it targets & HBM round trips of the N×N matrix & non-matmul FLOP, low occupancy, shared memory communication between warps & asynchronous hardware unused, exp throughput & Tensor Cores 2 times faster: exp, shared memory, backward atomics \\
+Loop order and parallelism & K/V outer, Q inner. CTAs are batch × head & Q row blocks outer, K/V inner. CTAs are (row block, batch, head) & One CTA per Q tile. K/V blocks stream in the inner loop. 1 producer + 2 consumer warpgroups & Two Q tiles in turns. 16 warps: 2 softmax warpgroups (8 warps), 1 correction warpgroup (4 warps), and 1 warp each for MMA, epilogue, load and a spare \\
+Matrix multiply instruction & Ampere warp MMA & Ampere warp MMA ($16 \times 8 \times 16$) & \texttt{wgmma.mma\_async} (warpgroup, asynchronous, reads inputs from shared memory) & \texttt{tcgen05.mma} (UMMA, accumulator in TMEM). Optional 2-CTA \\
+Data movement & HBM-to-SRAM tile loads & \texttt{cp.async} & TMA (producer warpgroup) & TMA and TMEM. In 2-CTA mode, B is loaded in halves \\
+Softmax and rescale & Normalized at every tile. Stores (m, $\ell$) & Division moved to the last step. Stores L = m + log $\ell$ & Ping-pong and 2-stage pipeline overlap softmax with GEMM & exp2 on 10–25\% by a cubic polynomial. Rescale only when the max passes the threshold (8.0, base 2) \\
+Precision & FP16/BF16 & FP16/BF16 & FP16/BF16, and FP8 (block quantization + incoherent processing) & BF16 is the headline. The FP8 path has threshold 0.0 \\
+Reported speed & BERT-large end to end 15\% faster (A100, against MLPerf 1.1). Up to 3 times on GPT-2 & Up to 225 TFLOP/s (A100, MFU 72\%). 50–73\% of the theoretical maximum & FP16 up to 740 TFLOP/s (75\%). FP8 about 1.2 PFLOP/s (H100 SXM5) & BF16 up to 1,613 TFLOP/s (71\%, B200) \\
+Backward pass & Recomputes S and P from the saved m and $\ell$. Backward reaches 25–35\% of the maximum on A100 (FlashAttention-2 paper, section 1) & Saves L. dQ by atomic adds. Up to 63\% of the maximum (FlashAttention-2 paper, section 1) & 1.5–1.75 times faster than FlashAttention-2 in the backward pass (FlashAttention-3 paper) & 5 MMAs per step. The 2-CTA mode halves the dQ atomics. Deterministic mode reaches 85–90\% of the non-deterministic throughput \\
+Why the next version was needed & Only 25–40\% of the theoretical maximum used (FlashAttention-2 paper) & About 35\% on the H100. No TMA or WGMMA & Does not work on Blackwell. exp became the bigger bottleneck & About 29\% left. Shared memory bandwidth and backward atomics \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Sources: \href{https://arxiv.org/abs/2205.14135}{FlashAttention-1}, \href{https://arxiv.org/abs/2307.08691}{FlashAttention-2}, \href{https://arxiv.org/abs/2407.08608}{FlashAttention-3}, \href{https://arxiv.org/abs/2603.05451}{FlashAttention-4}, and the \href{https://github.com/Dao-AILab/flash-attention}{official repository}.
+
+\subsection{What applies on B300 (SM103)}\label{ch09:fa4-b300}
+
+Full Blackwell Ultra SKUs scale up to 160 SMs with 288 GB (268.2 GiB) HBM3e at 8 TB/s (\href{https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/}{NVIDIA blog}), while this book’s reference NVIDIA B300 (SM103) has 148 SMs (\hyperref[ch09:b300-measured]{B300 measured results}).
+Five FlashAttention-4 pillars—\texttt{tcgen05} MMA, 256 KiB/SM TMEM, 2-CTA clusters, conditional rescaling, and CuTe DSL (CC 10.x/11.x in \texttt{config.py})—carry over unchanged; only \texttt{exp2} throughput differs:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.20\linewidth}>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}l}
+\toprule
+\textbf{Rate} & \textbf{Measured on this B300} & \textbf{NVIDIA page} & \textbf{FlashAttention-4 paper} & \textbf{Used here} \\
+\midrule
+Exp (MUFU) rate (results/clk/SM) & \textbf{32.00 EX2/clk/SM} (9.59 T-EX2/s); 15.99 LG2/clk/SM (\texttt{ch09\_sfu\_exp2\_b300.cu}) & 16 results/clk/SM (CUDA C++ Best Practices Guide, Table 5, compute capability 10.3) & 32 results/clk/SM (B300 “doubled”) & 32 results/clk/SM (\texttt{ex2}) \\
+BF16 tensor rate (FLOP/clk/SM) & $\approx$ 7,459 FLOP/clk/SM derived at 2.032 GHz max SM clock (from 2,243.1 TFLOP/s burst \texttt{cuBLASLt} $8192^{3}$; burst clock not logged) & 2250 TFLOP/s per GPU ÷ 148 SMs ÷ 2.032 GHz = 7,482 FLOP/clk/SM & 8,192 FLOP/clk/SM (B200 paper model; source table wrote 2.25 PFLOP/s ÷ 1850 MHz ÷ 148 SMs) & 7,482 FLOP/clk/SM \\
+Dense BF16 peak per GPU & 2,243.1 TFLOP/s burst (chapter 7, \xref{ch04:b300-tc-ladder}{section 15.2}); 1,819.1 TFLOP/s sustained (chapter 9, \xref{ch08:b300-measured}{section 12.2}) & 2250 TFLOP/s (HGX page: 36 PFLOP/s sparse ÷ 2 ÷ 8) & 2.25 PFLOP/s & 2250 TFLOP/s \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+NVIDIA’s Blackwell Ultra blog cites 10.7 TeraExponentials/s per GPU, and \texttt{labs/ch09\_sfu\_exp2\_b300.cu} across all 148 SMs (\texttt{labs/ch09\_evidence/raw/ch09\_sfu\_exp2\_b300.log}, \texttt{ncu\_sfu\_*.txt}) resolves the spec discrepancy: SM103 doubles hardware \texttt{MUFU.EX2} (\texttt{ex2.approx.ftz.f32}) to \textbf{32.00 results/clk/SM} (9.588 tera-EX2/s at 2.025 GHz, 99.91\% XU pipe), while \texttt{MUFU.LG2} (\texttt{lg2.approx.ftz.f32}) stays at \textbf{15.99 results/clk/SM} (4.799 tera-LG2/s, 49.96\% XU, matching CUDA Best Practices Table 5’s 16/clk).
+(\texttt{labs/ch09\_sfu\_exp2\_b300.cu} uses unoptimized inline PTX chains because isolating single-instruction \texttt{clock64()} latency and XU-versus-FMA pipe co-issue of \texttt{ex2.approx.ftz.f32}, \texttt{lg2.approx.ftz.f32}, and packed \texttt{fma.rn.f32x2} requires preventing compiler contraction.)
+Replacing section~\ref{ch09:the-problem-only-the-tensor-cores-go}’s B200 rates (8,192 and 16) with 7,482 FLOP/clk/SM (at 2.032 GHz max SM clock) and 32.00 EX2/clk/SM gives $T_{\text{MMA}} = 4 \times 128^{3} / 7,482 \approx 1,121$ cycles and $T_{\text{exp}} = 128^{2} / 32 = 512$ cycles (≈46\% of MMA time, vs.\ 1,024 cycles = 91\% at 16/clk):
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.31\linewidth}rrrrr}
+\toprule
+\textbf{SM103 SFU / FMA microbenchmark (148 SMs × 256 thr)} & \textbf{Primary / clk / SM} & \textbf{FFMA / clk / SM} & \textbf{Tera-ops/s} & \textbf{XU / FMA pipe (\texttt{ncu})} & \textbf{Latency / accuracy} \\
+\midrule
+1. \texttt{MUFU.EX2} pure (\texttt{ex2.approx.ftz.f32}) & \textbf{32.00} & 0.00 & 9.588 & 99.9\% / 0.0\% & 14.07 cyc, 2 ULP \\
+2. \texttt{MUFU.LG2} pure (\texttt{lg2.approx.ftz.f32}) & \textbf{15.99} & 0.00 & 4.799 & 50.0\% / 0.0\% & 18.04 cyc, – \\
+3. \texttt{FFMA} pure (\texttt{fma.rn.f32}) & 113.79 & 113.79 & 33.877 & – & 4.45 cyc, exact (\texttt{rn}) \\
+4. FA4 \texttt{e2e\_asm2} Horner pure (\texttt{f32x2}) & 17.17 & 51.52 & 5.123 & 0.0\% / 40.6\% & 36.56 cyc, 1,429 ULP \\
+5a. Hybrid 6 HW + 2 Emu (25\% poly) & 38.19 & 28.64 & 11.383 & – & – \\
+5b. Hybrid 4 HW + 2 Emu (33\% poly) & 36.57 & 36.57 & 10.882 & 76.9\% / 29.5\% & – \\
+6b. Mixed 1 \texttt{EX2} : 2 \texttt{FFMA} (softmax-like) & 29.26 & 58.52 & 8.634 & – & – \\
+6c. Mixed 1 \texttt{EX2} : 4 \texttt{FFMA} & 22.50 & 90.02 & 6.650 & 70.1\% / 71.2\% & – \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{workedexample}{Why polynomial \texttt{exp2} emulation slows FlashAttention-4 on SM103}
+In isolation with zero surrounding FMA work, mixing 25\% degree-3 Horner emulation (\texttt{e2e\_asm2}) with 75\% hardware \texttt{MUFU.EX2} lifts synthetic \texttt{exp2} throughput from 32.00 to 38.19 results/clk/SM (row 5a).
+Real online softmax, however, already issues packed \texttt{FFMA} instructions for score scaling, row-max subtraction, and row-sum accumulation (rows 6b–6c, where FMA sub-partition issue slots reach 71.2\% active alongside 70.1\% XU).
+In \texttt{labs/ch09\_fa4\_fwd\_bwd\_b300.py}, forcing aggressive polynomial emulation (\texttt{ex2\_emu\_freq=4, start\_frg=0}, 75\% FMA) inside FlashAttention-4 at $B=4, H=32, N=8192$ slows $d=128$ non-causal forward from 1,496.6 to 1,135.8 TFLOP/s ($0.759\times$) and $d=64$ causal from 1,119.7 to 550.2 TFLOP/s ($0.491\times$), while raising rounding error from 2 ULP to 1,429 ULP—confirming why SM103 sets \texttt{ex2\_emu\_freq = 0}.
+\end{workedexample}
+
+Upstream \texttt{config.py} disables polynomial emulation on SM103 while keeping it on B200 (“SM103 has fast native exp2, so set freq=0 there”, lines 313–317, 348–366, 664–700).
+In the \hyperref[ch09:b300-measured]{B300 measured results}, \texttt{labs/ch09\_fa4\_fwd\_bwd\_b300.py} (\texttt{flash-attn-4} 4.0.0b42 CuTe DSL and cuDNN 9.20) reaches \textbf{1,752.8 TFLOP/s} forward ($d=128, N=4096$, 2-CTA non-causal) and \textbf{1,635.6 TFLOP/s} causal ($d=128, N=8192$) vs.\ the paper’s 1,613 TFLOP/s on B200, while the single-head teaching Triton kernel ($d = 64, N = 8192$, FP16 non-causal) reaches 184.61 TFLOP/s ($0.81\times$ \texttt{torch} SDPA).
+
+\section{Block-Sparse Attention: The Same Kernel with Fewer Tiles}\label{ch09:sparse}
+
+\subsection{The idea: look at the mask tile by tile}\label{ch09:the-idea-look-at-the-mask-tile-by-ti}
+
+Zeroing masked scores after computing them saves no time; \textbf{block-sparse attention} defines a tile-level \textbf{block mask} $M_{i,j} \in \{0, 1\}$ and skips both HBM loads and MMAs whenever \texttt{M[i][j] = 0} (just as FlashAttention-2 skips upper-diagonal causal tiles for a 1.7–1.8× speedup).
+On an $N = 1024$ sequence tiled by 128 ($t = 8$, $8 \times 8 = 64$ tiles), causal masking keeps $t(t+1)/2 = 36$ tiles (56.25\%), while combining an \textbf{attention sink} (tile 0) with a 2-tile local window (current + previous tile) keeps $1, 2, 3, 3, 3, 3, 3, 3$ tiles per row = 21 tiles (32.8\%):
+
+\dualfigure{ch09-fig05}{Block-sparse mask over an $8 \times 8$ tile grid (\texttt{Q0..Q7} $\times$ \texttt{K0..K7}, $N = 1024$, tile $128$). Green cells mark the 21 computed sink (\texttt{K0}) + local-window tiles ($32.8\%$); blue cells mark the 15 causal-only tiles skipped by the sparse loop ($21 + 15 = 36$ causal tiles); and the 28 gray upper-diagonal cells are never visited.}
+
+Because an all-\texttt{-inf} tile contributes $e^{s-m} = 0$ to $(m, l, O)$, skipping it preserves exact softmax over unmasked tokens (section~\ref{ch09:online-softmax}, verified with zero error in the simulator).
+Sparsity operates on whole tiles (e.g.\ $128 \times 128$) rather than individual elements because Tensor Cores execute fixed atoms (e.g.\ $16 \times 8 \times 16$) and HBM coalescing requires $\ge 32\text{ B}$ contiguous sectors; diagonal-crossing tiles still apply element-wise causal masking inside the tile.
+At $t = 256$ ($N = 32768$, 65,536 dense tiles), causal masking computes 32,896 tiles (50.2\%) and a 32-tile window + 1 sink computes 7,920 tiles (12.1\%; Practice~\ref{ch09:p03}), though mask-index loads, CTA load imbalance, and lower occupancy keep real speedups below the ideal tile ratio.
+
+\begin{lstlisting}[language=Python,title={block\_sparse\_loop.py · skip tiles (NumPy, same loop structure as FA)}]
+import numpy as np
+
+def block_sparse_attention(Q, K, V, block_mask, Br, Bc):
+    """block_mask[i][j] = 1 computes the (Q block i, K block j) tile. 0 skips both the load and the compute."""
+    N, d = Q.shape
+    O = np.zeros_like(Q)
+    for i in range(0, N, Br):
+        q = Q[i:i + Br]
+        m = np.full(len(q), -np.inf); l = np.zeros(len(q)); acc = np.zeros_like(q)
+        for j in range(0, N, Bc):
+            if not block_mask[i // Br][j // Bc]:
+                continue                                  # do not even read this tile from HBM
+            s = q @ K[j:j + Bc].T / np.sqrt(d)
+            m_new = np.maximum(m, s.max(1))
+            m_safe = np.where(np.isinf(m_new), 0.0, m_new)    # protect fully masked rows
+            alpha = np.exp(m - m_safe)                        # 0 when m = -inf
+            p = np.exp(s - m_safe[:, None])
+            l = alpha * l + p.sum(1)
+            acc = alpha[:, None] * acc + p @ V[j:j + Bc]
+            m = m_new
+        O[i:i + Br] = acc / np.where(l == 0, 1.0, l)[:, None]  # a row that saw nothing = output 0
+    return O
+\end{lstlisting}
+
+\begin{practice}{3}{32k context with a window and a sink: which tiles the block mask removes}
+\label{ch09:p03}
+The sequence has N = 32768 tokens, and the tile size is 128.
+So the tile grid is 256 × 256 tiles.
+A team wants FlashAttention with a sliding window of 4096 tokens and one sink tile at the start.
+
+The sink is the first tile, and every query sees it.
+Query tile i sees the key tiles j with j ≤ i, because the mask is causal.
+Of those, it sees the sink (j = 0) and the 32 most recent tiles, including its own.
+
+(a) Find the number of tiles computed with causal masking, and the ratio to dense.
+
+(b) Derive the number of tiles for the window plus sink as a sum.
+
+(c) Find the ratio to dense and to causal, and the ideal speedup over causal.
+
+(d) Name two reasons from section~\ref{ch09:the-idea-look-at-the-mask-tile-by-ti} why the ideal speedup is not reached.
+
+(e) Use the same method to check the 21 tiles in section~\ref{ch09:the-idea-look-at-the-mask-tile-by-ti} (N = 1024, a window of 2 tiles, one sink tile).
+
+\begin{solution}
+(a) First, find the size of the tile grid.
+The number of tiles is the number of tokens divided by the tile size.
+So 32768 tokens ÷ 128 tokens per tile = 256 tiles, and the grid is 256 × 256 tiles.
+
+The causal mask makes query tile i compute key tiles from j = 0 up to j = i, counting from 0.
+So row i computes i + 1 tiles.
+
+The total is 1 + 2 + … + 256 = 256 × 257 ÷ 2 = 32,896 tiles.
+Dense attention computes every pair, which is 256 × 256 = 65,536 tiles.
+
+The ratio is 32,896 ÷ 65,536 = 50.2\%.
+
+(b) Each row sees a different set of tiles, so count the tiles row by row and add them.
+
+Query tile i sees the set $\{0\} \cup [\max(0, i - 31),\, i]$.
+The window [i − 31, i] holds 32 tiles, including the tile itself.
+The sink is tile 0.
+
+For i = 0 to 31, the window already includes tile 0.
+So the sink is not added again, and row i has i + 1 tiles.
+The sum is 1 + 2 + … + 32 = 32 × 33 ÷ 2 = 528 tiles.
+
+For i = 32 to 255, the window is [i − 31, i] and does not include tile 0.
+So the sink adds one tile.
+Each of these 224 rows has 32 + 1 = 33 tiles, and the sum is 224 × 33 = 7,392 tiles.
+
+The total is 528 + 7,392 = 7,920 tiles.
+
+(c) The ratio to dense is 7,920 ÷ 65,536 = 0.12085, which is 12.08\%.
+The ratio to causal is 7,920 ÷ 32,896 = 0.24076, which is 24.08\%.
+
+The ideal speedup is the ratio of the tile counts, if each tile takes the same time.
+So the ideal speedup over causal is 32,896 ÷ 7,920 = 4.15 times.
+
+(d) Section~\ref{ch09:the-idea-look-at-the-mask-tile-by-ti} names three causes of the gap.
+They are the loading of the mask index, the imbalance of work between blocks, and lower occupancy.
+
+Mask index loading means reading mask data to decide whether each tile is computed.
+Occupancy is the share of warps on an SM that are active at the same time.
+A warp is a group of 32 threads that run together.
+
+In this case, the imbalance is small. 224 of the 256 rows have the same 33 tiles, and only the first 32 rows have fewer.
+
+So the two losses that remain are the mask index loading and the lower occupancy.
+The 4.15 times is an upper bound, not a measured result.
+
+(e) First, find the grid. 1024 tokens ÷ 128 tokens per tile = 8 tiles, so the grid is 8 × 8.
+The window is 2 tiles, and the sink is tile 0.
+
+Row 0 sees only \{0\}, so it has 1 tile.
+Row 1 has the window [0, 1], which includes tile 0, so it has 2 tiles.
+
+Rows 2 to 7 have windows that do not include tile 0.
+Each of those rows has 2 window tiles plus the sink, which is 3 tiles.
+Six rows make 18 tiles.
+
+The total is 1 + 2 + 18 = 21 tiles.
+That is 21 ÷ 64 = 32.8\% of the grid, which matches section~\ref{ch09:the-idea-look-at-the-mask-tile-by-ti}.
+
+Common mistakes:
+
+\begin{itemize}
+\item Counting 33 tiles for every row, which gives 256 × 33 = 8,448 tiles.
+The first 32 rows are cut at the start of the sequence, so row i has i + 1 tiles.
+\item Adding the sink again when it is already in the window.
+For i below 32, the sink is inside the window.
+\item Estimating the ratio as 4096 ÷ 32768 = 12.5\%.
+The exact value is 12.08\%.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\subsection{NSA: learn which blocks to pick}\label{ch09:nsa-learn-which-blocks-to-pick}
+
+Hand-crafted masks cannot adapt to content, so DeepSeek’s Native Sparse Attention (NSA, 2025) combines three learned KV branches—coarse block-compressed summaries (\texttt{cmp}), top-scoring full-resolution KV blocks (\texttt{slc}), and a local sliding window (\texttt{win})—via learned gates: $o = \sum_{c \in \{\text{cmp}, \text{slc}, \text{win}\}} g^{c} \operatorname{Attn}(q, \tilde{K}^{c}, \tilde{V}^{c})$.
+Using the NSA paper’s notation ($l, d$ distinct from earlier sections), a learned MLP $\varphi$ compresses length-$l = 32$ blocks at stride $d = 16$, selection ranks blocks via $p_{\text{cmp}} = \operatorname{softmax}(q^{\mathsf{T}} \tilde{K}_{\text{cmp}})$ to fetch $n = 16$ blocks of $l' = 64$ tokens (including block 0 + 2 local blocks = $16 \times 64 = 1024$ tokens), and the window keeps $w = 512$ tokens—reading 1536 full-resolution tokens at 64k context ($65536 / 1536 \approx 42.7\times$ fewer), plus $65,536 \div 16 = 4,096$ compressed tokens = 5,632 total KV tokens vs.\ 65,536 dense (an analytical 11.6× decode KV-read reduction in Table 4, alongside measured 9.0× forward and 6.0× backward speedups over Triton FlashAttention-2).
+Because distinct sequence positions select different KV blocks, NSA replaces sequence-contiguous query tiles with \emph{group-centric} GQA loading: all query heads sharing one KV head at a single position sit in SRAM together and stream their shared contiguous KV blocks.
+
+\subsection{VSA: coarse-to-fine for video DiTs}\label{ch09:vsa-coarse-to-fine-for-video-dits}
+
+Video Sparse Attention (VSA) accelerates video diffusion transformers (DiTs) in two differentiable stages: mean-pooling each tile into one vector for coarse Top-$K$ routing (<1\% of FLOPs), followed by fine token-level attention over the selected tiles—retaining 85\% of FlashAttention-3 MFU, cutting training FLOPs by 2.53×, and speeding up Wan2.1-1.3B attention by 6×.
+Whereas the paper uses ThunderKittens, a hybrid PyTorch + Triton implementation runs pooling, coarse attention, and Top-$K$ in PyTorch and dispatches one Triton program per $(\text{batch}, \text{head}, \text{query block})$ over $\text{TK} = 180$ selected blocks of $\text{BE} = 64$ tokens ($180 \times 64 = 11,520$ keys, streamed one block at a time via section~\ref{ch09:the-idea-look-at-the-mask-tile-by-ti}’s online loop because $[64, 11520]$ exceeds SRAM, with \texttt{-inf} padding on partial tail blocks).
+
+Backward avoids global atomic contention by inverting the forward query-to-KV list (\texttt{Q0→\{K1,K4\}, Q1→\{K0,K4\}, Q2→\{K1,K3\}} $\mapsto$ \texttt{K0←\{Q1\}, K1←\{Q0,Q2\}, K2←\{\}, K3←\{Q2\}, K4←\{Q0,Q1\}}) into a compressed sparse row (CSR) \textbf{reverse index} (avoiding a dense $[\text{Qb}, \text{Kb}]$ mask) and launching three conflict-free kernels: per-row delta $\delta_{i} = \sum_{t} dO_{it} O_{it}$, per-query-block $dQ$, and per-KV-block $dK/dV$.
+
+\textbf{Measured B300 block-sparse crossover vs.\ dense SDPA (\texttt{labs/ch09\_block\_sparse\_b300.py}, log \texttt{labs/pass\_c1\_evidence/ch09\_block\_sparse\_b300.log}):}
+On B300 ($B=2, H=16, d=128$, BF16), dense \texttt{scaled\_dot\_product\_attention} runs in $0.614\text{ ms}$ ($1{,}791.6\text{ TFLOP/s}$) at $N=8{,}192$ and $2.392\text{ ms}$ ($1{,}838.5\text{ TFLOP/s}$) at $N=16{,}384$.
+Block-sparse FlexAttention incurs lower per-tile Tensor Core efficiency ($305$–$517$ real TFLOP/s), so sparse masking only beats dense once kept-block density drops below $\sim 25\%$: at $N=8{,}192$, sliding window $\text{win} = 2{,}048$ (24.4\% kept) crosses over at $0.571\text{ ms}$ ($1.07\times$) and $\text{win} = 512$ (9.0\% kept) reaches \textbf{0.300 ms (2.04$\times$, 3,659.6 effective TFLOP/s)}; at $N=16{,}384$, $\text{win} = 2{,}048$ (13.1\% kept) reaches $1.617\text{ ms}$ ($1.48\times$) and $\text{win} = 1{,}024$ (7.5\% kept) reaches \textbf{1.086 ms (2.20$\times$, 4,050.9 effective TFLOP/s)}.
+
+\section{Numerical Pitfalls and a Practical Checklist}\label{ch09:pitfalls}
+
+\subsection{Rows of -inf: where NaN comes from}\label{ch09:rows-of-inf-where-nan-comes-from}
+
+In a \textbf{fully masked row} (all scores \texttt{-inf}, arising in sparse masks or rectangular KV-cache causal masks; \xref{ch12:inference}{Chapter 14, section 6}), $m = -\infty$ makes $e^{m_{\mathrm{old}} - m_{\mathrm{new}}} = e^{(-\infty) - (-\infty)} = e^{\mathrm{NaN}} = \mathrm{NaN}$, poisoning $O$ and $l$.
+Substituting reference \texttt{m\_safe = 0} whenever \texttt{m\_new = -inf} yields $\alpha = e^{-\infty - 0} = 0$, $p = e^{-\infty - 0} = 0$, and final $l = 0$, where replacing division by zero with 0 enforces a clean \textbf{empty-row convention} (which must be tested for parity across backends).
+Under a \textbf{bottom-right causal mask} ($j \le i + (n_{k} - n_{q})$), every row with $i < n_{q} - n_{k}$ sees zero keys—for $n_{q} = 5, n_{k} = 2$ ($Q = 5, K = 2$), rows 0, 1, and 2 are empty.
+
+\begin{practice}{4}{NaN appears only in the first three rows: empty rows in bottom-right causal}
+\label{ch09:p06}
+In KV-cache decoding, there are 5 query rows (the new tokens) and 2 key columns.
+The code uses bottom-right causal alignment.
+The mask lines up with the bottom-right corner of the score matrix, so the last query sees every key.
+
+A test reports that only the first 3 of the 5 output rows are NaN. The streaming loop below uses K tiles of size 1.
+
+\begin{lstlisting}[title={streaming\_masked (buggy version, summary)}]
+m = -inf;  l = 0;  O = 0
+for each K tile:
+    m_new = max(m, rowmax(S_tile))
+    alpha = exp(m - m_new)                 # <- in a row whose first tile is all -inf: (-inf) - (-inf)
+    p     = exp(S_tile - m_new)
+    l = alpha*l + sum(p);  O = alpha*O + p @ V_tile;  m = m_new
+return O / l                               # <- a row where l is 0
+\end{lstlisting}
+
+(a) Find which rows are fully masked, using a formula.
+
+(b) Explain why only the first 3 rows are NaN and the last 2 rows are correct.
+Follow the values one step at a time.
+
+(c) Write the corrected code, and define the output rule for empty rows.
+
+(d) Which test prevents this bug for good?
+
+\begin{solution}
+(a) First, look at the mask formula.
+The mask decides which key j each query row i can see.
+In bottom-right alignment, a key is allowed when $j \le i + (n_{k} - n_{q})$.
+
+The last query, $i = n_{q} - 1$, gives $j \le n_{k} - 1$.
+So the last query sees all keys.
+
+In this problem, n\textsubscript{q} = 5 and n\textsubscript{k} = 2, so n\textsubscript{k} − n\textsubscript{q} = −3.
+The rule is j ≤ i − 3, and the key numbers are only 0 and 1.
+
+Count row by row.
+Rows 0, 1, and 2 need j ≤ −3, −2, and −1.
+No key number is 0 or more, so each of these rows sees 0 keys.
+
+Row 3 has j ≤ 0, so it sees key 0 only.
+Row 4 has j ≤ 1, so it sees keys 0 and 1.
+
+In general, the rows with i below n\textsubscript{q} − n\textsubscript{k} are empty.
+So the number of empty rows is 5 − 2 = 3, and the empty rows are rows 0, 1, and 2.
+
+(b) The result is that rows 0 to 2 are NaN, and rows 3 and 4 are correct.
+First, fix the values.
+A masked score is −∞, which is negative infinity.
+
+A tile is a slice of K. In this problem, each tile holds one key.
+The variable m is the largest score seen so far in each row, and it starts at −∞.
+
+Row 0 has its first tile at key 0.
+Row 0 cannot see key 0, so its score is −∞. The max update gives m\_new = max(−∞, −∞) = −∞, so the max stays at −∞.
+
+Next, alpha is the rescale factor.
+It moves the old running sums to the new reference point.
+Here alpha = exp(m − m\_new) = exp(−∞ − (−∞)).
+
+Subtracting −∞ from −∞ is not defined, so the result is NaN. Then exp(NaN) = NaN. The same step gives p = exp(−∞ − (−∞)) = NaN.
+
+Next, l = alpha × l + sum(p) = NaN × 0 + NaN = NaN. Multiplying 0 by NaN gives NaN, so O also becomes NaN.
+
+Row 0’s next tile is key 1, which is also −∞. So m stays at −∞, and alpha is NaN again.
+The final output is O ÷ l = NaN ÷ NaN = NaN.
+
+Row 3 sees key 0 in its first tile, and the score s0 is a finite real number.
+The new max is m\_new = s0.
+So alpha = exp(−∞ − s0) = 0, because −∞ is smaller than any finite number.
+
+Then p = exp(s0 − s0) = 1.
+So l = 0 × 0 + 1 = 1, and O = 0 × 0 + 1 × v0 = v0.
+
+Row 3’s second tile is key 1, which is −∞. The max stays at s0, so alpha = exp(s0 − s0) = 1, and p = exp(−∞ − s0) = 0.
+
+Then l = 1 × 1 + 0 = 1, and O = 1 × v0 + 0 × v1 = v0.
+The output is v0, which is correct.
+
+Row 4 has finite scores for keys 0 and 1, so the same steps give no NaN. In general, if the first tile is all −∞, the NaN appears at that step.
+
+A later finite tile cannot undo it.
+Even when alpha is 0, 0 × NaN is still NaN, so the NaN stays.
+
+(c) The fix has two parts.
+When the new reference point m\_new is −∞, use 0 instead.
+Also, give an empty row an output of 0.
+
+The NaN comes from −∞ − (−∞).
+If the reference point is 0, then alpha = exp(−∞ − 0) = 0, and p = exp(−∞) = 0.
+So an empty tile does not change the state.
+
+In the last division, a row with l = 0 must not divide by 0.
+So the code divides by 1 in that case.
+The row’s O is already 0, so its output is 0.
+
+\begin{lstlisting}[language=Python,title={Fix (empty rows and a −∞ reference point)}]
+base  = np.where(m_new == -np.inf, 0.0, m_new)
+alpha = np.exp(m - base)
+p     = np.exp(sj - base[:, None])
+...
+return O / np.where(l == 0, 1.0, l)[:, None]
+\end{lstlisting}
+
+The output of 0 for an empty row is a rule.
+Each backend can use a different rule, so write the rule in the documentation and test it (section~\ref{ch09:rows-of-inf-where-nan-comes-from}).
+
+(d) Answer: always include a bottom-right causal case with n\textsubscript{q} greater than n\textsubscript{k}, such as 5 queries and 2 keys.
+In square causal masking, every row has its own key.
+So no row is empty, and the bug hides.
+
+The test checks three things.
+First, no row contains NaN. Second, the first three rows are empty, so their output is 0.
+
+Third, each row that sees at least one key matches a naive masked softmax, which computes all scores at once.
+The difference is below 1e-12.
+
+The same test also compares the Triton and torch implementations on the same input.
+This checks that both use the same rule for empty rows.
+
+Final check: count the visible keys in each row.
+The counts are 0, 0, 0, 1, and 2.
+The buggy version gives NaN in rows 0, 1, and 2 only.
+
+Common mistakes:
+
+\begin{itemize}
+\item Using nan\_to\_num at the end to hide the NaN. The NaN can already have spread into l and O, and it can return in the backward pass.
+\item Masking with a large negative number such as −1e9 to avoid NaN. A fully masked row then becomes a uniform distribution, which breaks the rule that an empty row gives 0.
+\item Testing only square causal, where n\_q = n\_k.
+In that case every row has its own key, so this bug hides.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\subsection{FP16 overflow and accumulator precision}\label{ch09:fp16-overflow-and-accumulator-precis}
+
+Unshifted $e^{s}$ overflows FP16 (max 65504, $\ln 65504 \approx 11.09$) above 11.09 and FP32 (max $3.4 \times 10^{38}$, $\ln(3.4\times 10^{38}) \approx 88.7$) above 88.7—for \texttt{[100, 99]}, $e^{100} \approx 2.7\times 10^{43}$ yields \texttt{inf/inf = NaN}, whereas subtracting $m = 100$ bounds $e^{s-m} \in (0, 1]$ ($[e^{0}, e^{-1}] = [1, 0.368] \to [0.731, 0.269]$; FlashAttention-4’s $\tau = 8.0$ $\log_{2}$ threshold similarly bounds deferred weights).
+Always keep $m, l, O, L$ in FP32 and cast only on final store: adding 1.0 repeatedly stalls at $2^{p+1}$ when unit step spacing reaches 2 ($2^{11} = 2048$ for 10-bit-mantissa FP16, $2^{8} = 256$ for 7-bit-mantissa BF16; Practice~\ref{ch09:p02}), rounding ties-to-even back to the unchanged sum.
+
+\subsection{Checklist}\label{ch09:checklist}
+
+Symptom-to-fix reference for attention kernels:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Pitfall} & \textbf{Symptom} & \textbf{Check / fix} \\
+\midrule
+Rescale factor $\alpha$ missing, or applied only to O & Output values or signs are wrong (a test with one tile still passes) & Test with two or more tiles, where the max grows in a later tile. Apply $\alpha$ to both l and O. \\
+(-inf) - (-inf) & NaN spreads & m\_safe, output 0 for empty rows, and a branch for empty partition merges \\
+Log base confusion in LSE & Merge or backward results are silently wrong & State whether the log is natural or base 2. Do not guess from the variable name. \\
+Atomic accumulation of dQ & Bits differ between runs & Use deterministic mode. The FlashAttention-4 blog post reports up to about 85 to 90\% of the nondeterministic throughput. Compare results with a tolerance. \\
+Tile too large & Sharp slowdown from register spilling & Try each tile size for each head dimension. Look for spills with Nsight Compute (ncu). \\
+Sparse: selected blocks are not contiguous & Lower memory efficiency & Design the tiling and group loads so that selected KV blocks are contiguous, as NSA does. \\
+Benchmark comparison & Numbers from different generations are mixed & Record hardware, dtype, clock, and sequence length together. (FlashAttention-3 = H100 SXM5, FlashAttention-4 = B200 BF16.) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\section{Interactive lab: Online Softmax \& Tile Streaming Simulator}\label{ch09:lab}
+
+Edit query-row scores \texttt{s}, scalar values \texttt{v}, and tile size to trace section~\ref{ch09:online-softmax}’s online update (\texttt{m\_new}, $\alpha$, \texttt{l\_new}, \texttt{O\_new}) against single-pass naive \texttt{softmax·V}: unchecking rescale forces $\alpha = 1$ (reproducing section~\ref{ch09:by-hand-two-tiles}’s −0.0138 error), per-tile skip checkboxes test block-sparse masking against \texttt{-inf} scores, and the footer verifies backward probability reconstruction \texttt{P = exp(S − L)} from \texttt{L = m + ln l}.
+
+\duallab{ch09-fig06}{Online softmax step tracer (same formulas as NumPy, computed in the browser)}
+
+\section{Self-check}\label{ch09:quiz}
+
+\begin{quiz}{Q1.
+N = 8192, d = 128, FP16.
+How many bytes (one head) must standard attention move to and from HBM to write and read S and P? (One S matrix = 128 MiB.)}
+\correct{About 512 MiB (128 MiB × 4)}{S is written, read by softmax, P is written, and P is read by the PV product.
+That is four moves of 128 MiB, so 512 MiB. This is 64 times the size of Q, K, V, and O together (8 MiB).
+On B300, 512 MiB takes about 79.9 µs at the measured 6720.7 GB/s.
+The math takes only about 19.4 µs at the measured dense BF16 rate of 1770.6 TFLOP/s.
+So the kernel is memory-bound.}
+\incorrect{About 8 MiB}{8 MiB is the size of Q, K, V, and O together.
+The key point is that S and P are N × N matrices.
+This option leaves them out.}
+\incorrect{About 128 MiB}{128 MiB is the size of one S matrix.
+This option does not count the four moves.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+In online softmax, the max of a new tile is larger than the old max.
+Where must the rescale factor $\alpha$ = $e^{m_{\mathrm{old}} - m_{\mathrm{new}}}$ be multiplied?}
+\incorrect{Only l}{If you multiply only l, the denominator moves to the new reference point.
+The numerator O stays at the old one, so O / l is wrong.
+Both values need the same reference point, so that $e^{-m}$ cancels.}
+\correct{Both l and O}{l and O are both sums built with the old m as the reference point.
+They must move to the new reference point with the same $\alpha$. Because m\_new is at least m\_old, $\alpha$ is in [0, 1].
+It is 0 only for the first tile, when m\_old = −∞.}
+\incorrect{Only the p of the new tile}{The new tile’s p = $e^{S - m_{\mathrm{new}}}$ is already computed with the new reference point.
+Multiplying it again corrects the value twice.
+The factor must multiply the running totals from the earlier tiles.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+Which change from FlashAttention-1 is made by FlashAttention-2?}
+\correct{Keep O unnormalized and divide once at the end / parallelize along the sequence dimension too / split Q across warps}{The FlashAttention-2 paper makes three changes.
+It cuts non-matmul FLOP by dividing O by l once at the end and storing one L value per row.
+It adds parallelism along the sequence dimension.
+Its split-Q partitioning removes the communication between warps.}
+\incorrect{Use an approximate softmax to remove exp}{All four versions keep the full attention pattern.
+FlashAttention-4 uses a polynomial for part of exp2 on Blackwell (section~\ref{ch09:three-techniques}), but FlashAttention-2 did not remove exp.
+Its change was the work partitioning.}
+\incorrect{Add TMA and warp specialization}{TMA, WGMMA, and warp specialization are FlashAttention-3 changes for Hopper.
+FlashAttention-2 ran on A100 without Hopper features.
+It changed the parallelism and the work division.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+Which reason does the FlashAttention-3 paper give for ping-pong scheduling?}
+\incorrect{Registers are short}{Registers are actually scarcer in the intra-warpgroup pipeline.
+Ping-pong is about keeping different execution units busy, not about registers.}
+\correct{exp (a special function) has much lower throughput than matmul, so softmax and GEMM must overlap between warpgroups}{In the FlashAttention-3 paper’s H100 SXM5 case, FP16 matmul is 989 TFLOP/s.
+Special functions such as exp run at about 3.865 T ops/s (16 ops/clk/SM × 132 SMs × 1830 MHz).
+At head dimension 128, exp can take about 50\% of the matmul cycles.
+So the softmax of one warpgroup runs while another warpgroup does its GEMM. On B300, matmul is faster compared with exp, so this overlap matters more (practice problem 5).}
+\incorrect{HBM bandwidth is short}{FlashAttention does not write S to HBM, which already removes most of the HBM traffic.
+Ping-pong is about the units inside the SM.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+Every score in one row is −∞. What happens if you compute alpha = exp(m\_old − m\_new) as written?}
+\correct{It becomes NaN, and the NaN spreads into O and l}{(−∞) − (−∞) is NaN. You need a safe reference point.
+Use 0 as the reference when m\_new is −∞, so alpha and p become 0.
+At the end, if l = 0, write an output of 0 and skip the division.
+Each backend must document this rule and test it.}
+\incorrect{alpha = 0, so it is safe}{exp(−∞) = 0 only when you subtract a finite number from −∞. If both values are −∞, the subtraction is undefined.}
+\incorrect{alpha = inf}{inf appears when exp gets a large positive input (in FP16, above about 11.09).
+Here the result is NaN, not inf.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+Which statement about the conditional rescaling in the FlashAttention-4 paper is correct?}
+\incorrect{Never rescale, and never normalize at the end}{The paper says the final output is normalized with the true max and $\ell$. Without that step, the result is wrong.}
+\correct{It rescales only when the max grows by more than τ (usually 8.0), and it normalizes the final output with the true max and $\ell$}{O is rescaled only when m\_obs − m\_ref > τ. Here m\_ref is the max at the last rescale, and τ is usually 8.0.
+The paper writes the threshold in base 2, where 8 means a factor of $2^{8}$ = 256.
+In base e, the same threshold means $e^{8}$ ≈ 2981, so the base matters.
+Skipping most rescales cuts the non-matmul work.}
+\incorrect{It computes exp with a polynomial}{τ is a threshold that sets how often rescales happen.
+Computing exp with a polynomial instead of the hardware MUFU unit is a different technique, called polynomial exp2 emulation.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch09:labs-drills}
+
+\textbf{Drills (\texttt{ex09}, 7 tested problems):} trace $(m, l)$ across two tiles by hand (≈ 3.384), implement streaming attention, diagnose three bug variants, count causal tiles and backward storage, and reconstruct $P$ from LSE (\texttt{exercises/problems/ex09\_online\_softmax.md}, \texttt{exercises/solutions/ex09\_online\_softmax.py}, and the exercises appendix).
+
+\textbf{Lab (\texttt{labs/ch09\_flash\_attention\_triton.py}):} runs NumPy online softmax, tile-streaming attention, block-mask skipping, and HBM byte models on CPU, plus the Triton GPU kernel when CUDA is available:
+
+\begin{lstlisting}[language=bash,title={Run commands · from the book root folder}]
+# Lab (needs only NumPy, a few seconds on a CPU)
+python labs/ch09_flash_attention_triton.py
+
+# CuTe Python primary teaching kernel on B300 (nvidia-cutlass-dsl 4.9.0)
+python labs/ch09_flash_fwd_cute_b300.py
+
+# Exercise tests (check the hand-calculated answers)
+python -m pytest -q exercises/test_part2.py -k ex09
+\end{lstlisting}
+
+Work through these steps in order:
+
+\begin{enumerate}
+\item Reproduce section~\ref{ch09:by-hand-two-tiles}’s two-tile trace in the simulator and disable rescaling to confirm −0.0138.
+\item Sweep tile sizes 1, 2, and 4 on the same input to verify tile-size invariance.
+\item Toggle block-mask tile skipping in the lab and verify exact agreement with naive masked softmax.
+\item Diagnose when \texttt{ex09}’s three bugs fail: \texttt{no\_rescale\_O} (omits $O$ rescale), \texttt{no\_rescale\_l} (omits $l$ rescale), and \texttt{no\_max} (omits max subtraction).
+\end{enumerate}
+
+\subsection*{Measured: this lab on NVIDIA B300}\label{ch09:b300-measured}
+
+\begin{callout}{B300 verification environment}
+\begin{itemize}
+\item NVIDIA B300 SXM6 (compute capability 10.3, sm\_103a), 148 SMs, 275040 MiB (268.6 GiB) HBM3e.
+\item Driver 580.178.04.
+\item CUDA toolkit 13.4 (nvcc 13.4.92, built with -arch=sm\_103a).
+\item PyTorch 2.13.0+cu130 (cuDNN 9.20).
+\item Triton 3.7.1.
+\item CuTe DSL (\texttt{nvidia-cutlass-dsl}) 4.8.0 / 4.9.0.
+\item Python 3.13.5, gcc 11.4.0, Ubuntu 22.04.5, Nsight Compute 2025.3.1.0.
+\end{itemize}
+
+\end{callout}
+
+On B300 (Triton JIT, no \texttt{nvcc}), all CPU float64 NumPy checks pass within $\le 1.1\text{e-}15$, and the FP16 Triton path passes (\texttt{ALL CHECKS PASSED}) against float64 with max abs error 1.01e-04 (\texttt{causal=False}) and 6.86e-04 (\texttt{causal=True}; 1.47e-04 and 5.07e-04 on a second run).
+\texttt{labs/ch09\_flash\_fwd\_cute\_b300.py} (\texttt{nvidia-cutlass-dsl 4.9.0}, \texttt{labs/ch09\_evidence/raw/ch09\_flash\_fwd\_cute\_b300.log}) passes all three shapes against float64 and \texttt{torch} SDPA ($\max|O - O_{\text{fp64}}| = 1.05\text{e-}04, 1.03\text{e-}04, 4.98\text{e-}05$; $\max|L - L_{\text{fp64}}| \le 3.51\text{e-}06$) with scalar SIMT medians 428.72 µs ($N = 1{,}000$), 430.65 µs ($N = 1{,}024$), and 1,692.08 µs ($N = 4{,}096$, 2.54 TFLOP/s).
+\texttt{labs/ch09\_flash\_fwd\_chapter\_b300.py} benchmarks the chapter sketch at $N = 1000, 1024, 4096$ (FP16, $d = 64$) against float64 and \texttt{torch} SDPA:
+
+\begin{lstlisting}[title={python labs/ch09\_flash\_fwd\_chapter\_b300.py · output on B300 (measured)}]
+device: NVIDIA B300 SXM6 PC (10, 3) torch 2.13.0+cu130 triton 3.7.1
+N=1000 d=64 FP16 non-causal: max|O-ref64|=1.05e-04 max|O-sdpa|=1.22e-04 max|L-lse|=6.86e-07 PASS
+   time us median[min,max]: chapter kernel 17.66 [17.45,19.12] (14.5 TFLOP/s, FLOP=2.560e+08)   torch SDPA 16.28 [16.16,17.06]
+N=1024 d=64 FP16 non-causal: max|O-ref64|=1.41e-04 max|O-sdpa|=1.22e-04 max|L-lse|=6.61e-07 PASS
+   time us median[min,max]: chapter kernel 16.73 [16.37,18.08] (16.0 TFLOP/s, FLOP=2.684e+08)   torch SDPA 16.35 [16.18,16.68]
+N=4096 d=64 FP16 non-causal: max|O-ref64|=4.98e-05 max|O-sdpa|=6.10e-05 max|L-lse|=1.12e-06 PASS
+   time us median[min,max]: chapter kernel 50.08 [49.99,50.42] (85.8 TFLOP/s, FLOP=4.295e+09)   torch SDPA 40.31 [40.24,40.58]
+ALL CHECKS PASSED
+\end{lstlisting}
+
+\begin{lstlisting}[title={End of the lab output · B300}]
+[HBM traffic] N=8192 d=128 bf16: naive=0.55 GB  flash=0.273 GB  ratio=2.0x
+[triton] causal=False max abs err vs float64 naive = 1.01e-04 (fp16 input, so ~1e-3 is allowed)
+[triton] causal=False max abs err vs torch SDPA (fp16) = 1.22e-04
+[triton] causal=True max abs err vs float64 naive = 6.86e-04 (fp16 input, so ~1e-3 is allowed)
+[triton] causal=True max abs err vs torch SDPA (fp16) = 2.44e-04
+ALL CHECKS PASSED
+\end{lstlisting}
+
+Here 0.55 GB = 545,259,520 B (520 MiB) and 0.273 GB = 272,629,760 B (260 MiB) match section~\ref{ch09:memory-bound}.
+Single-head FP16 timings below ($d = 64$, default $64 \times 64$ tile; 10 warmups + median of 11 CUDA-event trials × 20 reps; \texttt{[min, max]} on row 1; TFLOP/s using $4 N^{2} d$ non-causal and $2 N^{2} d$ causal):
+
+\begin{tablewrap}
+\begin{tabular}{lllrrll}
+\toprule
+\textbf{N (tokens)} & \textbf{causal} & \textbf{Lab Triton (µs/call, TFLOP/s per GPU)} & \textbf{torch SDPA (µs/call)} & \textbf{naive PyTorch (µs/call)} & \textbf{Lab / SDPA speed ratio} & \textbf{Max abs error} \\
+\midrule
+1024 & no & 16.18 [15.95, 17.22] (16.59 TFLOP/s) & 16.34 & 39.75 & 1.01x & 7.8e-05 \\
+1024 & yes & 17.27 & 16.34 & 65.89 & 0.95x & 9.8e-04 \\
+4096 & no & 49.96 (85.98 TFLOP/s) & 40.55 & 128.48 & 0.81x & 5.4e-05 \\
+4096 & yes & 54.09 & 37.65 & 204.51 & 0.70x & 8.4e-04 \\
+8192 & no & 93.06 (184.61 TFLOP/s) & 75.11 & 564.27 & 0.81x & 3.6e-05 \\
+8192 & yes & 103.67 & 68.37 & 842.67 & 0.66x & 6.3e-04 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The teaching kernel beats naive PyTorch by 2.46–8.13× (6.06× at $N = 8192$ non-causal: 93.06 vs.\ 564.27 µs) and reaches 0.66–1.01× of fused \texttt{torch} SDPA; errors are absolute (near-zero outputs at causal $N = 1024$ can show ≈0.1 relative FP16 rounding).
+
+\subsubsection*{Multi-head FlashAttention-4, cuDNN 9.20, attention backward, and L2 reuse on B300}
+
+Why did the single-head table above peak at 184.61 TFLOP/s (8.2\% of B300’s 2,250 TFLOP/s BF16 peak) and run slower with \texttt{causal=True} (103.67 µs vs 93.06 µs)?
+\texttt{labs/ch09\_fa4\_fwd\_bwd\_b300.py} (\texttt{labs/ch09\_evidence/raw/ch09\_fa4\_fwd\_bwd\_b300.log}; \texttt{flash-attn-4} 4.0.0b42, \texttt{nvidia-cutlass-dsl} 4.9.0, PyTorch 2.13.0+cu130 with cuDNN 9.20.0, Triton 3.7.1) isolates both causes and then benchmarks LLM-scale multi-head forward and backward passes ($B = 4, H = 32$, 128 head streams, BF16).
+
+\begin{workedexample}{Single-head wave starvation and causal load imbalance on 148 SMs}
+At $(B=1, H=1, N=8192, d=64)$, tiling $N = 8192$ by $B_{M} = 64$ launches $8192 / 64 = 128$ CTAs across 148 SMs, leaving 20 SMs idle in a partial wave.
+Worse, without causal loop-bound pruning, every CTA executes all 128 KV steps plus mask predicates (96.7 µs non-causal vs 108.3 µs causal in BF16).
+Even with causal loop pruning (96.6 µs vs 104.7 µs), all 128 CTAs start together in one wave, so wall-clock time is pinned by the bottom query tile (\texttt{block\_m = 127}, 128 KV tiles) while SMs holding early query tiles sit empty.
+
+Enabling auto-SplitKV (\texttt{num\_splits=0 -> SplitKV=4}, 128 CTAs) in FA4 equalizes single-head causal latency (75.4 µs non-causal vs 74.6 µs causal).
+Scaling to $B = 4, H = 32$ (8,192 query tiles, or 55.4 waves on 148 SMs) unlocks full $2\times$ causal work halving: FA4 drops from 1.927 ms to \textbf{0.942 ms} ($2.05\times$ faster, 1,166.8 TFLOP/s at $d=64$) and from 2.890 ms to \textbf{1.344 ms} ($2.15\times$ faster, \textbf{1,635.6 TFLOP/s} at $d=128$ with dynamic Cluster Launch Control \texttt{CLC}).
+\end{workedexample}
+
+\begin{tablewrap}
+\begin{tabular}{rrlrrrr}
+\toprule
+\textbf{$d$} & \textbf{$N$} & \textbf{Causal} & \textbf{FA4 CuTe auto: ms (TFLOP/s)} & \textbf{FA4 1-CTA: ms (TFLOP/s)} & \textbf{cuDNN 9.20: ms (TFLOP/s)} & \textbf{Triton 4D: ms (TFLOP/s)} \\
+\midrule
+64 & 2048 & False & 0.124 (1,106.2) & (auto is 1-CTA) & 0.141 (976.4) & 0.218 (630.7) \\
+64 & 2048 & True & 0.100 (688.9) & (auto is 1-CTA) & 0.091 (751.4) & 0.156 (439.8) \\
+64 & 8192 & False & 1.927 (1,141.0) & (auto is 1-CTA) & 2.042 (1,076.7) & 3.116 (705.6) \\
+64 & 8192 & True & 0.942 (1,166.8) & (auto is 1-CTA) & 1.037 (1,060.7) & 1.799 (611.2) \\
+64 & 16384 & True & 3.796 (1,158.6) & (auto is 1-CTA) & 4.035 (1,089.9) & 6.525 (674.0) \\
+128 & 2048 & False & 0.169 (1,630.0) & 0.192 (1,433.7) & 0.173 (1,587.4) & 0.560 (491.2) \\
+128 & 4096 & False & \textbf{0.627 (1,752.8)} & 0.858 (1,281.8) & 0.643 (1,711.2) & 1.983 (554.5) \\
+128 & 4096 & True & 0.372 (1,476.8) & (auto is 1-CTA) & 0.388 (1,415.7) & 1.158 (474.9) \\
+128 & 8192 & False & 2.890 (1,522.0) & 3.044 (1,444.7) & 3.055 (1,439.7) & 7.143 (615.7) \\
+128 & 8192 & True & \textbf{1.344 (1,635.6)} & (auto is 1-CTA) & 1.442 (1,524.9) & 3.848 (571.5) \\
+128 & 16384 & False & 11.433 (1,538.7) & 11.855 (1,483.9) & 12.061 (1,458.6) & 27.897 (630.6) \\
+128 & 16384 & True & 6.266 (1,403.7) & (auto is 1-CTA) & 6.376 (1,379.5) & 14.546 (604.7) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Nsight Compute byte counters at $B = 4, H = 32, N = 8192, d = 128$ non-causal (\texttt{labs/ch09\_evidence/ncu/ncu\_fa4\_vs\_triton\_multi\_head\_8k.txt}) also prove how B300’s 126 MiB L2 absorbs K/V reuse even when total K+V size (512.0 MiB) exceeds L2 by $4.06\times$.
+Because each $(b, h)$ head touches only 4.0 MiB of K+V across its 64 query tiles, both FA4 2-CTA and Triton read just \textbf{770.1 MiB} (807.52 Mbyte) and \textbf{769.7 MiB} (807.06 Mbyte) from HBM, within 0.3\% of the 768.0 MiB (805.31 Mbyte) compulsory $Q + K + V$ minimum.
+Inside the chip, however, FA4’s persistent 2-CTA cooperative tile ($B_{r,\text{eff}} = 512$) slashes L2-to-SMEM traffic (\texttt{lts\_\_t\_bytes.sum}) by $3.04\times$, from 27.69 GiB (29.73 Gbyte) in Triton down to \textbf{9.11 GiB} (9.78 Gbyte).
+
+In the backward pass ($B = 4, H = 32, d = 128$, BF16), \texttt{labs/ch09\_fa4\_fwd\_bwd\_b300.py} counts $2.5\times$ forward FLOP for the five backward MMAs and $3.5\times$ for combined forward+backward.
+It tests two claims: 2-CTA DSMEM \texttt{dS} exchange relieving the backward SMEM bottleneck (predicted $13 / 10.5 = 1.238\times$ tile ratio), and the latency cost of bitwise-deterministic \texttt{dQ} reduction (\texttt{run2run |dQ1 - dQ2| = 0.00e+00}):
+
+\begin{tablewrap}
+\begin{tabular}{rlrrrrl}
+\toprule
+\textbf{$N$} & \textbf{Backward backend ($B=4, H=32, d=128$)} & \textbf{Non-causal bwd ms} & \textbf{Non-causal TFLOP/s} & \textbf{Causal bwd ms} & \textbf{Causal TFLOP/s} & \textbf{2-CTA / determinism note} \\
+\midrule
+4096 & FA4 2-CTA (\texttt{det=False}) & 2.389 & 1,150.7 & 1.226 & 1,121.4 & $1.15\times$ / $1.26\times$ over 1-CTA \\
+4096 & FA4 1-CTA (\texttt{det=False}) & 2.748 & 1,000.3 & 1.541 & 891.6 & SMEM-bound without DSMEM \\
+4096 & FA4 2-CTA (\texttt{det=True}) & 2.618 & 1,049.9 & 1.598 & 859.9 & 91.2\% / 76.7\% of non-det, bit-exact \\
+4096 & cuDNN 9.20 (\texttt{det=False}) & 2.545 & 1,080.1 & 1.316 & 1,044.3 & FA4 leads by $1.07\times$ \\
+4096 & PyTorch SDPA (\texttt{det=True} FA2 fb) & 9.169 & 299.8 & 5.907 & 232.7 & 27.8\% / 22.3\% of cuDNN \\
+8192 & FA4 2-CTA (\texttt{det=False}) & 9.207 & 1,194.2 & 4.987 & 1,102.4 & $1.09\times$ over 1-CTA (\texttt{|dQ1-dQ2| = 2.4e-04}) \\
+8192 & FA4 1-CTA (\texttt{det=False}) & 10.059 & 1,093.1 & 5.459 & 1,007.0 & 91.5\% / 91.3\% of 2-CTA \\
+8192 & FA4 2-CTA (\texttt{det=True}) & 9.748 & 1,127.9 & 5.319 & 1,033.5 & \textbf{94.4\% / 93.7\%} of non-det, bit-exact \\
+8192 & cuDNN 9.20 (\texttt{det=False}) & 9.749 & 1,127.9 & 5.210 & 1,055.2 & FA4 leads by $1.06\times$ / $1.04\times$ \\
+16384 & FA4 2-CTA (\texttt{det=False}) & 35.695 & \textbf{1,232.1} & 18.918 & \textbf{1,162.4} & Combined fwd+bwd: 1,299.6 / 1,203.8 TFLOP/s \\
+16384 & FA4 2-CTA (\texttt{det=True}) & 38.222 & 1,150.7 & 19.710 & 1,115.7 & \textbf{93.4\% / 96.0\%} of non-det, bit-exact \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At $N = 8192$–$16384$, FA4’s ordered semaphore \texttt{dQ} reduction delivers bitwise-identical gradients at \textbf{93.4\%–96.0\%} of non-deterministic speed—nearly $4\times$ faster than PyTorch’s deterministic FlashAttention-2 fallback (24.9\%–28.6\% of cuDNN).
+
+\section{Practice problems}\label{ch09:practice}
+
+Having worked the four inline drills under sections~\ref{ch09:memory-bound}, \ref{ch09:online-softmax}, \ref{ch09:sparse}, and~\ref{ch09:pitfalls}, solve the three integrative split-KV, profiler, and backward-memory problems below on paper before opening each step-by-step solution (bringing the chapter’s full suite to seven tested problems); all B300 constants follow the reference table below:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Constant} & \textbf{B300 value used here} & \textbf{Source} \\
+\midrule
+SMs per GPU & 148 & Measured on this B300 (device query) \\
+Maximum SM clock & 2.032 GHz (the maximum clock, not a sustained clock) & Measured maximum clock of this B300 \\
+HBM bandwidth & 6720.7 GB/s per GPU (measured peak). The vendor value is 8 TB/s per GPU. & Measured peak on this B300 (vector add). Vendor value: NVIDIA Blackwell Ultra blog \\
+Dense BF16 peak & 2250 TFLOP/s per GPU. The measured best GEMM run reached 1770.6 TFLOP/s. & NVIDIA HGX B300 spec page: 36 PFLOP/s sparse for 8 GPUs, divided by 2 (dense) and by 8 (per GPU) \\
+Exp (MUFU) rate & 16 ops per clock per SM. The FlashAttention-4 paper reports 32, and section~\ref{ch09:fa4-b300} measures 32.00 EX2/clk/SM on this B300. & CUDA C++ Best Practices Guide, Table 5 (compute capability 10.3) \\
+Tensor rate per clock & 7482 FLOP per clock per SM. The FlashAttention-4 paper also reports 8192. & Derived: 2250 TFLOP/s ÷ 148 SMs ÷ 2.032 GHz \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{How to run the checks}
+Run the CPU-only verification suite for all seven practice problems from the repository root:
+
+\begin{lstlisting}[language=bash,title={Practice tests · from the book folder}]
+python -m pytest -q exercises/test_practice_ch09.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{3}{Merging split-KV gives an 18\% error: the log base of LSE}
+\label{ch09:p04}
+A decode kernel splits the keys and values (the KV cache) of one query into two partitions.
+It sends each partition to a different SM, which is a streaming multiprocessor.
+An SM is the unit that runs CTAs on the GPU.
+
+Each partition writes its normalized output \texttt{o} and its LSE \texttt{s}.
+LSE is the logsumexp of the scores, and the merge needs it.
+The merge computes $m = \max(s_{A}, s_{B})$, $a = e^{s_{A} - m}$, $b = e^{s_{B} - m}$, and $o = \frac{a\, o_{A} + b\, o_{B}}{a + b}$.
+
+The data is the same as in section~\ref{ch09:by-hand-two-tiles}.
+The scores are \texttt{[1, 3 | 2, 5]}, and the values are \texttt{[2, −1 | 4, 0.5]}.
+But the new partition kernel writes LSE in base 2, so $s_{2} = s_{e} / \ln 2$.
+
+(a) Find the \texttt{o} of each partition and its natural-log LSE. Then find the correct merged result.
+
+(b) If you merge the base-2 LSE values as if they were base e, what is the result, and what is the error?
+
+(c) Give two ways to fix the problem.
+
+(d) What must the merge do when one partition is empty (\texttt{s = −∞}), and why?
+
+\begin{solution}
+(a) First, compute the two partitions separately.
+Softmax turns the scores into weights that add up to 1.
+LSE is s = m + ln(Σ $e^{s_{i} - m}$), where m is the largest score and ln is the natural log (base e).
+
+Scores have no unit, so o and s have no unit either.
+Subtracting the largest score first keeps the exponents small.
+Subtracting the maximum does not change the ratio of the weights.
+
+Partition A has scores [1, 3] and values [2, −1].
+The largest score is m\_A = 3, so subtract it first.
+The exponents are $e^{1 - 3}$ = $e^{-2}$ = 0.135335 and $e^{3 - 3}$ = $e^{0}$ = 1.
+
+The sum of the weights is 0.135335 + 1 = 1.135335.
+The weighted average is o\_A = (0.135335 × 2 + 1 × (−1)) ÷ 1.135335 = (0.270670 − 1) ÷ 1.135335 = −0.642391.
+
+The LSE adds the natural log of the sum to the max.
+So s\_A = 3 + ln(1.135335) = 3 + 0.126928 = 3.126928.
+
+Partition B has scores [2, 5] and values [4, 0.5].
+The largest score is m\_B = 5.
+The exponents are $e^{2 - 5}$ = $e^{-3}$ = 0.049787 and $e^{0}$ = 1, so the sum of the weights is 1.049787.
+
+The weighted average is o\_B = (0.049787 × 4 + 1 × 0.5) ÷ 1.049787 = 0.699148 ÷ 1.049787 = 0.665991.
+
+The LSE is s\_B = 5 + ln(1.049787) = 5 + 0.048587 = 5.048587.
+
+Now merge the two partitions with \texttt{o = (a·oA + b·oB) / (a + b)}.
+The weights are a = $e^{sA - m}$ and b = $e^{sB - m}$, where m = max(sA, sB).
+
+Using the larger LSE as the reference makes its weight equal to 1.
+So no exponent becomes large.
+Here m = 5.048587, which gives a = $e^{3.126928 - 5.048587}$ = $e^{-1.921659}$ = 0.146364 and b = 1.
+
+The weighted sum is 0.146364 × (−0.642391) + 1 × 0.665991 = −0.094023 + 0.665991 = 0.571968.
+The sum of the weights is 0.146364 + 1 = 1.146364.
+
+Divide the weighted sum by the sum of the weights.
+So o = 0.571968 ÷ 1.146364 = 0.498941.
+This equals the value from computing all four scores at once (section~\ref{ch09:by-hand-two-tiles}).
+
+(b) Here the LSE values are in base 2.
+A base-2 LSE is the log base 2 of the same sum, so $s_{2} = \log_{2}(\sum_{i} e^{x_{i}}) = s_{e} \div \ln 2$.
+The constant ln 2 = 0.693147.
+
+Compute the base-2 values first. $s_{2,A}$ = 3.126928 ÷ 0.693147 = 4.511204, and $s_{2,B}$ = 5.048587 ÷ 0.693147 = 7.283572.
+
+If the merge treats $s_{2}$ as a base-e value, it reads the wrong exponent.
+Each exponent is then multiplied by 1 ÷ ln 2 = 1.442695, so the weights change.
+
+The wrong weight is a’ = $e^{s_{2}A - s_{2}B}$ = $e^{4.511204 - 7.283572}$ = $e^{-2.772368}$ = 0.062514.
+The correct weight is a = 0.146364.
+So the wrong weight is about 43\% of the correct one.
+
+The wrong result is o’ = (0.062514 × (−0.642391) + 0.665991) ÷ (0.062514 + 1) = 0.625832 ÷ 1.062514 = 0.589011.
+
+The error is 0.589011 − 0.498941 = 0.090070.
+The relative error is 0.090070 ÷ 0.498941 = 0.1805, which is about 18\%.
+
+The error comes from the wrong base, not from rounding.
+
+(c) There are two ways to fix it, and either one gives 0.498941.
+
+Way 1: make the merge use the same base.
+If the LSE is base 2, use a = $2^{sA - m}$ and b = $2^{sB - m}$.
+
+The exponent and the base then match.
+So a = $2^{-2.772368}$ = 0.146364, and the result is 0.498941.
+
+Way 2: convert the value before it is sent.
+Set $s_{e} = s_{2} \times \ln 2$ in the producer.
+Then the merge formula stays the same.
+
+Do not guess the base from the name \texttt{lse}.
+Write the base in the interface documentation (sections 3.2 and 8.3).
+
+(d) An empty partition has no scores at all, so its LSE is s = −∞. Its weight is b = $e^{-∞ - sA}$ = 0.
+The result then depends on what the partition wrote for \texttt{o}.
+
+If it wrote o = 0 (the empty-row rule of section~\ref{ch09:rows-of-inf-where-nan-comes-from}), its term is 0 × 0 = 0, and no NaN appears.
+If it wrote 0 ÷ 0 = NaN, its term is 0 × NaN, which is still NaN, so the formula breaks the whole result.
+
+So the merge needs a rule for an empty partition: skip it when its \texttt{o} can be NaN. If one partition is empty, the output is the other partition’s \texttt{o}.
+For example, if A is empty and B has scores, the result is oB.
+
+If both partitions are empty, m = −∞ and −∞ − (−∞) is NaN. The chapter rule sets the output to 0 in that case.
+
+Check: apply softmax once to the full score list [1, 3, 2, 5].
+Take the weighted average of the values [2, −1, 4, 0.5].
+The result is 0.498941, so the merged result is correct.
+
+Common mistakes:
+
+\begin{itemize}
+\item Treating an 18\% error as numerical noise.
+Rounding noise is usually 1e-3 or less, so an 18\% error is a logic error, here a base mismatch.
+\item Testing only inputs where the two maxima are close.
+When a is close to 1, the base mix-up has less effect.
+Use inputs where the two LSE values differ a lot.
+\item Testing one partition only.
+That does not test the merge, so it cannot catch this error.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Why exp becomes the bottleneck at head dimension 64: ping-pong and polynomial exp2 emulation}
+\label{ch09:p05}
+The FlashAttention-3 paper targets Hopper GPUs such as H100.
+On H100, exp takes about half of the matmul time at head dimension 128.
+That is why FlashAttention-3 added ping-pong scheduling, which overlaps matrix work and softmax work between two warpgroups.
+
+A warpgroup is a group of four warps, and a warp is 32 threads.
+
+A team wants to use the same design for a model with head dimension 64 on B300.
+At the FlashAttention-4 porting meeting, someone says polynomial exp2 emulation on 10 to 25\% of the softmax row is enough.
+Emulation computes exp with multiply-add instructions (FMA) instead of the exp hardware.
+
+Use these B300 constants, which the intro table sources.
+The exp rate is 16 operations per clock per SM × 148 SMs × 2.032 GHz = 4.812 × $10^{12}$ operations/s per GPU. The tensor rate is 7482 FLOP per clock per SM.
+
+MMA means the matrix multiply-accumulate work on the Tensor Cores.
+For a Blackwell tile with M = N = 128, the cycle formulas are:
+
+\begin{itemize}
+\item $T_{\text{MMA}} = 4 M N d / 7482$
+\item $T_{\text{smem}} = 3 M N d / 8192$
+\item $T_{\exp} = M N / 16$
+\end{itemize}
+
+The 8192 in the shared-memory formula comes from the FlashAttention-4 paper’s cycle model.
+
+(a) For d = 64, 128, and 256, find the ratio (exp time) ÷ (matmul time).
+
+(b) For the tile M = N = 128 with d = 64, 128, and 256, find the three cycle counts and the bottleneck.
+
+(c) For d = 64 with 25\% emulation, what is the bottleneck?
+Let f be the emulated share of exp.
+How large must f be so that exp does not exceed MMA?
+
+(d) For d = 128, what does 25\% emulation change?
+
+(e) Repeat (b) with the paper’s rates, 8192 FLOP per clock and 32 exp results per clock.
+Which d is exp-bound now?
+
+\begin{solution}
+First, set up the constants and their sources.
+The exp rate uses the official table value of 16 results per clock per SM.
+
+That value comes from the CUDA C++ Best Practices Guide.
+The FlashAttention-4 paper also reports 32, but this solution uses 16.
+
+The clock is the maximum SM clock of 2.032 GHz.
+
+The tensor rate is 2250 TFLOP/s per GPU ÷ 148 SMs ÷ 2.032 GHz = 7482 FLOP per clock per SM. The FlashAttention-4 paper also reports 8192.
+
+Each score element needs two matmuls.
+$Q K^{\mathsf{T}}$ costs 2d FLOP per element, and $P V$ costs 2d FLOP per element.
+
+So the matmul costs 4d FLOP per element.
+The exp costs one operation per element.
+
+\textbf{(a)} First, find the time for one score element.
+The exp time is 1 operation ÷ (4.812 × $10^{12}$ operations/s per GPU) = 2.078 × $10^{-13}$ s.
+
+The matmul time is 4d FLOP ÷ (2.25 × $10^{15}$ FLOP/s per GPU).
+
+For d = 64, the matmul time is 256 FLOP ÷ (2.25 × $10^{15}$ FLOP/s per GPU) = 1.138 × $10^{-13}$ s.
+The ratio is 2.078 ÷ 1.138 = \textbf{1.83}, so exp takes longer than matmul.
+
+For d = 128, the matmul time is 512 FLOP ÷ (2.25 × $10^{15}$ FLOP/s per GPU) = 2.276 × $10^{-13}$ s.
+The ratio is 2.078 ÷ 2.276 = \textbf{0.91}.
+
+For d = 256, the matmul time is 1024 FLOP ÷ (2.25 × $10^{15}$ FLOP/s per GPU) = 4.551 × $10^{-13}$ s.
+The ratio is 2.078 ÷ 4.551 = \textbf{0.46}.
+
+When d doubles, the matmul time doubles, so the ratio halves.
+
+On H100, the FlashAttention-3 paper gives a ratio of about 0.50 at d = 128.
+B300 has 2.3 times the matmul rate of H100 (2250 ÷ 989), but only 1.25 times the exp rate (4.812 ÷ 3.865).
+So exp is relatively slower on B300, and the ratio is higher here.
+
+(b) A cycle count is the work divided by the work per clock.
+It gives the number of clock cycles that one SM needs for one tile.
+The formulas assume that one tile runs on one SM.
+
+The three units run in parallel.
+So the unit with the largest cycle count sets the tile time, and it is the bottleneck.
+
+The matmul work of a tile is 4 · M · N · d FLOP. Divide it by 7482 FLOP per clock per SM to get the MMA cycles.
+
+The shared-memory cycles use 3 · M · N · d ÷ 8192.
+The exp cycles are M · N ÷ 16 = 128 × 128 ÷ 16 = 1024.
+
+For d = 64, the matmul work is 4 × 128 × 128 × 64 = 4,194,304 FLOP. Divided by 7482, that is 561 cycles.
+
+The shared-memory cycles are 3 × 128 × 128 × 64 ÷ 8192 = 384, and the exp cycles are 1024.
+
+For d = 128, the matmul work is 8,388,608 FLOP. Divided by 7482, that is 1121 cycles.
+The shared-memory cycles are 768, and the exp cycles stay at 1024.
+
+For d = 256, the matmul work is 16,777,216 FLOP. Divided by 7482, that is 2242 cycles.
+The shared-memory cycles are 1536, and the exp cycles stay at 1024.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{d (head dimension)} & \textbf{T\_MMA (cycles per SM per tile)} & \textbf{T\_smem (cycles per SM per tile)} & \textbf{T\_exp (cycles per SM per tile)} & \textbf{Bottleneck} \\
+\midrule
+64 & 561 & 384 & 1024 & EXP (1.8 times MMA) \\
+128 & 1121 & 768 & 1024 & MMA (1.1 times EXP) \\
+256 & 2242 & 1536 & 1024 & MMA \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Read the table.
+For d = 64, exp has the longest time, 1024 cycles.
+
+For d = 128, MMA is the longest at 1121 cycles, and exp is close behind at 1024.
+For d = 256, MMA is the longest at 2242 cycles.
+
+Check the exp rate.
+If the FlashAttention-4 paper’s rate of 32 is right, T\textsubscript{exp} = 16384 ÷ 32 = 512 cycles.
+
+Then d = 64 becomes MMA-bound, because 561 cycles is more than 512 cycles.
+The bottleneck depends on the exp rate, so the rate must be measured on this B300.
+
+(c) With 25\% emulation, the hardware exp handles 75\% of the elements.
+So T\textsubscript{exp} = 0.75 × 1024 = 768 cycles.
+
+The MMA time is 561 cycles, and the shared-memory time is 384 cycles.
+The largest is exp, so the bottleneck is still EXP.
+
+For exp not to exceed MMA, the hardware share must satisfy $(1 - f) \times 1024 \le 561$.
+So $1 - f \le 0.548$, and $f \ge 0.452$.
+
+The emulated share must be about 45\% or more.
+That is above the 10 to 25\% range from the meeting.
+
+This model does not count the FMA work of the emulation.
+So the real share needed is probably higher.
+
+(d) For d = 128, MMA takes 1121 cycles and exp takes 1024 cycles.
+So MMA is already the bottleneck without emulation.
+
+With 25\% emulation, the hardware exp takes 0.75 × 1024 = 768 cycles.
+The MMA time stays at 1121 cycles, so the tile time does not change in this model.
+
+What changes is the slack of the exp unit.
+Without emulation, the slack is 1121 − 1024 = 97 cycles.
+With 25\% emulation, the slack is 1121 − 768 = 353 cycles.
+
+The extra slack leaves room for other work to overlap.
+
+This model does not explain the 10 to 25\% share, because it leaves out the FMA cost of emulation.
+The 10 to 25\% is a B200 setting.
+The B300 code sets the emulation share to 0 (section~\ref{ch09:fa4-b300}).
+With the paper’s rate of 32 per clock, T\_exp = 512 cycles, which is below 561 cycles, so exp is not the bottleneck at d = 64.
+
+Why does the real B300 configuration set the emulation frequency to zero?
+The code comment says that SM103 has fast native exp2 (\texttt{config.py}, lines 313–317), so the hardware exp is cheap enough and emulation adds only FMA work.
+
+(e) With 8192 and 32, T\_MMA = 4·M·N·d ÷ 8192 = 512, 1024 and 2048 cycles for d = 64, 128 and 256.
+T\_exp = 128 × 128 ÷ 32 = 512 cycles.
+
+At d = 64, MMA and exp tie at 512 cycles.
+At d = 128 and 256, MMA is the bottleneck.
+So no head dimension is exp-bound with these rates.
+The answer changes with the rate, so the rate must be measured on this B300.
+
+Common mistakes:
+
+\begin{itemize}
+\item Using the H100 ratio of 50\% for every head dimension.
+The ratio halves each time d doubles: 1.83, 0.91, and 0.46.
+\item Leaving d out of the cycle formulas.
+The exp formula has no d, but the MMA formula grows with d.
+\item Thinking more emulation always helps.
+Emulation uses FMA cycles, so at some point FMA becomes the new bottleneck.
+This model does not show that point.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{5}{The budget of one 32k training layer: does memory fit, and how long does it take}
+\label{ch09:p07}
+A team wants to train a 32-layer model with a 32k context on one B300.
+The B300 has 268.6 GiB of HBM, which is its main memory.
+
+The settings are N = 32768 tokens, batch 2, 32 heads, head dimension d = 128, BF16, and causal attention.
+Causal attention lets each query see only the keys at or before its own position.
+
+The design meeting asks two questions.
+Can standard attention fit?
+With FlashAttention, how long does one layer take (forward and backward), and how many seconds of attention does one training step take?
+
+Assume the GPU reaches 50\% of the dense BF16 peak of 2250 TFLOP/s per GPU. The backward pass has 5 matmuls, so it costs 2.5 times the forward FLOP.
+
+(a) Find the size of Q, K, V, and O over the whole batch and all heads.
+Then find the size of the P that the standard method stores for backward.
+
+(b) Find the storage of FlashAttention (L is FP32), and the ratio to the standard method.
+
+(c) Find the causal forward and backward FLOP.
+
+(d) Find the time of one layer in ms, and the time of a 32-layer step.
+
+(e) Separate what the numbers can say from what they cannot say.
+
+\begin{solution}
+(a) First, check the memory.
+The standard method stores P for the backward pass, so the size of P is the key number.
+P is the N × N softmax matrix for each head.
+
+Set the units first.
+BF16 stores one element in 2 bytes (B).
+One GiB is $2^{30}$ B, and one GB is $10^{9}$ B.
+
+The standard method keeps a separate matrix for each batch item and each head.
+So the count of head groups is 2 × 32 = 64.
+
+One Q tensor has 64 × 32768 × 128 = 268,435,456 elements.
+That is 536,870,912 B, or 512 MiB. Q, K, V, and O have the same size, so together they take 4 × 512 MiB = 2 GiB.
+
+P has 64 × $32768^{2}$ = 68,719,476,736 elements.
+That is 137,438,953,472 B, or 128 GiB.
+
+So one layer of the standard method needs 2 GiB + 128 GiB = 130 GiB, which is 139,586,437,120 B, or about 139.6 GB. One layer alone fits in 268.6 GiB.
+
+But the model has 32 layers, and the standard method keeps the P of every layer for the backward pass.
+That is 32 × 130 GiB = 4160 GiB, about 15.5 times the device memory.
+So standard attention does not fit.
+
+(b) FlashAttention does not store P. It recomputes P in the backward pass, so it stores one value L per row instead.
+L is the logsumexp of the row, and it is FP32, so each value takes 4 B.
+
+The number of rows is 64 × 32768 = 2,097,152.
+So L takes 2,097,152 × 4 B = 8,388,608 B, which is 8 MiB.
+
+The FlashAttention storage per layer is Q, K, V, O, and L. That is 2,147,483,648 + 8,388,608 = 2,155,872,256 B, or 2.008 GiB.
+
+For 32 layers, it is 64.25 GiB, which fits in 268.6 GiB. This count covers only the attention tensors.
+It excludes the weights and the other activations.
+
+The ratio is 139,586,437,120 B ÷ 2,155,872,256 B = 64.7 times.
+The 128 GiB of P becomes 8 MiB of L, and Q, K, V, and O stay the same.
+
+(c) To find the time, first count the FLOP. One head’s forward pass has two matmuls, $Q K^{\mathsf{T}}$ and $P V$. Each costs $2N^{2}d$ FLOP, so the forward costs $4N^{2}d$ FLOP.
+
+For one head, the forward costs 4 × $32768^{2}$ × 128 = 549,755,813,888 FLOP, which is about 5.498 × $10^{11}$. There are 64 head groups, so the non-causal forward costs 64 × 549,755,813,888 = 35,184,372,088,832 FLOP, which is about 3.518 × $10^{13}$.
+
+Causal masking stops each query from seeing later keys.
+So the upper triangle of the score matrix is not computed.
+This solution takes half of the work as an approximation, and part (e) explains the limit.
+
+The causal forward is 0.5 × 35,184,372,088,832 = 17,592,186,044,416 FLOP, which is about 1.759 × $10^{13}$ FLOP.
+
+The backward pass has 5 matmuls.
+It recomputes the score matrix S, and it computes dP, dV, dQ, and dK. The forward has 2 matmuls, so the backward costs 5 ÷ 2 = 2.5 times the forward.
+
+The causal backward is 2.5 × 17,592,186,044,416 = 43,980,465,111,040 FLOP, which is about 4.398 × $10^{13}$ FLOP. Forward and backward together cost 61,572,651,155,456 FLOP.
+
+(d) Next, turn the FLOP into time.
+Time is the total FLOP divided by the real speed.
+The dense BF16 peak is 2250 TFLOP/s per GPU.
+
+The assumption is 50\% of that peak.
+This share is the model FLOPs utilization (MFU), the part of the peak that a run really uses.
+So the speed is 2250 × 0.5 = 1125 TFLOP/s per GPU = 1.125 × $10^{15}$ FLOP/s per GPU.
+
+The time of one layer is 61,572,651,155,456 FLOP ÷ 1.125 × $10^{15}$ FLOP/s = 0.054731 s.
+That is 54.7 ms per layer.
+
+The 32-layer step time is 54.731 ms × 32 = 1751 ms, which is about 1.75 s.
+This is the attention time only, not the full step.
+
+For a comparison, the BF16 GEMM run on this B300 reached 1770.6 TFLOP/s per GPU. That is 78.7\% of the peak, so the 50\% assumption is conservative.
+
+(e) The memory answer is firm.
+One layer of the standard method needs 130 GiB, and 32 layers need 4160 GiB.
+
+That does not fit in 268.6 GiB. FlashAttention needs 64.25 GiB for 32 layers, which fits.
+
+The time answer is only a rough estimate.
+It depends on the assumed 50\% share of the peak.
+It also depends on the rough rule that causal masking halves the work, because the diagonal tiles are not counted exactly.
+
+So the numbers can say whether the memory fits and about how long the time takes.
+They cannot say the real MFU or the exact time.
+
+For real values, profile the run with ncu or nsys (Chapter 5).
+Use these numbers only as a baseline.
+
+Final check: Q, K, V, and O take 2,147,483,648 B, and P takes 137,438,953,472 B. The FlashAttention total is 2,155,872,256 B, and the standard total is 139,586,437,120 B.
+
+The causal forward is 17,592,186,044,416 FLOP, and the backward is 43,980,465,111,040 FLOP. These give 54.7 ms per layer and 1.75 s per 32-layer step.
+
+Common mistakes:
+
+\begin{itemize}
+\item Computing P for one head only and saying 2 GiB is fine.
+You must multiply by batch and heads, which gives 128 GiB per layer.
+\item Forgetting the causal mask and using 3.518 × $10^{13}$ FLOP for the forward.
+That doubles the time.
+\item Setting the backward equal to the forward.
+The backward has 5 matmuls because it recomputes S, so it costs 2.5 times the forward.
+\item Thinking FlashAttention reduces FLOP. The FLOP stay the same or grow because of recomputation.
+FlashAttention reduces the HBM traffic and the storage.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch09:summary}
+
+Standard attention stalls on $N \times N$ HBM round trips rather than its $4N^{2}d$ FLOPs: at $N = 8192$ on B300, 512 MiB of intermediate traffic takes ≈79.9 µs against ≈19.4 µs of compute.
+Online softmax breaks that barrier by streaming tiles through $(m, l, O)$ and shifting exponent references exactly via rescaling.
+Each generation removes the bottleneck exposed by the previous one—FlashAttention-1 cuts HBM IO via SRAM tiling and backward recomputation; FlashAttention-2 trims non-matmul FLOPs and splits $Q$ across CTAs and warps; FlashAttention-3 overlaps Hopper TMA, WGMMA, and MUFU via warp specialization, ping-pong scheduling, and incoherent FP8; and FlashAttention-4 resolves Blackwell’s asymmetric Tensor Core scaling via TMEM accumulators, polynomial \texttt{exp2} emulation (on B200; disabled on SM103’s doubled 32-op/clk \texttt{EX2}), conditional rescaling, and 2-CTA clusters—while block-sparse attention skips whole zero-mask tiles with identical exactness.
+Always enforce five numerical invariants: safe reference 0 and an explicit empty-row rule on all-$-\infty$ rows, row-max subtraction before $\exp$, FP32 accumulators for $(m, l, O, L)$, documented LSE log bases, and deterministic reductions when bitwise gradient reproducibility is required.
+
+\begin{callout}{Bridge to the next chapter}
+\textbf{Part VI} turns from individual kernel families to the compiler and DSL machinery behind Python-native GPU programming: \textbf{Chapter 12} unpacks CuTe DSL’s MLIR lowering, \texttt{@cute.struct} shared-memory storage, dynamic-shape guards, \texttt{--enable-tvm-ffi} C-ABI dispatch, and end-to-end Blackwell GEMM and FlashAttention-4 synthesis, while \textbf{Chapter 13} compares CuTe Python and Triton side by side against \texttt{cuTile}, \texttt{Helion}, \texttt{TileLang}, and \texttt{cuda.core}.
+\end{callout}
+
+\section{Further reading}\label{ch09:further}
+
+\begin{refcards}
+\refcard{https://arxiv.org/abs/2205.14135}{Stanford / Dao, Fu, Ermon, Rudra, Ré}{FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness}{The original FlashAttention paper.
+Read Sections 1 to 3 for the online softmax split, Algorithm 1, the IO complexity result and recomputation in the backward pass.}
+\refcard{https://arxiv.org/abs/2307.08691}{Stanford / Dao}{FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning}{The source for the claim that one non-matmul FLOP costs 16 times as much as one matmul FLOP on A100.
+Section 4 of the paper covers the unscaled O, split-Q and sequence-dimension parallelism.}
+\refcard{https://arxiv.org/abs/2407.08608}{Dao-AILab / Colfax / Meta / NVIDIA / Princeton / Together AI}{FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision}{The Hopper paper.
+It covers warp specialization, ping-pong scheduling, the 2-stage pipeline and the FP8 accuracy tests (Section 5 of this chapter).
+Its benchmarks run on H100 SXM5.}
+\refcard{https://tridao.me/blog/2024/flash3/}{Tri Dao}{Tri Dao: FlashAttention-3 blog post}{The author’s short post on the FlashAttention-3 ideas.
+On H100, FP16 forward speed climbs from about 350 TFLOP/s (the FlashAttention-2 baseline) to about 660 TFLOP/s in steps (Section 5).}
+\refcard{https://arxiv.org/abs/2603.05451}{Zadouri, Hoehnerbach, Shah, Liu, Thakkar, Dao (Princeton / Meta / Colfax Research / NVIDIA / Georgia Tech / Together AI)}{FlashAttention-4: Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling (arXiv:2603.05451)}{The FlashAttention-4 paper covers Blackwell asymmetric scaling, the roofline cycle table, conditional rescaling and the 2-CTA backward pass (Section 6 of this chapter).}
+\refcard{https://tridao.me/blog/2026/flash4/}{Tri Dao}{Tri Dao: FlashAttention-4 blog post}{The author’s FlashAttention-4 cycle table and deterministic backward throughput numbers.
+Section 6 of this chapter uses both.}
+\refcard{https://arxiv.org/abs/2502.11089}{DeepSeek-AI / Peking University et al.}{Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention (arXiv:2502.11089)}{The compression, selection and sliding-window structure of NSA. It also has the GQA group-centric Triton kernel (Section 7 of this chapter).}
+\refcard{https://arxiv.org/abs/2505.13389}{arXiv authors (video diffusion sparse attention)}{VSA: Faster Video Diffusion with Trainable Sparse Attention (arXiv:2505.13389)}{Coarse-to-fine block-sparse attention for video DiT models, with a trainable Top-K block choice (Section 7 of this chapter).}
+\refcard{https://triton-lang.org/main/getting-started/tutorials/index.html}{OpenAI / Triton community}{Triton tutorials (getting started)}{The official Triton tutorials.
+Use them to understand and run the Triton kernel sketches in Section 2.4 and the lab in Section 11.}
+\refcard{https://github.com/Dao-AILab/flash-attention}{Dao-AILab}{Dao-AILab flash-attention (GitHub)}{The official repository for FlashAttention-2, FlashAttention-3 and FlashAttention-4.
+Use it to check the install steps, the entry points and the release notes, such as deterministic backward.}
+\end{refcards}
+

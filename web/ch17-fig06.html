@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Interactive Lab: Python -> MLIR -> LLVM -> PTX -> SM103 SASS & Scoreboard Decoder</title>
+<link rel="stylesheet" href="book.css" />
+<style>
+  :root { --ink:#111827; --muted:#475569; --line:#cbd5e1; --bg:#ffffff; --hi:#f8fafc; --sel:#1e40af; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); line-height:1.45; }
+  #ch17-fig06 .lab-box { margin:8px; padding:16px 18px; border-top:2px solid #111827; }
+  .hdr-row { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px; }
+  h1 { font-size:16px; margin:0; }
+  p.sub { margin:0 0 12px; font-size:12.8px; color:var(--muted); }
+  .stack-tabs { display:inline-flex; gap:6px; }
+  .stack-btn { font-size:12px; font-weight:600; padding:5px 10px; border:1px solid #cbd5e1; background:#f8fafc; color:#111827; border-radius:4px; cursor:pointer; }
+  .stack-btn.active { background:#15803d; border-color:#15803d; color:#ffffff; }
+  .grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px; }
+  @media (max-width:900px){ .grid { grid-template-columns:1fr; } }
+  .pane { border:1px solid var(--line); border-radius:5px; overflow:hidden; background:#fff; }
+  .pane-hd { background:#f8fafc; border-bottom:1px solid var(--line); padding:6px 10px; font-weight:700; font-size:12.5px; }
+  .code-line { display:block; padding:5px 8px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11.5px; cursor:pointer; border-bottom:1px solid #f0f0f0; white-space:pre-wrap; }
+  .code-line:hover { background:#f7f7f7; }
+  .code-line.active { background:#dbeafe; color:#111827; font-weight:600; border-left:3px solid #1e40af; }
+  .tools { display:grid; grid-template-columns:1.2fr 1fr; gap:12px; }
+  @media (max-width:900px){ .tools { grid-template-columns:1fr; } }
+  .box { border:1px solid var(--line); border-radius:5px; padding:12px; background:#ffffff; }
+  .box h2 { font-size:14px; margin:0 0 8px; }
+  label { font-size:12px; font-weight:600; display:block; margin-bottom:4px; }
+  input[type=text], input[type=number], select { width:100%; padding:6px 8px; font-family:ui-monospace,monospace; font-size:12.5px; border:1px solid var(--line); border-radius:4px; margin-bottom:8px; background:#f8fafc; }
+  .preset-row { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+  button.preset { font-size:11.5px; padding:4px 8px; border:1px solid var(--line); background:#f8fafc; cursor:pointer; border-radius:4px; }
+  button.preset:hover { background:#1e40af; border-color:#1e40af; color:#fff; }
+  table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
+  th, td { border:1px solid var(--line); padding:4px 6px; text-align:left; font-family:ui-monospace,monospace; }
+  th { background:#f8fafc; font-family:inherit; }
+</style>
+</head>
+<body>
+<div id="ch17-fig06"><div class="lab-box">
+<div class="hdr-row">
+  <h1>Python &rarr; MLIR &rarr; LLVM &rarr; PTX 9.5 &rarr; SM103 SASS &amp; Scoreboard Explorer</h1>
+  <div class="stack-tabs">
+    <button type="button" class="stack-btn active" id="btn-cute" onclick="setStack('cute')">CuTe Python (@cute.kernel)</button>
+    <button type="button" class="stack-btn" id="btn-triton" onclick="setStack('triton')">Triton (@triton.jit)</button>
+  </div>
+</div>
+<p class="sub" id="stack-sub">Click any statement to trace how 128-bit Fused Add + RMSNorm lowers through CuTe DSL 4.9.0 (<code>CUTE_DSL_KEEP=ir,ptx,sass</code>: 22.86 &micro;s, 5,871.5 GB/s, REG=64, 50.0% occupancy on B300).</p>
+
+<div class="grid">
+  <div class="pane">
+    <div class="pane-hd" id="hd-py">1. CuTe Python (@cute.kernel)</div>
+    <div id="col-py"></div>
+  </div>
+  <div class="pane">
+    <div class="pane-hd" id="hd-ir">2. CuTe MLIR (lir &rarr; cute &rarr; NVVM)</div>
+    <div id="col-ir"></div>
+  </div>
+  <div class="pane">
+    <div class="pane-hd">3. PTX 9.5 &amp; SM103 SASS</div>
+    <div id="col-sass"></div>
+  </div>
+</div>
+
+<div class="tools">
+  <div class="box">
+    <h2>128-Bit SM103 SASS Control Word Decoder (<code>word1[63:41]</code>)</h2>
+    <div class="preset-row">
+      <button class="preset" onclick="setW1('0x000e6e0000002100')">S2R (wrt=SB1)</button>
+      <button class="preset" onclick="setW1('0x002fda0003f26070')">ISETP (wait=SB1, YIELD)</button>
+      <button class="preset" onclick="setW1('0x040fe400078efcff')">LOP3 (reuse=src0)</button>
+      <button class="preset" onclick="setW1('0x0203e2000f800009')">UTCHMMA (rd=SB1, wait=SB5)</button>
+    </div>
+    <label for="w1in">64-bit word1 hex:</label>
+    <input id="w1in" type="text" value="0x002fda0003f26070" oninput="decodeW1()" />
+    <table id="w1tbl"></table>
+  </div>
+
+  <div class="box">
+    <h2>B300 (SM103) Occupancy &amp; Register-Allocation Calculator</h2>
+    <label for="regs">Registers / thread (<code>ptxas -v</code>):</label>
+    <input id="regs" type="number" min="1" max="255" value="64" oninput="calcOcc()" />
+    <label for="thrs">Threads / CTA (<code>.reqntid</code>):</label>
+    <input id="thrs" type="number" min="32" max="1024" step="32" value="128" oninput="calcOcc()" />
+    <label for="smem">Dynamic SMEM / CTA (bytes, max 232,448):</label>
+    <input id="smem" type="number" min="0" max="232448" step="16" value="16" oninput="calcOcc()" />
+    <table id="occtbl"></table>
+  </div>
+</div>
+</div></div>
+
+<script src="book.js"></script>
+<script>
+const STACKS = {
+  cute: {
+    hdPy: "1. CuTe Python (@cute.kernel)",
+    hdIr: "2. CuTe MLIR (lir -> cute -> NVVM)",
+    sub: "Click any statement to trace how 128-bit Fused Add + RMSNorm lowers through CuTe DSL 4.9.0 (CUTE_DSL_KEEP=ir,ptx,sass: 22.86 µs, 5,871.5 GB/s, REG=64, 50.0% occupancy on B300).",
+    regs: 64, thrs: 128, smem: 16,
+    stages: [
+      {
+        py: "tid, _, _ = cute.arch.thread_idx()",
+        ir: "lir -> nvvm.read.ptx.sreg.tid.x : i32 (special register)",
+        sass: "0x0010 S2R R0, SR_TID.X  [stall=7 wrt=SB1]"
+      },
+      {
+        py: "cute.copy(tiled_copy_128b, tXgX, rX) # assumed_align=16",
+        ir: "!cute.memref<bf16, gmem, align 16> -> cute-fold-static -> load <4 x i32> addrspace(1)",
+        sass: "ld.global.v4.b32 {r0..r3}, [rd1]  ->  LDG.E.128 R4, desc[UR4][R2.64]"
+      },
+      {
+        py: "hq = BFloat16(Float32(rX[j]) + Float32(rR[j]))",
+        ir: "convert-cute-to-pre-llvm -> arith.addf + arith.truncf (RMEM tuple)",
+        sass: "add.f32 / cvt.rn.bf16.f32  ->  FADD / HADD2.BF16_V2 (0 layout cost)"
+      },
+      {
+        py: "warp_sq = cute.arch.warp_reduction_sum(local_sq)",
+        ir: "nvvm.shfl.sync.bfly + sWarp !cute.memref<f32, smem> + nvvm.barrier0",
+        sass: "SHFL.BFLY PT, R12, R12, 0x10, 0x1f  ->  STS / BAR.SYNC / LDS"
+      },
+      {
+        py: "rstd = cute.math.rsqrt(row_sq / Float32(D) + eps)",
+        ir: "math.rsqrt -> call float @llvm.nvvm.rsqrt.approx.f(float)",
+        sass: "MUFU.RSQ R18, R17  [wrt=SB2 -> wait=SB2 at FMUL]"
+      },
+      {
+        py: "cute.copy(tiled_copy_128b, rY, tYgY)",
+        ir: "cute.copy(CopyUniversalOp 128b) -> store <4 x i32>, ptr addrspace(1), align 16",
+        sass: "st.global.v4.b32 [rd2], {r20..r23}  ->  STG.E.128 desc[UR4][R6.64], R20"
+      }
+    ]
+  },
+  triton: {
+    hdPy: "1. Python / Triton (@triton.jit)",
+    hdIr: "2. TTIR / TTGIR / LLVM IR",
+    sub: "Click any line to trace how Triton 3.7.1 lowers Fused Add + RMSNorm via layout inference (23.52 µs, 5,706.5 GB/s, REG=77 -> alloc 80, 37.5% occupancy on B300).",
+    regs: 77, thrs: 128, smem: 16,
+    stages: [
+  {
+    py: "offs = tl.arange(0, 4096) # tt.divisibility=16",
+    ir: "#blocked = #ttg.blocked<{sizePerThread=[8], threadsPerWarp=[32], warpsPerCTA=[4], order=[0]}>",
+    sass: "0x0010 S2R R0, SR_TID.X  [stall=7 wrt=SB1]"
+  },
+  {
+    py: "x = tl.load(x_ptr + row*D + offs)",
+    ir: "%x = tt.load %px : tensor<4096x!tt.ptr<bf16>, #blocked> -> load <4 x i32>, ptr addrspace(1), align 16",
+    sass: "ld.global.v4.b32 {r0..r3}, [rd1]  ->  LDG.E.128 R4, desc[UR4][R2.64]"
+  },
+  {
+    py: "h = (x.to(tl.float32) + r.to(tl.float32)).to(tl.bfloat16)",
+    ir: "arith.addf %xf, %rf : tensor<4096xf32, #blocked> -> fadd <8 x float>",
+    sass: "add.f32 -> FADD / HADD2.BF16_V2 (zero convert_layout, Tier 0)"
+  },
+  {
+    py: "s = tl.sum(h_f32 * h_f32, axis=0) / D",
+    ir: "tt.reduce<add> -> nvvm.shfl.sync.bfly + 16 B SMEM warp-reduce + bar.sync",
+    sass: "SHFL.BFLY PT, R12, R12, 0x10, 0x1f  ->  STS / BAR.SYNC / LDS"
+  },
+  {
+    py: "rstd = tl.rsqrt(s + eps)",
+    ir: "math.rsqrt %var -> call float @llvm.nvvm.rsqrt.approx.f(float)",
+    sass: "MUFU.RSQ R18, R17  [wrt=SB2 -> wait=SB2 at FMUL]"
+  },
+  {
+    py: "tl.store(y_ptr + row*D + offs, y)",
+    ir: "tt.store %py, %y -> store <4 x i32>, ptr addrspace(1), align 16",
+    sass: "st.global.v4.b32 [rd2], {r20..r23}  ->  STG.E.128 desc[UR4][R6.64], R20"
+  }
+    ]
+  }
+};
+
+let curStack = "cute";
+let activeIdx = 1;
+
+function setStack(name) {
+  curStack = name;
+  const cfg = STACKS[name];
+  document.getElementById("btn-cute").className = "stack-btn" + (name === "cute" ? " active" : "");
+  document.getElementById("btn-triton").className = "stack-btn" + (name === "triton" ? " active" : "");
+  document.getElementById("hd-py").textContent = cfg.hdPy;
+  document.getElementById("hd-ir").textContent = cfg.hdIr;
+  document.getElementById("stack-sub").textContent = cfg.sub;
+  document.getElementById("regs").value = cfg.regs;
+  document.getElementById("thrs").value = cfg.thrs;
+  document.getElementById("smem").value = cfg.smem;
+  renderStages();
+  calcOcc();
+}
+
+function renderStages() {
+  const cPy = document.getElementById("col-py");
+  const cIr = document.getElementById("col-ir");
+  const cSa = document.getElementById("col-sass");
+  cPy.innerHTML = cIr.innerHTML = cSa.innerHTML = "";
+  STACKS[curStack].stages.forEach((s, i) => {
+    [["py", cPy], ["ir", cIr], ["sass", cSa]].forEach(([k, el]) => {
+      const div = document.createElement("div");
+      div.className = "code-line" + (i === activeIdx ? " active" : "");
+      div.textContent = s[k];
+      div.onclick = () => { activeIdx = i; renderStages(); };
+      el.appendChild(div);
+    });
+  });
+}
+
+function setW1(hex) {
+  document.getElementById("w1in").value = hex;
+  decodeW1();
+}
+
+function decodeW1() {
+  const raw = document.getElementById("w1in").value.trim();
+  const tbl = document.getElementById("w1tbl");
+  try {
+    const v = BigInt(raw);
+    const stall = Number((v >> 41n) & 0xfn);
+    const notYield = Number((v >> 45n) & 0x1n);
+    const wrtdb = Number((v >> 46n) & 0x7n);
+    const readb = Number((v >> 49n) & 0x7n);
+    const watdb = Number((v >> 52n) & 0x3fn);
+    const reuse = Number((v >> 58n) & 0xfn);
+    const waits = [];
+    for (let i = 0; i < 6; i++) if ((watdb >> i) & 1) waits.push("SB" + i);
+    const reuses = [];
+    for (let i = 0; i < 4; i++) if ((reuse >> i) & 1) reuses.push("src" + i);
+    tbl.innerHTML = `
+      <tr><th>Field</th><th>Bits</th><th>Value</th></tr>
+      <tr><td>stall</td><td>[44:41]</td><td>${stall} cycles</td></tr>
+      <tr><td>!yield</td><td>[45]</td><td>${notYield} (${notYield === 0 ? "YIELD" : "no-yield"})</td></tr>
+      <tr><td>wrtdb</td><td>[48:46]</td><td>${wrtdb < 6 ? "SB" + wrtdb : "none (" + wrtdb + ")"}</td></tr>
+      <tr><td>readb</td><td>[51:49]</td><td>${readb < 6 ? "SB" + readb : "none (" + readb + ")"}</td></tr>
+      <tr><td>watdb</td><td>[57:52]</td><td>0x${watdb.toString(16).padStart(2,"0")} (${waits.length ? waits.join(", ") : "none"})</td></tr>
+      <tr><td>reuse</td><td>[61:58]</td><td>0x${reuse.toString(16)} (${reuses.length ? reuses.join(", ") : "none"})</td></tr>`;
+  } catch (e) {
+    tbl.innerHTML = `<tr><td colspan="3">Invalid 64-bit hex input</td></tr>`;
+  }
+}
+
+function calcOcc() {
+  const regs = Math.max(1, Math.min(255, parseInt(document.getElementById("regs").value || "1", 10)));
+  const thrs = Math.max(32, Math.min(1024, parseInt(document.getElementById("thrs").value || "128", 10)));
+  const smem = Math.max(0, parseInt(document.getElementById("smem").value || "0", 10));
+  const warps = Math.ceil(thrs / 32);
+  const regsPerWarp = Math.ceil((regs * 32) / 256) * 256;
+  const allocRegs = regsPerWarp / 32;
+  const regsPerCta = regsPerWarp * warps;
+  const byReg = Math.floor(65536 / regsPerCta);
+  const byWarp = Math.floor(64 / warps);
+  const bySmem = smem > 0 ? Math.floor(232448 / smem) : 32;
+  const ctas = Math.min(byReg, byWarp, bySmem, 32);
+  const activeWarps = ctas * warps;
+  const occ = (100 * activeWarps / 64).toFixed(1);
+  document.getElementById("occtbl").innerHTML = `
+    <tr><th>Metric</th><th>Value</th></tr>
+    <tr><td>Allocated regs/thread (256-reg warp gran.)</td><td>${allocRegs} (${regsPerCta.toLocaleString()} regs/CTA)</td></tr>
+    <tr><td>CTA limits (reg / warp / smem)</td><td>${byReg} / ${byWarp} / ${bySmem}</td></tr>
+    <tr><td>Active CTAs/SM &amp; Warps/SM</td><td>${ctas} CTAs/SM (${activeWarps}/64 warps)</td></tr>
+    <tr><td>Theoretical B300 Occupancy</td><td><strong>${occ}%</strong></td></tr>`;
+}
+
+renderStages();
+decodeW1();
+calcOcc();
+</script>
+</body>
+</html>

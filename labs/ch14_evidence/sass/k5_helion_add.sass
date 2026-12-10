@@ -1,0 +1,103 @@
+	.target	sm_103a
+
+	.elftype	@"ET_EXEC"
+
+
+//--------------------- .text._helion_add         --------------------------
+	.section	.text._helion_add,"ax",@progbits
+	.align	128
+        .global         _helion_add
+        .type           _helion_add,@function
+        .size           _helion_add,(.L_x_2 - _helion_add)
+        .other          _helion_add,@"STO_CUDA_ENTRY STV_DEFAULT"
+_helion_add:
+.text._helion_add:
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 12
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 18
+        /*0010*/                   S2R R9, SR_TID.X ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 22
+        /*0020*/                   LDC.64 R2, c[0x0][0x388] ;
+        /*0030*/                   LDCU.64 UR6, c[0x0][0x358] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 15
+        /*0040*/                   S2R R0, SR_CTAID.X ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 23
+        /*0050*/                   UMOV UR4, 0xf0 ;
+        /*0060*/                   USHF.R.U32 UR4, UR4, 0x4, URZ ;
+        /*0070*/                   UMOV UR5, 0x120 ;
+        /*0080*/                   ULOP3.LUT UR5, UR5, 0xf, UR4, 0xf8, !UPT ;
+        /*0090*/                   USHF.L.U32 UR5, UR5, 0x14, URZ ;
+        /*00a0*/                   UMOV UR4, URZ ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 22
+        /*00b0*/                   LDC.64 R4, c[0x0][0x380] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 18
+        /*00c0*/                   SHF.R.U32.HI R7, RZ, 0x5, R9 ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 20
+        /*00d0*/                   SHF.L.U32 R9, R9, 0x3, RZ ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 19
+        /*00e0*/                   SHF.L.U32 R6, R0.reuse, 0x1, RZ ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 17
+        /*00f0*/                   SHF.L.U32 R0, R0, 0x3, RZ ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 18
+        /*0100*/                   SGXT.U32 R7, R7, 0x2 ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 19
+        /*0110*/                   LOP3.LUT R6, R6, 0xffffff00, RZ, 0xc0, !PT ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 18
+        /*0120*/                   LOP3.LUT R0, R7, 0x3f8, R0, 0xf8, !PT ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 20
+        /*0130*/                   LOP3.LUT R9, R6, 0xf8, R9, 0xf8, !PT ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 22
+        /*0140*/                   LEA R21, R0, R9, 0xa ;
+        /*0150*/                   IADD3 R23, PT, PT, R21.reuse, 0x1000, RZ ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 23
+        /*0160*/                   IMAD.WIDE R16, R21, 0x2, R2 ;
+        /*0170*/                   IMAD.WIDE R8, R23.reuse, 0x2, R2 ;
+        /*0180*/                   LDG.E.EF.128 R16, desc[UR4][R16.64] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 25
+        /*0190*/                   LDC.64 R2, c[0x0][0x390] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 22
+        /*01a0*/                   IMAD.WIDE R26, R23, 0x2, R4.reuse ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 23
+        /*01b0*/                   LDG.E.EF.128 R8, desc[UR4][R8.64] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 22
+        /*01c0*/                   IMAD.WIDE R24, R21, 0x2, R4 ;
+        /*01d0*/                   LDG.E.128 R4, desc[UR6][R26.64] ;
+        /*01e0*/                   LDG.E.128 R12, desc[UR6][R24.64] ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 24
+        /*01f0*/                   HFMA2.BF16_V2 R6, R6, 1, 1, R10 ;
+        /*0200*/                   HADD2.BF16_V2 R7, R7, R11 ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 25
+        /*0210*/                   IMAD.WIDE R10, R21, 0x2, R2 ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 24
+        /*0220*/                   HFMA2.BF16_V2 R4, R4, 1, 1, R8 ;
+        /*0230*/                   HADD2.BF16_V2 R13, R13, R17 ;
+        /*0240*/                   HFMA2.BF16_V2 R12, R12, 1, 1, R16 ;
+        /*0250*/                   HADD2.BF16_V2 R15, R15, R19 ;
+        /*0260*/                   HFMA2.BF16_V2 R14, R14, 1, 1, R18 ;
+        /*0270*/                   HADD2.BF16_V2 R5, R5, R9 ;
+	//## File "$T/cache/ic/5y/c5ysvhvrvszks2nfcbvewgmtzktwhbqanqwdguftfrkh3qydm23w.py", line 25
+        /*0280*/                   IMAD.WIDE R2, R23, 0x2, R2 ;
+        /*0290*/                   STG.E.128 desc[UR6][R10.64], R12 ;
+        /*02a0*/                   STG.E.128 desc[UR6][R2.64], R4 ;
+.L_x_1:
+        /*02b0*/                   EXIT ;
+.L_x_0:
+        /*02c0*/                   BRA `(.L_x_0);
+        /*02d0*/                   NOP;
+        /*02e0*/                   NOP;
+        /*02f0*/                   NOP;
+        /*0300*/                   NOP;
+        /*0310*/                   NOP;
+        /*0320*/                   NOP;
+        /*0330*/                   NOP;
+        /*0340*/                   NOP;
+        /*0350*/                   NOP;
+        /*0360*/                   NOP;
+        /*0370*/                   NOP;
+.L_x_2:
+
+
+//--------------------- SYMBOLS --------------------------
+
+	.type		.nv.reservedSmem.offset0,@object
+	.size		.nv.reservedSmem.offset0,0x4

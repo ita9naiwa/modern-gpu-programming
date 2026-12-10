@@ -1,0 +1,6 @@
+Official examples, unchanged copies. Commits (shallow clones, 2026-12-07):
+cutile-python  https://github.com/NVIDIA/cutile-python @ 51f091f0a06a07e13cce406760af9e8488e0093c  (samples/quickstart/VectorAdd_quickstart.py, samples/MatMul.py, samples/AttentionFMHA.py)
+helion         https://github.com/pytorch/helion @ 7ba75415bcacf8bf1bc0bafa667bba36aa7ef538  (examples/add.py, matmul.py, attention.py)
+tilelang       https://github.com/tile-ai/tilelang @ 18424c0fd78486c6a7902289ed78ffd524b4a6a8  (examples/elementwise/example_elementwise_add.py, gemm/example_gemm.py, gemm_tcgen05/gemm_tcgen5mma.py, flash_attention/example_mha_fwd_bhsd.py)
+triton         https://github.com/triton-lang/triton @ tag v3.7.1 f797708c0626e5f9840ca5b0a98790e2c7cb09ad  (python/tutorials/03-matrix-multiplication.py, 06-fused-attention.py)
+cuda-python    https://github.com/NVIDIA/cuda-python @ cab6ad047e8de2cedd8d691a83fcc1cd9e78f2a2  (samples/cuda_core/vectorAdd/vectorAdd.py, tmaTensorMap/tmaTensorMap.py)

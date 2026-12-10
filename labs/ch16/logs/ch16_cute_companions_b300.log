@@ -1,0 +1,35 @@
+# B300 Benchmark Environment (Chapter 16 CuTe Python Companions)
+date_utc: 2026-12-09T22:19:47Z
+hostname: slurm-b300-128-061
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.73.00.07, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+nvcc: nvcc: NVIDIA (R) Cuda compiler driver Copyright (c) 2005-2026 NVIDIA Corporation Built on Tue_Sep_01_08:45:21_PDT_2026 Cuda compilation tools, release 13.4, V13.4.92 Build cuda_13.4.r13.4/compiler.38855100_0 
+cuobjdump: Build cuda_13.5.r13.5/compiler.39125733_0
+================================================================================
+=== Chapter 16 CuTe Python (@cute.kernel) Companions on NVIDIA B300 SXM6 PC ===
+GPU: NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs, L2=126.5 MiB)
+Python: 3.13.5, PyTorch: 2.13.0+cu130, nvidia-cutlass-dsl: 4.9.0
+
+--- [Exp 1] Low-Level 2-CTA Multicast CLC Work-Stealing (@cute.kernel) ---
+  [Exp 1 Verify] 2-CTA multicast CLC (592 tiles): max_err=0.00e+00, visited_once=True
+  [Exp 1 Bench]  2-CTA Low-Level CLC (@cute.kernel): med=39.55 us, p99=65.86 us
+  [Exp 1 SASS]   /*04c0*/                   UGETNEXTWORKID.BROADCAST [UR10], [UR11] ;          /* 0x000000000a0073ca */
+  [Exp 1 SASS]   /*00e0*/                   FENCE.VIEW.ASYNC.S ;                               /* 0x00000000000073c6 */
+
+--- [Exp 2] Cross-CTA GPU-Scope Release/Acquire + nanosleep (@cute.kernel) ---
+  [Exp 2 Verify] 50 back-to-back GPU release/acquire runs: max_err=9.54e-07
+  [Exp 2 Bench]  Persistent Release/Acquire (@cute.kernel, incl. zero_()): med=48.64 us (p99=64.90 us) vs Eager 2-op: 27.39 us
+
+--- [Exp 3] 640-Thread Warp-Specialized setmaxregister_decrease(64)/increase(104) ---
+  [Exp 3 Verify] 640-thread warp-spec CTA: max_err=7.63e-06
+  [Exp 3 Bench]  setmaxregister_decrease(64)/increase(104) (@cute.kernel): med=38.02 us, p99=54.30 us
+
+--- [Exp 4] Persistent 148-CTA Fused RMSNorm + Linear + Residual (@cute.kernel) ---
+  [Exp 4 Verify] Fused RMSNorm+Proj+Residual (D=2048, N=4096): max_err=9.54e-07
+  [Exp 4 Bench]  Persistent @cute.kernel (CUDAGraph): 9.12 us vs PyTorch Eager 4-op: 75.52 us (8.28x)
+
+--- [Exp 5] Persistent Multi-Step L2 Eviction Hints (evict_last / evict_first) ---
+  [Exp 5 Verify] evict_last/evict_first vs default (96 MiB working set, 4 steps): max_err=0.00e+00
+  [Exp 5 Bench]  evict_last+evict_first: 295.39 us (1135.9 GB/s effective L2) vs default: 174.43 us
+
+ALL CH16 CUTE PYTHON COMPANIONS PASSED

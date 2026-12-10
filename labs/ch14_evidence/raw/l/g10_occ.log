@@ -1,0 +1,41 @@
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04
+=== base: decorator line: 38:@ct.kernel
+=== occ2: decorator line: 38:@ct.kernel(occupancy=2)
+=== occ4: decorator line: 38:@ct.kernel(occupancy=4)
+=== base full run
+triton: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 1.365e-07 rel 1.854e-07
+cutile: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 9.175e-08 rel 1.246e-07
+triton vs cutile: y max abs diff 3.125e-02 (nonzero entries differ: 98 of 16777216); h max abs diff 0.000e+00 (bit-identical: True); rstd max abs diff 1.788e-07
+triton time: median 24.058 us [min 23.747, max 24.429] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 5580 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+cutile time: median 70.981 us [min 70.643, max 71.411] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 1891 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+[exit=0]
+=== base ncu cutile launch
+=== occ2 full run
+triton: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 1.365e-07 rel 1.854e-07
+cutile: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 9.175e-08 rel 1.246e-07
+triton vs cutile: y max abs diff 3.125e-02 (nonzero entries differ: 98 of 16777216); h max abs diff 0.000e+00 (bit-identical: True); rstd max abs diff 1.788e-07
+triton time: median 23.923 us [min 23.536, max 24.413] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 5611 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+cutile time: median 43.709 us [min 43.565, max 43.790] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 3071 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+[exit=0]
+=== occ2 ncu cutile launch
+=== occ4 full run
+triton: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 1.365e-07 rel 1.854e-07
+cutile: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 9.175e-08 rel 1.246e-07
+triton vs cutile: y max abs diff 3.125e-02 (nonzero entries differ: 98 of 16777216); h max abs diff 0.000e+00 (bit-identical: True); rstd max abs diff 1.788e-07
+triton time: median 24.165 us [min 23.634, max 24.454] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 5555 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+cutile time: median 29.472 us [min 29.349, max 29.621] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 4555 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+[exit=0]
+=== occ4 ncu cutile launch
+G10 OCC JOB DONE

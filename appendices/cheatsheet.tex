@@ -1,0 +1,254 @@
+\chapter{Must-Remember Cheat Sheet}\label{app:cheatsheet}
+\begin{chapterlead}
+The high-signal hardware numbers, plain-word formulas, and CuTe Python engineering rules of thumb from all 17 chapters on one page.
+(In the web edition, turn on \textbf{Quiz / Hide Answers} to blur every key number and formula, then click each one to test your recall.)
+\end{chapterlead}
+
+\section{Blackwell Ultra B300 (SM103) Quick-Numbers}
+Memorize these 10 numbers for back-of-the-envelope roofline and occupancy math
+
+\begin{tablewrap}
+\begin{tabular}{@{}l >{\raggedright\arraybackslash}p{0.3\linewidth} >{\raggedright\arraybackslash}p{0.38\linewidth}@{}}
+\toprule
+\textbf{Quantity} & \textbf{Value} & \textbf{Note} \\
+\midrule
+Streaming Multiprocessors & 148 SMs & Measured on reference B300 SXM6 \\
+Max Threads / SM & 64 warps = 2,048 threads & 32 threads per warp, 4 warp schedulers/SM \\
+Register File / SM & 65,536 × 32-bit = 256 KiB & Max 255 regs/thread; allocated in 256-reg chunks/warp \\
+Shared Memory / SM & 228 KiB (227 KiB opt-in/CTA) & 1 KiB reserved by driver; 48 KiB default static \\
+Tensor Memory (TMEM) / SM & 256 KiB / SM & 128 rows × 512 cols × 32-bit; frees register file \\
+SMEM Banks & 32 banks × 4 B & 128 B per bank cycle; 32-bit word stride \\
+HBM3e Bandwidth & 8 TB/s & 268.6 GiB capacity per GPU \\
+Peak Dense BF16 & 2,250 TFLOP/s & Dense Tensor Core throughput per GPU \\
+BF16 Ridge Point & 281.25 FLOP/B & 2,250 TFLOP/s ÷ 8 TB/s \\
+NVLink 5 (Bidirectional) & 1.8 TB/s & 900 GB/s unidirectional per GPU \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\section{Part I · Foundations \& CuTe Layouts}
+
+\subsection{GPU Hardware, SIMT \& Roofline}
+\begin{cardmeta}
+Ch01 · Part I · Foundations \& CuTe Layouts
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Arithmetic intensity:} \texttt{arithmetic intensity = total FLOPs / bytes moved}.
+Below the ridge point (281.25 FLOP/B for B300 BF16) you are memory-bound; above it you are compute-bound.
+\item \textbf{Roofline runtime bound:} \texttt{runtime ≥ max(total FLOPs / peak compute, bytes moved / peak bandwidth)}.
+\item \textbf{Little’s Law for latency hiding:} \texttt{bytes in flight = bandwidth × latency}.
+To saturate 8 TB/s at \textasciitilde{}500 ns HBM latency, keep \textasciitilde{}4 MiB (3.81 MiB) in flight across the GPU.
+\item \textbf{Four occupancy limiters:} active CTAs/SM are capped by threads/SM, registers/SM, shared memory/SM, and max blocks/SM (32) — whichever hits first wins.
+\item \textbf{Allocation granularity gotchas:} registers round up to 256 registers per warp, and the driver reserves 1 KiB of SMEM (leaving 227 KiB opt-in per CTA).
+\end{itemize}
+
+\subsection{CuTe Layout Algebra}
+\begin{cardmeta}
+Ch02 · Part I · Foundations \& CuTe Layouts
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Layout definition:} a Layout is a pair \texttt{(Shape, Stride)} mapping coordinates to a 1D offset via \texttt{offset = dot(coord, stride)}.
+\item \textbf{1D → ND order:} CuTe uses colexicographical order (leftmost mode varies fastest), matching column-major indexing.
+\item \textbf{Size vs. Cosize:} \texttt{size(L)} is the number of logical elements (domain); \texttt{cosize(L)} is the span of physical memory offsets (codomain = max offset + 1).
+\item \textbf{Coalesce:} \texttt{coalesce(L)} merges adjacent modes where \texttt{stride[i+1] == shape[i] * stride[i]} without changing the 1D mapping.
+\item \textbf{Composition \& Tiling:} \texttt{composition(A, B)} computes \texttt{A(B(x))}; \texttt{logical\_divide(A, Tiler)} splits a tensor into \texttt{(tile\_coord, rest\_coord)} for CTA/warp/thread partitioning.
+\end{itemize}
+
+\subsection{Coalescing, TiledCopy, Collectives \& Scan}
+\begin{cardmeta}
+Ch03 · Part I · Foundations \& CuTe Layouts
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Memory transaction sizes:} L2/DRAM fetches in 32 B sectors grouped into 128 B cache lines (4 sectors).
+\item \textbf{Coalesced vs. strided warp load:} 32 contiguous 4 B floats = 4 sectors (100\% bus efficiency); stride-32 access = 32 sectors (12.5\% efficiency, 8× wasted bandwidth).
+\item \textbf{128-bit vectorized copies:} use \texttt{CopyUniversalOp(..., num\_bits\_per\_copy=128)} (or \texttt{autovec\_copy}) with \texttt{assumed\_align=16} to issue 16 B \texttt{LDG.E.128}/\texttt{STG.E.128} and cut load issue count by 4×.
+\item \textbf{Warp shuffle reduction:} 5 steps with \texttt{cute.arch.shuffle\_sync\_bfly} (or \texttt{warp\_reduction\_sum}) across offsets 16 → 8 → 4 → 2 → 1; zero SMEM traffic and no \texttt{cute.arch.sync\_threads()} inside a warp.
+\item \textbf{Block reduction rule:} reduce within each warp via shuffles, write 1 value per warp to SMEM, synchronize with \texttt{cute.arch.sync\_threads()}, then let warp 0 run one final 5-step shuffle.
+\end{itemize}
+
+\section{Part II · Compile Pipeline, ISA \& Profiling}
+
+\subsection{CuTe Compile Pipeline, PTX, SASS \& Proxies}
+\begin{cardmeta}
+Ch04 · Part II · Compile Pipeline, ISA \& Profiling
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Two memory proxies:} normal loads/stores use the Generic proxy; TMA and async bulk copies use the Async proxy.
+They are not automatically ordered with each other.
+\item \textbf{Proxy fence rule:} call \texttt{cute.arch.fence\_view\_async\_shared()} (\texttt{fence.proxy.async.shared::cta}) after generic SMEM writes and before TMA reads (or before signaling an \texttt{mbarrier}) so async units see the data.
+\item \textbf{Inline PTX safety:} prefer \texttt{cute.arch} intrinsics (or \texttt{cute.arch.inline\_ptx}); in raw inline assembly, mark side-effecting PTX with \texttt{asm volatile(...)} and the \texttt{"memory"} clobber so the compiler cannot reorder or eliminate it.
+\item \textbf{TMA out-of-bounds behavior:} TMA automatically zero-fills out-of-bounds coordinates, so \texttt{mbarrier.expect\_tx} must still equal the full tile box byte size.
+\item \textbf{PTX vs. SASS:} dump \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass}; PTX is virtual ISA (unlimited virtual registers), whereas SASS is real machine code (\texttt{cuobjdump -sass} shows true register pressure, spills, and scoreboards).
+\end{itemize}
+
+\subsection{Profiling, Debugging \& Determinism}
+\begin{cardmeta}
+Ch05 · Part II · Compile Pipeline, ISA \& Profiling
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{First-step \texttt{ncu} triage:} check SpeedOfLight Compute \% vs. Memory \%.
+Both < 60\% = latency/launch/occupancy bound; Memory > 80\% = bandwidth-bound; Compute > 80\% = compute-bound.
+\item \textbf{Top 4 warp stalls:} \texttt{long\_scoreboard} (waiting on HBM/L2), \texttt{short\_scoreboard} (SMEM/SFU), \texttt{barrier} (waiting at sync), \texttt{not\_selected} (healthy — ready to run).
+\item \textbf{Memory \& race sanitizer:} run \texttt{compute-sanitizer --tool memcheck} (OOB/misaligned) and \texttt{racecheck} / \texttt{synccheck} (SMEM hazards \& barrier bugs) before benchmarking.
+\item \textbf{Numerical tolerance rule:} for a K-step reduction/GEMM, set relative tolerance to \texttt{rtol = 2 × (u\_out + sqrt(K) × u\_acc)} where \texttt{u} is unit roundoff.
+\item \textbf{\texttt{nsys} vs. \texttt{ncu}:} always run \texttt{nsys} first to find CPU gaps, stream syncs, and launch overhead; then run \texttt{ncu} on the top 1–3 hotspot kernels.
+\end{itemize}
+
+\section{Part III · Shared Memory \& the GEMM Ladder}
+
+\subsection{Shared Memory Banks \& Swizzling}
+\begin{cardmeta}
+Ch06 · Part III · Shared Memory \& the GEMM Ladder
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Bank mapping formula:} \texttt{bank = (byte\_addr / 4) mod 32}.
+A conflict occurs when threads in the same warp hit different addresses in the same bank (same address = free broadcast).
+\item \textbf{CuTe \texttt{make\_swizzle(B, M, S)} (\texttt{S<B,M,S>}):} XORs \texttt{B} row-bits (\texttt{Y}) into \texttt{B} column-bits (\texttt{Z}): \texttt{Z = Z XOR Y}, leaving the lowest \texttt{M} bits ($2^{M}$ elements) contiguous via \texttt{make\_composed\_layout}.
+\item \textbf{Standard 128 B FP16/BF16 swizzle:} \texttt{cute.make\_swizzle(3, 3, 3)} (\texttt{S<3,3,3>}: 8-element = 16 B chunks, 8 rows × 8 chunks = 128 B wide, zero conflicts on both row and column reads).
+\item \textbf{\texttt{ldmatrix} alignment rule:} each of the 8 row pointers passed to \texttt{ldmatrix} must be 16-byte aligned (matching \texttt{M = 3} for 2 B FP16/BF16).
+\item \textbf{Why swizzle beats padding:} padding wastes SMEM and breaks 16 B / TMA alignment; XOR swizzling uses 0 extra bytes and matches TMA hardware swizzle modes directly.
+\end{itemize}
+
+\subsection{The GEMM Optimization Ladder}
+\begin{cardmeta}
+Ch07 · Part III · Shared Memory \& the GEMM Ladder
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{GEMM work count:} \texttt{GEMM FLOPs = 2 × M × N × K} (one multiply + one add per inner-product step).
+\item \textbf{Why tiling works:} SMEM tiling cuts HBM reads by tile size, then 2D register blocktiling (\texttt{TM × TN}) turns \texttt{TM + TN} SMEM loads into \texttt{TM × TN} FMAs (outer-product reuse).
+\item \textbf{Double buffering runtime:} \texttt{runtime = load + compute + (tiles − 1) × max(load, compute)} — hides memory latency whenever \texttt{compute ≥ load}.
+\item \textbf{Ladder order:} Naive → Coalesced → SMEM tiled → 1D/2D register tiled → 128-bit vectorized + swizzled → Tensor Cores (MMA / WGMMA / \texttt{tcgen05}) — capped on B300 by TMA + \texttt{tcgen05} + TMEM BF16 (1,819.1 TFLOP/s sustained, 2,243.1 TFLOP/s burst, $\approx 50\times$ over 2D 128-bit \texttt{CopyUniversalOp} FP32).
+\item \textbf{L2 cache swizzling:} launch CTAs in 2D tile groups (swizzled block order) instead of row-major so neighboring SMs reuse the same A/B strips in L2.
+\end{itemize}
+
+\section{Part IV · Asynchronous Pipelines \& Blackwell tcgen05}
+
+\subsection{Hopper TMA, mbarrier \& Pipelines}
+\begin{cardmeta}
+Ch08 · Part IV · Asynchronous Pipelines \& Blackwell tcgen05
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{\texttt{cp.async} vs. TMA:} \texttt{cp.async} needs every thread to compute addresses; TMA needs only 1 elected thread to issue a 3D–5D tensor box transfer with hardware bounds-checking and swizzling.
+\item \textbf{\texttt{mbarrier} phase-flip:} each wait flips a single phase bit \texttt{0 $\leftrightarrow$ 1} so the same barrier object can be reused across ring-buffer stages without re-initializing.
+\item \textbf{Minimum pipeline stages:} \texttt{min stages = ceil((load\_time + mma\_time) / max(mma\_time, transfer\_time))} (typically 3–5 stages in Hopper/Blackwell GEMM).
+\item \textbf{Warp Specialization:} split CTAs into dedicated Producer warps (TMA loads, low register budget via \texttt{setmaxnreg.dec}) and Consumer warps (MMA compute, high register budget via \texttt{setmaxnreg.inc}).
+\item \textbf{Ring-buffer discipline:} Producer waits on \texttt{empty\_mbar} before loading stage \texttt{s}; Consumer waits on \texttt{full\_mbar} before MMA and arrives on \texttt{empty\_mbar} when done.
+\end{itemize}
+
+\subsection{Blackwell tcgen05, TMEM \& CuTe DSL}
+\begin{cardmeta}
+Ch09 · Part IV · Asynchronous Pipelines \& Blackwell tcgen05
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Blackwell \texttt{tcgen05} (UMMA):} asynchronous Tensor Core MMA issued by a single thread (unlike Hopper WGMMA which required a 128-thread warpgroup).
+\item \textbf{Tensor Memory (TMEM):} 256 KiB dedicated on-chip accumulator memory per SM (128 rows × 512 cols × 32-bit); keeps MMA accumulators out of the register file so warps don’t spill.
+\item \textbf{2-CTA Cluster MMA:} two CTAs in a cluster cooperate on one large UMMA, using DSMEM multicast to cut HBM/L2 loads of A and B in half.
+\item \textbf{MXFP8 vs. NVFP4 block scaling:} MXFP8 uses 1 scale per 32 elements (E8M0); NVFP4 uses 1 scale per 16 elements (UE4M3) plus a per-tensor FP32 scale for higher accuracy.
+\item \textbf{TMEM allocation rule:} allocated dynamically in power-of-2 column counts (minimum 32 columns) and explicitly freed before kernel exit.
+\end{itemize}
+
+\section{Part V · Fusion, Triton \& FlashAttention}
+
+\subsection{Triton, Inductor \& Fusion Design}
+\begin{cardmeta}
+Ch10 · Part V · Fusion, Triton \& FlashAttention
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Why kernel fusion wins:} \texttt{runtime ≈ kernels × launch\_overhead + total\_HBM\_bytes / HBM\_bandwidth}.
+Fusing elementwise/norm ops eliminates intermediate HBM round-trips.
+\item \textbf{Triton mental model:} you write block-level (SPMD) programs operating on 1D/2D tile pointers; the compiler handles thread mapping, coalescing, and SMEM staging.
+\item \textbf{\texttt{torch.compile} custom op contract:} wrap \texttt{@cute.jit} or Triton kernels with \texttt{torch.library.custom\_op} + \texttt{register\_fake} so Inductor traces shapes/dtypes without graph breaks.
+\item \textbf{Autotuning rule:} tune \texttt{BLOCK\_SIZE}, \texttt{num\_warps}, and \texttt{num\_stages} — too many stages or too large a block spills registers or overflows SMEM.
+\item \textbf{When to fuse vs. leave separate:} fuse memory-bound chains (bias + activation + norm + residual); do not fuse two heavy compute-bound GEMMs unless the intermediate fits in SRAM/registers.
+\end{itemize}
+
+\subsection{FlashAttention (FA1 to FA4) \& Block-Sparse}
+\begin{cardmeta}
+Ch11 · Part V · Fusion, Triton \& FlashAttention
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Online Softmax rescaling:} when a new tile raises the running row max from \texttt{m\_old} to \texttt{m\_new}, rescale prior sums/outputs by \texttt{rescale = exp(m\_old − m\_new)}.
+\item \textbf{FA1 → FA2:} FA1 avoids materializing the \texttt{N × N} attention matrix in HBM via SRAM tiling; FA2 adds deferred output rescaling (divide once at end) and parallelizing over Q tiles.
+\item \textbf{FA3 (Hopper):} overlaps TMA + WGMMA with warp-group ping-pong scheduling (softmax on one warpgroup while the other runs MMA) and FP8 block-quantization with Hadamard transform.
+\item \textbf{FA4 (Blackwell):} uses \texttt{tcgen05} + TMEM to free registers and emulates \texttt{exp2} on FMA pipes when the SFU (MUFU.EX2) becomes the bottleneck.
+\item \textbf{Bottom-right causal mask:} for query index \texttt{i} and key index \texttt{j} with lengths \texttt{n\_q, n\_k}, attend iff \texttt{j ≤ i + (n\_k − n\_q)}; skip entire key blocks above the diagonal.
+\end{itemize}
+
+\section{Part VI · Python-Native GPU Compilers \& DSLs}
+
+\subsection{CuTe DSL Synthesis, MLIR \& TVM-FFI}
+\begin{cardmeta}
+Ch12 · Part VI · Python-Native GPU Compilers \& DSLs
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Two decorators:} \texttt{@cute.jit} compiles host-side launch/setup code; \texttt{@cute.kernel} compiles device-side GPU kernels via MLIR JIT (no slow C++ template compiles).
+\item \textbf{Full hardware access in Python:} exposes CuTe Layouts, \texttt{@cute.struct} shared storage, TMA, \texttt{mbarrier}, \texttt{tcgen05}, and TMEM directly in Python as the primary explicit kernel language.
+\item \textbf{Zero-overhead PyTorch interop:} compile with \texttt{options="--enable-tvm-ffi"} (or \texttt{from\_dlpack}) for zero-copy C-ABI PyTorch dispatch at sub-microsecond host overhead.
+\item \textbf{Compile-time vs. runtime values:} use \texttt{cutlass.Constexpr} for tile shapes and swizzle params so MLIR specializes layouts and unrolls loops at JIT time.
+\item \textbf{Debugging workflow:} inspect generated MLIR/PTX directly from Python and verify layout math on small shapes before scaling to full Blackwell persistent GEMM.
+\end{itemize}
+
+\subsection{Python-Native CUDA: cuTile, cuda.core, Helion \& TileLang}
+\begin{cardmeta}
+Ch13 · Part VI · Python-Native GPU Compilers \& DSLs
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{\texttt{cuTile} programming model:} write \texttt{@ct.kernel} using \texttt{ct.bid()} and \texttt{ct.load / ct.store} with \texttt{index} \& \texttt{shape} — zero raw pointer arithmetic.
+\item \textbf{\texttt{cuda.core} role:} Pythonic wrapper over CUDA Driver/NVRTC (\texttt{Device}, \texttt{Program}, \texttt{Stream}, \texttt{launch}) for compiling and launching custom CUDA C++/PTX from Python.
+\item \textbf{Triton vs. cuTile vs. CuTe DSL decision rule:} use Triton for portable fused ops \& fast prototyping; cuTile for clean tile-IR Blackwell kernels without pointer math; CuTe DSL when you need explicit TMA/TMEM/\texttt{tcgen05} control.
+\item \textbf{Helion \& TileLang:} Helion offers PyTorch-style high-level tile loops with autotuning across backends; TileLang gives explicit tile-level scheduling in Python.
+\item \textbf{Golden rule of tool choice:} use a tile compiler (\texttt{Triton} / \texttt{cuTile} / \texttt{Helion}) when block-level fusion hits $\ge 85\%$ of roofline; write explicit \texttt{cutlass.cute} (\texttt{@cute.kernel}) when you need exact TMA, TMEM, \texttt{tcgen05}, or CLC pipeline control.
+\end{itemize}
+
+\section{Part VII · Multi-GPU Serving \& MoE}
+
+\subsection{Multi-GPU Scaling \& LLM Inference Serving}
+\begin{cardmeta}
+Ch14 · Part VII · Multi-GPU Serving \& MoE
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Ring AllReduce volume:} each GPU sends and receives \texttt{2 × (GPUs − 1) / GPUs × message\_bytes} (\textasciitilde{}2× message size).
+NVLink SHARP (\texttt{multimem}) reduces in-switch to cut traffic up to 2×.
+\item \textbf{AdamW training memory:} mixed-precision AdamW needs 16 bytes per parameter (2 B BF16 weights + 2 B grads + 4 B FP32 master + 4 B m + 4 B v), sharded by ZeRO/FSDP.
+\item \textbf{TP + Sequence Parallelism (SP):} TP shards weights across \texttt{t} GPUs inside a node; adding SP shards LayerNorm/Dropout activations by \texttt{1 / t} with zero extra comm volume.
+\item \textbf{Pipeline \& Context Parallelism:} reduce PP bubbles with 1F1B → Interleaved 1F1B → DualPipe; for long sequences, Ring Attention passes KV blocks while Ulysses uses All-to-All across heads.
+\item \textbf{LLM Decode bottleneck:} autoregressive decode (batch=1) is HBM-bandwidth-bound on weights + KV cache; fight it with continuous batching, FP8 KV cache, and Speculative Decoding.
+\end{itemize}
+
+\subsection{Mixture-of-Experts, NVFP4 \& Grouped GEMM}
+\begin{cardmeta}
+Ch15 · Part VII · Multi-GPU Serving \& MoE
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{CUDA-Graph static padding bound:} routing $T$ tokens to top-$K$ of $E$ experts padded to $\text{tile\_M}$ guarantees $M_{\text{post\_pad}} \le M_{\text{alloc}} = T K + E(\text{tile\_M} - 1)$ rows.
+\item \textbf{Dual-level NVFP4 scaling:} packs 4-bit E2M1 values with one FP8 \texttt{UE4M3} micro-scale per 16 elements ($0.5625\text{ B/elem}$ total) plus a per-tensor FP32 global scale $S_{\text{global}}$, stored in 512 B \texttt{SWIZZLE\_32\_4\_4} atoms.
+\item \textbf{SM103 FP4 Ultra ($K = 96$):} B300 widens native block-scaled \texttt{tcgen05.mma} (\texttt{UTCOMMA.BLOCK16}) from $K = 64$ to $K = 96$ ($\text{TileK} = 768$), reaching 7,293.7 TFLOP/s dense NVFP4 ($1.22\times$ over SM100 $K = 64$).
+\item \textbf{Grouped GEMM tactics:} use ragged contiguous ($2\text{D} \times 3\text{D}$) or SMEM-updated pointer-array TMA descriptors for prefill; use \textbf{Swap-AB} ($B^{\mathsf{T}} A^{\mathsf{T}}$, tokens on $N$) for small-$M$ decode.
+\item \textbf{End-to-end MoE fusion:} fuse SwiGLU + NVFP4 re-quantization into the FC1 epilogue to eliminate the $[M_{\text{pad}}, 2I]$ HBM round-trip, and overlap the shared expert behind router setup.
+\end{itemize}
+
+\section{Part VIII · Megakernels, Compilers \& Capstones}
+
+\subsection{Megakernels, CLC \& Stream-K}
+\begin{cardmeta}
+Ch16 · Part VIII · Megakernels, Compilers \& Capstones
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Blackwell CLC work stealing:} launch the full logical grid; \texttt{issue\_clc\_query} (\texttt{UGETNEXTWORKID.BROADCAST}) steals unlaunched clusters into 16 B SMEM and yields cleanly (\texttt{is\_canceled == 0}) on stream preemption. Always guard \texttt{get\_first\_ctaid} with \texttt{@p\_ok} (UB Rule 1) and issue \texttt{fence\_view\_async\_shared()} before buffer reuse.
+\item \textbf{Orthogonal Stream-K:} whole-tile CLC balances ragged work; two-phase Stream-K splits remainder tiles across all $N_{\text{SM}} = 148$ SMs ($K_{\max} = \lfloor T/148 \rfloor K + \lceil (T \bmod 148) K / 148 \rceil$) to eliminate fractional-wave waste.
+\item \textbf{Co-residency \& GPU release-acquire:} cross-CTA spinning requires $G \le b_{\text{SM}} \cdot 148$; pair \texttt{atomic\_add(..., sem="release", scope="gpu")} (\texttt{MEMBAR.ALL.GPU}) with \texttt{load(..., sem="acquire", scope="gpu")} (\texttt{CCTL.IVALL}) + \texttt{nanosleep(sleep\_time=20)} to prevent stale-L1 reads and L2 polling storms.
+\item \textbf{Defeating the register cliff:} keep MMA accumulators in 256 KiB/SM TMEM and reallocate CTA registers asymmetrically via \texttt{setmaxregister\_decrease(64)} / \texttt{setmaxregister\_increase(104)} inside $65{,}536$ regs/SM.
+\item \textbf{Batch crossover $B^*$:} persistent megakernels win in small-batch latency-bound decode; above $B^*$, CUDA Graphs calling Tensor Core cuBLASLt/CUTLASS kernels overtake fused megakernels if $\eta_{\text{CG}} > \eta_{\text{MK}}$.
+\end{itemize}
+
+\subsection{GPU Compiler Internals \& SASS Scoreboards}
+\begin{cardmeta}
+Ch17 · Part VIII · Megakernels, Compilers \& Capstones
+\end{cardmeta}
+\begin{itemize}
+\item \textbf{Three B300 compiler contracts:} CuTe DSL preserves explicit \texttt{Shape:Stride} and \texttt{make\_swizzle} (\texttt{cute-fold-static} $\to$ \texttt{convert-cute-to-pre-llvm}); Triton infers $\mathbb{F}_{2}$ linear layouts in TTGIR; cuTile lowers token-ordered Tile IR straight to SASS via \texttt{tileiras}.
+\item \textbf{$\mathbb{F}_{2}$ \texttt{convert\_layout} cost tiers:} $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ costs 0 instructions for identity / register renames (Tiers 0–1), warp \texttt{SHFL.BFLY} when only register/lane bits mix (Tier 2), and swizzled SMEM + \texttt{BAR.SYNC} whenever warp bits couple (Tier 3).
+\item \textbf{LLVM NVPTX \texttt{addrspace(0..7)}:} keep global (\texttt{1}, 64-bit) and on-chip SMEM/TMEM (\texttt{3}/\texttt{6}, 32-bit \texttt{shortptr}) disjoint; a single \texttt{addrspacecast} to generic \texttt{addrspace(0)} breaks alias analysis and blocks LICM hoisting ($12.98\times$ B300 slowdown).
+\item \textbf{\texttt{ptxas} register rules:} \texttt{.reqntid} overrides CLI \texttt{-maxrregcount} (use \texttt{.maxnreg N}); monolithic \texttt{LDTM.x128} enforces an unsplittable 128-GPR floor (chunk into $4 \times \texttt{LDTM.x32}$ + \texttt{UTMASTG}); forcing occupancy into \texttt{.local} stack spills collapses bandwidth.
+\item \textbf{128-bit SM103 SASS \texttt{word1[63:41]}:} encodes \texttt{stall[44:41]}, \texttt{!yield[45]}, \texttt{wrtdb[48:46]}, \texttt{readb[51:49]}, 6-bit wait mask \texttt{watdb[57:52]} over \texttt{SB0..SB5} (the exact source of \texttt{ncu} scoreboard stalls), and \texttt{reuse[61:58]}.
+\end{itemize}

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 316" role="img" aria-label="HBM round trips of unfused vs fused Add + RMSNorm" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="740" height="316" fill="#ffffff"/>
+  <defs>
+    <marker id="ar10b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1e40af"/></marker>
+    <marker id="ar10r" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#be123c"/></marker>
+  </defs>
+  <text x="20" y="22" font-size="13" font-weight="700" fill="#be123c">(a) Unfused: 4 kernels, temporaries h and n make HBM round trips (8MD = 1024 MiB)</text>
+  <g font-size="11.5" fill="#111827" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">
+    <rect x="20" y="36" width="160" height="42" rx="7" fill="#f8fafc" stroke="#cbd5e1"/><text x="100" y="61" text-anchor="middle">h = x + r</text>
+    <rect x="200" y="36" width="160" height="42" rx="7" fill="#f8fafc" stroke="#cbd5e1"/><text x="280" y="61" text-anchor="middle">ms = mean(h²)</text>
+    <rect x="380" y="36" width="160" height="42" rx="7" fill="#f8fafc" stroke="#cbd5e1"/><text x="460" y="61" text-anchor="middle">n = h · rsqrt</text>
+    <rect x="560" y="36" width="160" height="42" rx="7" fill="#f8fafc" stroke="#cbd5e1"/><text x="640" y="61" text-anchor="middle">y = n · w</text>
+  </g>
+  <g stroke-width="2">
+    <line x1="56" y1="118" x2="56" y2="82" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="96" y1="118" x2="96" y2="82" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="146" y1="80" x2="146" y2="116" stroke="#be123c" marker-end="url(#ar10r)"/>
+    <line x1="280" y1="118" x2="280" y2="82" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="426" y1="118" x2="426" y2="82" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="496" y1="80" x2="496" y2="116" stroke="#be123c" marker-end="url(#ar10r)"/>
+    <line x1="606" y1="118" x2="606" y2="82" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="676" y1="80" x2="676" y2="116" stroke="#be123c" marker-end="url(#ar10r)"/>
+  </g>
+  <g font-size="10" fill="#4b5563" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">
+    <text x="46" y="104" text-anchor="end" fill="#1e40af">x</text>
+    <text x="106" y="104" text-anchor="start" fill="#1e40af">r</text>
+    <text x="156" y="101" text-anchor="start" fill="#be123c">h</text>
+    <text x="290" y="104" text-anchor="start" fill="#1e40af">h</text>
+    <text x="416" y="104" text-anchor="end" fill="#1e40af">h</text>
+    <text x="506" y="101" text-anchor="start" fill="#be123c">n</text>
+    <text x="596" y="104" text-anchor="end" fill="#1e40af">n</text>
+    <text x="686" y="101" text-anchor="start" fill="#be123c">y</text>
+  </g>
+  <rect x="20" y="120" width="700" height="26" rx="6" fill="#dbeafe" stroke="#1e40af"/>
+  <text x="370" y="137" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">HBM3e off-chip DRAM: 5 tensor reads (blue) + 3 tensor writes (red) — h touched 3×, n touched 2×</text>
+
+  <text x="20" y="180" font-size="13" font-weight="700" fill="#15803d">(b) Fused: 1 kernel (One CTA = one row), intermediates stay in registers (4MD = 512 MiB)</text>
+  <rect x="90" y="194" width="560" height="52" rx="8" fill="#dcfce7" stroke="#15803d"/>
+  <text x="370" y="215" text-anchor="middle" font-size="12" font-weight="600" fill="#111827">One CTA = one row: load x, r, w → h = x + r → Σh² → y = h · rstd · w</text>
+  <text x="370" y="234" text-anchor="middle" font-size="11" fill="#4b5563">rH_cache, rstd, and n stay in SM registers/SMEM (h written once for residual)</text>
+  <g stroke-width="2">
+    <line x1="190" y1="276" x2="190" y2="250" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="260" y1="276" x2="260" y2="250" stroke="#1e40af" marker-end="url(#ar10b)"/>
+    <line x1="480" y1="248" x2="480" y2="274" stroke="#be123c" marker-end="url(#ar10r)"/>
+    <line x1="550" y1="248" x2="550" y2="274" stroke="#be123c" marker-end="url(#ar10r)"/>
+  </g>
+  <g font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">
+    <text x="180" y="266" text-anchor="end" fill="#1e40af">x</text>
+    <text x="270" y="266" text-anchor="start" fill="#1e40af">r</text>
+    <text x="470" y="264" text-anchor="end" fill="#be123c">y</text>
+    <text x="560" y="264" text-anchor="start" fill="#be123c">h</text>
+  </g>
+  <rect x="20" y="278" width="700" height="26" rx="6" fill="#dbeafe" stroke="#1e40af"/>
+  <text x="370" y="295" text-anchor="middle" font-size="11.5" font-weight="600" fill="#111827">HBM3e: read x, r (2MD) · write y, h (2MD) → 2.0× fewer bytes (167.8 → 83.9 µs on B300)</text>
+</svg>

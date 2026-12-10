@@ -1,0 +1,11 @@
+$ $T/v/bin/python kernels/k2p_add_rmsnorm_pair.py --mode full --D 4096
+triton: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 1.365e-07 rel 1.854e-07
+cutile: M=4096 D=4096 bf16, eps 1e-6 (tile/block 4096, padded columns 0)
+  vs float64 reference: y max abs 3.124e-02 rel(max|ref|) 2.107e-03; h max abs 0.000e+00 rel 0.000e+00; rstd max abs 9.175e-08 rel 1.246e-07
+triton vs cutile: y max abs diff 3.125e-02 (nonzero entries differ: 98 of 16777216); h max abs diff 0.000e+00 (bit-identical: True); rstd max abs diff 1.788e-07
+triton time: median 24.016 us [min 23.840, max 24.517] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 5590 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+cutile time: median 72.418 us [min 72.067, max 72.523] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+  traffic model 134.24 MB (= 8.0015 B/element: x,r read 4 B + y,h written 4 B + w and rstd amortised) -> effective 1854 GB/s; 0.75 FLOP/B (6 FLOP/element counted by hand)
+[exit=0]

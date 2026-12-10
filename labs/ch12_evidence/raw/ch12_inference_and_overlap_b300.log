@@ -1,0 +1,213 @@
+# B300 Benchmark Environment (Pass D1)
+date_utc: 2026-12-08T17:17:09Z
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.73.00.07, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Tue_Sep_01_08:45:21_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.92
+Build cuda_13.4.r13.4/compiler.38855100_0
+Copyright (c) 2018-2025 NVIDIA Corporation
+Version 2025.3.1.0 (build 36398880) (public-release)
+gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/blackwell/blockscaled_contiguous_gather_grouped_gemm_act_fusion.py:3641: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/blackwell/moe_w4a16_kernel.py:2893: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:29: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  a_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:31: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  b_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:34: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/contiguous_grouped_gemm_finalize_fusion.py:968: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  a_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/contiguous_grouped_gemm_finalize_fusion.py:970: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  b_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_blackwell.py:447: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  epi_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_blackwell.py:2690: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/cute_dsl/low_latency_blockscaled_gemm.py:120: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  _SMEM_CAPACITY_BYTES = cutlass.utils.get_smem_capacity_in_bytes("sm_100")
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_rubin.py:218: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_chunked.py:95: DSLDeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/delta_rule_dsl/collective_store_tma.py:6: DSLDeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/delta_rule_dsl/delta_rule_sm120.py:9: DSLDeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_cp_prefill.py:55: DSLDeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/cute_dsl/availability.py:136: DSLDeprecationWarning: Arch from arch.py is deprecated. Use Arch from enums.py instead.
+  from cutlass.base_dsl.arch import Arch
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+cuda-core: 1.3.1
+flash-attn-4: 4.0.0b42
+flashinfer: 0.7.6.post1
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+================================================================================
+$ /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python labs/ch12_inference_and_overlap_b300.py
+================================================================================
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/blackwell/blockscaled_contiguous_gather_grouped_gemm_act_fusion.py:3641: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/blackwell/moe_w4a16_kernel.py:2893: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:29: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  a_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:31: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  b_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/utils.py:34: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/contiguous_grouped_gemm_finalize_fusion.py:968: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  a_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/fused_moe/cute_dsl/hopper/contiguous_grouped_gemm_finalize_fusion.py:970: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  b_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_blackwell.py:447: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  epi_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_blackwell.py:2690: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/cute_dsl/low_latency_blockscaled_gemm.py:120: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  _SMEM_CAPACITY_BYTES = cutlass.utils.get_smem_capacity_in_bytes("sm_100")
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gemm/kernels/grouped_gemm_masked_rubin.py:218: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_chunked.py:95: DSLDeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/delta_rule_dsl/collective_store_tma.py:6: DSLDeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/delta_rule_dsl/delta_rule_sm120.py:9: DSLDeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_cp_prefill.py:55: DSLDeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+  from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/flashinfer/cute_dsl/availability.py:136: DSLDeprecationWarning: Arch from arch.py is deprecated. Use Arch from enums.py instead.
+  from cutlass.base_dsl.arch import Arch
+============================================================================================================
+Chapter 12 B300 Inference Ground Truth: CUDA Graphs & GQA PagedAttention (BF16 / FP8 KV)
+  GPU      : NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs, 267.7 GiB HBM)
+  Software : PyTorch 2.13.0+cu130 (CUDA 13.0), Triton 3.7.1, FlashInfer 0.7.6.post1
+  Command  : python labs/ch12_inference_and_overlap_b300.py
+============================================================================================================
+
+============================================================================================================
+PART 1: B300 CUDA Graphs Ground Truth (Replacing 2019 V100 Numbers)
+============================================================================================================
+
+  Case: Elementwise BF16 Chain (N_KERNELS=200, 65,536 elems = 128 KiB)  (200 GPU kernels/step)
+    (a) Eager + per-kernel sync :    3311.5 us/step [  3280.7,   3343.4]  |  16.56 us/kernel
+    (b) Eager async + step sync :    1659.7 us/step [  1658.2,   2029.7]  |   8.30 us/kernel
+    (c) CUDAGraph steady replay :     225.5 us/step [   225.4,    226.7]  |   1.13 us/kernel  (7.36x vs async)
+    (d) Capture + Instantiate   :    1730.7 us      [  1702.0,   3818.3]  | 1st replay:    317.2 us [  277.6,   330.9]
+        Break-even vs eager async:   1.3 (2 steps)  (recover 1822.3 us at 1434.2 us/step)  | max|diff|=0.0e+00 -> PASS
+
+  Case: Elementwise BF16 Chain (N_KERNELS=1000, 65,536 elems = 128 KiB)  (1000 GPU kernels/step)
+    (a) Eager + per-kernel sync :   16427.1 us/step [ 16369.4,  16504.9]  |  16.43 us/kernel
+    (b) Eager async + step sync :    8236.9 us/step [  8221.3,   8243.9]  |   8.24 us/kernel
+    (c) CUDAGraph steady replay :    1292.6 us/step [  1292.5,   1293.0]  |   1.29 us/kernel  (6.37x vs async)
+    (d) Capture + Instantiate   :    9378.4 us      [  7948.1,  11273.2]  | 1st replay:   1585.5 us [ 1548.9,  1769.4]
+        Break-even vs eager async:   1.4 (2 steps)  (recover 9671.2 us at 6944.3 us/step)  | max|diff|=0.0e+00 -> PASS
+
+  Case: 8-Layer GQA Decode Stack (B=1, d_model=2048, H_q=16, H_kv=4, d=128, d_ff=5632)  (72 GPU kernels/step)
+    (a) Eager + per-kernel sync :    1890.8 us/step [  1871.9,   1900.6]  |  26.26 us/kernel
+    (b) Eager async + step sync :     899.7 us/step [   892.1,    912.1]  |  12.50 us/kernel
+    (c) CUDAGraph steady replay :     467.3 us/step [   466.9,    469.1]  |   6.49 us/kernel  (1.93x vs async)
+    (d) Capture + Instantiate   :    1123.8 us      [  1066.2,   2784.0]  | 1st replay:    505.2 us [  503.3,   527.7]
+        Break-even vs eager async:   2.7 (3 steps)  (recover 1161.6 us at 432.4 us/step)  | max|diff|=0.0e+00 -> PASS
+
+  Case: 8-Layer GQA Decode Stack (B=8, d_model=2048, H_q=16, H_kv=4, d=128, d_ff=5632)  (72 GPU kernels/step)
+    (a) Eager + per-kernel sync :    1884.6 us/step [  1874.9,   1891.9]  |  26.17 us/kernel
+    (b) Eager async + step sync :     901.8 us/step [   898.8,    920.0]  |  12.52 us/kernel
+    (c) CUDAGraph steady replay :     464.5 us/step [   463.9,    464.9]  |   6.45 us/kernel  (1.94x vs async)
+    (d) Capture + Instantiate   :    1245.3 us      [  1116.1,   3504.8]  | 1st replay:    507.7 us [  500.2,   531.8]
+        Break-even vs eager async:   2.9 (3 steps)  (recover 1288.5 us at 437.3 us/step)  | max|diff|=0.0e+00 -> PASS
+
+  Case: 8-Layer GQA Decode Stack (B=32, d_model=2048, H_q=16, H_kv=4, d=128, d_ff=5632)  (72 GPU kernels/step)
+    (a) Eager + per-kernel sync :    1914.4 us/step [  1911.8,   1919.8]  |  26.59 us/kernel
+    (b) Eager async + step sync :     897.0 us/step [   895.4,    920.7]  |  12.46 us/kernel
+    (c) CUDAGraph steady replay :     490.5 us/step [   490.3,    491.1]  |   6.81 us/kernel  (1.83x vs async)
+    (d) Capture + Instantiate   :    1146.2 us      [  1093.4,   2806.2]  | 1st replay:    529.8 us [  524.2,   558.8]
+        Break-even vs eager async:   2.9 (3 steps)  (recover 1185.5 us at 406.4 us/step)  | max|diff|=0.0e+00 -> PASS
+
+============================================================================================================
+PART 2: Llama-3-70B GQA PagedAttention & FP8 KV Cache Ground Truth on B300 (H_q=64, H_kv=8, d=128, peak=6720.7 GB/s)
+============================================================================================================
+  B   T_kv Page | Kernel / KV Format           |   Med us        [Min, Max] |  BW GB/s  %B300 |  max|err|  cos_sim Status
+-------------------------------------------------------------------------------------------------------------------------
+  8   1024 contig | PyTorch SDPA Contig (BF16)   |     12.5 [   12.3,   15.9] |   2698.6  40.2% |  2.87e-04 0.999997   PASS
+  8   1024   16 | Triton Split-K Paged (BF16)  |     35.6 [   34.8,   40.5] |    950.8  14.1% |  2.87e-04 0.999997   PASS
+  8   1024   16 | Triton Split-K FP8 (1.02x)   |     34.9 [   34.6,   39.4] |    487.8   7.3% |  2.02e-03 0.999625   PASS
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+  8   1024   16 | FlashInfer (cute-dsl) BF16   |     25.3 [   24.2,   31.2] |   1338.0  19.9% |  3.34e-04 0.999996   PASS
+  8   1024   64 | Triton Split-K Paged (BF16)  |     37.4 [   36.1,   40.1] |    903.1  13.4% |  2.87e-04 0.999997   PASS
+  8   1024   64 | Triton Split-K FP8 (1.00x)   |     37.5 [   35.5,   38.7] |    454.6   6.8% |  2.02e-03 0.999625   PASS
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+  8   1024   64 | FlashInfer (cute-dsl) BF16   |     25.1 [   23.9,   27.0] |   1345.2  20.0% |  3.34e-04 0.999996   PASS
+  8   1024  128 | Triton Split-K Paged (BF16)  |     36.1 [   35.1,   39.9] |    937.7  14.0% |  2.87e-04 0.999997   PASS
+  8   1024  128 | Triton Split-K FP8 (1.01x)   |     35.8 [   34.9,   39.8] |    476.1   7.1% |  2.02e-03 0.999625   PASS
+  8   1024  128 | FlashInfer (cute-dsl) BF16   |     SKIP (cute-dsl paged decode supports page_size ∈ {)
+-------------------------------------------------------------------------------------------------------------------------
+  8   8192 contig | PyTorch SDPA Contig (BF16)   |     46.9 [   46.5,   48.0] |   5727.7  85.2% |  8.33e-05 0.999997   PASS
+  8   8192   16 | Triton Split-K Paged (BF16)  |     65.1 [   64.2,   67.1] |   4127.4  61.4% |  8.31e-05 0.999997   PASS
+  8   8192   16 | Triton Split-K FP8 (1.01x)   |     64.7 [   64.4,   67.0] |   2079.4  30.9% |  6.31e-04 0.999621   PASS
+  8   8192   16 | FlashInfer (cute-dsl) BF16   |     50.5 [   49.5,   51.6] |   5317.8  79.1% |  1.22e-04 0.999996   PASS
+  8   8192   64 | Triton Split-K Paged (BF16)  |     66.2 [   65.9,   68.9] |   4060.3  60.4% |  8.31e-05 0.999997   PASS
+  8   8192   64 | Triton Split-K FP8 (0.94x)   |     70.3 [   70.1,   71.2] |   1913.4  28.5% |  6.31e-04 0.999621   PASS
+  8   8192   64 | FlashInfer (cute-dsl) BF16   |     50.0 [   49.7,   50.6] |   5373.6  80.0% |  1.22e-04 0.999996   PASS
+  8   8192  128 | Triton Split-K Paged (BF16)  |     60.2 [   60.0,   62.5] |   4465.4  66.4% |  8.31e-05 0.999997   PASS
+  8   8192  128 | Triton Split-K FP8 (0.81x)   |     73.8 [   73.3,   74.6] |   1821.3  27.1% |  6.31e-04 0.999621   PASS
+  8   8192  128 | FlashInfer (cute-dsl) BF16   |     SKIP (cute-dsl paged decode supports page_size ∈ {)
+-------------------------------------------------------------------------------------------------------------------------
+  8  32768 contig | PyTorch SDPA Contig (BF16)   |    159.3 [  158.8,  161.1] |   6742.7 100.3% |  4.18e-05 0.999997   PASS
+  8  32768   16 | Triton Split-K Paged (BF16)  |    194.2 [  193.0,  196.5] |   5530.2  82.3% |  3.91e-05 0.999997   PASS
+  8  32768   16 | Triton Split-K FP8 (0.97x)   |    200.3 [  199.4,  201.5] |   2682.2  39.9% |  3.57e-04 0.999629   PASS
+  8  32768   16 | FlashInfer (cute-dsl) BF16   |    164.0 [  163.2,  166.7] |   6547.5  97.4% |  6.13e-05 0.999996   PASS
+  8  32768   64 | Triton Split-K Paged (BF16)  |    195.7 [  195.3,  197.3] |   5487.1  81.6% |  3.91e-05 0.999997   PASS
+  8  32768   64 | Triton Split-K FP8 (0.91x)   |    214.6 [  213.7,  218.1] |   2502.5  37.2% |  3.57e-04 0.999629   PASS
+  8  32768   64 | FlashInfer (cute-dsl) BF16   |    165.7 [  164.0,  166.2] |   6483.0  96.5% |  6.13e-05 0.999996   PASS
+  8  32768  128 | Triton Split-K Paged (BF16)  |    176.5 [  175.5,  177.4] |   6085.3  90.5% |  3.91e-05 0.999997   PASS
+  8  32768  128 | Triton Split-K FP8 (0.77x)   |    227.8 [  227.4,  229.5] |   2358.4  35.1% |  3.57e-04 0.999629   PASS
+  8  32768  128 | FlashInfer (cute-dsl) BF16   |     SKIP (cute-dsl paged decode supports page_size ∈ {)
+-------------------------------------------------------------------------------------------------------------------------
+ 32   1024 contig | PyTorch SDPA Contig (BF16)   |     27.4 [   27.1,   27.8] |   4943.9  73.6% |  2.35e-04 0.999997   PASS
+ 32   1024   16 | Triton Split-K Paged (BF16)  |     43.6 [   43.4,   46.6] |   3103.1  46.2% |  2.53e-04 0.999997   PASS
+ 32   1024   16 | Triton Split-K FP8 (1.09x)   |     40.1 [   39.5,   43.3] |   1698.2  25.3% |  1.94e-03 0.999627   PASS
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+ 32   1024   16 | FlashInfer (cute-dsl) BF16   |     29.9 [   29.2,   31.1] |   4525.8  67.3% |  2.35e-04 0.999997   PASS
+ 32   1024   64 | Triton Split-K Paged (BF16)  |     45.7 [   45.2,   47.6] |   2958.5  44.0% |  2.53e-04 0.999997   PASS
+ 32   1024   64 | Triton Split-K FP8 (1.04x)   |     43.8 [   42.6,   45.3] |   1555.8  23.1% |  1.94e-03 0.999627   PASS
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+ 32   1024   64 | FlashInfer (cute-dsl) BF16   |     29.3 [   29.1,   30.0] |   4614.7  68.7% |  2.35e-04 0.999997   PASS
+ 32   1024  128 | Triton Split-K Paged (BF16)  |     43.2 [   42.8,   45.6] |   3132.6  46.6% |  2.53e-04 0.999997   PASS
+ 32   1024  128 | Triton Split-K FP8 (0.91x)   |     47.6 [   46.6,   49.1] |   1432.7  21.3% |  1.94e-03 0.999627   PASS
+ 32   1024  128 | FlashInfer (cute-dsl) BF16   |     SKIP (cute-dsl paged decode supports page_size ∈ {)
+-------------------------------------------------------------------------------------------------------------------------
+ 32   8192 contig | PyTorch SDPA Contig (BF16)   |    168.1 [  167.9,  169.2] |   6393.9  95.1% |  8.87e-05 0.999997   PASS
+ 32   8192   16 | Triton Split-K Paged (BF16)  |    192.9 [  192.3,  194.6] |   5572.2  82.9% |  8.88e-05 0.999997   PASS
+ 32   8192   16 | Triton Split-K FP8 (0.94x)   |    204.2 [  203.1,  205.0] |   2634.0  39.2% |  7.26e-04 0.999627   PASS
+ 32   8192   16 | FlashInfer (cute-dsl) BF16   |    159.8 [  159.5,  160.7] |   6726.6 100.1% |  8.67e-05 0.999997   PASS
+ 32   8192   64 | Triton Split-K Paged (BF16)  |    205.3 [  204.5,  206.9] |   5234.4  77.9% |  8.88e-05 0.999997   PASS
+ 32   8192   64 | Triton Split-K FP8 (0.92x)   |    223.5 [  223.3,  225.8] |   2406.9  35.8% |  7.26e-04 0.999627   PASS
+ 32   8192   64 | FlashInfer (cute-dsl) BF16   |    158.4 [  158.0,  160.9] |   6786.9 101.0% |  8.67e-05 0.999997   PASS
+ 32   8192  128 | Triton Split-K Paged (BF16)  |    186.6 [  185.4,  188.9] |   5759.3  85.7% |  8.88e-05 0.999997   PASS
+ 32   8192  128 | Triton Split-K FP8 (0.79x)   |    236.7 [  236.1,  238.0] |   2272.8  33.8% |  7.26e-04 0.999627   PASS
+ 32   8192  128 | FlashInfer (cute-dsl) BF16   |     SKIP (cute-dsl paged decode supports page_size ∈ {)
+-------------------------------------------------------------------------------------------------------------------------
+ 32  32768 contig | PyTorch SDPA Contig (BF16)   |    609.6 [  605.3,  613.4] |   7047.2 104.9% |  3.96e-05 0.999997   PASS
+ 32  32768   16 | Triton Split-K Paged (BF16)  |    680.7 [  680.0,  682.8] |   6311.0  93.9% |  4.44e-05 0.999997   PASS
+ 32  32768   16 | Triton Split-K FP8 (0.93x)   |    729.4 [  729.0,  730.6] |   2945.7  43.8% |  3.43e-04 0.999621   PASS
+ 32  32768   16 | FlashInfer (cute-dsl) BF16   |    617.4 [  617.0,  618.9] |   6958.4 103.5% |  3.99e-05 0.999997   PASS
+ 32  32768   64 | Triton Split-K Paged (BF16)  |    707.6 [  707.0,  708.5] |   6071.6  90.3% |  4.44e-05 0.999997   PASS
+ 32  32768   64 | Triton Split-K FP8 (0.89x)   |    794.6 [  793.7,  794.9] |   2703.8  40.2% |  3.43e-04 0.999621   PASS
+ 32  32768   64 | FlashInfer (cute-dsl) BF16   |    608.6 [  608.1,  611.2] |   7058.5 105.0% |  3.99e-05 0.999997   PASS
+ 32  32768  128 | Triton Split-K Paged (BF16)  |    661.2 [  660.8,  662.6] |   6497.1  96.7% |  4.44e-05 0.999997   PASS
+ 32  32768  128 | Triton Split-K FP8 (0.78x)   |    844.1 [  843.7,  845.2] |   2545.4  37.9% |  3.43e-04 0.999621   PASS
+ 32  32768  128 | FlashInfer (cute-dsl) BF16   |     SKIP (cute-dsl paged decode supports page_size ∈ {)
+-------------------------------------------------------------------------------------------------------------------------
+
+Total benchmark wall time: 90.2 s
+ALL CHECKS PASSED
+[exit_code=0]

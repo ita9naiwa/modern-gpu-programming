@@ -1,0 +1,43 @@
+# Slurm job 7294665 on slurm-b300-134-157 (--qos=xhigh --gres=gpu:b300:1)
+# Command: ~/.local/envs/carbon-b300/bin/python labs/ch07_tma_pipeline_cute_b300.py
+Python 2.13.0+cu130 | nvidia-cutlass-dsl 4.9.0 | GPU: NVIDIA B300 SXM6 PC
+
+[01_cp_async_double_buffer] (12813.6 ms)
+PASS: cp.async 2-stage double buffer, max_err=3.81e-06 (of 256 threads)
+
+[02_tma_load_3d] (2598.3 ms)
+PASS: TMA 3D box load + PipelineTmaAsync, mismatches=0 (of 8192)
+
+[03_tma_cute_2d] (100.6 ms)
+PASS: TMA 2D CuTe Python single-stage, mismatches=0 (of 4096)
+
+[04_cluster_barrier] (118.6 ms)
+PASS: 2-CTA cluster=(2,1,1) arrive/wait, ranks=[100, 101]
+
+[04b_cluster_remote_arrive] (67.5 ms)
+PASS: 2-CTA remote mbarrier_arrive(peer=1) + local arrive + expect_tx(0 B), flag=1
+
+[05_pipeline_state] (71.4 ms)
+PASS: PipelineState S=4 k=0..9 idx=[0, 1, 2, 3, 0, 1, 2, 3, 0, 1] cons_p=[0, 0, 0, 0, 1, 1, 1, 1, 0, 0] prod_p=[1, 1, 1, 1, 0, 0, 0, 0, 1, 1]
+
+[06_ws_mainloop] (139.0 ms)
+PASS: Warp-specialized PipelineTmaAsync (S=3, K=8), max_err=1.91e-06
+
+[07_persistent_stages_sweep] (465.0 ms)
+device: NVIDIA B300 SXM6 PC, 148 SMs; matrix 8192x8192 bf16 (128.0 MiB), tile 64x64 (8192 B, SWIZZLE_128B), persistent grid = 148 CTAs
+  STAGES=1  median  0.1305 ms  min  0.1283  max  0.1714   2056.5 GB/s (read+write, median)  mismatches=0
+  STAGES=2  median  0.0869 ms  min  0.0850  max  0.1011   3088.6 GB/s (read+write, median)  mismatches=0
+  STAGES=4  median  0.0642 ms  min  0.0613  max  0.0774   4181.8 GB/s (read+write, median)  mismatches=0
+  STAGES=8  median  0.0535 ms  min  0.0515  max  0.0689   5020.1 GB/s (read+write, median)  mismatches=0
+  speed-up of STAGES=4 over STAGES=1 (median): x2.03
+  reference torch.copy_ D2D same bytes: median  0.0482 ms  min  0.0464  max  0.0491   5573.8 GB/s (read+write, median)
+
+[08_tma_g2s_s2g_store] (440.3 ms)
+device: NVIDIA B300 SXM6 PC, 148 SMs; TMA G2S + TMA S2G (CopyBulkTensorTileS2GOp, SWIZZLE_128B, 64 threads/CTA)
+  STAGES=1  median  0.1343 ms  min  0.1322  max  0.2343   1998.7 GB/s (read+write, median)  mismatches=0
+  STAGES=2  median  0.0849 ms  min  0.0829  max  0.1007   3161.9 GB/s (read+write, median)  mismatches=0
+  STAGES=4  median  0.0637 ms  min  0.0620  max  0.0788   4211.1 GB/s (read+write, median)  mismatches=0
+  STAGES=8  median  0.0548 ms  min  0.0519  max  0.0718   4897.0 GB/s (read+write, median)  mismatches=0
+  speed-up of STAGES=4 over STAGES=1 (median): x2.11
+
+ALL CH07 CUTE PYTHON CHECKS PASSED

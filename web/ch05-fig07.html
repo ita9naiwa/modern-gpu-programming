@@ -1,0 +1,642 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CuTe Layout Playground: colex, offset, coalesce, composition, complement, divide, product, TV</title>
+<link rel="stylesheet" href="book.css">
+<style>
+/* ch05 page-local styles (lab + small helpers); shared book.css is untouched */
+ .c5-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+ .c5-row.control-group { min-width: 150px; }
+ .c5-wide { flex: 1 1 240px; }
+ .c5-wide input { width: 100%; box-sizing: border-box; }
+ .c5-input { font-family: var(--font-mono); font-size: 13px; padding: 7px 9px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-strong); }
+ .c5-err { display: none; margin: 10px 0; padding: 9px 12px; border-radius: var(--radius-sm); border-left: 3px solid var(--rose);
+    background: color-mix(in srgb, var(--rose) 12%, var(--surface)); color: var(--text-strong); font-size: 13.5px; }
+ .c5-formula { font-family: var(--font-mono); font-size: 13.5px; line-height: 1.7; padding: 10px 14px; margin: 12px 0;
+    background: var(--surface-2); border-radius: var(--radius-sm); border-left: 3px solid var(--blue); overflow-x: auto; }
+ .c5-formula b { color: var(--amber); font-size: 15px; }
+ .c5-cap { font-size: 12.5px; color: var(--muted); margin: 14px 0 6px; }
+ .c5-grid,.c5-strip { display: grid; gap: 3px; overflow-x: auto; padding-bottom: 4px; }
+ .c5-cell,.c5-slot { font-family: var(--font-mono); font-size: 12px; min-height: 28px; padding: 2px; border-radius: 5px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--c, var(--blue)) 70%, transparent);
+    background: color-mix(in srgb, var(--c, var(--blue)) 26%, var(--surface)); color: var(--text-strong); }
+ .c5-slot { display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; min-height: 34px; }
+ .c5-slot span { font-size: 9.5px; color: var(--muted); }
+ .c5-hole { background: transparent; border: 1px dashed var(--border-strong); cursor: default; color: var(--subtle); }
+ .c5-aimg { background: var(--surface-2); border: 1px solid var(--border-strong); cursor: default; color: var(--muted); }
+ .c5-void { visibility: hidden; }
+ .c5-multi { box-shadow: inset 0 0 0 2px var(--rose); }
+ .c5-on { outline: 3px solid var(--amber); outline-offset: 1px; position: relative; z-index: 1; }
+ .c5-extra { font-size: 13px; margin-top: 12px; display: grid; gap: 4px; }
+ .c5-extra code { font-family: var(--font-mono); }
+ .c5-k { display: inline-block; min-width: 230px; color: var(--muted); }
+ .c5-slider { width: 100%; }
+ .c5-stats.stat-value { font-size: 17px; word-break: break-all; }
+</style>
+</head>
+<body>
+<div id="ch05-fig07"><div class="lab-box" id="c5-lab">
+        <div class="lab-header"><span class="lab-title">CuTe Layout Playground: colex, offset, coalesce, composition, complement, divide, product, TV</span></div>
+        <div class="lab-controls c5-row">
+          <div class="control-group c5-wide">
+            <label for="c5-preset">Preset</label>
+            <select class="lab-select" id="c5-preset"></select>
+          </div>
+          <div class="control-group">
+            <label for="c5-op">Operation</label>
+            <select class="lab-select" id="c5-op">
+              <option value="layout">Show layout A</option>
+              <option value="coalesce">coalesce(A)</option>
+              <option value="compose">A ∘ B (composition)</option>
+              <option value="complement">complement(A, M)</option>
+              <option value="divide">logical_divide(A, B)</option>
+              <option value="product">logical_product(A, B)</option>
+            </select>
+          </div>
+        </div>
+        <div class="lab-controls c5-row">
+          <div class="control-group c5-wide">
+            <label for="c5-A">Layout A (shape:stride)</label>
+            <input class="c5-input" id="c5-A" type="text" spellcheck="false" value="(4,8):(1,4)">
+          </div>
+          <div class="control-group c5-wide" id="c5-Bgrp">
+            <label for="c5-B">Layout / Tiler B</label>
+            <input class="c5-input" id="c5-B" type="text" spellcheck="false" value="(5,4):(4,1)">
+          </div>
+          <div class="control-group" id="c5-Mgrp">
+            <label for="c5-M">cotarget M</label>
+            <input class="c5-input" id="c5-M" type="text" spellcheck="false" value="24" style="width:90px">
+          </div>
+          <div class="control-group">
+            <label>&nbsp;</label>
+            <button type="button" class="lab-btn lab-btn-primary" id="c5-run">Compute (Enter)</button>
+          </div>
+        </div>
+        <div class="lab-controls c5-row">
+          <div class="control-group">
+            <label for="c5-color">Color by</label>
+            <select class="lab-select" id="c5-color">
+              <option value="off">offset</option>
+              <option value="m0">mode-0 coordinate (thread)</option>
+              <option value="m1">other modes (tile / value)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c5-fold">Fold the memory strip</label>
+            <select class="lab-select" id="c5-fold">
+              <option value="none">Do not fold (1-D)</option>
+              <option value="col">Column first (height H)</option>
+              <option value="row">Row first (width H)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c5-H">H</label>
+            <input class="c5-input" id="c5-H" type="number" min="1" max="256" value="8" style="width:80px">
+          </div>
+        </div>
+        <div class="c5-err" id="c5-err" role="alert"></div>
+
+        <div class="lab-controls c5-row">
+          <div class="control-group c5-wide">
+            <label for="c5-i">1-D colex index i = <strong id="c5-ival">0</strong></label>
+            <input class="c5-slider" id="c5-i" type="range" min="0" max="31" value="0">
+          </div>
+          <div class="control-group">
+            <label>&nbsp;</label>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="lab-btn" id="c5-prev">◀</button>
+              <button type="button" class="lab-btn" id="c5-play">▶ Play</button>
+              <button type="button" class="lab-btn" id="c5-next">▶</button>
+            </div>
+          </div>
+        </div>
+        <div class="c5-formula" id="c5-formula" aria-live="polite">–</div>
+
+        <div class="grid-3 c5-stats">
+          <div class="stat-card"><div class="stat-value" id="c5-size">–</div><div class="stat-label">size (domain, number of coordinates)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c5-cosize">–</div><div class="stat-label">cosize (codomain, number of memory cells)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c5-rank">–</div><div class="stat-label">rank / depth</div></div>
+          <div class="stat-card"><div class="stat-value" id="c5-inj">–</div><div class="stat-label">Injective?</div></div>
+          <div class="stat-card"><div class="stat-value" id="c5-holes">–</div><div class="stat-label">Number of holes (empty cells = cosize minus distinct offsets)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c5-coal">–</div><div class="stat-label">coalesce (result)</div></div>
+        </div>
+        <div class="c5-extra" id="c5-extra"></div>
+
+        <div class="c5-cap" id="c5-grid-cap">Domain grid</div>
+        <div class="c5-grid" id="c5-grid"></div>
+        <div class="c5-cap" id="c5-strip-cap">Memory strip</div>
+        <div class="c5-strip" id="c5-strip"></div>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+  /* ===== CuTe layout core (same math as the chapter text; all integers treated as static) =====
+     Ports cute/layout.hpp: coalesce(bw_coalesce), coalesce_x, composition_impl, complement,
+     logical_divide, logical_product, and cute/int_tuple.hpp ceil_div(tuple,int). */
+  function isT(x) { return Array.isArray(x); }
+  function flat(x) { return isT(x) ? x.reduce(function (a, e) { return a.concat(flat(e)); }, []) : [x]; }
+  function size(s) { return flat(s).reduce(function (a, b) { return a * b; }, 1); }
+  function cdiv(a, b) { return Math.floor((a + b - 1) / b); }
+  function unwrap(t) { return (isT(t) && t.length === 1) ? t[0] : t; }
+  function depth(x) { return isT(x) ? 1 + x.reduce(function (m, e) { return Math.max(m, depth(e)); }, 0) : 0; }
+  function congruent(a, b) {
+    if (isT(a) !== isT(b)) return false;
+    if (!isT(a)) return true;
+    if (a.length !== b.length) return false;
+    for (var k = 0; k < a.length; k++) if (!congruent(a[k], b[k])) return false;
+    return true;
+  }
+  function fmt(x) { return isT(x) ? "(" + x.map(fmt).join(",") + ")" : String(x); }
+  function L(shape, stride) { return { shape: shape, stride: stride }; }
+  function lf(l) { return fmt(l.shape) + ":" + fmt(l.stride); }
+
+  // colexicographic index -> hierarchical coordinate (leftmost mode fastest, last mode not wrapped)
+  function idx2crd(i, shape) {
+    if (!isT(shape)) return i;
+    var out = [];
+    for (var k = 0; k < shape.length; k++) {
+      if (k === shape.length - 1) { out.push(idx2crd(i, shape[k])); break; }
+      var n = size(shape[k]);
+      out.push(idx2crd(i % n, shape[k]));
+      i = Math.floor(i / n);
+    }
+    return out;
+  }
+  // coordinate . stride (inner product, recursively)
+  function crd2off(c, d) {
+    if (!isT(d)) return c * d;
+    var s = 0;
+    for (var k = 0; k < d.length; k++) s += crd2off(c[k], d[k]);
+    return s;
+  }
+  function evalL(l, i) { return crd2off(idx2crd(i, l.shape), l.stride); }
+  function cosize(l) {
+    var s = flat(l.shape), d = flat(l.stride), c = 1;
+    for (var k = 0; k < s.length; k++) c += (s[k] - 1) * Math.abs(d[k]);
+    return c;
+  }
+  function compactLeft(shape, cur) {
+    if (cur === undefined) cur = 1;
+    if (!isT(shape)) return cur;
+    var out = [];
+    for (var k = 0; k < shape.length; k++) { out.push(compactLeft(shape[k], cur)); cur *= size(shape[k]); }
+    return out;
+  }
+
+  // bw_coalesce: walk the flat modes right-to-left; merge when s*d == next stride, drop size-1 modes
+  function bw(fs, fd, ns, nd) {
+    for (var I = fs.length - 2; I >= 0; I--) {
+      var s = fs[I], d = fd[I];
+      if (s === 1) continue;
+      if (ns.length === 1 && ns[0] === 1) { ns = [s]; nd = [d]; continue; }
+      if (s * d === nd[0]) { ns = [s * ns[0]].concat(ns.slice(1)); nd = [d].concat(nd.slice(1)); }
+      else { ns = [s].concat(ns); nd = [d].concat(nd); }
+    }
+    if (ns.length === 1 && ns[0] === 1) return L(1, 0);
+    return L(unwrap(ns), unwrap(nd));
+  }
+  function coalesce(l) {
+    var fs = flat(l.shape), fd = flat(l.stride);
+    return bw(fs, fd, [fs[fs.length - 1]], [fd[fd.length - 1]]);
+  }
+  function coalesceX(l) {   // keeps the function also outside the domain (used on the lhs of composition)
+    var fs = flat(l.shape), fd = flat(l.stride), last = fs.length - 1;
+    return bw(fs, fd, [fs[last] === 1 ? 2 : fs[last]], [fd[last]]);
+  }
+  function coalesceByMode(l) {
+    if (!isT(l.shape)) return coalesce(l);
+    var parts = l.shape.map(function (s, k) { return coalesce(L(s, l.stride[k])); });
+    return L(parts.map(function (p) { return p.shape; }), parts.map(function (p) { return p.stride; }));
+  }
+
+  function compImpl(ls, ld, rs, rd) {
+    if (isT(rs)) {           // distribute over the modes of the rhs
+      var parts = rs.map(function (s, k) { return compImpl(ls, ld, s, rd[k]); });
+      return L(parts.map(function (p) { return p.shape; }), parts.map(function (p) { return p.stride; }));
+    }
+    if (rd === 0) return L(rs, 0);
+    if (!isT(ls)) return L(rs, rd * ld);
+    var R = ls.length, resS = [], resD = [], restS = rs, restD = rd;
+    for (var i = 0; i < R - 1; i++) {
+      var cs = ls[i], cd = ld[i];
+      if (!(restD % cs === 0 || restD < cs))
+        throw new Error("Stride divisibility condition violated: remaining stride " + restD + " and the mode shape " + cs + " of A (it neither divides nor is smaller)");
+      var nxtS = cdiv(cs, restD), nxtD = cdiv(restD, cs);
+      if (nxtS === 1 || restS === 1) { restD = nxtD; continue; }
+      var newS = Math.min(nxtS, restS);
+      if (restS % newS !== 0)
+        throw new Error("Shape divisibility condition violated: remaining shape " + restS + " is not divisible by " + newS);
+      resS.push(newS); resD.push(restD * cd);
+      restS = restS / newS; restD = nxtD;
+    }
+    if (resS.length === 0) return L(restS, restD * ld[R - 1]);
+    if (restS === 1) return L(unwrap(resS), unwrap(resD));
+    return L(resS.concat([restS]), resD.concat([restD * ld[R - 1]]));
+  }
+  function composition(A, B) {
+    if (isT(B)) {            // by-mode tiler <B0, B1, ...>
+      if (!isT(A.shape) || B.length > A.shape.length) throw new Error("the by-mode tiler has more modes than the rank of A");
+      var out = [];
+      for (var k = 0; k < A.shape.length; k++)
+        out.push(k < B.length ? composition(L(A.shape[k], A.stride[k]), B[k]) : L(A.shape[k], A.stride[k]));
+      return L(out.map(function (p) { return p.shape; }), out.map(function (p) { return p.stride; }));
+    }
+    var f = coalesceX(A);
+    return compImpl(f.shape, f.stride, B.shape, B.stride);
+  }
+
+  function filterLayout(l) {
+    var fs = flat(l.shape), fd = flat(l.stride);
+    return coalesce(L(fs.map(function (s, k) { return fd[k] === 0 ? 1 : s; }), fd));
+  }
+  function ceilDivT(a, b) {
+    if (!isT(a)) return cdiv(a, b);
+    var out = [], rest = b;
+    for (var k = 0; k < a.length; k++) { out.push(ceilDivT(a[k], rest)); rest = cdiv(rest, size(a[k])); }
+    return out;
+  }
+  function complement(l, cotarget) {
+    var f = filterLayout(l);
+    if (!isT(f.shape) && f.stride === 0) return coalesce(L(cotarget, compactLeft(cotarget)));
+    var ss = isT(f.shape) ? f.shape.slice() : [f.shape];
+    var dd = isT(f.stride) ? f.stride.slice() : [f.stride];
+    if (dd.some(function (d) { return d < 0; })) throw new Error("this lab complement does not support negative strides");
+    var R = ss.length, resS = [], resD = [1];
+    for (var i = 0; i < R - 1; i++) {
+      var m = Math.min.apply(null, dd), j = dd.indexOf(m);
+      var ns = Math.floor(m / resD[i]);
+      if (ns === 0) throw new Error("Non-injective layout detected in complement (overlapping modes)");
+      resS.push(ns); resD.push(m * ss[j]);
+      ss.splice(j, 1); dd.splice(j, 1);
+    }
+    var last = Math.floor(dd[0] / resD[R - 1]);
+    if (last === 0) throw new Error("Non-injective layout detected in complement (overlapping modes)");
+    resS.push(last);
+    var newD = dd[0] * ss[0];
+    var rq = ceilDivT(cotarget, newD);
+    var restS = coalesce(L(rq, compactLeft(rq))).shape;
+    var restD = compactLeft(restS, newD);
+    return coalesce(L([resS, restS], [resD, restD]));
+  }
+  function makeLayout() {
+    var ls = Array.prototype.slice.call(arguments);
+    return L(ls.map(function (x) { return x.shape; }), ls.map(function (x) { return x.stride; }));
+  }
+  function byMode(A, B, fn) {
+    if (!isT(A.shape) || B.length > A.shape.length) throw new Error("the by-mode tiler has more modes than the rank of A");
+    var out = [];
+    for (var k = 0; k < A.shape.length; k++)
+      out.push(k < B.length ? fn(L(A.shape[k], A.stride[k]), B[k]) : L(A.shape[k], A.stride[k]));
+    return L(out.map(function (p) { return p.shape; }), out.map(function (p) { return p.stride; }));
+  }
+  // A / B := A o (B, complement(B, size(A)))   (the header passes shape(coalesce(A)) as cotarget)
+  function logicalDivide(A, B) {
+    if (isT(B)) return byMode(A, B, logicalDivide);
+    return composition(A, makeLayout(B, complement(B, coalesce(A).shape)));
+  }
+  // A x B := (A, complement(A, size(A)*cosize(B)) o B)
+  function logicalProduct(A, B) {
+    if (isT(B)) return byMode(A, B, logicalProduct);
+    return makeLayout(A, composition(complement(A, size(A.shape) * cosize(B)), B));
+  }
+  // ((tile modes...),(rest modes..., extra modes...)) from a by-mode divide/product result
+  function zip2(R, n) {
+    var ts = [], td = [], rs = [], rd = [];
+    for (var k = 0; k < R.shape.length; k++) {
+      if (k < n) { ts.push(R.shape[k][0]); td.push(R.stride[k][0]); rs.push(R.shape[k][1]); rd.push(R.stride[k][1]); }
+      else { rs.push(R.shape[k]); rd.push(R.stride[k]); }
+    }
+    return L([unwrap(ts), unwrap(rs)], [unwrap(td), unwrap(rd)]);
+  }
+  function zippedDivide(A, B) {
+    var R = logicalDivide(A, B);
+    return isT(B) ? zip2(R, B.length) : R;
+  }
+
+  // ---- parser: "(4,(4,2)):(4,(1,16))", "(4,8)" (stride omitted -> LayoutLeft), tuple tiler "(4:1, 8:1)" or "(4, 8)"
+  function parseIntTuple(str) {
+    var pos = 0, s = str.replace(/\s+/g, "");
+    function num() {
+      if (s[pos] === "_") pos++;
+      var m = /^-?\d+/.exec(s.slice(pos));
+      if (!m) throw new Error("expected an integer but found '" + (s.slice(pos, pos + 6) || "end") + "'");
+      pos += m[0].length;
+      return parseInt(m[0], 10);
+    }
+    function node() {
+      if (s[pos] === "(") {
+        pos++;
+        var items = [node()];
+        while (s[pos] === ",") { pos++; items.push(node()); }
+        if (s[pos] !== ")") throw new Error("missing ')' (position " + pos + ")");
+        pos++;
+        return items;
+      }
+      return num();
+    }
+    var t = node();
+    if (pos !== s.length) throw new Error("cannot parse the tail: '" + s.slice(pos) + "'");
+    return t;
+  }
+  function splitTop(s, ch) {
+    var parts = [], lvl = 0, cur = "";
+    for (var k = 0; k < s.length; k++) {
+      var c = s[k];
+      if (c === "(") lvl++;
+      if (c === ")") lvl--;
+      if (c === ch && lvl === 0) { parts.push(cur); cur = ""; } else cur += c;
+    }
+    parts.push(cur);
+    return parts;
+  }
+  function parseLayout(str) {
+    var s = String(str).replace(/\s+/g, "");
+    if (!s) throw new Error("empty layout");
+    var parts = splitTop(s, ":");
+    if (parts.length > 2) throw new Error("only one ':' is allowed (shape:stride)");
+    var shape = parseIntTuple(parts[0]);
+    if (flat(shape).some(function (x) { return x <= 0; })) throw new Error("every element of shape must be a positive integer");
+    var stride = parts.length === 2 ? parseIntTuple(parts[1]) : compactLeft(shape);
+    if (flat(stride).some(function (x) { return x < 0; })) throw new Error("stride must be 0 or more: this lab supports only non-negative strides");
+    if (!congruent(shape, stride)) throw new Error("shape " + fmt(shape) + " and stride " + fmt(stride) + " are not congruent (they need the same bracket structure)");
+    return L(shape, stride);
+  }
+  function parseTiler(str) {
+    var s = String(str).replace(/\s+/g, "");
+    if (s[0] === "<") {
+      if (s[s.length - 1] !== ">") throw new Error("a by-mode tiler must close with (...) or <...>");
+      return splitTop(s.slice(1, -1), ",").map(parseLayout);
+    }
+    if (s[0] === "(" && s[s.length - 1] === ")" && splitTop(s, ":").length === 1) {
+      return splitTop(s.slice(1, -1), ",").map(parseLayout);
+    }
+    return parseLayout(s);
+  }
+  function tilerStr(B) { return isT(B) ? "(" + B.map(lf).join(", ") + ")" : lf(B); }
+
+  var api = {
+    flat: flat, size: size, depth: depth, idx2crd: idx2crd, crd2off: crd2off, evalL: evalL, cosize: cosize,
+    coalesce: coalesce, coalesceByMode: coalesceByMode, composition: composition, complement: complement,
+    logicalDivide: logicalDivide, logicalProduct: logicalProduct, zippedDivide: zippedDivide,
+    makeLayout: makeLayout, parseLayout: parseLayout, parseTiler: parseTiler, fmt: fmt, lf: lf, tilerStr: tilerStr
+  };
+  if (typeof globalThis !== "undefined") globalThis.CuteLayout05 = api;   // also handy from the browser console
+  if (typeof document === "undefined") return;
+  var root = document.getElementById("c5-lab");
+  if (!root) return;
+
+  /* ============================== UI ============================== */
+  var $ = function (id) { return document.getElementById(id); };
+  var PRESETS = [
+    { name: "Column-major (4,8):(1,4)", op: "layout", A: "(4,8):(1,4)" },
+    { name: "Row-major (4,8):(8,1)", op: "layout", A: "(4,8):(8,1)" },
+    { name: "Padded (4,8):(1,5): cosize 39", op: "layout", A: "(4,8):(1,5)" },
+    { name: "Hierarchical (2,(2,2)):(4,(2,1))", op: "layout", A: "(2,(2,2)):(4,(2,1))" },
+    { name: "Interleave (4,(4,2)):(4,(1,16))", op: "layout", A: "(4,(4,2)):(4,(1,16))" },
+    { name: "Mixed ((2,2),(4,2)):((1,8),(2,16)): L(22)=26", op: "layout", A: "((2,2),(4,2)):((1,8),(2,16))", i: 22 },
+    { name: "Broadcast ((2,2),(2,4)):((0,2),(0,4))", op: "layout", A: "((2,2),(2,4)):((0,2),(0,4))" },
+    { name: "coalesce (2,(1,6)):(1,(6,2)) → 12:1", op: "coalesce", A: "(2,(1,6)):(1,(6,2))" },
+    { name: "Composition 20:2 ∘ (5,4):(4,1)", op: "compose", A: "20:2", B: "(5,4):(4,1)" },
+    { name: "Composition (6,2):(8,2) ∘ (4,3):(3,1)", op: "compose", A: "(6,2):(8,2)", B: "(4,3):(3,1)" },
+    { name: "Composition (10,2):(16,4) ∘ (5,4):(1,5)", op: "compose", A: "(10,2):(16,4)", B: "(5,4):(1,5)" },
+    { name: "Composition failure (4,6):(6,1) ∘ 3:3", op: "compose", A: "(4,6):(6,1)", B: "3:3" },
+    { name: "complement(4:2, 24)", op: "complement", A: "4:2", M: "24" },
+    { name: "complement((2,2):(1,6), 24)", op: "complement", A: "(2,2):(1,6)", M: "24" },
+    { name: "logical_divide((4,2,3):(2,1,8), 4:2)", op: "divide", A: "(4,2,3):(2,1,8)", B: "4:2" },
+    { name: "logical_product((2,2):(4,1), 6:1)", op: "product", A: "(2,2):(4,1)", B: "6:1" },
+    { name: "2-D zipped_divide((8,24):(1,8), (4:1, 8:1))", op: "divide", A: "(8,24):(1,8)", B: "(4:1, 8:1)", fold: "col", H: 8 },
+    { name: "2-D zipped_divide((8,24):(1,8), (4, 8))", op: "divide", A: "(8,24):(1,8)", B: "(4, 8)", fold: "col", H: 8 },
+    { name: "logical_product((2,5):(5,1), (3,4):(1,3))", op: "product", A: "(2,5):(5,1)", B: "(3,4):(1,3)" },
+    { name: "TV (from the docs) ((2,4),(2,2)):((8,1),(4,16)) → M4×N8", op: "layout", A: "((2,4),(2,2)):((8,1),(4,16))", fold: "col", H: 4, color: "m0" },
+    { name: "TV SM80 16x8 C ((4,8),(2,2)):((32,1),(16,8))", op: "layout", A: "((4,8),(2,2)):((32,1),(16,8))", fold: "col", H: 16, color: "m0" },
+    { name: "Row-major data ∘ TV: (4,8):(8,1) ∘ ((2,4),(2,2)):((8,1),(4,16))", op: "compose", A: "(4,8):(8,1)", B: "((2,4),(2,2)):((8,1),(4,16))", fold: "row", H: 8, color: "m0" }
+  ];
+  var sel = $("c5-preset");
+  PRESETS.forEach(function (p, k) {
+    var o = document.createElement("option");
+    o.value = String(k); o.textContent = p.name; sel.appendChild(o);
+  });
+
+  var state = { i: 0, timer: null, R: null, A: null, B: null, extra: null, n: 0 };
+  var MAX_CELLS = 1024, MAX_COSIZE = 2048;
+
+  function color(k, n) {
+    var h = Math.round((k * 360 / Math.max(1, n)) * 0.83) % 360;
+    return "hsl(" + h + ",70%,52%)";
+  }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function setErr(msg) { var e = $("c5-err"); e.textContent = msg || ""; e.style.display = msg ? "block" : "none"; }
+
+  function clearView() {   // never leave a stale result on screen after an error
+    state.R = null; state.n = 0;
+    ["c5-grid", "c5-strip", "c5-extra"].forEach(function (id) { $(id).innerHTML = ""; });
+    ["c5-size", "c5-cosize", "c5-rank", "c5-inj", "c5-holes", "c5-coal"].forEach(function (id) { $(id).textContent = "–"; });
+    $("c5-formula").textContent = "No result: check the error above";
+    $("c5-grid-cap").textContent = ""; $("c5-strip-cap").textContent = "";
+  }
+
+  function compute() {
+    var op = $("c5-op").value;
+    var A = parseLayout($("c5-A").value);
+    var B = null, R, extra = [];
+    if (op === "layout") { R = A; }
+    else if (op === "coalesce") {
+      R = coalesce(A);
+      extra.push(["coalesce(A)", lf(R)], ["by-mode coalesce(A)", lf(coalesceByMode(A))]);
+    } else if (op === "complement") {
+      var M = parseIntTuple($("c5-M").value);
+      R = complement(A, M);
+      var J = makeLayout(A, R);
+      extra.push(["complement(A, " + fmt(M) + ")", lf(R)], ["(A, A*)", lf(J) + "  · cosize " + cosize(J)]);
+    } else {
+      B = parseTiler($("c5-B").value);
+      if (op === "compose") { R = composition(A, B); extra.push(["A ∘ B", lf(R)]); }
+      if (op === "divide") {
+        R = zippedDivide(A, B);
+        if (isT(B)) extra.push(["logical_divide", lf(logicalDivide(A, B))], ["zipped_divide (grid)", lf(R)]);
+        else extra.push(["(B, B*)", lf(makeLayout(B, complement(B, coalesce(A).shape)))], ["logical_divide = A ∘ (B,B*)", lf(R)]);
+      }
+      if (op === "product") {
+        R = logicalProduct(A, B);
+        if (!isT(B)) extra.push(["complement(A, size(A)·cosize(B))", lf(complement(A, size(A.shape) * cosize(B)))]);
+        extra.push(["logical_product", lf(R)]);
+      }
+    }
+    return { A: A, B: B, R: R, extra: extra, op: op };
+  }
+
+  function gridDims(R) {
+    if (!isT(R.shape)) return { rows: 1, cols: size(R.shape), rank1: true };
+    var rows = size(R.shape[0]);
+    return { rows: rows, cols: size(R.shape) / rows, rank1: false };
+  }
+
+  function render() {
+    var res;
+    try { res = compute(); setErr(""); }
+    catch (e) { setErr(e.message); clearView(); return; }
+    var R = res.R, n = size(R.shape), cs = cosize(R);
+    state.R = R; state.A = res.A; state.B = res.B; state.n = n; state.op = res.op;
+    if (n > MAX_CELLS || cs > MAX_COSIZE) { setErr("size " + n + " / cosize " + cs + " is too large to draw (use at most " + MAX_CELLS + " / " + MAX_COSIZE + ")"); clearView(); return; }
+    if (state.i >= n) state.i = n - 1;
+    var slider = $("c5-i"); slider.max = String(n - 1); slider.value = String(state.i);
+
+    // offsets and inverse map
+    var offs = new Array(n), inv = {};
+    for (var i = 0; i < n; i++) { offs[i] = evalL(R, i); (inv[offs[i]] = inv[offs[i]] || []).push(i); }
+    var distinct = Object.keys(inv).length;
+    var colorBy = $("c5-color").value;
+    var gd = gridDims(R);
+    function cellColorKey(i) {
+      if (colorBy === "m0" && !gd.rank1) return [i % gd.rows, gd.rows];
+      if (colorBy === "m1" && !gd.rank1) return [Math.floor(i / gd.rows), gd.cols];
+      return [offs[i], cs];
+    }
+    state.offs = offs; state.inv = inv; state.cellColorKey = cellColorKey;
+
+    // domain grid
+    var g = $("c5-grid");
+    g.style.gridTemplateColumns = "repeat(" + gd.cols + ", minmax(26px, 1fr))";
+    var html = "";
+    for (var m = 0; m < gd.rows; m++) {
+      for (var c = 0; c < gd.cols; c++) {
+        var idx = m + gd.rows * c;
+        var ck = cellColorKey(idx);
+        html += '<button type="button" class="c5-cell" data-i="' + idx + '" style="--c:' + color(ck[0], ck[1]) +
+          '" title="i=' + idx + ' · coordinate ' + esc(fmt(idx2crd(idx, R.shape))) + ' → offset ' + offs[idx] + '">' + offs[idx] + "</button>";
+      }
+    }
+    g.innerHTML = html;
+    $("c5-grid-cap").textContent = gd.rank1
+      ? "rank-1: 1 × " + gd.cols + " (cell value = offset)"
+      : "rows = mode-0 (" + gd.rows + "), columns = the other modes flattened in colex order (" + gd.cols + "), cell value = offset";
+
+    // memory strip / folded codomain
+    var fold = $("c5-fold").value, H = Math.max(1, parseInt($("c5-H").value, 10) || 1);
+    var strip = $("c5-strip"), sh = "";
+    var span = cs;
+    if (res.op === "complement") span = Math.max(cs, cosize(makeLayout(res.A, R)));
+    var aImg = {};
+    if (res.op === "complement") for (var a = 0; a < size(res.A.shape); a++) aImg[evalL(res.A, a)] = true;
+    if (fold === "none") { strip.style.gridTemplateColumns = "repeat(auto-fill, minmax(30px, 1fr))"; }
+    else if (fold === "col") { strip.style.gridTemplateColumns = "repeat(" + Math.ceil(span / H) + ", minmax(30px, 1fr))"; }
+    else { strip.style.gridTemplateColumns = "repeat(" + H + ", minmax(30px, 1fr))"; }
+    var order = [];
+    if (fold === "col") {
+      var ncol = Math.ceil(span / H);
+      for (var r = 0; r < H; r++) for (var cc = 0; cc < ncol; cc++) order.push(r + H * cc);
+    } else { for (var o = 0; o < span; o++) order.push(o); }
+    order.forEach(function (o) {
+      if (o >= span) { sh += '<div class="c5-slot c5-void"></div>'; return; }
+      var who = inv[o];
+      if (who) {
+        var ck = cellColorKey(who[0]);
+        var lab = colorBy === "m0" && !gd.rank1 ? "t" + (who[0] % gd.rows) : "i" + who[0];
+        sh += '<button type="button" class="c5-slot' + (who.length > 1 ? " c5-multi" : "") + '" data-o="' + o + '" style="--c:' + color(ck[0], ck[1]) +
+          '" title="offset ' + o + ' ← i = ' + who.join(", ") + '"><b>' + o + "</b><span>" + lab + (who.length > 1 ? "×" + who.length : "") + "</span></button>";
+      } else if (aImg[o]) {
+        sh += '<div class="c5-slot c5-aimg" title="offset ' + o + ' is taken by A"><b>' + o + "</b><span>A</span></div>";
+      } else {
+        sh += '<div class="c5-slot c5-hole" title="offset ' + o + ': a hole that no coordinate points to"><b>' + o + "</b><span>·</span></div>";
+      }
+    });
+    strip.innerHTML = sh;
+    $("c5-strip-cap").textContent = (fold === "none" ? "1-D memory [0, " + span + ")" : fold === "col"
+      ? "codomain folded column first (height " + H + "): cell (r,c) = offset r + " + H + "·c"
+      : "codomain folded row first (width " + H + "): cell (r,c) = offset " + H + "·r + c") +
+      (res.op === "complement" ? " · gray 'A' = offset taken by A, colored = complement" : "");
+
+    // stats
+    $("c5-size").textContent = String(n) + " coordinates";
+    $("c5-cosize").textContent = String(cs) + " cells";
+    $("c5-rank").textContent = (isT(R.shape) ? R.shape.length : 1) + " / " + depth(R.shape);
+    $("c5-inj").textContent = distinct === n ? "injective ✓" : "overlap " + (n - distinct) + " coordinates";
+    $("c5-holes").textContent = String(cs - distinct) + " cells";
+    $("c5-coal").textContent = lf(coalesce(R));
+    var ex = '<div><span class="c5-k">Result R</span><code>' + esc(lf(R)) + "</code></div>";
+    res.extra.forEach(function (p) { ex += '<div><span class="c5-k">' + esc(p[0]) + "</span><code>" + esc(p[1]) + "</code></div>"; });
+    if (res.op === "compose") {
+      var bad = 0, nB = size(isT(res.B) ? 1 : res.B.shape);
+      if (!isT(res.B)) for (var q = 0; q < nB; q++) if (evalL(R, q) !== evalL(res.A, evalL(res.B, q))) bad++;
+      ex += '<div><span class="c5-k">Check</span>' + (isT(res.B) ? "by-mode tiler: composed mode by mode"
+        : (bad === 0 ? "R(i) = A(B(i)) for every i ✓ (" + nB + " values)" : "mismatch in " + bad + " values: a precondition is violated")) + "</div>";
+    }
+    $("c5-extra").innerHTML = ex;
+    select(state.i);
+  }
+
+  function termStr(crd, stride) {
+    var c = flat(crd), d = flat(stride);
+    return c.map(function (x, k) { return x + "·" + d[k]; }).join(" + ");
+  }
+  function select(i) {
+    var R = state.R; if (!R) return;
+    state.i = i;
+    $("c5-i").value = String(i);
+    $("c5-ival").textContent = String(i);
+    var crd = idx2crd(i, R.shape), off = state.offs[i];
+    var f = "i = " + i + "  →  colex coordinate " + fmt(crd) + "  →  " + termStr(crd, R.stride) + "  =  <b>" + off + "</b>";
+    if (state.op === "compose" && !isT(state.B)) {
+      var b = evalL(state.B, i), ac = idx2crd(b, state.A.shape);
+      f += "<br>Check: B(" + i + ") = " + termStr(idx2crd(i, state.B.shape), state.B.stride) + " = " + b +
+        "  →  A(" + b + ") = A" + fmt(ac) + " = " + termStr(ac, state.A.stride) + " = <b>" + evalL(state.A, b) + "</b>";
+    }
+    $("c5-formula").innerHTML = f;
+    Array.prototype.forEach.call(document.querySelectorAll("#c5-grid .c5-cell"), function (el) {
+      el.classList.toggle("c5-on", Number(el.getAttribute("data-i")) === i);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("#c5-strip .c5-slot"), function (el) {
+      el.classList.toggle("c5-on", Number(el.getAttribute("data-o")) === off && el.hasAttribute("data-o"));
+    });
+  }
+
+  function applyPreset(k) {
+    var p = PRESETS[k];
+    $("c5-op").value = p.op;
+    $("c5-A").value = p.A;
+    if (p.B) $("c5-B").value = p.B;
+    if (p.M) $("c5-M").value = p.M;
+    $("c5-fold").value = p.fold || "none";
+    $("c5-H").value = String(p.H || 8);
+    $("c5-color").value = p.color || (p.op === "divide" || p.op === "product" ? "m1" : "off");
+    state.i = p.i || 0;
+    syncVis(); render();
+  }
+  function syncVis() {
+    var op = $("c5-op").value;
+    $("c5-Bgrp").style.display = (op === "compose" || op === "divide" || op === "product") ? "" : "none";
+    $("c5-Mgrp").style.display = op === "complement" ? "" : "none";
+  }
+
+  $("c5-grid").addEventListener("click", function (e) {
+    var t = e.target.closest(".c5-cell"); if (t) select(Number(t.getAttribute("data-i")));
+  });
+  $("c5-strip").addEventListener("click", function (e) {
+    var t = e.target.closest(".c5-slot[data-o]"); if (t) { var w = state.inv[Number(t.getAttribute("data-o"))]; if (w) select(w[0]); }
+  });
+  $("c5-i").addEventListener("input", function () { select(Number(this.value)); });
+  $("c5-preset").addEventListener("change", function () { applyPreset(Number(this.value)); });
+  ["c5-op", "c5-color", "c5-fold", "c5-H"].forEach(function (id) { $(id).addEventListener("change", function () { syncVis(); render(); }); });
+  ["c5-A", "c5-B", "c5-M"].forEach(function (id) {
+    $(id).addEventListener("keydown", function (e) { if (e.key === "Enter") render(); });
+  });
+  $("c5-run").addEventListener("click", render);
+  $("c5-play").addEventListener("click", function () {
+    var btn = this;
+    if (state.timer) { clearInterval(state.timer); state.timer = null; btn.textContent = "▶ Play"; return; }
+    btn.textContent = "■ Stop";
+    state.timer = setInterval(function () { if (state.n) select((state.i + 1) % state.n); }, 450);
+  });
+  $("c5-prev").addEventListener("click", function () { if (state.n) select((state.i - 1 + state.n) % state.n); });
+  $("c5-next").addEventListener("click", function () { if (state.n) select((state.i + 1) % state.n); });
+  applyPreset(0);
+})();
+
+</script>
+</body>
+</html>

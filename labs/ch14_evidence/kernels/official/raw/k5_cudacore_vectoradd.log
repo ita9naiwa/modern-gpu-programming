@@ -1,0 +1,6 @@
+$ python cudacore_vectorAdd.py
+Traceback (most recent call last):
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/official/cudacore_vectorAdd.py", line 54, in <module>
+    from cuda_samples_utils import verify_array_result
+ModuleNotFoundError: No module named 'cuda_samples_utils'
+[exit=1]

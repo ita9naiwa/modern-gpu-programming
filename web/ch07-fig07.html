@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Register Budget (warpgroup_reg_dealloc/alloc) &amp; Persistent Wave Quantization Calculator</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.c7-note { font-size: 13px; color: var(--muted); }
+.lab-box input.lab-input { width: 100%; }
+</style>
+</head>
+<body>
+<div id="ch07-fig07"><div class="lab-box">
+  <div class="lab-header"><span class="lab-title">Register Budget (<code>warpgroup_reg_dealloc/alloc</code>) &amp; Persistent Wave Quantization Calculator</span></div>
+  <div class="lab-controls">
+    <div class="control-group"><label for="c7-rp">Producer registers (regs/thread)</label><input class="lab-input" type="number" id="c7-rp" value="40" min="24" max="256" step="8"></div>
+    <div class="control-group"><label for="c7-rc">Consumer registers (regs/thread)</label><input class="lab-input" type="number" id="c7-rc" value="232" min="24" max="256" step="8"></div>
+    <div class="control-group"><label for="c7-nc">Consumer WG count (warpgroups)</label><input class="lab-input" type="number" id="c7-nc" value="2" min="1" max="3"></div>
+  </div>
+  <div class="grid-2">
+    <div class="stat-card"><div class="stat-value" id="c7-rused">–</div><div class="stat-label">128 × producer + WG × 128 × consumer (32-bit registers per CTA)</div></div>
+    <div class="stat-card"><div class="stat-value" id="c7-rok">–</div><div class="stat-label">Verdict (24..256, multiple of 8, ≤ 65,536 regs/SM)</div></div>
+  </div>
+  <div class="lab-controls">
+    <div class="control-group"><label for="c7-wm">M (elements)</label><input class="lab-input" type="number" id="c7-wm" value="4096" min="1"></div>
+    <div class="control-group"><label for="c7-wn">N (elements)</label><input class="lab-input" type="number" id="c7-wn" value="4096" min="1"></div>
+    <div class="control-group"><label for="c7-wbm">bM (elements)</label><input class="lab-input" type="number" id="c7-wbm" value="128" min="1"></div>
+    <div class="control-group"><label for="c7-wbn">bN (elements)</label><input class="lab-input" type="number" id="c7-wbn" value="256" min="1"></div>
+    <div class="control-group"><label for="c7-wsm">SM count (per GPU)</label><input class="lab-input" type="number" id="c7-wsm" value="148" min="1"></div>
+  </div>
+  <div class="grid-3">
+    <div class="stat-card"><div class="stat-value" id="c7-wtiles">–</div><div class="stat-label">Tile count ⌈M/bM⌉ · ⌈N/bN⌉ (tiles)</div></div>
+    <div class="stat-card"><div class="stat-value" id="c7-wwaves">–</div><div class="stat-label">waves = ⌈tiles / SMs⌉ (waves)</div></div>
+    <div class="stat-card"><div class="stat-value" id="c7-weff">–</div><div class="stat-label">Efficiency = tiles / (waves · SMs)</div></div>
+  </div>
+  <p class="c7-note">Default: 148 SMs/GPU and 65,536 × 32-bit registers/SM (256 KiB/SM) on NVIDIA B300 (SM103), matching <code>arch.warpgroup_reg_dealloc(40)</code> and <code>arch.warpgroup_reg_alloc(232)</code>.</p>
+</div></div>
+<script src="book.js"></script>
+<script>
+(function () {
+  "use strict";
+  function regBudget(prodRegs, consRegs, nCons) {
+    var used = 128 * prodRegs + nCons * 128 * consRegs;
+    var okRange = [prodRegs, consRegs].every(function (r) { return r >= 24 && r <= 256 && r % 8 === 0; });
+    return { used: used, limit: 65536, fits: used <= 65536, okRange: okRange, threads: 128 * (1 + nCons) };
+  }
+  function waves(M, Nn, bM, bN, sms) {
+    var tiles = Math.ceil(M / bM) * Math.ceil(Nn / bN);
+    var w = Math.ceil(tiles / sms);
+    return { tiles: tiles, waves: w, eff: tiles / (w * sms), lastWave: tiles - (w - 1) * sms };
+  }
+  var api = { regBudget: regBudget, waves: waves };
+  if (typeof document === "undefined") { if (typeof module !== "undefined") module.exports = api; return; }
+  var $ = function (id) { return document.getElementById(id); };
+  if (!$("c7-rp")) return;
+  function runAux() {
+    var rb = regBudget(Number($("c7-rp").value), Number($("c7-rc").value), Number($("c7-nc").value));
+    $("c7-rused").textContent = rb.used.toLocaleString() + " / 65,536 regs/SM";
+    $("c7-rok").textContent = !rb.okRange ? "✗ values must be 24..256 and a multiple of 8" : (rb.fits ? "✓ fits inside 65,536-reg SM file" : "✗ exceeds 65,536: warpgroup_reg_alloc / setmaxnreg.inc stalls or fails");
+    $("c7-rok").style.color = rb.okRange && rb.fits ? "var(--green)" : "var(--rose)";
+    var w = waves(Number($("c7-wm").value), Number($("c7-wn").value), Number($("c7-wbm").value), Number($("c7-wbn").value), Number($("c7-wsm").value));
+    $("c7-wtiles").textContent = w.tiles.toLocaleString() + " tiles";
+    $("c7-wwaves").textContent = w.waves + " (last wave " + w.lastWave + " tiles)";
+    $("c7-weff").textContent = (100 * w.eff).toFixed(1) + "%";
+  }
+  ["c7-rp", "c7-rc", "c7-nc", "c7-wm", "c7-wn", "c7-wbm", "c7-wbn", "c7-wsm"].forEach(function (id) {
+    $(id).addEventListener("change", runAux); $(id).addEventListener("input", runAux);
+  });
+  runAux();
+})();
+</script>
+</body>
+</html>

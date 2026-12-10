@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 326" role="img" aria-label="Compile paths from Python source to SM103 SASS across CuTe DSL, Triton, Helion, cuTile, TileLang, and cuda.core" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <defs>
+    <marker id="c14a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+  </defs>
+  <text x="16" y="36" font-size="12.5" font-weight="700" fill="#111827">CuTe DSL</text>
+  <rect x="144" y="14" width="112" height="34" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="200.0" y="35" text-anchor="middle" font-size="11.5" fill="#111827">Python (@cute)</text>
+  <line x1="258" y1="31" x2="274" y2="31" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="278" y="14" width="132" height="34" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="344.0" y="35" text-anchor="middle" font-size="11.5" fill="#111827">MLIR (cute/nvvm)</text>
+  <line x1="412" y1="31" x2="428" y2="31" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="432" y="14" width="74" height="34" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="469.0" y="35" text-anchor="middle" font-size="11.5" fill="#111827">PTX</text>
+  <line x1="508" y1="31" x2="524" y2="31" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="528" y="14" width="104" height="34" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="580.0" y="35" text-anchor="middle" font-size="11.5" fill="#111827">SM103 SASS</text>
+  <text x="16" y="84" font-size="12.5" font-weight="700" fill="#111827">Triton</text>
+  <rect x="144" y="62" width="114" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="201.0" y="83" text-anchor="middle" font-size="11.5" fill="#111827">Python (@triton)</text>
+  <line x1="260" y1="79" x2="276" y2="79" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="280" y="62" width="68" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="314.0" y="83" text-anchor="middle" font-size="11.5" fill="#111827">TTIR</text>
+  <line x1="350" y1="79" x2="366" y2="79" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="370" y="62" width="74" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="407.0" y="83" text-anchor="middle" font-size="11.5" fill="#111827">TTGIR</text>
+  <line x1="446" y1="79" x2="462" y2="79" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="466" y="62" width="68" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="500.0" y="83" text-anchor="middle" font-size="11.5" fill="#111827">LLIR</text>
+  <line x1="536" y1="79" x2="552" y2="79" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="556" y="62" width="68" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="590.0" y="83" text-anchor="middle" font-size="11.5" fill="#111827">PTX</text>
+  <line x1="626" y1="79" x2="642" y2="79" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="646" y="62" width="104" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="698.0" y="83" text-anchor="middle" font-size="11.5" fill="#111827">SM103 SASS</text>
+  <text x="16" y="132" font-size="12.5" font-weight="700" fill="#111827">Helion</text>
+  <rect x="144" y="110" width="108" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="198.0" y="131" text-anchor="middle" font-size="11.5" fill="#111827">Helion Python</text>
+  <line x1="254" y1="127" x2="270" y2="127" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="274" y="110" width="108" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="328.0" y="131" text-anchor="middle" font-size="11.5" fill="#111827">Triton Python</text>
+  <line x1="384" y1="127" x2="400" y2="127" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="404" y="110" width="102" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="455.0" y="131" text-anchor="middle" font-size="11.5" fill="#111827">TTIR / TTGIR</text>
+  <line x1="508" y1="127" x2="524" y2="127" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="528" y="110" width="68" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="562.0" y="131" text-anchor="middle" font-size="11.5" fill="#111827">PTX</text>
+  <line x1="598" y1="127" x2="614" y2="127" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="618" y="110" width="104" height="34" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="670.0" y="131" text-anchor="middle" font-size="11.5" fill="#111827">SM103 SASS</text>
+  <text x="16" y="180" font-size="12.5" font-weight="700" fill="#111827">cuTile</text>
+  <rect x="144" y="158" width="106" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="197.0" y="179" text-anchor="middle" font-size="11.5" fill="#111827">Python (@ct)</text>
+  <line x1="252" y1="175" x2="268" y2="175" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="272" y="158" width="88" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="316.0" y="179" text-anchor="middle" font-size="11.5" fill="#111827">Tile IR</text>
+  <line x1="362" y1="175" x2="378" y2="175" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="382" y="158" width="128" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="446.0" y="179" text-anchor="middle" font-size="11.5" fill="#111827">tileiras (no PTX)</text>
+  <line x1="512" y1="175" x2="528" y2="175" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="532" y="158" width="104" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="584.0" y="179" text-anchor="middle" font-size="11.5" fill="#111827">SM103 SASS</text>
+  <text x="16" y="228" font-size="12.5" font-weight="700" fill="#111827">TileLang</text>
+  <rect x="144" y="206" width="126" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="207.0" y="227" text-anchor="middle" font-size="11.5" fill="#111827">Python (@tilelang)</text>
+  <line x1="272" y1="223" x2="288" y2="223" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="292" y="206" width="146" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="365.0" y="227" text-anchor="middle" font-size="11.5" fill="#111827">Generated CUDA C++</text>
+  <line x1="440" y1="223" x2="456" y2="223" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="460" y="206" width="134" height="34" rx="6" fill="#f8fafc" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <text x="527.0" y="227" text-anchor="middle" font-size="11.5" fill="#4b5563">nvcc (internal PTX)</text>
+  <line x1="596" y1="223" x2="612" y2="223" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="616" y="206" width="104" height="34" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="668.0" y="227" text-anchor="middle" font-size="11.5" fill="#111827">SM103 SASS</text>
+  <text x="16" y="276" font-size="12.5" font-weight="700" fill="#111827">cuda.core</text>
+  <rect x="144" y="254" width="118" height="34" rx="6" fill="#f8fafc" stroke="#4b5563" stroke-width="1.6"/>
+  <text x="203.0" y="275" text-anchor="middle" font-size="11.5" fill="#111827">CUDA C++ (.cu)</text>
+  <line x1="264" y1="271" x2="280" y2="271" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="284" y="254" width="84" height="34" rx="6" fill="#f8fafc" stroke="#4b5563" stroke-width="1.6"/>
+  <text x="326.0" y="275" text-anchor="middle" font-size="11.5" fill="#111827">NVRTC</text>
+  <line x1="370" y1="271" x2="386" y2="271" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="390" y="254" width="102" height="34" rx="6" fill="#f8fafc" stroke="#4b5563" stroke-width="1.6"/>
+  <text x="441.0" y="275" text-anchor="middle" font-size="11.5" fill="#111827">PTX / cubin</text>
+  <line x1="494" y1="271" x2="510" y2="271" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c14a2)"/>
+  <rect x="514" y="254" width="104" height="34" rx="6" fill="#f8fafc" stroke="#4b5563" stroke-width="1.6"/>
+  <text x="566.0" y="275" text-anchor="middle" font-size="11.5" fill="#111827">SM103 SASS</text>
+  <text x="16" y="312" font-size="11" fill="#4b5563">Solid boxes = inspectable dumps in our B300 evidence; dashed box = internal step (unsaved PTX); cuTile emits no PTX stage.</text>
+</svg>

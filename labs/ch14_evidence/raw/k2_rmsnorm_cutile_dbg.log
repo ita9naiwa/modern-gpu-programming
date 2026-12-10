@@ -1,0 +1,76 @@
+$ (cd .; python $T/run/cutile_dbg.py ~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2_rmsnorm_cutile.py)
+SUBPROCESS FAILED: ['$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/tileiras', '/tmp/tmpx0muavt0/probe130400v_02a9_s.bytecode', '-o', '/tmp/tmpx0muavt0/probe130400hdnzb9ss.cubin', '--gpu-name', 'sm_120'] returncode 5
+STDOUT: b''
+STDERR: b'error: failed to compile Tile IR program\n'
+SUBPROCESS FAILED: ['$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/tileiras', '/tmp/tmpx0muavt0/probe1303008cpya6zi.bytecode', '-o', '/tmp/tmpx0muavt0/probe130300j9kim8ow.cubin', '--gpu-name', 'sm_120'] returncode 5
+STDOUT: b''
+STDERR: b'error: failed to compile Tile IR program\n'
+SUBPROCESS FAILED: ['$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/tileiras', '/tmp/tmpx0muavt0/probe130200_cv9wdj9.bytecode', '-o', '/tmp/tmpx0muavt0/probe130200g44biiee.cubin', '--gpu-name', 'sm_120'] returncode 5
+STDOUT: b''
+STDERR: b'error: failed to compile Tile IR program\n'
+SUBPROCESS FAILED: ['$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/tileiras', '/tmp/tmpx0muavt0/probe130100jrs4j_w3.bytecode', '-o', '/tmp/tmpx0muavt0/probe130100mjnjysoa.cubin', '--gpu-name', 'sm_120'] returncode 5
+STDOUT: b''
+STDERR: b'error: failed to compile Tile IR program\n'
+~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py:954: UserWarning: Failed to detect the maximum supported TileIR bytecode version; falling back to 13.1.
+  warnings.warn("Failed to detect the maximum supported TileIR bytecode version;"
+SUBPROCESS FAILED: ['$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/tileiras', '/tmp/tmpx0muavt0/add_rmsnormhmd74y8b.bytecode', '-o', '/tmp/tmpx0muavt0/add_rmsnormhmd74y8b.cubin', '--gpu-name', 'sm_103', '-O3', '--lineinfo'] returncode 5
+STDOUT: b''
+STDERR: b'error: failed to compile Tile IR program\n'
+Traceback (most recent call last):
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py", line 749, in run
+    subprocess.run(command + flags, env=env, check=True, capture_output=True,
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                   timeout=timeout_sec)
+                   ^^^^^^^^^^^^^^^^^^^^
+  File "$T/run/cutile_dbg.py", line 5, in run
+    try: return _run(cmd, *a, **k)
+                ~~~~^^^^^^^^^^^^^^
+  File "/opt/conda/lib/python3.13/subprocess.py", line 577, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command '['$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/tileiras', '/tmp/tmpx0muavt0/add_rmsnormhmd74y8b.bytecode', '-o', '/tmp/tmpx0muavt0/add_rmsnormhmd74y8b.cubin', '--gpu-name', 'sm_103', '-O3', '--lineinfo']' returned non-zero exit status 5.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "$T/run/cutile_dbg.py", line 13, in <module>
+    sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")
+                             ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen runpy>", line 287, in run_path
+  File "<frozen runpy>", line 98, in _run_module_code
+  File "<frozen runpy>", line 88, in _run_code
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2_rmsnorm_cutile.py", line 32, in <module>
+    L.rmsnorm_report("k2_rmsnorm_cutile", fused, 4096, 4096, ncu_once=(a.mode == "once"))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/../tools/b300lib.py", line 92, in rmsnorm_report
+    y, h = fn(x, r, w); torch.cuda.synchronize()
+           ~~^^^^^^^^^
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/k2_rmsnorm_cutile.py", line 27, in fused
+    ct.launch(torch.cuda.current_stream(), (M, 1, 1), add_rmsnorm, (x, r, w, y, h, eps, D))
+    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_execution.py", line 139, in _compile
+    result = compile_tile(
+        self._annotated_function,
+    ...<2 lines>...
+        self._compiler_options,
+        context)
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py", line 107, in wrapper
+    return func(*args, **kwargs)
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py", line 678, in compile_tile
+    raise e
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py", line 662, in compile_tile
+    cubin_file = compile_cubin(f.name, compiler_options, sm_arch,
+                               timeout_sec=context.config.compiler_timeout_sec,
+    ...<2 lines>...
+                               linker_inputs=tuple(
+                                   path for path, _ in bytecode_result.linker_inputs))
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py", line 1067, in compile_cubin
+    binary.run(args, flags, timeout_sec)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "~/venv-qshf/lib/python3.13/site-packages/cuda/tile/_compile.py", line 754, in run
+    raise TileCompilerExecutionError(e.returncode, message, loc, ' '.join(flags),
+                                     _try_get_compiler_version(self.path))
+cuda.tile._exception.CompilerExecutionError: Return code 5
+failed to compile Tile IR program
+Unknown location
+[exit=1]

@@ -1,0 +1,28 @@
+GPU: NVIDIA B300 SXM6 PC (SM103), SMs=148, optin_smem=232448 B
+
+=== [1] Little's Law Occupancy x ILP Surface (1 GiB HBM read, float4) ===
+ILP=1:  occ=12.5%(1cta/SM)=1.319 TB/s  occ=25.0%(2cta/SM)=2.549 TB/s  occ=50.0%(4cta/SM)=4.596 TB/s  occ=100.0%(8cta/SM)=6.459 TB/s
+ILP=2:  occ=12.5%(1cta/SM)=2.248 TB/s  occ=25.0%(2cta/SM)=4.112 TB/s  occ=50.0%(4cta/SM)=6.238 TB/s  occ=100.0%(8cta/SM)=6.873 TB/s
+ILP=4:  occ=12.5%(1cta/SM)=3.789 TB/s  occ=25.0%(2cta/SM)=5.997 TB/s  occ=50.0%(4cta/SM)=6.838 TB/s  occ=62.5%(5cta/SM)=6.946 TB/s
+ILP=8:  occ=12.5%(1cta/SM)=3.209 TB/s  occ=25.0%(2cta/SM)=5.496 TB/s  occ=50.0%(4cta/SM)=6.776 TB/s  occ=50.0%(4cta/SM)=6.931 TB/s
+
+=== [2] Compute-Isolated P-Way Warp Divergence (P=1..32) ===
+P= 1  time=0.0390 ms  slowdown=1.00x  rel_throughput=1.000 (ideal 1.000)
+P= 2  time=0.0719 ms  slowdown=1.84x  rel_throughput=0.542 (ideal 0.500)
+P= 4  time=0.1371 ms  slowdown=3.52x  rel_throughput=0.284 (ideal 0.250)
+P= 8  time=0.2673 ms  slowdown=6.85x  rel_throughput=0.146 (ideal 0.125)
+P=16  time=0.5296 ms  slowdown=13.58x  rel_throughput=0.074 (ideal 0.062)
+P=32  time=1.0485 ms  slowdown=26.88x  rel_throughput=0.037 (ideal 0.031)
+
+=== [3] 148-SM Wave-Quantization Staircase (1 CTA/SM) ===
+active_ctas_per_sm=1
+CTAs=140  waves=1  wave_eff= 94.6%  time=0.0478 ms  ratio_vs_148=1.00x
+CTAs=148  waves=1  wave_eff=100.0%  time=0.0481 ms  ratio_vs_148=1.00x
+CTAs=149  waves=2  wave_eff= 50.3%  time=0.0901 ms  ratio_vs_148=1.87x
+CTAs=222  waves=2  wave_eff= 75.0%  time=0.0900 ms  ratio_vs_148=1.87x
+CTAs=296  waves=2  wave_eff=100.0%  time=0.0906 ms  ratio_vs_148=1.88x
+CTAs=297  waves=3  wave_eff= 66.9%  time=0.1321 ms  ratio_vs_148=2.75x
+CTAs=370  waves=3  wave_eff= 83.3%  time=0.1331 ms  ratio_vs_148=2.77x
+CTAs=444  waves=3  wave_eff=100.0%  time=0.1328 ms  ratio_vs_148=2.76x
+CTAs=445  waves=4  wave_eff= 75.2%  time=0.1749 ms  ratio_vs_148=3.64x
+CH01 ALL PASS

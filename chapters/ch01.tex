@@ -1,0 +1,1374 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch01_gpu_hardware_roofline.html; hand-edited afterwards.
+\chapter{GPU Hardware, SIMT, Roofline \& First CuTe Python Kernels}\label{ch01}
+
+\begin{chapterlead}
+A slow GPU kernel stalls on either execution pipelines or late data movement.
+This chapter diagnoses which bound applies directly from hardware specifications and measured peaks before you run profiler traces.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Contrast latency-oriented CPU cores with throughput-oriented GPU streaming multiprocessors (SMs) built from the same transistor budget.
+\item Map work across the grid, cooperative thread array (CTA, or thread block), warp, and thread hierarchy, and compute warp divergence efficiency $\eta = 1/P$ across $P$ serialized branch paths.
+\item Apply Little’s law ($Q_{\text{flight}} = B \cdot L$, and per SM $Q_{\text{SM}} = B \cdot L / N_{\text{SM}}$) to size in-flight memory traffic via resident occupancy and 128-bit (16 B, $4 \times \text{Float32}$) vectorized loads.
+\item Compute occupancy ($W_{\text{active}} / W_{\max}$) by hand from register, shared-memory, thread, and CTA limits, and identify the binding resource.
+\item Calculate arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) and the ridge point ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$) to classify vector add, RMSNorm, GEMV, and GEMM and bound their runtime floor.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{How to read the numbers in this chapter}
+Hardware figures come from four sources: NVIDIA datasheets and product specifications (where 2:4 structural sparsity peaks—assuming two zeros in every four values—are divided by 2 for dense matrices); the CUDA Programming Guide and tuning guides (covering SM limits, runtime APIs, and compute capabilities 8.0/SM80/\texttt{sm\_80} for A100, 9.0/SM90/\texttt{sm\_90} for H100, 10.0/SM100/\texttt{sm\_100} for B200, and 10.3/SM103/\texttt{sm\_103} for B300); derived estimates from public data; and direct lab measurements on an NVIDIA B300 (SM103) GPU (section~\ref{ch01:b300-measured}).
+Treat SKU-dependent B200 and B300 specifications as reference values, and query your target SKU via \texttt{torch.cuda.get\_device\_properties} (or the CUDA Runtime C API \texttt{cudaGetDeviceProperties} for fields PyTorch omits).
+\end{callout}
+
+\begin{callout}{Units and symbols in one place}
+A FLOP is one floating-point operation (such as one add or multiply), while FLOP/s is the rate—this book never writes ambiguous ``FLOPS.''
+One TFLOP/s is $10^{12}$ FLOP/s and one PFLOP/s is $10^{15}$ FLOP/s (the B300 BF16 vendor peak is 2250 TFLOP/s); BF16 is a 16-bit deep-learning float (section~\ref{ch01:memory-hierarchy}), and 1 byte (B) = 8 bits.
+Arithmetic intensity (section~\ref{ch01:roofline}) is FLOP/B, and memory bandwidth is GB/s or TB/s.
+
+\begin{mininote}
+Capacities use binary prefixes: 1 KiB = 1024 B, 1 MiB = $1024^{2}$ B, and 1 GiB = $1024^{3}$ B. Rates use decimal SI prefixes: 1 GB/s = $10^{9}$ B/s, 1 TB/s = $10^{12}$ B/s, and 1 GHz = $10^{9}$ cycles/s.
+\end{mininote}
+
+Time uses 1 ns = $10^{-9}$ s and 1 µs = $10^{-6}$ s; at 2 GHz, one clock cycle is 1 / (2 × $10^{9}$ /s) = 0.5 ns.
+Always track denominators (per thread, warp, SM, or GPU): floor $\lfloor x \rfloor$ (e.g.\ $\lfloor 4.65 \rfloor = 4$) counts full CTAs that fit, whereas ceiling $\lceil x \rceil$ (e.g.\ $\lceil 12.5 \rceil = 13$) rounds up resource allocations.
+
+\begin{mininote}
+Practice~\ref{ch01:p04} in section~\ref{ch01:practice} targets unit-denominator errors.
+\end{mininote}
+\end{callout}
+
+\begin{callout}{What this chapter assumes}
+This chapter assumes Python/PyTorch tensors, 1-D/2-D array indexing, \texttt{for} loops, and matrix multiplication.
+GPU kernels across this book are written primarily in CuTe Python (\texttt{@cute.kernel}, \texttt{cute.arch.thread\_idx()}), introduced on first use below and paired with layout algebra in \xref{ch05:why}{Chapter 2} and coalesced warp collectives in \xref{ch02:indexing}{Chapter 3}, keeping CUDA C++ runtime calls and PTX/SASS inspection only where hardware interfaces require them.
+Every later chapter builds on the five concepts introduced here in order: SM and warp execution (section~\ref{ch01:sm-warp-simt}), the memory hierarchy (section~\ref{ch01:memory-hierarchy}), occupancy (section~\ref{ch01:occupancy}), Little’s-law latency hiding (section~\ref{ch01:latency-hiding}), and the roofline model (section~\ref{ch01:roofline}).
+\end{callout}
+
+\section{Why a GPU: the same transistors, spent the opposite way}\label{ch01:why-gpu}
+
+An NVIDIA B300 packs 148 streaming multiprocessors (SMs), each holding up to 2,048 resident threads—the smallest unit of GPU execution—for 148 × 2,048 = 303,104 threads in flight chip-wide.
+Hardware schedules threads in lockstep groups of 32 called warps, giving up to 64 warps per SM and 148 × 64 = 9,472 warps across the GPU.
+
+\begin{callout}{Why, in numbers: one thread leaves the math unit idle 99.8 \% of the time}
+Memory latency is the cycle delay from issuing a request to receiving its data; at the 2.032 GHz maximum B300 SM clock, 1 cycle is 0.492 ns.
+With a 600-cycle load followed by a 1-cycle add, a single thread executes 1 math cycle out of 601 cycles—0.17\% utilization (1/601), leaving the execution unit idle 99.8\% of the time (600/601).
+Keeping many independent warps resident lets the SM issue arithmetic from ready warps while stalled warps wait on memory (sized via Little’s law in section~\ref{ch01:latency-hiding}).
+\end{callout}
+
+A CPU optimizes single-thread latency, spending die area on branch predictors, deep out-of-order execution windows, and large cache hierarchies to hide stalls within one instruction stream.
+A GPU optimizes aggregate throughput: instead of avoiding per-thread memory stalls, it hides latency by switching zero-overhead among resident warps while dedicating silicon to dense execution units and massive register files.
+
+Each SM contains scalar FP32 (32-bit floating-point) and INT32 CUDA cores, matrix multiply-accumulate Tensor Cores, and a 256 KiB register file (65,536 × 32-bit registers on B300) partitioned across resident threads.
+Each SM also has a private L1 cache backed by a GPU-wide L2 cache in front of off-chip high-bandwidth memory (HBM; section~\ref{ch01:memory-hierarchy}).
+Whereas a CPU runs roughly one thread per core, a GPU launches hundreds of thousands of single-instruction, multiple-thread (SIMT) threads across its SMs to cover multi-hundred-cycle HBM loads; with too few resident warps, every warp stalls on memory dependencies and the SM execution pipelines sit idle.
+
+\begin{callout}{Two hardware levers: concurrency and on-chip reuse}
+Off-chip HBM (stacked DRAM beside the GPU die) sits hundreds of cycles away from the SM execution pipelines—about 479 cycles on Hopper H800 and 754 cycles on B300 (section~\ref{ch01:latency-hiding}).
+Feeding those pipelines requires two levers: first, sustain enough in-flight bytes via higher occupancy (section~\ref{ch01:occupancy}) or 16 B vectorized loads per instruction; second, stage tiles in fast on-chip static RAM (SRAM) to reuse each fetched byte across many operations, raising arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$).
+\end{callout}
+
+Compute cores alone never guarantee speed; an SM runs at peak only when supplied with both independent instructions and sufficient memory bandwidth (bytes/s, in GB/s or TB/s).
+Sections~\ref{ch01:sm-warp-simt}--\ref{ch01:roofline} quantify both requirements across SMs and warps (section~\ref{ch01:sm-warp-simt}), the memory hierarchy (section~\ref{ch01:memory-hierarchy}), occupancy (section~\ref{ch01:occupancy}), Little’s-law latency hiding (section~\ref{ch01:latency-hiding}), and the roofline model (section~\ref{ch01:roofline}).
+
+\section{SM, warp, SIMT: the units a GPU really runs}\label{ch01:sm-warp-simt}
+
+A kernel is a GPU function launched by the host CPU over a grid of CTAs (cooperative thread arrays, or thread blocks), where each CTA executes entirely on one SM.
+Hardware divides each CTA into 32-thread warps—the smallest scheduling unit—so a 256-thread CTA contains 256 / 32 = 8 warps, with threads indexed as lanes 0 through 31.
+Under the SIMT (single instruction, multiple threads) model, one warp instruction issues across all 32 lanes simultaneously on per-lane registers, while threads within a CTA cooperate through programmer-managed on-chip shared memory (section~\ref{ch01:memory-hierarchy}) and synchronize at CTA-wide barriers (\xref{ch02:implementation-where-the-warp-ends-a}{Chapter 3, section 4.3}; Figure~\ref{ch01-fig01}).
+
+\dualfigure{ch01-fig01}{The hierarchy is on the left, and the inside of one SM is on the right.
+On B300, the register file is 256 KiB/SM, and L1 and shared memory share one 256 KiB/SM array.
+Shared memory reaches up to 228 KiB/SM (CUDA Programming Guide), L2 holds 126 MiB/GPU (B300 measured), and HBM reaches 8 TB/s/GPU (vendor peak).}
+
+Each SM is divided into four sub-partitions, each with its own warp scheduler that picks one eligible warp per cycle and issues an instruction to the execution units.
+A resident warp (up to 2048 threads = 64 warps/SM on B300) keeps its registers live on chip; it is eligible when its next instruction has no unresolved operand dependencies from prior loads (memory-to-register reads) or compute ops (stores write registers back to memory).
+Because resident warps retain their registers in the SM register file, switching warps incurs zero context-switch save/restore overhead.
+
+Suppose each warp issues 2 cycles of instructions (including a load) and stalls 4 cycles waiting for data, a 6-cycle period.
+One warp keeps the scheduler busy 2/6 = 33\% of cycles, 2 warps reach 4/6 = 67\%, and the rule $W_{\text{sched}} = 1 + t_{\text{wait}} / t_{\text{issue}}$ warps per scheduler gives 1 + 4 / 2 = 3 warps per scheduler for 6/6 = 100\%; hiding real multi-hundred-cycle loads requires far more concurrency (section~\ref{ch01:latency-hiding}).
+
+\subsection{Installation and versions}\label{ch13:why-install}
+
+As of 2026-12-07, PyPI release \texttt{nvidia-cutlass-dsl} 4.9.0 supports Python 3.10 through experimental free-threaded 3.14t; install the variant matching your CUDA Toolkit:
+
+\begin{lstlisting}[language=bash,title={Install · CuTe DSL Quick Start}]
+# CUDA Toolkit 12.9
+pip install nvidia-cutlass-dsl
+
+# CUDA Toolkit 13.x
+pip install "nvidia-cutlass-dsl[cu13]"
+\end{lstlisting}
+
+CUDA 12.9 requires driver 575.51.03 or newer; our B300 runs used:
+
+\begin{lstlisting}[language=bash,title={B300 measured · install order used for the kernels in this chapter (archive, environment section)}]
+venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cu130
+venv/bin/pip install nvidia-cutlass-dsl nvidia-cutlass-dsl-libs-cu13==4.9.0 numpy nvidia-cuda-nvdisasm
+git clone https://github.com/NVIDIA/cutlass.git && git -C cutlass checkout fec108a57c92430cf2802ca970302ba12fe01e5d
+\end{lstlisting}
+
+Pinning \texttt{nvidia-cutlass-dsl-libs-cu13==4.9.0} targets CUDA 13 on B300, and checking out the matching CUTLASS commit keeps \texttt{examples/python/CuTeDSL/} aligned with the installed wheels. SASS dumping also requires \texttt{nvidia-cuda-nvdisasm}: system \texttt{nvdisasm} 13.0 failed with “SASS dumping requires nvdisasm >= 13.4” until \texttt{nvdisasm} 13.5.37 was installed in the virtual environment.
+
+\subsection{Warp divergence: active masks and serialized paths}\label{ch01:warp-divergence-32-people-stand-in-o}
+
+All 32 lanes of a warp share one instruction issue and execute in lockstep; warp divergence occurs when lanes within the same warp evaluate different branch targets (\texttt{if}/\texttt{else} paths).
+On \texttt{if lane < 16:}, the hardware serializes execution with an active-lane mask: lanes 0--15 execute path A while lanes 16--31 are masked idle, then lanes 16--31 execute path B while lanes 0--15 sit masked.
+
+Across $P$ equal-length paths, runtime scales by $P$ and SIMT lane efficiency drops to $\eta = 1/P$.
+For unequal path durations, total warp time is the sum $T_{\text{warp}} = \sum_{p=1}^{P} t_{p}$: a 10-cycle path A and 40-cycle path B take $10 + 40 = 50$ cycles (a $50 / 40 = 1.25\times$ slowdown over an unsplit 40-cycle path B, rather than the naive $P \times \max = 2 \times 40 = 80$ cycles).
+
+\begin{itemize}
+\item \textbf{Uniform warp (all 32 lanes run 20-cycle \texttt{cute.math.exp}):} $T_{\text{warp}} = 20$ cycles, $32 \times 20 = 640$ useful of $640$ lane-cycles $\to \eta = 100\%$.
+\item \textbf{Half-warp split (16 lanes run 20-cycle \texttt{exp}, 16 run 10-cycle \texttt{sqrt}):} $T_{\text{warp}} = 20 + 10 = 30$ cycles, $16 \cdot 20 + 16 \cdot 10 = 480$ of $960$ lane-cycles $\to \eta = 50\%$.
+\item \textbf{Single-lane outlier (31 lanes take 10-cycle path, 1 lane takes 40-cycle path):} $T_{\text{warp}} = 10 + 40 = 50$ cycles, $31 \cdot 10 + 1 \cdot 40 = 350$ of $1{,}600$ lane-cycles $\to \eta = 21.9\%$ (one outlier lane stalls all 31 peers for 40 cycles).
+\end{itemize}
+
+Throughout this book, GPU kernels are written in CuTe Python (\texttt{cutlass.cute}).
+\texttt{@cute.kernel} marks a Python function that compiles to GPU machine code and runs on every thread of a grid; \texttt{@cute.jit} marks the host-side launcher that computes grid/block dimensions and invokes \texttt{.launch(grid=..., block=...)}.
+\texttt{cute.arch.thread\_idx()}, \texttt{block\_idx()}, \texttt{block\_dim()}, and \texttt{grid\_dim()} return each thread's \texttt{(x, y, z)} coordinates and CTA/grid dimensions, directly mirroring CUDA's \texttt{threadIdx}, \texttt{blockIdx}, \texttt{blockDim}, and \texttt{gridDim} hardware registers.
+\texttt{from\_dlpack(t)} wraps a PyTorch GPU tensor as a zero-copy \texttt{cute.Tensor} view, \texttt{cutlass.Int32} / \texttt{cutlass.Float32} type device scalars, \texttt{cute.math.\{exp,sqrt\}} emit device math instructions, and \texttt{cute.compile(fn, ...)} JIT-compiles the launcher once so subsequent calls execute with minimal Python overhead.
+
+\begin{lstlisting}[language=Python,title={divergence\_cute.py · CuTe Python for B300 (labs/ch01\_cute\_basics\_b300.py)}]
+import torch, cutlass, cutlass.cute as cute
+from cutlass.cute.runtime import from_dlpack
+
+# (A) Bad: odd and even lanes split -> two paths run one after another in a warp (50% efficiency)
+@cute.kernel
+def divergence_bad(x: cute.Tensor, y: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        if i % 2 == 0: y[i] = cute.math.exp(x[i])   # even lanes active, odd lanes masked
+        else:          y[i] = cute.math.sqrt(x[i])  # odd lanes active, even lanes masked
+
+# (B) Good: the condition is uniform per warp -> each warp runs one path (no divergence penalty)
+@cute.kernel
+def divergence_good(x: cute.Tensor, y: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        warp = i // 32                              # all 32 threads of one warp share this value
+        if warp % 2 == 0: y[i] = cute.math.exp(x[i])
+        else:             y[i] = cute.math.sqrt(x[i])
+
+@cute.jit
+def launch_bad(x: cute.Tensor, y: cute.Tensor, n: cutlass.Int32):
+    threads = 256
+    divergence_bad(x, y, n).launch(grid=((n + threads - 1) // threads, 1, 1), block=(threads, 1, 1))
+
+# Host call: wrap PyTorch tensors with from_dlpack, compile once, then invoke
+x = torch.linspace(0.5, 2.0, 1 << 24, device="cuda", dtype=torch.float32)
+y = torch.empty_like(x)
+x_c, y_c = from_dlpack(x), from_dlpack(y)
+fn = cute.compile(launch_bad, x_c, y_c, cutlass.Int32(x.numel()))
+fn(x_c, y_c, cutlass.Int32(x.numel()))
+\end{lstlisting}
+
+In \texttt{divergence\_bad}, lane parity splits every warp: if \texttt{exp} takes 20 cycles and \texttt{sqrt} takes 10, each warp takes 20 + 10 = 30 cycles, completing 16 × 20 + 16 × 10 = 480 useful lane-cycles out of 32 × 30 = 960 (50\% efficiency).
+In \texttt{divergence\_good}, \texttt{i // 32} ($\text{warp} = \lfloor i / 32 \rfloor$, uniform across a warp whenever \texttt{bdim} is a multiple of 32) routes whole warps to one branch at 100\% efficiency, averaging (20 + 10) / 2 = 15 cycles—a 30 / 15 = 2x model ratio when data can be sorted by warp, though on this memory-bound 8 B/element kernel B300 measures $1.05\times$--$1.06\times$ in CuTe Python (and $1.09\times$ in the preserved C++ baseline; compute-isolated two-way divergence reaches $1.70\times$ in CuTe Python, section~\ref{ch01:b300-measured}).
+
+\dualfigureunnumbered{ch01-divergence}{Warp divergence in \texttt{divergence\_bad} (top): even lanes execute \texttt{cute.math.exp} for 20 cycles while odd lanes sit masked, then odd lanes execute \texttt{cute.math.sqrt} for 10 cycles ($20 + 10 = 30$ cycles, 50\% SIMT efficiency). In \texttt{divergence\_good} (bottom), \texttt{warp = i // 32} keeps all 32 lanes of each warp on one path (100\% efficiency; the HTML edition animates the steps).}
+
+Global 1D indexing computes $i = \texttt{bidx} \cdot \texttt{bdim} + \texttt{tidx}$ from CTA index \texttt{bidx} (\texttt{block\_idx()[0]}), CTA size \texttt{bdim} (\texttt{block\_dim()[0]}), and thread offset \texttt{tidx} (\texttt{thread\_idx()[0]}; \xref{ch02:indexing}{Chapter 3, section 1}).
+A warp-uniform branch such as \texttt{if bidx < 10:} costs one branch issue slot with zero divergence.
+For short conditionals, the compiler replaces \texttt{BRA} instructions with predication—issuing both sides guarded by per-lane predicate flags (false lanes skip operand reads and writes), which you can verify by inspecting \texttt{BRA} in native SASS assembly rather than virtual PTX (\xref{ch03:pipeline}{Chapter 4}).
+Since Volta (2017), independent thread scheduling maintains per-lane program counters to prevent intra-warp deadlocks while reconverging split lanes automatically or at explicit warp-wide barriers (\xref{ch02:shuffle}{Chapter 3, section 4}).
+
+\begin{callout}{Follow by hand: which CTA, warp and lane owns thread number i?}
+Hardware maps a linear thread index $i$ into CTA, warp, and lane coordinates by integer division and remainder.
+For $N = 1,000,000$ elements at $T = 256$ threads per CTA ($256 / 32 = 8$ warps per CTA), the CTA count is $\lceil N / T \rceil = \lceil 1,000,000 / 256 \rceil = \lceil 3906.25 \rceil = 3907$ CTAs, spawning $3907 \times 256 = 1,000,192$ threads whose 192 tail threads skip work via \texttt{if i < n:}.
+
+For thread $i = 1000$, CTA index \texttt{bidx} is $\lfloor i / T \rfloor = \lfloor 1000 / 256 \rfloor = 3$ (since $4 \times 256 = 1024 > 1000$), and intra-CTA offset \texttt{tidx} is $i \bmod T = 1000 - 3 \times 256 = 232$.
+Hardware partitions each CTA sequentially into 32-thread warps (\texttt{tidx} $0\dots 31$ form warp 0), placing thread 232 in CTA warp $\lfloor \texttt{tidx} / 32 \rfloor = \lfloor 232 / 32 \rfloor = 7$ and lane $\texttt{tidx} \bmod 32 = 232 - 224 = 8$—global warp $3 \times 8 + 7 = 31$ (matching $1000 = 31 \times 32 + 8$).
+\end{callout}
+
+\section{The memory hierarchy: the fastest levels hold the least data}\label{ch01:memory-hierarchy}
+
+Because kernels reuse weights and activations thousands of times, performance hinges on staging hot data in fast, small on-chip memories rather than re-reading off-chip HBM.
+Registers are the fastest level (0--1 cycle latency, thread-private, unaddressable by pointers); dynamically indexed per-thread arrays or register spills past occupancy-limiting per-thread budgets land in local memory, which resides physically in HBM and degrades throughput severely whenever spills miss L1/L2.
+
+Shared memory is CTA-shared, programmer-addressed SRAM carved out of the same unified per-SM SRAM array as the hardware-managed L1 cache: on compute capabilities 9.0, 10.0, and 10.3, the combined array is 256 KiB/SM, with shared memory configurable up to 228 KiB/SM (leaving the remainder to L1).
+All SMs share a 126 MiB L2 cache on B300 that captures cross-CTA reuse in front of 268.6 GiB of off-chip HBM (Figure~\ref{ch01-fig02}).
+
+\dualfigure{ch01-fig02}{Wider levels hold more data and run slower.
+The cycle order is conceptual, and exact latency varies by GPU generation.
+PCIe links the CPU and GPU, and NVLink links NVIDIA GPUs at high speed (Chapter 14).}
+
+Closer memory levels simultaneously cut latency and multiply aggregate bandwidth: on H100 SXM5 (132 SMs), FlashAttention-3 Table 1 (\href{https://arxiv.org/abs/2407.08608}{Shah et al., arXiv 2407.08608}) reports roughly 12 TB/s for L2 and 31 TB/s for shared memory, while the JAX Scaling Book measures $\approx$ 5.5 TB/s of sustained L2 bandwidth.
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.30\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}l}
+\toprule
+\textbf{Level (B300)} & \textbf{Capacity} & \textbf{Bandwidth (whole GPU)} & \textbf{Ridge for BF16 2250 TFLOP/s (FLOP/B)} & \textbf{Source} \\
+\midrule
+HBM & 268.6 GiB/GPU (vendor: 288 GB) & 8 TB/s vendor, 6.72 TB/s measured peak & 2250 TFLOP/s ÷ 8 TB/s = 281.25 (measured: 263.5) & vendor spec, measured (\texttt{ch01\_roofline\_bench.py}) \\
+L2 & 126 MiB/GPU & 21.06 TB/s at 32 MiB, 20.13 TB/s at 64 MiB (measured read) & 2250 TFLOP/s ÷ 21.06 TB/s = 106.8 (measured: 1770.6 ÷ 21.06 = 84.1) & measured (\texttt{ch01\_b300\_hw\_constants\_b300.cu}) \\
+Shared memory & 228 KiB/SM & 38.22 TB/s measured (127.70 B/clk/SM at 2.022 GHz; ≈ 38.5 TB/s model upper bound at 2.032 GHz) & 2250 TFLOP/s ÷ 38.22 TB/s = 58.9 (model: 58.4) & measured (\texttt{ch01\_b300\_hw\_constants\_b300.cu}) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Each memory level defines a ridge point $\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{level}}$ (FLOP/B) separating memory-bound kernels below the ridge from compute-bound kernels above it (section~\ref{ch01:roofline}).
+On B300, the HBM BF16 ridge is 2250 ÷ 8 = 281.25 FLOP/B from vendor specs and 1770.6 ÷ 6.72 = 263.5 FLOP/B from measured peaks; on H100 (989 TFLOP/s peak), the ridge drops from 989 ÷ 3.35 ≈ 295 FLOP/B in HBM to 989 ÷ 12 ≈ 82 FLOP/B in L2.
+
+\begin{mininote}
+Shared memory gives 2250 TFLOP/s ÷ 38.5 TB/s = 58.4 FLOP/B, where 38.5 TB/s = 148 SMs × 128 B/clock/SM × 2.032 GHz (32 banks × 4 B per SM per clock).
+\end{mininote}
+
+\begin{mininote}
+H100-generation comparison: \href{https://arxiv.org/abs/2402.13499}{Luo et al.} measured 479 cycles for global memory, 263 for L2, and 29 for shared memory on the H800 PCIe.
+\end{mininote}
+
+\begin{callout}{Registers, SMEM, L1/L2, and HBM: capacity vs.\ bandwidth}
+Each step away from the execution units trades higher latency and lower bandwidth for larger capacity: thread-private registers feed operands every cycle, CTA-managed shared memory and hardware-managed L1 share the 256 KiB per-SM SRAM array, GPU-wide L2 caches traffic across all SMs, and off-chip HBM requires wide coalesced tile loads amortized across dozens of on-chip reuses.
+\end{callout}
+
+\begin{mininote}
+In GEMM, element $A_{i,k}$ feeds all $N = 4096$ outputs across row $i$ of $C$: reading HBM each time moves $4096\times$ the element size, whereas staging a $32 \times 32$ tile in on-chip SRAM reuses each element 32 times and cuts HBM traffic to 1/32 (\xref{ch04:step3}{Chapter 7}).
+\end{mininote}
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.19\linewidth}ll>{\raggedright\arraybackslash}p{0.31\linewidth}}
+\toprule
+\textbf{Item (unit)} & \textbf{B300} & \textbf{H100 SXM5} & \textbf{A100 SXM4 80GB} & \textbf{Source / note} \\
+\midrule
+Compute capability & 10.3 & 9.0 & 8.0 & NVIDIA CUDA GPU list (developer.nvidia.com/cuda/gpus). The B200 is 10.0 \\
+SMs (/GPU) & 148 & 132 & 108 & B300 SXM6 used for this book: 148 SMs measured (section~\ref{ch01:b300-measured}). The full two-die chip is designed for up to 160 SMs, and the active count depends on the SKU. Read \texttt{multiProcessorCount} from \texttt{cudaGetDeviceProperties}. A100 and H100: architecture specs \\
+HBM capacity, type (/GPU) & 268.6 GiB HBM3e (vendor: 288 GB ≈ 268.2 GiB) & 80 GB (≈ 74.5 GiB) HBM3 & 80 GB (≈ 74.5 GiB) HBM2e & A100 and H100 product pages and the Blackwell Ultra blog. This B300 reports 275,040 MiB = 268.6 GiB per GPU measured. The vendor figure of 288 GB per GPU equals 268.2 GiB per GPU. The 288 GB and 192 GB figures are the maximum for one chip.\newline An HGX board holds 8 GPUs, so its totals are larger. A DGX B200 has 1,440 GB (about 1,341 GiB) for 8 GPUs, which is 180 GB per GPU (about 167.6 GiB).\newline An HGX B300 board holds 8 GPUs at 288 GB each: 288 GB × 8 = 2,304 GB (about 2,145 GiB, or 2.1 TiB). \\
+HBM bandwidth (/GPU) & 8 TB/s vendor, 6.72 TB/s measured peak & 3.35 TB/s & 2.039 TB/s & product pages and the Blackwell Ultra blog table. The lab of this chapter measured 6720.7 GB/s on the B300 SXM6 (section~\ref{ch01:b300-measured}) \\
+Shared memory, max (/SM) & 228 KiB & 228 KiB & 164 KiB & compute capability table (8.0: 164 KiB, 9.0 and 10.3: 228 KiB). The unified array with L1 is 256 KiB/SM on 9.0 and 10.3. The B300 value is also verified on hardware \\
+Register file (/SM) & 256 KiB & 256 KiB & 256 KiB & 64K × 32-bit registers. At most 255 per thread (compute capability table) \\
+TMEM (/SM) & 256 KiB & none & none & Tensor Memory: private memory inside the SM that holds Tensor Core results (\xref{ch08:tmem}{Chapter 9, section 3}). Blackwell Ultra blog (256 KiB per SM) \\
+L2 cache (/GPU) & 126 MiB & 50 MiB & 40 MiB & B300 queried as device property. H100 and A100: tuning guides and architecture papers \\
+Max resident threads (/SM) & 2048 & 2048 & 2048 & compute capability table = 64 warps, at most 32 CTAs/SM \\
+FP64 CUDA-core peak (/GPU) & 1.25 TFLOP/s vendor, 1.052 TFLOP/s measured & 34 TFLOP/s (Tensor: 67) & 9.7 TFLOP/s (Tensor: 19.5) & B300 measured at $16384^{3}$ in \texttt{labs/ch08\_lowprec\_peak\_sweep\_b300.py} (\xref{ch08:b300-measured}{Chapter 9, section 12.2}) \\
+FP32 CUDA-core peak (/GPU) & 75 TFLOP/s & 67 TFLOP/s & 19.5 TFLOP/s & product pages. B300: HGX spec sheet FP32 600 TFLOP/s (sum over 8 GPUs) ÷ 8 \\
+TF32 Tensor peak, dense (/GPU) & 1125 TFLOP/s vendor, 929.3 TFLOP/s measured & 494.5 TFLOP/s & 156 TFLOP/s & B300: HGX spec sheet TF32 18 PFLOP/s sparse (8 GPUs) ÷ 2 ÷ 8; measured at $8192^{3}$ (\xref{ch08:b300-measured}{Chapter 9, section 12.2}) \\
+BF16 Tensor peak, dense (/GPU) & 2250 TFLOP/s & 989 TFLOP/s & 312 TFLOP/s & A100 312. H100 1,979 sparse ÷ 2 ≈ 989. B300: HGX spec sheet FP16/BF16 36 PFLOP/s (8 GPUs, sparse) ÷ 2 ÷ 8. A large BF16 GEMM of the lab reached 1770.6 TFLOP/s on the B300 SXM6 (section~\ref{ch01:b300-measured}) \\
+FP8 Tensor peak, dense (/GPU) & 4500 TFLOP/s & 1979 TFLOP/s & none & H100 3,958 sparse ÷ 2. B300: HGX spec sheet FP8 72 PFLOP/s (8 GPUs, sparse) ÷ 2 ÷ 8. Also reported: 5000 TFLOP/s (Blackwell Ultra blog). The A100 has no FP8 Tensor Core path \\
+NVFP4 Tensor peak, dense (/GPU) & 13,500 TFLOP/s & none & none & HGX spec sheet FP4 108 PFLOP/s (8 GPUs, dense) ÷ 8. Also reported: 15,000 TFLOP/s (Blackwell Ultra blog) \\
+SFU EX2 / LG2 rate (/SM) & 32.00 EX2/clk, 15.99 LG2/clk & 16 EX2/clk & 16 EX2/clk & B300 measured in \texttt{labs/ch09\_sfu\_exp2\_b300.cu}: 9.59 tera-EX2/s and 4.80 tera-LG2/s across 148 SMs (\xref{ch09:fa4-b300}{Chapter 11, section 6.6}) \\
+PCIe host link (/GPU) & PCIe Gen6 x16 (55.04 / 56.51 GB/s, 95.88 GB/s bidir) & PCIe Gen5 x16 & PCIe Gen4 x16 & B300 measured 512 MiB pinned H2D, D2H, and bidirectional \texttt{cudaMemcpyAsync} (section~\ref{ch01:b300-measured}) \\
+Clock (for reference) & 2.032 GHz max SM clock (1.166 GHz sustained BF16 GEMM) & 1.98 GHz boost & 1.41 GHz boost & B300: 2.032 GHz idle and 1.0 GiB STREAM (999.6 W); 1.166 GHz sustained $8192^{3}$ BF16 GEMM at 1,086.1 W (1,100 W cap). A100: 1410 MHz; H100: 1.98 GHz. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{mininote}
+SXM denotes the server-module form factor; FP32 is 32-bit float, FP16 uses 5 exponent + 10 mantissa bits, BF16 uses 8 exponent + 7 mantissa bits (standard for training), and 8-bit FP8 / 4-bit NVFP4 are covered in \xref{ch08}{Chapter 9}.
+\end{mininote}
+
+Across generations, A100 to H100 scaled dense BF16 compute $3.2\times$ (312 to 989 TFLOP/s) while HBM bandwidth grew only $1.6\times$ (2.039 to 3.35 TB/s), nearly doubling the BF16 ridge from $312 / 2.039 = 153.0\text{ FLOP/B}$ (about 153) to $989 / 3.35 = 295.2\text{ FLOP/B}$ (about 295) and turning formerly compute-bound kernels memory-bound.
+From H100 to B300, compute grew $2.3\times$ (989 to 2250 TFLOP/s) and bandwidth grew $2.4\times$ (3.35 to 8 TB/s), keeping the vendor ridge at $2250 / 8 = 281.25\text{ FLOP/B}$ (about 281) and the measured ridge at $1770.6 / 6.7207 = 263.5\text{ FLOP/B}$ (section~\ref{ch01:roofline}).
+Because every modern GPU ridge sits in the hundreds of FLOP/B, tiling, low-precision formats, and kernel fusion—merging adjacent ops into one kernel to eliminate intermediate HBM round-trips (\xref{ch10:fusion}{Chapter 10})—remain mandatory.
+
+\texttt{query\_device.cu} stays in CUDA C++ because \texttt{cudaGetDeviceProperties} is a CUDA Runtime C API with no CuTe Python wrapper (PyTorch's \texttt{torch.cuda.get\_device\_properties} below exposes a subset).
+
+\begin{lstlisting}[language=C++,title={query\_device.cu · CUDA C++ for B300 (build with -arch=sm\_103a)}]
+#include <cstdio>
+#include <cuda_runtime.h>
+
+int main() {
+    cudaDeviceProp p;
+    cudaGetDeviceProperties(&p, 0);
+    // The habit to build: replace the limits we assume in this chapter with values we measure or query.
+    printf("%s  cc %d.%d\n", p.name, p.major, p.minor);
+    printf("SMs                 : %d\n", p.multiProcessorCount);
+    printf("regs / SM           : %d (32-bit)\n", p.regsPerMultiprocessor);
+    printf("max threads / SM    : %d\n", p.maxThreadsPerMultiProcessor);
+    printf("max blocks / SM     : %d\n", p.maxBlocksPerMultiProcessor);
+    printf("smem / SM           : %zu KiB\n", p.sharedMemPerMultiprocessor / 1024);
+    printf("smem / block (opt-in): %zu KiB\n", p.sharedMemPerBlockOptin / 1024);
+    printf("L2 cache            : %d MiB\n", p.l2CacheSize / (1024 * 1024));
+    // Theoretical HBM bandwidth = 2 × memclk (memory clock) × busWidth (memory bus width, bit) / 8
+    // (DDR = Double Data Rate: two transfers per clock, so we multiply by 2).
+    // Recent CUDA versions may drop memoryClockRate from cudaDeviceProp. Then use
+    // cudaDeviceGetAttribute(&v, cudaDevAttrMemoryClockRate, dev).
+    printf("mem bus width       : %d bit\n", p.memoryBusWidth);
+    return 0;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={query\_device.py · needs a machine with a CUDA GPU}]
+import torch
+
+p = torch.cuda.get_device_properties(0)
+print(p.name, f"cc {p.major}.{p.minor}")
+print("SMs               :", p.multi_processor_count)
+print("total HBM (GiB)   :", p.total_memory / 2**30)
+# The properties that PyTorch exposes differ between versions. Cross-check values such as
+# regs/SM and smem/SM with cudaDeviceProp in CUDA C++, or with `nvidia-smi -q` or `ncu --query-metrics`.
+# (ncu = the command-line tool of Nsight Compute, the NVIDIA kernel profiler, ch11)
+# To use a "measured peak" instead of a theoretical peak: time a big BF16 GEMM to get TFLOP/s
+# and a big copy to get GB/s.
+# (labs/ch01_roofline_bench.py has a CUDA path that does exactly this.)
+\end{lstlisting}
+
+In \texttt{query\_device.cu}, \texttt{sharedMemPerMultiprocessor} reports 228 KiB/SM on B300, whereas \texttt{sharedMemPerBlockOptin} caps a single CTA at 227 KiB (1 KiB runtime-reserved; exceeding the 48 KiB default requires explicit API opt-in).
+Theoretical bandwidth is $B_{\text{peak}} = 2 f_{\text{mem}} w_{\text{bus}} / 8$ (twice the memory clock times bus width in bytes), where DDR (Double Data Rate) moves two transfers per clock: at B300’s 3996 MHz static memory clock and 7680-bit bus, $2 \times 3.996 \times 10^{9} \times 7680 / 8 = 7.67 \times 10^{12}$ B/s = 7.67 TB/s (between the 6.72 TB/s measured STREAM peak and 8 TB/s vendor spec); empirically, \texttt{labs/ch01\_roofline\_bench.py} benchmarks sustained peaks via a large BF16 GEMM and HBM copy, cross-checked with \texttt{nvidia-smi -q} or Nsight Compute \texttt{ncu --query-metrics} (\xref{ch11:ncu}{Chapter 5}).
+
+Relative to B200, B300 keeps dense BF16 (2250 TFLOP/s) and FP8 (4500 TFLOP/s) unchanged while expanding HBM3e from 192 GB (178.8 GiB) to 288 GB (268.2 GiB) and raising dense NVFP4 from 10 PFLOP/s to 13.5 PFLOP/s on the HGX spec sheet (15 PFLOP/s in the Blackwell Ultra blog).
+On the SFU (special function unit), official tables list 16 \texttt{exp}/\texttt{log} ops/clk/SM while the Blackwell Ultra blog and FA4 paper report $2\times$; in \xref{ch09:fa4-b300}{Chapter 11, section 6.6} (\texttt{labs/ch09\_sfu\_exp2\_b300.cu}), B300 measures 32.00 \texttt{EX2}/clk/SM and 15.99 \texttt{LG2}/clk/SM (\texttt{EX2} doubled, \texttt{LG2} remained 16).
+
+\section{Occupancy: how full is the SM?}\label{ch01:occupancy}
+
+Consider a kernel that launches CTAs (thread blocks) of 256 threads, uses 128 registers per thread, and requests no shared memory on B300.
+Each streaming multiprocessor (SM) holds at most 64 warps (2,048 thread slots ÷ 32 threads per warp), yet this Case A kernel fills only 25 \% of those warp slots.
+
+An 8-warp CTA requires 128 × 32 = 4,096 registers per warp and 8 × 4,096 = 32,768 registers per CTA; because the SM register file holds 65,536 registers across all resident threads, registers cap residency at $\lfloor R_{\text{SM}} / R_{\text{CTA}} \rfloor = \lfloor 65{,}536 / 32{,}768 \rfloor = 2$ CTAs per SM.
+Threads allow 8 CTAs, CTA slots allow 32, and shared memory (on-chip memory shared across one CTA, 228 KiB = 233,472 B per B300 SM since 1 KiB = 1,024 B) is unused, leaving 2 × 8 = 16 resident warps and 16 / 64 = 25 \% occupancy.
+
+\begin{formula}
+$C_{\text{SM}} = \min\!\left(\left\lfloor \dfrac{R_{\text{SM}}}{R_{\text{CTA}}} \right\rfloor, \left\lfloor \dfrac{S_{\text{SM}}}{S_{\text{CTA}}} \right\rfloor, \left\lfloor \dfrac{T_{\max}}{T_{\text{CTA}}} \right\rfloor, C_{\max}\right)$ \quad (B300: $T_{\max} = 2048$ threads/SM, $C_{\max} = 32$ CTAs/SM)\\
+$\text{occ} = \dfrac{C_{\text{SM}} \cdot W_{\text{CTA}}}{W_{\max}}$ \quad (B300: $W_{\max} = 64$ warps/SM)
+\end{formula}
+
+Because a CTA schedules as one indivisible unit, each per-SM ratio rounds down and the smallest cap governs theoretical occupancy.
+Achieved occupancy measured by a profiler is lower due to scheduling gaps between CTAs and the tail effect (section~\ref{ch01:waves-and-the-tail-effect}).
+
+\begin{callout}{Four independent SM resource caps per CTA}
+Each B300 SM partitions four hardware pools across resident CTAs:
+\begin{itemize}
+\item Thread slots: 2,048 per SM.
+\item 32-bit registers: 65,536 per SM.
+\item Shared memory: up to 228 KiB per SM.
+\item CTA slots: 32 per SM.
+\end{itemize}
+An SM schedules a whole CTA only when all four partitions have capacity, so resident CTAs equal the minimum of the four floored ratios.
+\end{callout}
+
+\subsection*{The exact formula: the hardware allocates in chunks}
+
+Hardware allocates registers, threads, and shared memory in fixed chunks (the allocation granularity) rather than single units.
+Registers allocate per warp in 256-register blocks (100 registers per thread gives 3,200 per warp, rounding up to 13 × 256 = 3,328), and threads round up to whole 32-thread warps (a 65-thread CTA consumes 3 warps = 96 thread slots, fitting floor(2,048 / 96) = 21 CTAs per SM rather than 31).
+
+When a CTA requests shared memory, CUDA reserves 1 KiB (1,024 B) of system overhead per CTA and rounds the total up to a 128 B multiple, following the Nsight Compute (NVIDIA kernel profiler) Occupancy Calculator approximation: 10,000 B + 1,024 B = 11,024 B, and 11,024 / 128 = 86.1 rounds up to 87 units (11,136 B).
+With 0 KiB requested, shared memory imposes no limit; query \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor} at runtime for exact device residency.
+
+\begin{formula}
+$R_{\text{warp}} = \lceil 32 R / 256 \rceil \cdot 256$ \quad (registers/warp)\\
+$C_{\text{regs}} = \lfloor R_{\text{SM}} / (R_{\text{warp}} W_{\text{CTA}}) \rfloor$\\
+$C_{\text{smem}} = \lfloor S_{\text{SM}} / (\lceil (S_{\text{CTA}} + 1{,}024) / 128 \rceil \cdot 128) \rfloor$ \quad (no limit when $S_{\text{CTA}} = 0$)\\
+$C_{\text{thr}} = \lfloor 2048 / (32 W_{\text{CTA}}) \rfloor$ \quad | \quad $C_{\max} = 32$ CTAs/SM\\
+$C_{\text{SM}} = \min(C_{\text{regs}}, C_{\text{smem}}, C_{\text{thr}}, C_{\max})$ \quad | \quad $\text{occ} = C_{\text{SM}} \cdot W_{\text{CTA}} / 64$
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Aligned CTA ($T = 256$, $R = 64$, $S = 0$):} $W_{\text{CTA}} = 8$, $R_{\text{warp}} = 2{,}048 \to C_{\text{regs}} = \lfloor 65{,}536 / 16{,}384 \rfloor = 4$ CTAs/SM ($32$ warps, $50.0\%$ occupancy).
+\item \textbf{Warp-register \& thread rounding ($T = 100$, $R = 37$, $S = 0$):} $W_{\text{CTA}} = \lceil 100 / 32 \rceil = 4$ warps ($128$ thread slots), $R_{\text{warp}} = \lceil 1{,}184 / 256 \rceil \cdot 256 = 1{,}280 \to C_{\text{regs}} = \lfloor 65{,}536 / 5{,}120 \rfloor = 12$ CTAs ($48$ warps, $75.0\%$; unrounded $4{,}736$ wrongly predicts $13$).
+\item \textbf{1 KiB runtime SMEM overhead ($T = 128$, $R = 32$, $S = 57\text{ KiB} = 58{,}368\text{ B}$):} $S + 1{,}024 = 59{,}392\text{ B} \to C_{\text{smem}} = \lfloor 233{,}472 / 59{,}392 \rfloor = 3$ CTAs ($12$ warps, $18.75\%$, whereas naive $\lfloor 228 / 57 \rfloor = 4$ overflows SMEM).
+\end{itemize}
+
+Resident CTAs are the CTAs concurrently active on one SM. For Case A, shared memory imposes no cap, so the remaining three limits (2, 8, and 32) yield a minimum of 2.
+
+\subsection{Three cases by hand (B300: 65,536 registers/SM, 228 KiB shared memory/SM, 2048 threads/SM, 32 CTA slots/SM)}\label{ch01:three-cases-by-hand-b300-65-536-regi}
+
+Case A is the 128-register kernel above.
+In Case B (256 threads, 64 registers/thread), each 8-warp CTA needs 8 × 2,048 = 16,384 registers, fitting floor(65,536 / 16,384) = 4 CTAs (32 warps, 32 / 64 = 50 \%), while dropping to 32 registers/thread allows 8 CTAs on both registers and threads (64 warps, 100 \%).
+In Case C (128 threads = 4 warps, 48 KiB shared memory, 32 registers/thread), each CTA uses 48 KiB + 1 KiB = 49 KiB = 50,176 B (already a multiple of 128 B), capping shared memory at floor(233,472 / 50,176) = floor(4.65) = 4 CTAs against 16 for registers and threads, giving 16 warps and 16 / 64 = 25 \%.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+\textbf{regs/thread} & \textbf{32} & \textbf{40} & \textbf{48} & \textbf{64} & \textbf{80} & \textbf{96} & \textbf{128} & \textbf{168} \\
+\midrule
+Resident CTAs (/SM) & 8 & 6 & 5 & 4 & 3 & 2 & 2 & 1 \\
+Resident warps (/SM) & 64 & 48 & 40 & 32 & 24 & 16 & 16 & 8 \\
+occupancy & 100 \% & 75 \% & 62.5 \% & 50 \% & 37.5 \% & 25 \% & 25 \% & 12.5 \% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{mininote}
+Registers at 96 and 128 per thread both yield 25 \% occupancy, so growing from 96 to 128 costs nothing; reaching 37.5 \% requires dropping to 80.
+\end{mininote}
+
+\begin{callout}{Compare with the CUDA Best Practices Guide}
+The CUDA Best Practices Guide works an example with 128 threads/CTA and 37 registers/thread on a 65,536-register, 2,048-thread SM matching B300.
+Each warp needs 37 × 32 = 1,184 registers, rounding up to 5 × 256 = 1,280, so a 4-warp CTA uses 4 × 1,280 = 5,120 registers and floor(65,536 / 5,120) = floor(12.8) = 12 CTAs fit (12 × 5,120 = 61,440 ≤ 65,536; 12 × 4 = 48 warps, 48 / 64 = 75 \%).
+Omitting the 256-register warp granularity gives 4 × 1,184 = 4,736 registers/CTA and floor(65,536 / 4,736) = 13 CTAs, which fails because 13 × 5,120 = 66,560 exceeds 65,536.
+\end{callout}
+
+\subsection{Measured occupancy check on B300}\label{ch01:occupancy-b300}
+
+The program \texttt{labs/ch01\_occupancy\_b300.cu} compares three hand formulas (CTAs/SM) against \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor} across 9 launch settings, printing identical counts in 5 of 5 runs with $R$ from \texttt{cudaFuncGetAttributes}.
+H1 counts registers only, $H_{1} = \lfloor 65{,}536 / (R \cdot T) \rfloor$; H2 rounds warp registers up to 256-register units, $H_{2} = \lfloor 65{,}536 / (\lceil T/32 \rceil \cdot \lceil 32 R / 256 \rceil \cdot 256) \rfloor$; H3 applies the 2,048-thread, 64-warp, and 32-CTA caps plus the shared-memory cap $\lfloor 233{,}472 / (S + 1{,}024) \rfloor$ when $S > 0$.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrrr}
+\toprule
+\textbf{Launch setting (T threads/CTA, S dynamic shared memory/CTA)} & \textbf{R (registers/thread)} & \textbf{H1 (CTAs/SM, registers only)} & \textbf{H2 (CTAs/SM, warp-rounded)} & \textbf{H3 (CTAs/SM, H2 with caps)} & \textbf{API (CTAs/SM, runtime count)} \\
+\midrule
+T = 256, S = 0 & 15 & 17 & 16 & 8 & 8 \\
+T = 100 (not a multiple of 32), S = 0 & 30 & 21 & 16 & 16 & 16 \\
+T = 128, S = 0 & 46 & 11 & 10 & 10 & 10 \\
+T = 64, S = 0 & 46 & 22 & 21 & 21 & 20 \\
+T = 256, S = 0 & 64 & 4 & 4 & 4 & 4 \\
+T = 128, S = 0 & 101 & 5 & 4 & 4 & 4 \\
+T = 1,024, S = 0 & 30 & 2 & 2 & 2 & 2 \\
+T = 128, S = 48 KiB & 15 & 4 & 32 & 4 & 4 \\
+T = 64, S = 100 KiB & 15 & 2 & 64 & 2 & 2 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+H1 misses in 5 of 9 settings and H2 in 4 of 9 (ignoring shared memory and thread caps), whereas H3 matches the API in 8 of 9, missing only $T = 64, R = 46$.
+There each warp needs 32 × 46 = 1,472 registers, rounded to 1,536, and each of the four SM sub-partitions holds 65,536 ÷ 4 = 16,384 registers—capping each sub-partition at floor(16,384 / 1,536) = 10 warps (4 × 10 = 40 warps, or 40 ÷ 2 = 20 two-warp CTAs versus H3's unsplit 21).
+
+\subsection{Waves and the tail effect}\label{ch01:waves-and-the-tail-effect}
+
+A wave is one full round of resident CTAs across every SM ($N_{\text{waves}} = \lceil N_{\text{CTA}} / (N_{\text{SM}} \cdot C_{\text{SM}}) \rceil$), equal to 148 SMs × 2 CTAs/SM = 296 CTAs for Case A on B300.
+The tail effect (wave quantization) occurs when the trailing wave is sparse: a 297-CTA grid runs 296 CTAs in wave 1 and 1 CTA in wave 2, leaving 295 of 296 slots idle and nearly doubling runtime.
+In \xref{ch04:step7}{Chapter 7}'s GEMM ladder at $N = 2048$, rung 6 launches 256 CTAs across 148 SMs (256 ÷ 148 = 1.73 waves: 148 CTAs in wave 1 and 108 in wave 2 at 1 CTA/SM, idling 40 SMs); size grids to multiples of 296 or many waves to amortize the tail.
+
+\begin{callout}{100 \% occupancy is not the goal}
+Forcing higher occupancy can slow a kernel via register spill to local memory or lost on-chip data reuse, while latency hiding also leverages ILP (instruction-level parallelism, independent instructions per warp; section~\ref{ch01:latency-hiding}).
+The lab's ``register 160'' preset (256-thread CTA) requires 160 × 32 = 5,120 registers/warp and 40,960 per 8-warp CTA, fitting floor(65,536 / 40,960) = 1 CTA/SM (12.5 \%).
+\end{callout}
+
+\texttt{cutlass.Constexpr} marks a compile-time constant, and \texttt{cutlass.range\_constexpr(N)} unrolls a fixed-trip loop at compile time so indices fold into immediate offsets.
+Dumping PTX with \texttt{CUTE\_DSL\_KEEP=ptx} lets \texttt{ptxas -arch=sm\_103a -v} report exact per-thread register and spill counts as \texttt{UNROLL} trades occupancy for ILP:
+
+\begin{lstlisting}[language=Python,title={saxpy\_cute.py · CuTe Python for B300 (labs/ch01\_cute\_basics\_b300.py)}]
+@cute.kernel
+def saxpy_tile(
+    a: cutlass.Float32, x: cute.Tensor, y: cute.Tensor, n: cutlass.Int32,
+    BLOCK: cutlass.Constexpr[int], UNROLL: cutlass.Constexpr[int],
+):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    base = bidx * (BLOCK * UNROLL) + tidx
+    for k in cutlass.range_constexpr(UNROLL):
+        i = base + k * BLOCK
+        if i < n:
+            y[i] = a * x[i] + y[i]   # 4 B load x2, 4 B store x1 = 12 B / 2 FLOP
+
+@cute.jit
+def launch_saxpy_tile(
+    a: cutlass.Float32, x: cute.Tensor, y: cute.Tensor, n: cutlass.Int32,
+    BLOCK: cutlass.Constexpr[int] = 256, UNROLL: cutlass.Constexpr[int] = 4,
+):
+    tile = BLOCK * UNROLL
+    saxpy_tile(a, x, y, n, BLOCK, UNROLL).launch(
+        grid=((n + tile - 1) // tile, 1, 1), block=(BLOCK, 1, 1)
+    )
+\end{lstlisting}
+
+On B300 (\texttt{labs/ch01\_evidence/raw/ch01\_cute\_basics\_b300.log} and \texttt{ch01\_cute\_part1\_b300.log}, $N = 16{,}777{,}216$, \texttt{BLOCK=256}, \texttt{UNROLL=4}), \texttt{saxpy\_tile} medians 0.0582--0.0586 ms (3,436.1--3,460.6 GB/s, max error $4.77 \times 10^{-7}$), and \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -arch=sm\_103a -v} reports \texttt{Used 15 registers, 0 bytes spill stores} (whereas \texttt{copy\_ilp\_kernel} below climbs from 14 registers at \texttt{K=1} to 48 registers at \texttt{K=16}).
+Note that \texttt{labs/ch01\_occupancy\_b300.cu} stays in CUDA C++ for the table above because \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor} and \texttt{cudaFuncGetAttributes} are CUDA Runtime C APIs with no CuTe Python wrapper; in both languages, \texttt{ptxas -v} (\xref{ch03:pipeline}{Chapter 4}) is the authoritative check for register count and local-memory spills.
+Each element moves 12 B (two 4 B loads, one 4 B store) for 2 FLOP (floating-point operations: one multiply, one add); Quick Drill~\ref{ch01:p02} below walks through a \texttt{ptxas} log.
+
+\begin{practice}{2}{Read the occupancy staircase from the register count in a ptxas log}
+\label{ch01:p02}
+On a B300, you dump the PTX of a heavily unrolled CuTe Python \texttt{@cute.kernel} (256 threads per CTA, no shared memory) with \texttt{CUTE\_DSL\_KEEP=ptx}, run \texttt{ptxas -arch=sm\_103a -v}, and observe achieved occupancy in the 12 \% range:
+
+\begin{lstlisting}[title={CUTE\_DSL\_KEEP=ptx + ptxas -arch=sm\_103a -v (example)}]
+ptxas info : Compiling entry function 'kernel_cutlass_unrolled_step_0' for 'sm_103a'
+ptxas info : Used 168 registers, 0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+\end{lstlisting}
+
+(a) Use the formulas in section~\ref{ch01:occupancy} to find the resident CTAs, warps, and occupancy per SM, and name the limiting resource.
+(b) Which register count per thread gives 25 \% occupancy, and which gives 50 \%?
+(c) To fit 2 CTAs per SM by lowering \texttt{UNROLL} (or passing \texttt{ptxas --maxrregcount}), what register ceiling per thread must the kernel meet, and what risk does forcing a tighter register cap create?
+
+\begin{solution}
+Find occupancy by counting how many CTAs fit on an SM under each resource limit, then taking the minimum.
+
+\textbf{(a)} The log reports 168 registers per thread, and hardware allocates registers per 32-thread warp in units of 256, rounding up.
+One warp needs 168 registers × 32 threads = 5,376 registers; since 5,376 ÷ 256 = 21 exactly, no rounding is needed and each warp uses 5,376 registers.
+A CTA of 256 threads has 256 ÷ 32 = 8 warps, so it needs 8 × 5,376 = 43,008 registers.
+
+Compare the four per-SM limits: threads allow 2,048 threads ÷ 256 threads per CTA = 8 CTAs; registers allow 65,536 registers ÷ 43,008 registers per CTA = 1.52, rounding down to 1 CTA because a CTA cannot be split; shared memory requests 0 B; and the 32-CTA slot limit sits above the register cap.
+The minimum is 1 CTA, set by registers, so each SM holds 1 CTA × 8 warps = 8 warps out of 2,048 threads (64 warps), for an occupancy of 8 ÷ 64 = \textbf{12.5 \%}.
+
+\textbf{Answer (a):} 1 CTA, 8 warps, and 12.5 \% occupancy per SM. Registers are the bottleneck, matching the profiler’s 12 \% range.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+\textbf{regs/thread} & \textbf{32} & \textbf{40} & \textbf{48} & \textbf{64} & \textbf{80} & \textbf{96} & \textbf{128} & \textbf{168} \\
+\midrule
+CTAs/SM & 8 & 6 & 5 & 4 & 3 & 2 & 2 & 1 \\
+warps/SM & 64 & 48 & 40 & 32 & 24 & 16 & 16 & 8 \\
+occupancy & 100 \% & 75 \% & 62.5 \% & 50 \% & 37.5 \% & 25 \% & 25 \% & 12.5 \% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Because CTA counts round down, occupancy forms a staircase: the 96 and 128 rows both give 25 \%, so if 25 \% is the goal, 128 registers cost nothing extra.
+
+\textbf{(b)} Convert the target to CTAs first, then find the register limit: 25 \% of 64 warps is 16 warps, and 16 ÷ 8 = 2 CTAs per SM.
+Each CTA gets 65,536 ÷ 2 = 32,768 registers, so each warp gets 32,768 ÷ 8 = 4,096 registers and each thread gets 4,096 ÷ 32 = 128 registers for 25 \% (since 4,096 is a multiple of 256, no rounding loss occurs).
+For 50 \%, you need 32 warps (4 CTAs): 65,536 ÷ 4 = 16,384 registers per CTA, 16,384 ÷ 8 = 2,048 per warp, and 2,048 ÷ 32 = \textbf{64 registers} per thread.
+
+\textbf{(c)} Fitting 2 CTAs of 256 threads per SM caps registers at 65,536 ÷ (2 × 256) = \textbf{128 registers per thread}.
+Lowering \texttt{UNROLL} reduces live values cleanly (at the cost of fewer independent ops per thread), whereas forcing 168-register code into 128 via \texttt{ptxas --maxrregcount=128} risks spilling values to per-thread local memory in DRAM.
+Spills that stay in L1 or L2 return quickly, while values evicted to DRAM take a full HBM round trip; inspect spill bytes in \texttt{ptxas -v} (via \texttt{CUTE\_DSL\_KEEP=ptx}), then time the kernel to weigh the occupancy gain (1 to 2 CTAs) against spill or lower-ILP cost.
+
+\textbf{Recount.} 2 CTAs × 8 warps × 4,096 registers per warp = 65,536 registers, the full register file of one SM; at 168 registers, 2 CTAs need 86,016 registers (> 65,536), so only 1 CTA fits.
+
+\textbf{Common mistake.} Do not read 1.52 as a fractional CTA—CTA counts always round down—and do not assume fewer registers always run faster; low occupancy is a clue, not a verdict, as Practice~\ref{ch01:p03} shows.
+\end{solution}
+
+\end{practice}
+
+\section{The scheduler and latency hiding: Little’s law}\label{ch01:latency-hiding}
+
+With memory latencies (section~\ref{ch01:memory-hierarchy}) and resident warp occupancy (section~\ref{ch01:occupancy}) in place, we can calculate how many warps and bytes per thread an SM needs to hide HBM latency.
+
+\begin{callout}{Little’s law on a memory request pipeline}
+If the SM-to-HBM request pipeline completes 100 requests/s and each request takes 5 s round-trip latency, steady state holds 100 × 5 = 500 requests in flight.
+Capping concurrency at 100 in-flight requests throttles completion throughput to 100 / 5 = 20 requests/s.
+\end{callout}
+
+To saturate memory bandwidth $B$ (B/s) across round-trip latency $L$ (s), Little’s law dictates the bytes that must stay simultaneously in flight—issued by SMs but not yet returned from HBM:
+
+\begin{formula}
+bytes in flight (whole GPU): $Q_{\text{GPU}} = B \cdot L$ \quad | \quad needed per SM: $Q_{\text{SM}} = \dfrac{B \cdot L}{N_{\text{SM}}}$
+\end{formula}
+
+Dimensional check: $(\text{B/s}) \times \text{s} = \text{B}$ in flight across the GPU, divided by $N_{\text{SM}}$ for the per-SM target.
+Below, we size B300 concurrency at both the 8 TB/s vendor peak and the 6720.7 GB/s measured peak, starting with a 600-cycle reference latency (600 ÷ 2.032 GHz = 295.3 ns at max SM clock) alongside the 754-cycle pointer-chase measurement (which raises required in-flight bytes and threads by 754 ÷ 600 = 1.257, or 25.7\%).
+
+\textbf{Measured latency on B300.} In \texttt{labs/ch01\_latency\_b300.cu}, a single thread executes $2^{20}$ dependent pointer-chase loads (5 runs × 5 repeats = 25 trials; median and [min, max] reported below) timed in-kernel via \texttt{clock64()} at the active SM clock.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.26\linewidth}>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Working set} & \textbf{Latency (ns per dependent load, per thread)} & \textbf{Latency (SM cycles per dependent load, per thread)} \\
+\midrule
+Shared memory, 16 KiB & 14.28 [14.28, 14.29] & 29.0 \\
+L1 cache, 16 KiB & 19.61 [19.61, 19.61] & 39.8 \\
+L2 cache, 64 MiB (warm) & 221.6 [220.6, 227.7] & 450 [448, 463] \\
+HBM, 4 GiB (about 3 \% of loads hit L2, from 126 MiB ÷ 4 GiB) & 371.1 [370.9, 376.2] & 754 [754, 765] \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The 754-cycle HBM latency confirms the SM ran at boost clock during the single-thread chase (754.25 cycles ÷ 2.032 GHz = 371.2 ns vs.\ 371.1 ns measured).
+At $L = 371.1\text{ ns}$, saturating $8 \times 10^{12}\text{ B/s}$ requires 2,969,040 B in flight across the GPU, or 20,061 B/SM (19.6 KiB) across 148 SMs—20,061 ÷ 16 B = 1,254 threads/SM (40 warps, 62.5\% occupancy) with 16 B loads.
+Note that 2.032 GHz is the maximum boost clock: under the 1,100 W cap, \texttt{labs/ch01\_run\_hw\_constants\_b300.sh} logs 2.032 GHz at 999.6 W on a 1.0 GiB HBM STREAM copy, but a median of 1.166 GHz [1.117, 1.177 GHz] at 1,086.1 W on an $8192^{3}$ BF16 GEMM (at 1.0 GHz, 600 cycles stretches to 600 ns).
+
+Using the 600-cycle reference at 2.032 GHz, the 8 TB/s vendor peak needs 8 TB/s × (600 / 2.032 GHz) = 2,362,205 B = 2.25 MiB (1 MiB = 1,048,576 B) across the GPU, or 2,362,205 / 148 = 15,961 B (15.6 KiB) per SM; at the 6720.7 GB/s measured peak, that drops to 1,984,459 B/GPU and 13,408.5 B/SM (13.1 KiB).
+Each thread issues either scalar 4 B \texttt{Float32} loads or 16 B-aligned ($\text{addr} \bmod 16 = 0$) 128-bit ($4 \times \text{Float32}$) vectorized loads:
+\begin{itemize}
+\item \textbf{Case A (one 4 B load/thread):} Needs 15,961 / 4 = 3,991 threads/SM (3,353 at measured peak)—195\% of the 2048-thread SM hardware limit, so single 4 B loads per thread cannot saturate HBM.
+\item \textbf{Case B (one 16 B 128-bit vector load/thread):} Needs 15,961 / 16 = 998 threads/SM, or $\lceil 998 / 32 \rceil = \lceil 31.2 \rceil = 32$ of 64 warps = 50\% \hyperref[ch01:occupancy]{Occupancy} ($W_{\text{active}} / W_{\max}$); at the measured peak, 839 threads require 27 warps (42.2\%).
+\end{itemize}
+
+\begin{formula}
+in-flight bytes per SM: $Q_{\text{SM}} = T_{\text{SM}} \cdot k_{\text{flight}} \cdot b_{\text{load}}$ \quad (threads/SM, in-flight loads/thread, load size in B)
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Scalar \texttt{Float32} ($k_{\text{flight}} = 1$, $b_{\text{load}} = 4\text{ B}$, target $Q_{\text{SM}} = 15{,}961\text{ B}$):} $\lceil 15{,}961 / 4 \rceil = 3{,}991$ threads/SM $\to$ exceeds B300's $2{,}048$-thread hardware limit ($195\%$, impossible with $k_{\text{flight}} = 1$).
+\item \textbf{128-bit vector ($4 \times \text{Float32}$, $k_{\text{flight}} = 1$, $b_{\text{load}} = 16\text{ B}$):} $\lceil 15{,}961 / 16 \rceil = 998$ threads/SM $\to \lceil 998 / 32 \rceil = 32$ warps ($50.0\%$ occupancy).
+\item \textbf{Register-capped copy ($T_{\text{SM}} = 512$ at $25\%$ occupancy, $b_{\text{load}} = 4\text{ B}$):} $k_{\text{flight}} = \lceil 15{,}961 / (512 \cdot 4) \rceil = 8$ unrolled loads/thread ($16{,}384\text{ B} \ge 15{,}961\text{ B}$).
+\end{itemize}
+
+Occupancy ($T_{\text{SM}}$) is only one of three multiplicative levers alongside per-thread outstanding loads ($k_{\text{flight}}$) and vector width ($b_{\text{load}}$), explored in \xref{ch02:vector}{Chapter 3} and the \hyperref[ch01:lab]{interactive lab} (compare against the Hopper H800 arXiv 2402.13499 latency baselines in section~\ref{ch01:memory-hierarchy}).
+
+\begin{callout}{Deep Dive · latency hiding on the compute side: a warp issues c independent instructions between loads}
+If a 32-thread warp issues $c$ independent instructions before stalling $L$ cycles on a load, one $(c + L)$-cycle period consumes $c$ issue slots, requiring $W_{\text{sched}} = \frac{c + L}{c} = 1 + \frac{L}{c}$ warps per warp scheduler to issue every cycle.
+At $L = 600$ cycles and $c = 8$, full hiding requires $1 + 600/8 = 76$ warps per scheduler, yet a B300 SM has 4 schedulers sharing at most 64 warps (64 / 4 = 16 warps/scheduler).
+Scheduler utilization is $U = \min\!\left(1,\, \frac{W_{\text{sched}} \cdot c}{c + L}\right) = 16 \times 8 / (8 + 600) = 128 / 608 = 0.2105$ (21\%), proving warp count alone cannot hide 600-cycle loads without higher instruction-level parallelism (ILP—overlapping independent instructions per thread to raise $c$).
+\end{callout}
+
+\dualfigureunnumbered{ch01-latency-hiding}{One warp scheduler with $c = 8$ and $L = 600$: one warp uses 8 of 608 issue slots, 16 warps use 128 (21\%), and 76 warps fill every slot (the HTML edition animates the warps swapping in).}
+
+\section{Arithmetic intensity and the Roofline: a one-page performance map}\label{ch01:roofline}
+
+Consider FP32 (32-bit floating-point) vector add, $C_{i} = A_{i} + B_{i}$, over $N = 2^{26} = 67{,}108{,}864$ elements on B300 (SM103), the NVIDIA Blackwell Ultra data center GPU and primary reference GPU of this book.
+Each element performs 1 FLOP (floating-point operation) and moves 12 B (two 4 B reads, one 4 B write; 1 B = 8 bits), totaling 67,108,864 FLOP and 805,306,368 B (768 MiB) of HBM traffic, so arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) is 1/12 = 0.0833 FLOP/B.
+
+The roofline model bounds attainable FLOP/s against AI under two ceilings: peak compute and peak bandwidth (75 TFLOP/s FP32 and 8 TB/s HBM vendor peaks on B300).
+Compute alone takes 67,108,864 FLOP / 75 TFLOP/s = 0.895 µs, whereas HBM transfers take 100.66 µs at 8 TB/s (119.8 µs at 6720.7 GB/s)—112.5× longer, making memory the runtime floor.
+
+\begin{formula}
+runtime floor: $T \ge \max\!\left(\dfrac{F}{P_{\text{peak}}},\, \dfrac{Q}{B_{\text{peak}}}\right)$\\
+attainable throughput: $P(\text{AI}) \le \min(P_{\text{peak}},\, B_{\text{peak}} \times \text{AI})$ \quad | \quad ridge point: $\text{AI}_{\text{ridge}} = \dfrac{P_{\text{peak}}}{B_{\text{peak}}}$
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Bandwidth-bound FP32 vector add ($\text{AI} = 1/12\text{ FLOP/B}$, $P_{\text{peak}} = 75\text{ TFLOP/s}$, $B_{\text{peak}} = 8\text{ TB/s}$):} $P \le \min(75,\, 8 \times 1/12) = 0.67\text{ TFLOP/s}$ ($0.89\%$ of FP32 peak).
+\item \textbf{BF16 ridge crossover ($\text{AI} = 281.25\text{ FLOP/B}$ at $n^{*} = 843.75$, $P_{\text{peak}} = 2{,}250\text{ TFLOP/s}$):} $8 \times 281.25 = 2{,}250\text{ TFLOP/s}$ meets the compute roof exactly.
+\item \textbf{Compute-bound $4096^{3}$ BF16 GEMM ($\text{AI} = 4096/3 = 1{,}365.3\text{ FLOP/B}$):} $8 \times 1{,}365.3 = 10{,}923\text{ TFLOP/s}$ is capped by $P_{\text{peak}} = 2{,}250\text{ TFLOP/s}$ ($T \ge \max(61.08,\, 12.58) = 61.08\text{ µs}$).
+\end{itemize}
+
+\begin{callout}{Concurrent compute and memory pipelines: why the bound is a max}
+SM execution units retire $F$ FLOP at up to $P_{\text{peak}}$ FLOP/s in $F / P_{\text{peak}}$ seconds while the HBM subsystem transfers $Q$ bytes at up to $B_{\text{peak}}$ B/s in $Q / B_{\text{peak}}$ seconds (0.895 µs vs.\ 100.66 µs for vector add at vendor peaks).
+Under full overlap, kernel runtime cannot finish faster than the slower hardware pipeline, giving $T \ge \max(F / P_{\text{peak}},\, Q / B_{\text{peak}})$ rather than a sum, and dividing $P = F / T$ yields $P(\text{AI}) \le \min(P_{\text{peak}},\, B_{\text{peak}} \times \text{AI})$.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrrr}
+\toprule
+\textbf{Arithmetic intensity (FLOP/B)} & \textbf{0.083 (vector add)} & \textbf{1 (RMSNorm, GEMV)} & \textbf{20} & \textbf{281.25 (ridge)} & \textbf{1365 ($4096^{3}$ GEMM)} \\
+\midrule
+8 TB/s/GPU × AI (TFLOP/s/GPU) & 0.67 & 8.0 & 160 & 2250 & 10,923 \\
+Attainable = min(2250, ·) (TFLOP/s/GPU) & 0.67 & 8.0 & 160 & 2250 & 2250 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At AI = 0.083 FLOP/B, HBM bandwidth caps throughput at 0.67 TFLOP/s/GPU at the 8 TB/s vendor peak (0.56 TFLOP/s/GPU at 6720.7 GB/s), just 0.89 \% of the 75 TFLOP/s FP32 peak, while AI = 1 and 20 FLOP/B (8.0 and 160 TFLOP/s/GPU) remain memory-bound.
+At AI = 1365 FLOP/B ($4096^{3}$ GEMM, general matrix-matrix multiply), the bandwidth line reaches 10,923 TFLOP/s/GPU, so the 2250 TFLOP/s BF16 compute roof (1770.6 TFLOP/s measured) caps it as compute-bound.
+\end{callout}
+
+The ridge point ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$) is the arithmetic intensity where both roofs meet: for B300 BF16 (16-bit floating-point) on Tensor Cores (matrix multiply-accumulate units), 2250 / 8 = 281.25 FLOP/B at vendor peaks and 263.5 FLOP/B at measured peaks.
+Left of the ridge (vector add at 0.083, matrix-vector GEMV near 1 FLOP/B), kernels are memory-bound and performance doubles when AI doubles; right of the ridge ($4096^{3}$ GEMM at 1365 FLOP/B), each HBM byte feeds at least 281.25 FLOP and the flat compute roof governs.
+Figure~\ref{ch01-fig03} maps this chapter's measured B300 workloads—BF16 streaming vector add ($\text{AI} = 1/6 \approx 0.17$), batch-1 decode GEMV / RMSNorm, the batch-size sweep ($M = 16, 128, 256$), prefill ($M = 2048$), and $8192^{3}$ GEMM (section~\ref{ch01:b300-measured})—against B300 vendor roofs (8 TB/s, 75 TFLOP/s FP32, 2,250 TFLOP/s BF16) and dashed measured roofs (6,720.7 GB/s, 1,770.6 TFLOP/s).
+
+\dualfigure{ch01-fig03}{B300 log-log Roofline map plotting BF16 streaming vector add ($\text{AI} = 0.17$), batch-1 GEMV/RMSNorm, batch GEMMs ($M = 16, 128, 256$), prefill ($M = 2048$), and $8192^{3}$ GEMM against vendor (solid blue, ridge 281.25 FLOP/B) and measured (dashed green, ridge 263.5 FLOP/B) ceilings.}
+
+\subsection{The ridge point for each generation}\label{ch01:the-ridge-point-for-each-generation}
+
+Each GPU and precision defines its own ridge point as peak FLOP/s divided by peak bytes moved per second ($P_{\text{peak}} / B_{\text{peak}}$). The table compares B300 vendor and measured ridges with H100 and A100 reference points, showing how higher Tensor Core peaks shift the ridge to the right at fixed HBM bandwidth.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Roof} & \textbf{B300 (vendor peak)} & \textbf{B300 (measured peak)} & \textbf{H100} & \textbf{A100} \\
+\midrule
+FP64 CUDA-core ridge (FLOP/B) & 0.16 & 0.16 & 10.1 & 4.76 \\
+FP32 CUDA-core ridge (FLOP/B) & 9.4 & 10.1 & 20.0 & 9.56 \\
+TF32 Tensor ridge (FLOP/B) & 140.6 & 138.3 & 147.6 & 76.5 \\
+BF16 Tensor ridge (FLOP/B) & 281.25 & 263.5 & 295.2 & 153.0 \\
+FP8 Tensor ridge (FLOP/B) & 562.5 & 520.6 & 590.7 & – \\
+NVFP4 Tensor ridge, dense (FLOP/B) & 1687.5 & 1085.3 & – & – \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{mininote}
+Formula: $\text{AI}_{\text{ridge}} = 1000 \cdot P_{\text{TFLOP/s}} / B_{\text{GB/s}}$ (peak compute in TFLOP/s times 1000 divided by peak bandwidth in GB/s). Example for B300 BF16 Tensor: 2250 × 1000 / 8000 = 281.25 FLOP/B.
+Measured B300 ridges divide sustained peaks from \texttt{labs/ch08\_lowprec\_peak\_sweep\_b300.py} (FP64 1.052, FP32 67.9, TF32 929.3, FP8 3,498.9, and SM103 2-CTA NVFP4 7,293.7 TFLOP/s; \xref{ch08:b300-measured}{Chapter 9, section 12.2}) and this chapter's BF16 run (1,770.6 TFLOP/s; 1,819.1 TFLOP/s at $16384^{3}$ gives 270.7 FLOP/B) by 6,720.7 GB/s; dashes indicate no Tensor Core path.
+\end{mininote}
+
+\begin{mininote}
+On B300, the 281.25 FLOP/B BF16 Tensor Core ridge is 30× the 9.375 FLOP/B FP32 CUDA-core ridge (75 / 8), and dense FP8 (4500 TFLOP/s, 2× BF16) and NVFP4 (13500 TFLOP/s, 6×)—or 5000 and 15000 TFLOP/s in the Blackwell Ultra blog (ridges 625.0 and 1875.0 FLOP/B)—push the ridge further right at fixed HBM bandwidth, turning fixed-AI kernels memory-bound unless tiling cuts bytes moved (\xref{ch04}{Chapter 7}).
+\end{mininote}
+
+\subsection{Four kernels by hand}\label{ch01:four-kernels-by-hand}
+
+Alongside Kernel 1 (vector add above, whose runtime floor drops only when total bytes moved $Q$ drops), three BF16 LLM (large language model) kernels span the Roofline on B300 (SM103), moving from memory-bound elementwise and matrix-vector operations to compute-bound dense matrix multiplication.
+
+\textbf{Kernel 2: RMSNorm} (root mean square normalization) computes $y_{i} = x_{i} \cdot r \cdot w_{i}$ per element with column weight $w_{i}$ and row scale $r = \left(\frac{1}{D}\sum_{j=1}^{D} x_{j}^{2} + \varepsilon\right)^{-1/2}$ (reciprocal root-mean-square of one row), at $\approx 4$ FLOP/element (ignoring per-row \texttt{rsqrt}) and $Q$ = 4 B/element (2 B read + 2 B write, ignoring the 8192-element weight vector), giving AI = 4 / 4 = 1 FLOP/B.
+For 4096 tokens (word pieces) of hidden size 8192 (33,554,432 elements), single-pass traffic is 134,217,728 B (128 MiB), taking 16.78 µs at 8 TB/s (19.97 µs at 6720.7 GB/s; 8.0 vs.\ 6.72 TFLOP/s).
+An unfused two-kernel pass rereads $x$ ($Q$ = 6 B/element, 1.5× traffic: 25.17 µs vendor, 29.96 µs measured), so single-pass fusion yields a 1.5× speedup (Chapter 10).
+
+\textbf{Kernel 3: GEMV} at batch 1 (one input vector per launch in LLM decode, which generates one token per step) multiplies a 4096 × 4096 BF16 weight matrix in $2 \times 4096^{2} = 33{,}554{,}432\text{ FLOP}$ (one FMA, fused multiply-add = 2 FLOP) while streaming $Q = 2(N^{2} + 2N) = 2 \times (4096^{2} + 2 \times 4096) = 33{,}570{,}816\text{ B}$ (32.0 MiB).
+Thus AI = 33,554,432 / 33,570,816 = 0.9995 $\approx$ 1 FLOP/B (4.20 µs at 8 TB/s, 5.00 µs at 6720.7 GB/s), rereading all weights every decoded token (chapter 14, \xref{ch12:inference}{section 6}).
+At batch $M$, shared weights raise AI to $\approx M$ FLOP/B, requiring hundreds of tokens to approach 263.5 or 281.25 FLOP/B: at $M = 128$, $Q = 2(M K + K N + M N) = 2 \times (128 \times 4096 + 4096^{2} + 128 \times 4096) = 35{,}651{,}584\text{ B}$ and $F = 2 M K N = 2 \times 128 \times 4096^{2} = 4{,}294{,}967{,}296\text{ FLOP}$ give AI = 120.5 FLOP/B, still memory-bound.
+
+\textbf{Kernel 4: Square BF16 GEMM}, $C = A B$ ($n \times n$), computes $n^{2}$ dot products of length $n$ totaling $2n^{3}$ FLOP against compulsory traffic $Q = 3n^{2} \times 2\text{ B} = 6n^{2}\text{ B}$ (each matrix touched once, a lower bound before tile reloads in \xref{ch04}{Chapter 7}), so $\text{AI} = \frac{2 n^{3}\text{ FLOP}}{6 n^{2}\text{ B}} = \frac{n}{3}\text{ FLOP/B}$ (check at $n = 4$: 128 FLOP, 96 B, $\text{AI} = 4/3$).
+At $n = 4096$, $F$ = 137,438,953,472 FLOP (137.44 GFLOP) and $Q$ = 100,663,296 B (96 MiB) give AI = 1365.3 FLOP/B: compute takes 61.08 µs at 2250 TFLOP/s (77.62 µs at 1770.6 TFLOP/s) vs.\ 12.58 µs memory at 8 TB/s (14.98 µs at 6720.7 GB/s), 4.85× longer.
+The crossover size $n^{*} = 3\,\text{AI}_{\text{ridge}}$ is 843.75 vendor ($\approx 790$ measured): $n = 512$ (AI = 170.7 FLOP/B; memory 0.197 / 0.234 µs vs.\ compute 0.119 / 0.152 µs) is memory-bound on B300 and H100 yet compute-bound on A100 (ridge 153.0 FLOP/B), whereas $n = 1024$ (AI = 341.3 FLOP/B; compute 0.954 / 1.21 µs vs.\ memory 0.786 / 0.936 µs) is compute-bound.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrlrrl}
+\toprule
+\textbf{Kernel (B300)} & \textbf{Total FLOPs} & \textbf{Bytes moved (B)} & \textbf{AI (FLOP/B)} & \textbf{Peak compute (TFLOP/s/GPU)} & \textbf{Compute time (µs)} & \textbf{Memory time at 8 TB/s/GPU (µs)} & \textbf{Memory time at 6720.7 GB/s/GPU (µs)} & \textbf{Verdict} \\
+\midrule
+Vector add, $2^{26}$ FP32 & 67,108,864 & 805,306,368 & 0.083 & 75 & 0.895 & 100.66 & 119.8 & memory-bound \\
+RMSNorm, 4096 × 8192 BF16 & 134,217,728 & 134,217,728 & 1.0 & 2250 & 0.060 & 16.78 & 19.97 & memory-bound \\
+GEMV, n = 4096 BF16 & 33,554,432 & 33,570,816 & 0.9995 & 2250 & 0.015 & 4.20 & 5.00 & memory-bound \\
+GEMM, n = 4096 BF16 & 137,438,953,472 & 100,663,296 & 1365.3 & 2250 & 61.08 (77.62 at 1770.6 TFLOP/s) & 12.58 & 14.98 & compute-bound \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The CPU-only Python script below reproduces these vendor-peak figures (8000 GB/s, 75 TFLOP/s FP32, and 2250 TFLOP/s BF16). Its printed lines check the B300 ridge (281.25 FLOP/B), GEMM AI (1365.33 FLOP/B), GEMM floor (61.08 µs), GEMV floor (4.2 µs), and crossover $n^{*}$ on B300 (843.8) versus H100 (3350 GB/s, 989 TFLOP/s: 885.7).
+
+\begin{lstlisting}[language=Python,title={roofline\_calc.py · runs on a CPU (standard library only), repeats the hand calculations of this chapter}]
+"""Hand calculations of this chapter. Units: bw [GB/s], peak [TFLOP/s], ai [FLOP/byte]."""
+SPECS = {  # (HBM GB/s, FP32 TFLOP/s, BF16 Tensor TFLOP/s), the same values as the tables in the text
+    "B300": (8000, 75, 2250), "H100": (3350, 67, 989), "A100": (2039, 19.5, 312),
+}
+
+def ridge(peak_tflops, bw_gbs):
+    return peak_tflops * 1000 / bw_gbs            # I* = Pi / beta
+
+def time_floor_s(flops, nbytes, peak_tflops, bw_gbs):
+    return max(flops / (peak_tflops * 1e12), nbytes / (bw_gbs * 1e9))   # T >= max(F/Pi, Q/beta)
+
+n = 4096
+gemm_f, gemm_b = 2 * n**3, 6 * n**2              # bf16, ideal traffic
+bw, _, bf16 = SPECS["B300"]
+print("B300 ridge (bf16) :", round(ridge(bf16, bw), 2))                    # 281.25
+print("GEMM AI           :", gemm_f / gemm_b)                              # 1365.33 = n/3
+print("GEMM time floor us:", round(time_floor_s(gemm_f, gemm_b, bf16, bw) * 1e6, 2))  # 61.08 (compute-bound)
+gv_f, gv_b = 2 * n * n, 2 * (n * n + 2 * n)      # bf16 GEMV
+print("GEMV time floor us:", round(time_floor_s(gv_f, gv_b, bf16, bw) * 1e6, 2))      # 4.2 (memory-bound)
+print("crossover n* (B300):", round(3 * ridge(bf16, bw), 1))               # 843.8
+print("crossover n* (H100):", round(3 * ridge(SPECS["H100"][2], SPECS["H100"][0]), 1))  # 885.7
+\end{lstlisting}
+
+Because $T \ge \max(F / P_{\text{peak}},\, Q / B_{\text{peak}})$ assumes full compute-memory overlap, dependencies, launch latency, barriers, low occupancy (section~\ref{ch01:occupancy}), and bank conflicts (\xref{ch06:intuition}{Chapter 6}) all raise real runtime.
+Bytes moved also depend on the memory level—draw separate rooflines for L2 and HBM using the bandwidths in section~\ref{ch01:memory-hierarchy}.
+Measure percent-of-roof against sustained bandwidth on the same GPU (\texttt{labs/ch01\_roofline\_bench.py}): on B300, a large copy reaches 6221.7 GB/s (129.4 µs for vector add) and measured HBM peaks at 6720.7 GB/s (84.0 \% of 8 TB/s; section~\ref{ch01:b300-measured}).
+
+\begin{callout}{What the Roofline does not tell you}
+The roofline omits launch latency, dependency chains, and barrier waits, giving a runtime floor rather than an exact time; use it to locate the active bound first, then profile the gap.
+\end{callout}
+
+\begin{practice}{1}{How to read a vector add log: is this kernel slow?}
+\label{ch01:p01}
+In a team review, a colleague shows one line of an nsys summary (Nsight Systems, the NVIDIA timeline profiler) and says the kernel uses only 0.69 \% of the FP32 peak, so it is broken.
+The kernel computes c[i] = a[i] + b[i] for N = $2^{26}$ float values on one B300 with 8 TB/s of HBM bandwidth and a 75 TFLOP/s FP32 peak.
+
+\begin{lstlisting}[title={nsys summary (example)}]
+Kernel            Instances  Avg (us)  Grid        Block
+vec_add_f32       200        130.0     262144      256
+\end{lstlisting}
+
+(a) Find the bytes this kernel moves, the bandwidth it reaches, and its share of the 8 TB/s datasheet value.
+(b) Use the runtime floor $T \ge \max(F / P_{\text{peak}},\, Q / B_{\text{peak}})$ from section~\ref{ch01:roofline} to find the time floor, and state how many percent slower 130.0 µs runs than that floor.
+(c) On the same B300, a large copy kernel reaches 6.22 TB/s. How does that change your verdict?
+(d) Explain in one sentence why the 0.69 \% figure asks the wrong question for this kernel.
+
+\begin{solution}
+Vector add does one addition per element and moves several bytes per element, so memory traffic sets its speed: judge this memory-bound kernel by how fast it moves bytes.
+
+\textbf{(a)} Bandwidth is bytes moved divided by time, so count the bytes first.
+Each float takes 4 B; for each element, the kernel reads a, reads b, and writes c, which is 4 B + 4 B + 4 B = 12 B.
+Across N = $2^{26}$ = 67,108,864 elements, bytes moved are 12 B per element × 67,108,864 elements = \textbf{805,306,368 B} (= 768 MiB).
+
+Over the 130.0 µs average time (130.0 × $10^{-6}$ s), achieved bandwidth = 805,306,368 B ÷ (130.0 × $10^{-6}$ s) = 6.1947 × $10^{12}$ B/s = \textbf{6.195 TB/s}.
+Against the 8 TB/s datasheet value, the kernel reaches 6.1947 ÷ 8 = 0.7743, or \textbf{77.4 \%}.
+
+\textbf{(b)} The roofline time floor takes the larger of two terms: the compute term (total FLOPs / peak compute) and the memory term (bytes moved / peak bandwidth).
+With 67,108,864 total FLOPs (one add per element) and peak compute = 75 TFLOP/s = 75 × $10^{12}$ FLOP/s, compute time = 67,108,864 FLOP ÷ (75 × $10^{12}$ FLOP/s) = 0.89 µs.
+With 805,306,368 bytes moved and peak bandwidth = 8 TB/s = 8 × $10^{12}$ B/s, memory time = 805,306,368 B ÷ (8 × $10^{12}$ B/s) = 100.66 µs.
+
+The memory term is larger, so the time floor is 100.7 µs.
+The kernel takes 130.0 µs, and 130.0 ÷ 100.7 = 1.291, so it runs \textbf{29.1 \% slower} than the floor—stating part (a) from the other side via 1 ÷ 0.7743 = 1.291.
+
+\textbf{(c)} Kernels rarely reach the 8 TB/s theoretical peak.
+On the same B300, a large copy kernel measures 6.22 TB/s, and the measured vector add reaches 6.72 TB/s, the closer baseline for this kernel.
+The ratio is 6.1947 ÷ 6.7207 = 0.9217, or \textbf{92.2 \%} of the measured add rate, changing the verdict from broken to well tuned.
+The remaining 7.8 \% can come from launch delay and the tail effect (section~\ref{ch01:waves-and-the-tail-effect}), which a profiler such as Nsight Compute (\xref{ch11}{Chapter 5}) can separate.
+
+\textbf{(d)} The colleague’s 0.69 \% compares achieved FLOP/s—$67{,}108{,}864\text{ FLOP} / (130.0 \times 10^{-6}\text{ s}) = 0.5162\text{ TFLOP/s}$—against the FP32 peak: 0.5162 ÷ 75 = 0.69 \%.
+However, this kernel’s arithmetic intensity (AI, FLOP per byte moved) is 1 FLOP ÷ 12 B = 0.0833 FLOP/B, setting a roofline ceiling of AI × peak bandwidth = 0.0833 FLOP/B × 8 TB/s = 0.667 TFLOP/s, of which the kernel reaches 0.5162 ÷ 0.667 = 77.4 \%.
+
+One-sentence answer: \textbf{A memory-bound kernel is capped by bandwidth, so a FLOP/s comparison with the FP32 peak asks the wrong question.}
+
+\textbf{Consistency.} All three ratios agree: bandwidth is 77.4 \%, time is 100.7 µs ÷ 130.0 µs = 77.4 \%, and roofline is 77.4 \%.
+
+\textbf{Common mistake.} Seeing 0.69 \% does not mean 99 \% of speed remains open: against the bandwidth roof, about 23 \% is left vs the datasheet and about 8 \% vs the measured add rate.
+Below the roof with unchanged bytes, use better coalescing (neighboring thread reads merged into few requests, \xref{ch02}{Chapter 3}), larger requests, and more bytes in flight.
+Once bandwidth nears the roof, cut bytes via fusion (several ops in one kernel so temporaries skip HBM) and smaller data types such as BF16 instead of FP32.
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{How many extra bytes does eager PyTorch move for RMSNorm?}
+\label{ch01:p05}
+Eager PyTorch launches one GPU kernel per operation on BF16 input x of shape 4096 × 8192 and weight w of 8192 values.
+Assume every intermediate tensor writes to HBM and is read back:
+
+\begin{lstlisting}[language=Python,title={rmsnorm\_eager.py}]
+def rmsnorm(x, w, eps=1e-6):
+    t = x.pow(2)                          # kernel 1
+    m = t.mean(dim=-1, keepdim=True)      # kernel 2 (the result is a small tensor of 4096 values)
+    r = torch.rsqrt(m + eps)              # kernels 3 and 4 (small tensors)
+    u = x * r                             # kernel 5
+    return u * w                          # kernel 6
+\end{lstlisting}
+
+\textbf{(a)} Count the passes this code makes through HBM (one full read or write of a tensor) and the bytes they move.
+\textbf{(b)} Find the time floor on B300, and compare it with a two-kernel version and a fully fused kernel.
+\textbf{(c)} On B300, the lab ran this code on a 4096 × 4096 BF16 input and measured a 97.9 µs median. What does the byte model explain, and what does it leave out?
+
+\begin{solution}
+RMSNorm has an AI of about 1 FLOP/B, far below the 281.25 FLOP/B B300 ridge, so it is memory-bound and HBM pass count sets its floor.
+
+\textbf{(a)} One pass is 4096 × 8192 elements × 2 B = 67,108,864 B (64 MiB); the 4096-value tensors m and r and weight w are thousands of times smaller and negligible.
+Kernel 1 (\texttt{x.pow(2)}) reads x and writes t (2 passes); kernel 2 (\texttt{mean}) reads t and writes small m (1 pass); kernels 3 and 4 work only on small tensors (0 passes); kernel 5 (\texttt{x * r}) reads x and writes u (2 passes); kernel 6 (\texttt{u * w}) reads u and writes output (2 passes).
+Total: 2 + 1 + 0 + 2 + 2 = 7 passes, or 7 × 67,108,864 B = 469,762,048 B (448 MiB) of HBM traffic.
+
+\textbf{(b)} At the 8 TB/s vendor peak (8 × $10^{12}$ B/s), eager takes 469,762,048 B ÷ (8 × $10^{12}$ B/s) = 58.7 µs.
+The two-kernel version reads x in each of its 2 kernels and writes y once (3 passes, 201,326,592 B), giving a floor of 201,326,592 B ÷ (8 × $10^{12}$ B/s) = 25.2 µs.
+The fully fused kernel reads x once and writes y once (2 passes, 134,217,728 B), giving 134,217,728 B ÷ (8 × $10^{12}$ B/s) = 16.8 µs.
+The ratios 58.7 ÷ 16.8 = 3.5 and 25.2 ÷ 16.8 = 1.5 match the pass ratios 7 ÷ 2 and 3 ÷ 2 at the same FLOP count.
+
+\textbf{(c)} The measured 97.9 µs uses a 4096 × 4096 input, whose 7-pass traffic is 7 × 33,554,432 B = 234,881,024 B: 29.4 µs at 8 TB/s, or 234,881,024 B ÷ (6720.7 × $10^{9}$ B/s) = 34.9 µs at the 6720.7 GB/s measured HBM peak.
+Measured time is about 2.8× that floor (a 63 µs gap): the byte model captures per-pass traffic scale while omitting launch overhead across six kernels and each kernel’s last-wave tail effect (the lab does not split time per kernel).
+Conversely, B300’s 126 MiB L2 cache holds three 32 MiB tensors of this run and can serve reads counted here as HBM traffic, so treat the floor as an HBM byte model rather than a hard bound.
+
+\textbf{Common mistake.} Identical FLOPs do not stop fusion from speeding up a memory-bound operation, and remember to count the read of t inside \texttt{mean}.
+\end{solution}
+
+\end{practice}
+
+\section{Interactive lab: Roofline · Occupancy · Latency Hiding}\label{ch01:lab}
+
+Select a kernel and GPU to plot AI, ridge point, attainable throughput, and runtime floor on the Roofline, then adjust CTA threads (32–1024), registers (1–255/thread), and shared memory (0 KiB up to the opt-in limit: 227 KiB on B300, 163 KiB on A100) to recompute occupancy and Little's-law bytes in flight in the browser.
+When insufficient in-flight bytes lower effective bandwidth, an orange dashed roof and diamond appear, and inputs exceeding per-SM hardware limits display an immediate bound warning.
+
+\duallab{ch01-fig04}{Roofline · Occupancy · Latency-Hiding simulator}
+
+\textbf{Try these experiments.}
+In \emph{decode GEMV (B300)}, verify the memory-bound verdict as $n$ varies (each 2 B weight yields 2 FLOP, keeping AI = 1 FLOP/B); in \emph{training GEMM}, step $n$ from 512 (AI = 170.7 FLOP/B) to 1024 (341.3 FLOP/B) across the 281.25 FLOP/B BF16 ridge ($n \approx 844$).
+Check \emph{registers 160} (40,960 regs/CTA fits 1 of 65,536-register SM slots: 8/64 warps = 12.5 \%), narrow vector-add loads to 4 B/thread to watch the bandwidth ceiling drop, toggle FP32 (ridge 9.4 FLOP/B) vs.\ BF16 (281.25 FLOP/B), and confirm \emph{RMSNorm} (4096 × 8192 = 33,554,432 elements, 134,217,728 B $\to$ 16.8 µs on B300 at 8 TB/s in section~\ref{ch01:four-kernels-by-hand}, kernel 2, vs.\ 40.1 µs on H100 at 3.35 TB/s).
+
+\section{Traps you meet in practice}\label{ch01:pitfalls}
+
+\textbf{100 \% \texttt{nvidia-smi} utilization is not throughput.}
+Small-batch decode GEMV has AI $\approx$ 1 FLOP/B (section~\ref{ch01:four-kernels-by-hand}, kernel 3); at B300's 6720.7 GB/s/GPU measured HBM peak, it reaches 6.72 TFLOP/s/GPU—0.30 \% of the 2250 TFLOP/s/GPU datasheet BF16 peak (0.38 \% of 1770.6 TFLOP/s/GPU measured).
+\texttt{nvidia-smi} utilization measures only the sample-window fraction in which any kernel runs, so memory-stalled kernels, busy-waiting NCCL collectives (\xref{ch12:nccl-nvshmem}{Chapter 14}), and bursts of tiny kernels all report 100 \% while Tensor Cores sit nearly idle.
+
+\textbf{Optimizing the non-binding roof.}
+At AI = 1 FLOP/B, HBM bandwidth caps the kernel at 6.72 TFLOP/s/GPU, so a faster Tensor Core MMA (matrix multiply-accumulate) instruction leaves runtime unchanged.
+Speedups require moving fewer bytes—via weight quantization or KV-cache compression (key/value tensors of prior tokens, \xref{ch12}{Chapter 14})—or batching requests so each weight read serves more tokens.
+
+\textbf{Reading profilers and tile trade-offs together.}
+Pair Nsight Systems timelines with Nsight Compute kernel dives and warp stall reasons (\xref{ch11:stalls}{Chapter 5}), reading five signals together: (a) execution trace, (b) achieved bandwidth, (c) Tensor Core activity, (d) achieved occupancy, and (e) warp stall causes.
+Enlarging a CTA output tile (as in the \xref{ch04}{Chapter 7} GEMM ladder) increases on-chip reuse and cuts HBM waits, but consumes more registers and shared memory—dropping achieved occupancy or triggering register spill to local memory.
+
+\textbf{Datasheet vs.\ measured peaks and cross-GPU portability.}
+Always name both the GPU SKU/power cap and whether the denominator is datasheet (8000 GB/s/GPU) or measured: on this B300 SXM6 (section~\ref{ch01:b300-measured}), vector add peaks at 6720.7 GB/s/GPU (84.0 \%), whereas BF16 vector copy medians 6221.7 GB/s/GPU (77.8 \%, min 6219.3, max 6225.4 across 5 runs)—never report 6720.7 GB/s/GPU as a copy rate.
+Per-SM limits also shift across GPUs: Case C fits 4 CTAs/SM (25 \%) on B300 (228 KiB/SM, section~\ref{ch01:three-cases-by-hand-b300-65-536-regi}) versus $\lfloor 167,936 / 50,176 \rfloor = 3$ CTAs/SM (18.75 \%) on A100 (164 KiB/SM).
+
+\textbf{Architecture-specific PTX targets (\texttt{sm\_100a} vs.\ \texttt{sm\_103a}).}
+B200 is compute capability 10.0 (\texttt{sm\_100a}) and B300 is 10.3 (\texttt{sm\_103a}), where suffix \texttt{a} restricts PTX virtual assembly features to a single architecture (\xref{ch03:pipeline}{Chapter 4, section 1}).
+In PTX ISA 9.5, Blackwell's \texttt{tcgen05.mma} (\xref{ch08:tcgen05}{Chapter 9, section 2}) has a \texttt{.kind::i8} variant on \texttt{sm\_100a} only, so an \texttt{sm\_100a} cubin (compiled GPU binary, \xref{ch03:pipeline}{Chapter 4, section 1}) will not run on B300, and even error-free runs require profiler verification to confirm the specialized fast path executed.
+
+\section{Self-check}\label{ch01:quiz}
+
+\begin{quiz}{Q1.
+On B300, the BF16 Tensor Core ridge point is 281.25 FLOP/B (2250 TFLOP/s ÷ 8 TB/s).
+A BF16 GEMV in decode has an AI of 1 FLOP/B. Which change helps most?}
+\correct{Quantize the weights or raise the batch size, so each byte moved does more work}{I = 1 FLOP/B is far below 281.25 FLOP/B, so the kernel is memory-bound.
+Its time lower bound is bytes moved ÷ bandwidth, so fewer bytes per FLOP shorten it.
+Quantizing the weights or batching more tokens per weight read raises the FLOP per byte.}
+\incorrect{Switch to a faster Tensor Core instruction (MMA)}{The kernel sits on the bandwidth slope, not under the compute roof.
+A faster MMA leaves the bytes ÷ bandwidth bound unchanged, so the time barely drops.}
+\incorrect{Raise occupancy to 100 \%}{Occupancy is a way to fill the bandwidth, not a way past it.
+If the bandwidth is already full, 100 \% occupancy cannot beat the bound.}
+\incorrect{Compute on FP32 CUDA cores to lower the compute roof}{Switching to FP32 lowers the ridge to 9.4 FLOP/B (75 TFLOP/s ÷ 8 TB/s).
+The kernel at 1 FLOP/B is still left of that ridge, so the bytes, not the compute roof, set the limit.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+A kernel on B300 uses 256 threads per CTA, 128 registers per thread, and no shared memory.
+How many CTAs fit per SM, and what is the occupancy?}
+\correct{2 CTAs/SM, 25 \%}{Each CTA needs 128 × 256 = 32,768 registers, and the SM has 65,536, so 2 CTAs fit.
+Two CTAs hold 2 × 8 = 16 of the 64 warp slots, which is 25 \%.
+Registers stop the count at 2 before the 8-CTA thread limit is reached.}
+\incorrect{8 CTAs/SM, 100 \%}{Eight CTAs is only the thread limit (2,048 ÷ 256), and it ignores registers.
+Eight CTAs need 8 × 32,768 = 262,144 registers, four times what the SM holds.}
+\incorrect{4 CTAs/SM, 50 \%}{Four CTAs is the answer for 64 registers per thread, where a CTA needs 16,384 registers.
+At 128 registers per thread, each CTA needs twice as many, so only 2 CTAs fit.}
+\incorrect{Shared memory is the bottleneck, so only 1 CTA}{The kernel uses no shared memory, so shared memory does not limit the CTA count.
+Registers are the real limit here.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+In a warp, 32 threads take one of four paths based on \texttt{lane \% 4}.
+Which statement about the compute efficiency is most accurate?}
+\correct{The four paths run one after another, so the efficiency is about 25 \%}{With P = 4 paths, each path runs in turn while the lanes that do not take it sit masked.
+The efficiency is about 1/P = 25 \%, assuming the four paths have equal length.}
+\incorrect{The four paths run at the same time, so the efficiency is 100 \%}{No such scheduling exists.
+A warp issues one instruction stream at a time, so the paths run one after another.}
+\incorrect{Independent thread scheduling makes the cost 0}{Independent thread scheduling, introduced in Volta, prevents deadlock.
+It does not remove the serial cost of diverged paths.}
+\incorrect{A warp branch never costs anything}{A branch costs time only when lanes in one warp take different paths.
+If the condition is uniform across the warp, only one path runs and the cost is 0.
+Here the lanes differ, so the cost is real.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+A BF16 GEMM has M = N = K = n and ideal data movement.
+At roughly what n does it switch from memory-bound to compute-bound on B300?}
+\correct{About 844}{I = $2n^{3}$ FLOP ÷ $6n^{2}$ B = n/3 FLOP/B, because the three matrices each take $n^{2}$ × 2 B. The ridge is 2250 TFLOP/s ÷ 8 TB/s = 281.25 FLOP/B, so n ≈ 3 × 281.25 ≈ 844.
+At n = 512 the GEMM is memory-bound, and at n = 1024 it is compute-bound.}
+\incorrect{About 281}{281 FLOP/B is the ridge point, a ratio of FLOP per byte, not a matrix size.
+Because I = n/3, n must be three times the ridge value, about 844.}
+\incorrect{About 4096}{At n = 4096, I = 1365 FLOP/B, already far above the ridge.
+The flip point lies at a much smaller n.}
+\incorrect{It is always memory-bound, whatever n is}{The AI of a GEMM grows with n, so a small n is memory-bound.
+The flip point is a finite n, so a large GEMM is compute-bound.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+On B300 (148 SMs, 8 TB/s, maximum SM clock 2.032 GHz), the memory latency is 600 cycles.
+Each thread keeps one 16 B (128-bit, $4 \times \text{Float32}$) vector load in flight.
+Little’s law says bytes in flight per SM = bandwidth × latency ÷ SM count.
+About how many resident threads per SM fill the bandwidth, and what is the occupancy?}
+\correct{About 998 threads, occupancy about 50 \%}{Latency is 600 cycles ÷ 2.032 GHz = 295.3 ns.
+Bytes in flight per SM = 8 TB/s × 295.3 ns ÷ 148 ≈ 15,961 B (about 15.6 KiB).
+At 16 B per thread, that is about 998 threads.
+Those 998 threads need 32 warps (998 ÷ 32 = 31.2, rounded up), so the occupancy is 32 ÷ 64 = 50 \%.}
+\incorrect{About 3,991 threads, occupancy about 195 \%}{A 4 B load needs 15,961 B ÷ 4 B ≈ 3,991 threads, which is 195 \% of the 2,048 an SM holds.
+Occupancy cannot exceed 100 \%, so one 4 B load per thread cannot fill the bandwidth.
+Wider loads need fewer threads.}
+\incorrect{0 threads are enough}{Zero threads means zero bytes in flight, so no request waits for data.
+The bandwidth then stays idle.}
+\incorrect{148 × 998 threads are needed in every SM}{998 threads is already the count for one SM, because the formula divides by 148.
+Multiplying by 148 gives the whole-GPU total, which is not needed in every SM.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch01:labs-ex01}
+
+\textbf{Lab: \texttt{labs/ch01\_roofline\_bench.py}} prints a Roofline verdict table for Vector Add, RMSNorm, GEMV, and GEMM (CUDA benchmark or CPU analytical model from the book root):
+
+\begin{lstlisting}[language=bash,title={shell}]
+python3 labs/ch01_roofline_bench.py
+python3 labs/ch01_cute_basics_b300.py   # B300 GPU: CuTe Python divergence, saxpy, ILP, ptxas -v & wave staircase
+\end{lstlisting}
+
+\begin{mininote}
+Without a GPU, analytical mode scales datasheet peaks by 0.80 (compute) and 0.85 (bandwidth): B300's 2250 TFLOP/s and 8000 GB/s give 1800.0 TFLOP/s and 6800.0 GB/s (ridge (1800.0 × 1000) ÷ 6800.0 = 264.7 FLOP/B; Vector Copy \%DSpeak = 6800.0 ÷ 8000 = 85.0 \%), and H100 gives 791.2 TFLOP/s, 2847.5 GB/s, and ridge 277.9 FLOP/B.
+The BF16 Vector Add row moves 3 × 2 B = 6 B for 1 FLOP, yielding AI = 0.17 FLOP/B (twice FP32's 0.083 FLOP/B).
+\end{mininote}
+
+\textbf{Exercise ex01: Roofline \& Occupancy} (\texttt{exercises/problems/ex01\_roofline\_occupancy.md} and \texttt{exercises/solutions/ex01\_roofline\_occupancy.py}):
+
+\begin{lstlisting}[language=bash,title={shell}]
+python3 -m pytest exercises/test_part1.py -k ex01 -q
+\end{lstlisting}
+
+\begin{enumerate}
+\item Check all five presets in Section~\ref{ch01:lab} and rework the three occupancy cases in Section~\ref{ch01:three-cases-by-hand-b300-65-536-regi}.
+\item Run \texttt{labs/ch01\_roofline\_bench.py} and compare against Section~\ref{ch01:b300-measured}.
+\item On a B300 GPU machine, run \texttt{python3 labs/ch01\_cute\_basics\_b300.py} (and \texttt{query\_device.py} / \texttt{query\_device.cu} to verify SM limits), then solve ex01, the three inline Quick Drills, and the four integrative problems in Section~\ref{ch01:practice}.
+\end{enumerate}
+
+\subsection{Measured: this lab on NVIDIA B300}\label{ch01:b300-measured}
+
+The empirical figures below were measured directly on B300 hardware; on machines without a GPU, the same script runs analytical mode instead.
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (cc 10.3, \texttt{sm\_103a}, 148 SMs, 275040 MiB = 268.6 GiB HBM3e); driver 580.178.04, CUDA 13.4 (\texttt{nvcc} 13.4.92, \texttt{-arch=sm\_103a}), PyTorch 2.13.0+cu130 (cuDNN 9.20), Triton 3.7.1, CuTe DSL (\texttt{nvidia-cutlass-dsl}) 4.8.0 (initial roofline sweep; 4.9.0 for the CuTe Python kernels in section~\ref{ch01:b300-more}), Python 3.13.5, \texttt{gcc} 11.4.0, Ubuntu 22.04.5, Nsight Compute 2025.3.1.0.
+\texttt{python labs/ch01\_roofline\_bench.py} times PyTorch copy, add, and BF16 matmul with CUDA events (warm-up + 30 iterations for copy/add or 40 for GEMM).
+\end{callout}
+
+Across five process runs (run1–run5), the table reports GB/s ($10^{9}$ B/s) median, min, and max alongside run1 TFLOP/s; effective GEMM bandwidth divides compulsory BF16 traffic by measured time.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrr}
+\toprule
+\textbf{Workload (BF16)} & \textbf{Bandwidth median (GB/s/GPU)} & \textbf{min (GB/s/GPU)} & \textbf{max (GB/s/GPU)} & \textbf{run1 TFLOP/s/GPU} \\
+\midrule
+Vector Copy (BF16 128 × $2^{20}$ elements, read 256 MiB + write 256 MiB) & 6221.7 & 6219.3 & 6225.4 & – \\
+Vector Add (c = a + b, BF16 128 × $2^{20}$ elements) & 6728.7 & 6720.7 & 6735.1 & 1.12 \\
+GEMV, M = 1, K = N = 8192 & 5487.1 & 5472.5 & 5497.6 & 5.50 \\
+GEMM, M = 16 & 6164.8 & 6160.5 & 6192.4 & 98.25 \\
+GEMM, M = 128 & 5227.7 & 4605.4 & 5244.5 & 650.95 \\
+GEMM, M = 256 & 4615.0 & 4605.8 & 4626.6 & 1110.13 \\
+GEMM, M = 2048 & 1217.1 & 1213.7 & 1218.9 & 1661.76 \\
+GEMM, M = 8192 & 648.4 & 627.6 & 650.6 & 1770.62 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Run1 peaked at 1770.6 TFLOP/s ($M = 8192$ GEMM) and 6720.7 GB/s HBM (ridge 263.5 FLOP/B); across five runs, peaks spanned 1713.9–1776.6 TFLOP/s and 6720.7–6735.1 GB/s (ridge 254.6–264.0 FLOP/B), while a second run set gave medians 6352.0 GB/s copy and 1788.3 TFLOP/s BF16 ($\approx$ 2 \% and 1 \% drift).
+A fresh B300 run (1765.5 TFLOP/s, 6729.4 GB/s) and CPU analytical output follow:
+
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.5}{8}\selectfont,title={fresh run of the current lab (excerpt)}]
+==================================================================================================
+ Roofline Summary : NVIDIA B300 SXM6 PC (Empirical)
+ Peak Compute     :   1765.5 TFLOP/s (BF16/FP16) | Peak HBM BW :  6729.4 GB/s | Ridge Point :  262.4 FLOP/Byte
+==================================================================================================
+Workload                               | AI (FLOP/B) |   TFLOP/s | BW (GB/s) |   %Roof | Regime       
+--------------------------------------------------------------------------------------------------
+Vector Copy (2 x 256 MiB)              |      0.00 |      0.00 |    6352.7 |   94.4% | Memory-Bound 
+Vector Add (STREAM Add, c=a+b)         |      0.17 |      1.12 |    6729.4 |  100.0% | Memory-Bound 
+Decode GEMV (M=1, K=8192, N=8192)      |      1.00 |      5.43 |    5429.4 |   80.7% | Memory-Bound 
+Small Batch (M=16, K=8192, N=8192)     |     15.94 |     97.77 |    6134.5 |   91.2% | Memory-Bound 
+Mid Batch   (M=128, K=8192, N=8192)    |    124.12 |    646.95 |    5212.2 |   77.5% | Memory-Bound 
+Near Ridge  (M=256, K=8192, N=8192)    |    240.94 |   1107.95 |    4598.4 |   68.3% | Memory-Bound 
+Prefill     (M=2048, K=8192, N=8192)   |   1365.33 |   1663.15 |    1218.1 |   94.2% | Compute-Bound
+Large GEMM  (M=8192, K=8192, N=8192)   |   2730.67 |   1765.54 |     646.6 |  100.0% | Compute-Bound
+==================================================================================================
+\end{lstlisting}
+
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.5}{8}\selectfont,title={CPU analytical mode · python labs/ch01\_roofline\_bench.py (excerpt)}]
+==================================================================================================
+ Roofline Summary : NVIDIA B300 / Blackwell Ultra (288 GB = 268.2 GiB) [measured roofs] [Analytical Sim]
+ Peak Compute     :   1770.6 TFLOP/s (BF16/FP16) | Peak HBM BW :  6720.7 GB/s | Ridge Point :  263.5 FLOP/Byte
+==================================================================================================
+Workload                               | AI (FLOP/B) |   TFLOP/s | BW (GB/s) | %DSpeak | Regime       
+--------------------------------------------------------------------------------------------------
+Vector Copy (2 x 256 MiB)              |      0.00 |      0.00 |    6720.7 |   84.0% | Memory-Bound 
+Vector Add (128M BF16)                 |      0.17 |      1.12 |    6720.7 |    0.0% | Memory-Bound 
+RMSNorm (B=32, S=2048, D=8192)         |      1.00 |      6.72 |    6720.7 |    0.3% | Memory-Bound 
+Decode GEMV (M=1, K=8192, N=8192)      |      1.00 |      6.72 |    6720.7 |    0.3% | Memory-Bound 
+Small Batch (M=16, K=8192, N=8192)     |     15.94 |    107.11 |    6720.7 |    4.8% | Memory-Bound 
+Near Ridge  (M=256,K=8192, N=8192)     |    240.94 |   1619.29 |    6720.7 |   72.0% | Memory-Bound 
+Prefill     (M=2048,K=8192,N=8192)     |   1365.33 |   1770.60 |    1296.8 |   78.7% | Compute-Bound
+Large GEMM  (M=8192,K=8192,N=8192)     |   2730.67 |   1770.60 |     648.4 |   78.7% | Compute-Bound
+==================================================================================================
+\end{lstlisting}
+
+Measured roofs reach 84.0 \% of 8 TB/s and 78.7 \% of 2250 TFLOP/s, shifting the ridge from 281.25 to 263.5 FLOP/B—the datasheet-versus-measured denominator gap noted in Section~\ref{ch01:pitfalls}.
+Kernels near the ridge fall farthest below both ceilings because any stall exposes whichever pipeline does not overlap and tiled GEMMs reload A/B tiles beyond compulsory $6n^{2}$ B (section~\ref{ch01:four-kernels-by-hand}, \xref{ch11:ncu}{Chapter 5}, \xref{ch04:intuition}{Chapter 7}): at $M = 256$ (AI = 240.94 FLOP/B), run1 achieves 1110.13 TFLOP/s, or 68.6 \% of the 240.94 × 6.7207 TB/s = 1619.3 TFLOP/s measured roof (1619.29 TFLOP/s in analytical mode).
+
+\textbf{Measured CuTe Python \& hardware-baseline warp divergence, occupancy $\times$ ILP, and 148-SM wave quantization (\texttt{labs/ch01\_cute\_basics\_b300.py}, log \texttt{labs/ch01\_evidence/raw/ch01\_cute\_part1\_b300.log}; preserved C++ baseline \texttt{labs/ch01\_littles\_law\_waves\_b300.cu}, log \texttt{labs/pass\_c1\_evidence/ch01\_littles\_law\_waves\_b300.log}):}
+Direct B300 microbenchmarks verify Little’s law, SIMT divergence serialization, and wave-tail cliffs on SM103 (148 SMs):
+\begin{itemize}
+\item \textbf{Compute-isolated $P$-way warp divergence ($P = 1 \dots 32$, 4,096 inner FMA steps):} In CuTe Python (\texttt{compute\_div\_cute}), runtime scales linearly with active branch count: $0.0348\text{ ms}$ ($1.00\times$) at $P=1$, $0.0592\text{ ms}$ ($1.70\times$) at $P=2$, $0.1021\text{ ms}$ ($2.93\times$) at $P=4$, $0.1880\text{ ms}$ ($5.39\times$) at $P=8$, $0.3663\text{ ms}$ ($10.51\times$) at $P=16$, and $0.7185\text{ ms}$ (\textbf{20.62$\times$}) at $P=32$ (preserved C++ harness: $0.0390\text{ ms}$ at $P=1$ to $1.0485\text{ ms}$, $26.88\times$ at $P=32$).
+\item \textbf{148-SM wave-quantization staircase (1 CTA/SM):} In CuTe Python (\texttt{wave\_staircase\_cute}, 1,024 threads/CTA, 45 registers/thread $\to$ 1 CTA/SM), launching 140 or 148 CTAs completes in 1 wave ($0.6920$ / $0.6917\text{ ms}$, $1.00\times$); adding one CTA (149 CTAs, 50.3\% wave efficiency) triggers wave 2 and jumps to \textbf{1.3568 ms (1.96$\times$)}, holding flat through 222 and 296 CTAs ($1.3621$ / $1.3642\text{ ms}$, $1.97\times$) before stepping to $2.0276\text{ ms}$ ($2.93\times$) at 297 CTAs and $2.6982\text{ ms}$ ($3.90\times$) at 445 CTAs (preserved C++ harness: $0.0478$--$0.0481\text{ ms}$ at 140--148 CTAs, $0.0901\text{ ms}$ / $1.87\times$ at 149 CTAs, $0.1321\text{ ms}$ / $2.75\times$ at 297 CTAs, and $0.1749\text{ ms}$ / $3.64\times$ at 445 CTAs).
+\item \textbf{Occupancy $\times$ ILP surface (1 GiB 128-bit vector read):} At $\text{ILP} = 1$, HBM bandwidth climbs from $1.319\text{ TB/s}$ (12.5\% occupancy, 1 CTA/SM) through $2.549$ (25\%) and $4.596$ (50\%) to $6.459\text{ TB/s}$ (100\%, 8 CTAs/SM). Raising $\text{ILP} = 4$ reaches $6.838\text{ TB/s}$ at 50\% occupancy and peaks at \textbf{6.946 TB/s} at 62.5\% occupancy (5 CTAs/SM)—beating 100\%-occupancy $\text{ILP} = 1$ by $+7.5\%$ while using 37.5\% fewer resident warps.
+\end{itemize}
+
+Measured \texttt{query\_device} (148 SMs, 65536 32-bit regs/SM, 2048 threads/SM, 32 CTAs/SM, 228 KiB SMEM/SM, 227 KiB opt-in/CTA, 126 MiB L2, 7680-bit bus) and \texttt{occupancy\_api} outputs (8 × 256-thread blocks/SM = 100.0 \%, min grid 148 × 8 = 1184), followed by \texttt{query\_device.py}, match the B300 limits in Section~\ref{ch01:three-cases-by-hand-b300-65-536-regi}:
+
+\begin{lstlisting}[title={query\_device and occupancy\_api output}]
+$ ./build/ch01_01
+NVIDIA B300 SXM6 PC  cc 10.3
+SMs                 : 148
+regs / SM           : 65536 (32-bit)
+max threads / SM    : 2048
+max blocks / SM     : 32
+smem / SM           : 228 KiB
+smem / block (opt-in): 227 KiB
+L2 cache            : 126 MiB
+mem bus width       : 7680 bit
+$ ./build/ch01_03
+blocks/SM = 8, occupancy = 100.0 %
+suggested block size = 256 (min grid 1184)
+\end{lstlisting}
+
+\begin{lstlisting}[title={query\_device.py output (excerpt)}]
+NVIDIA B300 SXM6 PC cc 10.3
+SMs               : 148
+total HBM (GiB)   : 267.68865966796875
+\end{lstlisting}
+
+PyTorch reports 267.7 GiB while \texttt{nvidia-smi} reports 268.6 GiB (275,040 MiB); the hardware constants suite (\texttt{labs/ch01\_b300\_hw\_constants\_b300.cu} and \texttt{labs/ch01\_run\_hw\_constants\_b300.sh}, logged in \texttt{labs/ch01\_evidence/raw/ch01\_run\_hw\_constants\_b300.log}) resolves this 0.905 GiB (≈ 0.9 GiB) gap.
+Before any CUDA context exists, \texttt{cuDeviceTotalMem} and \texttt{torch.cuda.get\_device\_properties(0).total\_memory} both report 287,428,509,696 B (274,113.19 MiB = 267.689 GiB), proving ECC and board firmware carve out 926.81 MiB (0.905 GiB) below the driver boundary, while primary context creation reserves 634.19 MiB (273,479.00 MiB free), rising to 730.19 MiB after first kernel launch and 828.19 MiB after cuBLAS initialization.
+
+Under the 1,100 W power cap (driver 580.178.04, CUDA 13.4 \texttt{nvcc} 13.4.92, \texttt{gcc} 11.4.0, PyTorch 2.13.0+cu130, Triton 3.7.1 with LLVM 23.0.0git in \texttt{triton\_llvm\_version.log}, \texttt{nvidia-cutlass-dsl} 4.9.0, \texttt{cuda-tile} 1.7.0, \texttt{ncu} 2025.3.1.0), 296 persistent CTAs of 512 threads streaming 16 B \texttt{ld.global.cg.v4.u32} (\texttt{LDG.E.128}) confirm a 97.31 \% L2 sector (32 B cache transaction unit, \xref{ch02:transactions}{Chapter 3, section 2}) hit rate at 64 MiB (\texttt{labs/ch01\_evidence/ncu/ncu\_l2\_64m.txt}).
+For shared memory, 148 CTAs of 512 threads executing conflict-free \texttt{LDS.128} loops sustain 127.70 B/clk/SM (99.8 \% of the 128 B/clk/SM 32-bank ceiling) and 38.216 TB/s at 2.022 GHz (\texttt{ncu\_smem\_bw.txt}: 310,378,496 wavefronts in 2,098,743 active cycles).
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.30\linewidth}}
+\toprule
+\textbf{B300 subsystem / workload} & \textbf{Measured median [min, max]} & \textbf{Hardware check / regime note} \\
+\midrule
+L2 streaming read, 32 MiB / 64 MiB / 96 MiB & 21.056 / 20.130 / 19.961 TB/s & 126 MiB L2; 97.31 \% L2 sector hit rate at 64 MiB (1,024 MiB read) \\
+HBM read-only stream, 1,024 MiB & 7.157 TB/s [7.146, 7.173] & Pure \texttt{LDG.E.128} read (exceeds read+write STREAM triad) \\
+Shared memory \texttt{LDS.128} (148 SMs × 512 threads) & 38.216 TB/s [38.148, 38.222] & 127.70 B/clk/SM (99.8 \% of 128 B/clk/SM) at 2.022 GHz \\
+PCIe Gen6 x16 pinned H2D / D2H / bidir (512 MiB) & 55.04 / 56.51 / 95.88 GB/s & \texttt{cudaMemcpyAsync}; pageable H2D / D2H drops to 10.27 / 11.86 GB/s \\
+Sustained clock: idle (2.0 s) vs 1.0 GiB HBM STREAM (3.5 s) & 2.032 GHz / 2.032 GHz & 244.8 W idle; 999.6 W [566.5, 1,005.4 W] STREAM (below 1,100 W cap) \\
+Sustained clock: $8192^{3}$ BF16 vs FP8 GEMM (3.5 s) & 1.166 GHz / 1.177 GHz & Power-capped at 1,086.1 W [987.0, 1,091.6 W] and 1,080.2 W \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Memory-bound kernels draw $\approx$ 1,000 W and hold the full 2.032 GHz maximum SM clock, whereas dense $8192^{3}$ Tensor Core GEMMs hit the 1,100 W cap and throttle SM clocks to 1.166–1.177 GHz (57.4–57.9 \% of 2.032 GHz).
+Run \texttt{query\_device} on your own GPU (recording exact units) to compare against Section~\ref{ch01:three-cases-by-hand-b300-65-536-regi}.
+
+\subsection{Two more B300 measurements: divergence and instruction-level parallelism}\label{ch01:b300-more}
+
+Across 9 launches over 16,777,216 floats (counting 8 B/element), section~\ref{ch01:warp-divergence-32-people-stand-in-o}'s CuTe Python \texttt{divergence\_bad} and \texttt{divergence\_good} kernels median 0.0617--0.0633 ms (2,120.5--2,175.5 GB/s) and 0.0587--0.0595 ms (2,256.2--2,287.0 GB/s, $1.05\times$--$1.06\times$ faster, 0.0 max error; \texttt{labs/ch01\_evidence/raw/ch01\_cute\_basics\_b300.log} and \texttt{ch01\_cute\_part1\_b300.log}), alongside 0.0584 ms (2,298.2 GB/s) and 0.0538 ms (2,493.6 GB/s, $1.09\times$) in the preserved CUDA C++ harness—a small end-to-end gap because 8 B HBM traffic dominates a single \texttt{exp} or \texttt{sqrt}.
+Practice~\ref{ch01:p03}'s unrolled \texttt{copy\_ilp4} ($K = 4$, 148 × 8 CTAs of 256 threads) medians 0.0351--0.0364 ms (3,685.7--3,819.9 GB/s, 0.0 max error; host dispatch overhead is visible at $\approx 30$ µs) in CuTe Python and 0.0269 ms (4,987.3 GB/s) in CUDA C++, with all checks printing PASS.
+
+\section{Practice problems}\label{ch01:practice}
+
+Alongside the three inline Quick Drills earlier in the chapter, solve these four integrative problems on paper first (two to four stars) and open the solution only when stuck.
+Each solution shows every intermediate value and unit, recomputed for the B300 from the constants below.
+
+The B300 has 148 SMs (section~\ref{ch01:b300-measured}), 8 TB/s of HBM bandwidth (vendor datasheet), a 2,250 TFLOP/s BF16 dense Tensor Core peak, a 75 TFLOP/s FP32 CUDA-core peak, and a 2.032 GHz maximum SM clock ceiling.
+Each SM holds 65,536 registers, 2,048 resident threads, 32 resident CTAs, and 228 KiB (233,472 B) of shared memory.
+Practice~\ref{ch01:p07} ports a kernel from B300 to A100: 108 SMs, 2.039 TB/s of HBM bandwidth, a 1.41 GHz clock, 164 KiB (167,936 B) of shared memory per SM, and identical other per-SM limits.
+Capacities use binary units (KiB, MiB, GiB; 1 KiB = 1,024 B); rates use decimal units (GB/s and TB/s are $10^{9}$ and $10^{12}$ B/s) per SM or per GPU.
+
+\begin{callout}{How to check your numbers}
+Recompute each formula from the constants above, keep units on every value, and compare your ratio with the solution.
+\end{callout}
+
+\begin{practice}{2}{25 \% because of registers: how many loads must a copy kernel overlap?}
+\label{ch01:p03}
+Cutting the Quick Drill~\ref{ch01:p02} kernel to 128 registers per thread fits two CTAs of 256 threads per SM (512 resident threads, 25 \% occupancy).
+Assume a 600-cycle memory latency, the 2.032 GHz maximum SM clock, and the 8 TB/s datasheet bandwidth peak.
+With the measured 754-cycle HBM latency (section~\ref{ch01:latency-hiding}), the numbers scale by 754 ÷ 600 = 1.257: bytes in flight and thread counts rise by 25.7 \%.
+
+(a) Find the in-flight bytes per SM that saturate the 8 TB/s peak.
+(b) If each thread issues one 4 B \texttt{Float32} load, what share of that bandwidth can the SM use?
+(c) How many loads per thread fill the bandwidth, for scalar \texttt{Float32} (4 B) and for a 128-bit vector ($4 \times \text{Float32}$, 16 B)?
+(d) Write a CuTe Python kernel that meets (c) and run it on B300.
+
+\begin{solution}
+By Little’s law (section~\ref{ch01:latency-hiding}), required in-flight bytes equal bandwidth times latency; convert latency from cycles to seconds first.
+
+\textbf{(a)} At 2.032 GHz, one cycle lasts 1 ÷ (2.032 × $10^{9}$) s, so latency is L = 600 cycles ÷ (2.032 × $10^{9}$ cycles/s) = 295.3 × $10^{-9}$ s = 295.3 ns.
+GPU-wide in-flight bytes = 8 × $10^{12}$ B/s × 295.3 × $10^{-9}$ s = 2,362,205 B, about 2,306.8 KiB.
+Shared across the 148 SMs, each SM needs 2,362,205 B ÷ 148 = \textbf{15,961 B per SM} (about 15.6 KiB).
+
+\textbf{(b)} Across 512 resident threads, one 4 B \texttt{Float32} load per thread keeps 512 × 4 B = 2,048 B in flight: 2,048 B ÷ 15,961 B = 0.128, letting the SM use \textbf{12.8 \%} of the bandwidth.
+Conversely, at 4 B per thread, 15,961 B ÷ 4 B = 3,990.3 requires 3,991 threads, exceeding the 2,048-thread SM limit; even 100 \% occupancy reaches only 2,048 × 4 B ÷ 15,961 B = \textbf{51.3 \%}.
+Occupancy alone cannot close this gap: a single 4 B load per thread is insufficient at any occupancy.
+
+\textbf{(c)} Because registers fix the thread count at 512, each thread must keep multiple loads in flight via instruction-level parallelism (ILP, independent instructions in one thread that overlap):
+in-flight loads per thread $k_{\text{flight}} = \lceil Q_{\text{SM}} / (T_{\text{SM}} \cdot b_{\text{load}}) \rceil$ with $T_{\text{SM}} = 512$ threads.
+For scalar \texttt{Float32} (4 B): 15,961 B ÷ (512 × 4 B) = 7.79, so \textbf{8 loads} are needed (seven loads give 7 × 2,048 B = 14,336 B, or 89.8 \%; eight give 16,384 B, or 102.7 \%).
+For 128-bit vector ($4 \times \text{Float32}$, 16 B): 15,961 B ÷ (512 × 16 B) = 1.95, so \textbf{2 loads} are needed (one 16 B vector load gives 8,192 B, or 51.3 \%, and two give 16,384 B, or 102.7 \%).
+
+\textbf{(d)} To keep 8 independent loads per thread in flight, compile the CuTe Python kernel below with \texttt{K = 8}: each thread issues \texttt{K} loads in a row via \texttt{cutlass.range\_constexpr(K)} before storing them, while neighboring threads read neighboring addresses so coalescing holds.
+
+\begin{lstlisting}[language=Python,title={copy\_ilp\_cute.py · CuTe Python for B300 (labs/ch01\_cute\_basics\_b300.py)}]
+@cute.kernel
+def copy_ilp_kernel(inp: cute.Tensor, out: cute.Tensor, n: cutlass.Int32, K: cutlass.Constexpr[int]):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    gdim, _, _ = cute.arch.grid_dim()
+    tid = bidx * bdim + tidx
+    stride = gdim * bdim                            # total number of threads across the grid
+    base = tid
+    while base < n:
+        vals = [cutlass.Float32(0.0)] * K
+        for k in cutlass.range_constexpr(K):        # issue K loads in a row -> target K loads in flight
+            i = base + k * stride
+            if i < n:
+                vals[k] = inp[i]
+        for k in cutlass.range_constexpr(K):        # then the K stores
+            i = base + k * stride
+            if i < n:
+                out[i] = vals[k]
+        base = base + K * stride
+
+@cute.jit
+def launch_copy_ilp(inp: cute.Tensor, out: cute.Tensor, n: cutlass.Int32,
+                    blocks: cutlass.Int32, K: cutlass.Constexpr[int]):
+    copy_ilp_kernel(inp, out, n, K).launch(grid=(blocks, 1, 1), block=(256, 1, 1))
+# 25% occupancy test (2 CTAs/SM): blocks = 148 * 2, K = 8
+# 100% occupancy test (8 CTAs/SM): blocks = 148 * 8, K = 8
+\end{lstlisting}
+
+Three execution details govern this benchmark on B300:
+(1) in CuTe Python, \texttt{while base < n:} stays un-unrolled while \texttt{cutlass.range\_constexpr(K)} unrolls only the inner $K$ loads (whereas the preserved CUDA C++ reference requires an explicit outer unroll-disable pragma so \texttt{nvcc} does not auto-unroll \texttt{K = 1} $4\times$ to $\approx 3{,}332$ GB/s);
+(2) because \texttt{copy\_ilp\_kernel} uses only 14--48 registers per thread (\texttt{K = 1..16}), capping the persistent grid to $148 \times 2$ CTAs directly enforces 2 CTAs/SM (25\% occupancy); and
+(3) writing \texttt{K = 8} does not guarantee 8 simultaneous loads in flight because \texttt{ptxas} interleaves at most 4 consecutive \texttt{LDG} instructions at \texttt{K = 8} (and 6 at \texttt{K = 16}) with \texttt{STG} (\xref{ch03:sass}{Chapter 4}).
+
+Measured B300 throughput for $n = 2^{28}$ floats (2.0 GiB = 2.147 GB read + write) in CuTe Python (\texttt{labs/ch01\_evidence/raw/ch01\_cute\_basics\_b300.log} and \texttt{ch01\_cute\_part1\_b300.log}, 0.0 max error) alongside the preserved CUDA C++ reference:
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{K} & \textbf{CuTe Py 25\% (148×2)} & \textbf{C++ 25\% (148×2)} & \textbf{CuTe Py 100\% (148×8)} & \textbf{C++ 100\% (148×8)} \\
+\midrule
+K = 1 & 1,265 GB/s & 1,273 GB/s & 4,029 GB/s & 4,101 GB/s \\
+K = 2 & 2,050 GB/s & 2,024 GB/s & 5,227 GB/s & 5,304 GB/s \\
+K = 4 & 3,232 GB/s & 3,260 GB/s & 6,257 GB/s & 6,446 GB/s \\
+K = 8 & 4,697 GB/s & 3,602 GB/s & 5,765 GB/s & 6,143 GB/s \\
+K = 16 & 5,655 GB/s & 3,995 GB/s & 5,846 GB/s & 6,040 GB/s \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Recount.} Four 4 B loads give 51.3 \% and eight give 102.7 \%, so the answer is 8, since seven loads stop at 89.8 \%.
+
+\textbf{Common mistakes.} Do not use the per-SM value as the GPU total, or assume 25 \% occupancy means 25 \% of bandwidth—occupancy only supplies threads, and even with inner unrolling \texttt{ptxas} interleaves \texttt{LDG} and \texttt{STG}, so inspect the SASS.
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{The in-house roofline calculator says that RMSNorm is compute-bound}
+\label{ch01:p04}
+A teammate’s script prints a time floor for BF16 RMSNorm on a B300 (4096 tokens, hidden size 8192):
+
+\begin{lstlisting}[language=Python,title={roofline\_report.py (has bugs, example)}]
+SPEC = {"bw_gbs": 8000, "bf16_tflops": 2250}         # HBM GB/s, BF16 dense TFLOP/s
+
+def ridge(spec):
+    return spec["bf16_tflops"] / spec["bw_gbs"]       # (a)
+
+def rmsnorm_ai(hidden):
+    flops  = 4 * hidden                               # 4 FLOP per element
+    nbytes = 2 * hidden                               # (b) one bf16 element = 2 B
+    return flops / nbytes
+
+def time_floor_us(flops, nbytes, spec):
+    return max(flops / spec["bf16_tflops"], nbytes / spec["bw_gbs"]) * 1e6   # (c)
+
+tokens, hidden = 4096, 8192
+n = tokens * hidden
+ai = rmsnorm_ai(hidden)
+print("ridge", ridge(SPEC), "AI", ai, "compute-bound" if ai > ridge(SPEC) else "memory-bound")
+print("floor us", time_floor_us(4 * n, 2 * n, SPEC))
+\end{lstlisting}
+
+The script labels the kernel compute-bound with a floor of 5.97 × $10^{10}$ µs (about 16.6 hours), with bugs at lines (a), (b), and (c).
+\textbf{(a)} Find and fix the unit bug in the ridge line.
+\textbf{(b)} Find and fix the byte-count bug in the AI line.
+\textbf{(c)} Find and fix the unit bug in the time line.
+\textbf{(d)} Show what the output becomes when you fix only one bug or a subset.
+\textbf{(e)} RMSNorm does not use Tensor Cores; recompute the roof with the FP32 CUDA-core peak and explain why both roofs still say memory-bound.
+
+\begin{solution}
+Check the printed numbers against known values first: arithmetic intensity (AI) is FLOP per byte moved, and the ridge point is where the compute roof meets the memory roof (section~\ref{ch01:roofline}).
+For B300, the BF16 ridge is 2250 TFLOP/s ÷ 8 TB/s = 281.25 FLOP/B, whereas RMSNorm has an AI of about 1 FLOP/B, far below that ridge, so the kernel is memory-bound.
+
+In the buggy script, ridge = 2250 ÷ 8000 = 0.28125 and AI = (4 × 8192) ÷ (2 × 8192) = 2.0; since 2.0 > 0.28125, the script prints compute-bound.
+With n = 4096 × 8192 = 33,554,432 elements, the FLOP count is 4 × n = 134,217,728 FLOP and counted traffic is 2 × n = 67,108,864 B, giving max(134,217,728 ÷ 2250, 67,108,864 ÷ 8000) × $10^{6}$ = 59,652.3 × $10^{6}$ = 5.97 × $10^{10}$ µs.
+
+\textbf{(a)} Put both inputs in base units (FLOP/s and B/s) before dividing: since 1 TFLOP/s = $10^{12}$ FLOP/s and 1 GB/s = $10^{9}$ B/s, dividing 2250 × $10^{12}$ FLOP/s by 8000 × $10^{9}$ B/s gives \textbf{281.25 FLOP/B}.
+Fix line (a) to multiply by 1000: \texttt{spec["bf16\_tflops"] * 1000 / spec["bw\_gbs"]}.
+
+\textbf{(b)} The code counts only the 2 B read of x per element and misses the 2 B write of output y.
+Fix line (b) to \texttt{nbytes = 4 * hidden} and pass \texttt{4 * n} instead of \texttt{2 * n} to \texttt{time\_floor\_us}: traffic is 4 B per element, and AI = 4 FLOP ÷ 4 B = \textbf{1.0 FLOP/B} (the 8192-value shared weight vector w adds negligible traffic, as in section~\ref{ch01:four-kernels-by-hand}).
+
+\textbf{(c)} FLOP ÷ (TFLOP/s number) gives picoseconds, not seconds, leaving the $10^{6}$ factor $10^{12}$ times too large (and similarly for GB/s in the byte term).
+Fix line (c) by converting both ceilings to base units: \texttt{max(flops / (spec["bf16\_tflops"] * 1e12), nbytes / (spec["bw\_gbs"] * 1e9)) * 1e6}.
+
+With all three fixes, the ridge is 281.25 FLOP/B and AI is 1.0 FLOP/B (memory-bound).
+Traffic is 4 B × 33,554,432 = 134,217,728 B, so the memory term is 134,217,728 B ÷ (8 × $10^{12}$ B/s) = 16.78 µs vs the compute term 134,217,728 FLOP ÷ (2250 × $10^{12}$ FLOP/s) = 0.0597 µs, giving a floor of max(0.0597 µs, 16.78 µs) = 16.78 µs.
+
+\textbf{(d)} Each row below applies only the fixes named, using the script’s time-floor formula:
+
+\begin{tablewrap}
+\begin{tabular}{lrrll}
+\toprule
+\textbf{Fixes applied} & \textbf{Ridge (FLOP/B)} & \textbf{AI (FLOP/B)} & \textbf{Verdict} & \textbf{Time floor} \\
+\midrule
+(a) only & 281.25 & 2.0 & memory-bound & 5.97 × $10^{10}$ µs \\
+(b) only & 0.28125 & 1.0 & compute-bound & 5.97 × $10^{10}$ µs \\
+(c) only & 0.28125 & 2.0 & compute-bound & 8.39 µs \\
+(a) and (c) & 281.25 & 2.0 & memory-bound & 8.39 µs \\
+(a), (b) and (c) & 281.25 & 1.0 & memory-bound & 16.78 µs \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Fixing (a) and (c) prints memory-bound, but its 8.39 µs floor is half of 16.78 µs because the code still counts only 2n bytes without fix (b); the (a) and (b) rows keep the 5.97 × $10^{10}$ µs floor from the unit bug in (c).
+A right verdict does not prove the code right: check the time floor alongside the label, verifying base units and every byte moved (4 × 8192 = 32,768 B per token row).
+
+\textbf{(e)} RMSNorm squares, adds, and multiplies on CUDA cores rather than Tensor Cores, so the FP32 CUDA-core peak applies: 75 TFLOP/s (the HGX FP32 figure of 600 TFLOP/s divided by 8 GPUs).
+The FP32 ridge is 75 TFLOP/s ÷ 8 TB/s = 9.4 FLOP/B; since AI = 1.0 FLOP/B sits below 9.4 FLOP/B, the kernel is memory-bound on this roof too.
+
+The FP32 compute term is 134,217,728 FLOP ÷ (75 × $10^{12}$ FLOP/s) = 1.79 µs vs the 16.78 µs memory term, so the floor stays 16.78 µs, matching the BF16 roof.
+Both roofs say memory-bound because AI lies far below both ridges: the memory term is 9.4 times the FP32 compute term, matching FP32 ridge ÷ AI (9.4 ÷ 1.0).
+
+\textbf{Common mistake.} Do not fix the time unit while missing the byte count, or try to cut FLOPs on a memory-bound kernel; when a number looks odd, check base units first, then the divisor, then the bytes counted.
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Decode batch size and quantization: how many tokens must you group to become compute-bound?}
+\label{ch01:p06}
+An LLM serving layer on a B300 computes $Y = X W$ on BF16 Tensor Cores at 2250 TFLOP/s dense, with BF16 weight $W$ of shape 8192 × 8192 and BF16 $X, Y$ of shape $M \times 8192$ ($M$ tokens processed at once).
+
+\textbf{(a)} For M = 1, find the AI and the time floor.
+\textbf{(b)} What is the AI for M = 128?
+\textbf{(c)} What is the smallest M that makes the layer compute-bound? At that M, how much does the time floor grow compared with M = 1, and how much less time does each token take?
+\textbf{(d)} With FP8 (1 B per element) or 4-bit (0.5 B per element) weights and BF16 math, how does the smallest M change, and what is the M = 1 time floor?
+
+\begin{solution}
+Express AI as a function of M with K = N = 8192: W is read once while FLOPs and X, Y bytes scale with M, sharing W across tokens.
+Total work is $F = 2 M K N$ FLOP (1 multiply and 1 add per product), and traffic is $Q = 2(M K + K N + M N)$ B (2 B per BF16 element) for reading $X$ and $W$ and writing $Y$.
+
+\begin{formula}
+$\text{AI}(M) = \dfrac{2 M \cdot 8192^{2}}{2(2 M \cdot 8192 + 8192^{2})} = \dfrac{8192 M}{2 M + 8192}\;[\text{FLOP/B}]$
+\end{formula}
+
+Dividing top and bottom by 2 × 8192 yields the simplified form.
+
+\textbf{(a)} Substitute M = 1: AI = 1 × 8192 ÷ (2 + 8192) = 0.9998 FLOP/B, below the 281.25 FLOP/B ridge (memory-bound).
+Memory moves 2 B × (8192 + 67,108,864 + 8192) = 134,250,496 B in 134,250,496 B ÷ (8 × $10^{12}$ B/s) = 16.78 µs, while compute takes 134,217,728 FLOP ÷ (2250 × $10^{12}$ FLOP/s) = 0.0597 µs, giving a 16.78 µs floor.
+
+\textbf{(b)} For M = 128: AI = 128 × 8192 ÷ (256 + 8192) = 1,048,576 ÷ 8,448 = 124.1 FLOP/B, still below 281.25 FLOP/B (memory-bound; for comparison, K = N = 4096 gives AI = 128 × 4096 ÷ (256 + 4096) = 120.5 FLOP/B).
+
+\textbf{(c)} The layer becomes compute-bound when AI(M) ≥ 281.25 FLOP/B, the B300 BF16 ridge (2250 TFLOP/s ÷ 8 TB/s = 281.25).
+Multiplying both sides by (2M + 8192) gives 8192M ≥ 281.25 × (2M + 8192) = 562.5M + 2,304,000, so 7629.5M ≥ 2,304,000 and M ≥ 301.99, rounding up to smallest M = 302 (check: AI(302) = 281.26 FLOP/B, while AI(301) = 280.4 FLOP/B falls short).
+
+At M = 302, memory moves 2 B × (2 × 302 × 8192 + $8192^{2}$) = 144,113,664 B in 18.01 µs, and compute runs 2 × 302 × $8192^{2}$ = 40,533,753,856 FLOP at 2250 TFLOP/s in 40,533,753,856 FLOP ÷ (2250 × $10^{12}$ FLOP/s) = \textbf{18.02 µs}—both about 18 µs right at the ridge.
+The floor grows from 16.78 µs to 18.02 µs (only about 7\% more) while handling 302 tokens; per token, time falls from 16.78 µs to 0.0597 µs (18.02 µs ÷ 302, about 281× less), matching the ridge at M = 302.
+
+\textbf{(d)} FP8 weights take 1 B per element ($8192^{2}$ × 1 B) while BF16 math keeps the ridge at 281.25 FLOP/B.
+With $X$ and $Y$ at 2 B per element and $W$ at 1 B per element, total traffic is $2\text{ B} \cdot (2 M \cdot 8192) + 1\text{ B} \cdot 8192^{2} = (4 M + 8192) \cdot 8192\text{ B}$; dividing $2 M \cdot 8192^{2}$ FLOP by that traffic and canceling 8192 gives $\text{AI}_{\text{FP8}}(M) = \frac{16{,}384 M}{4 M + 8192}$ FLOP/B.
+Setting AI(M) ≥ 281.25 FLOP/B gives 16,384M ≥ 281.25 × (4M + 8192) = 1,125M + 2,304,000; subtracting 1,125M gives 15,259M ≥ 2,304,000, so M ≥ 150.99 and smallest M = \textbf{151}.
+
+With 4-bit weights (0.5 B per element), weight traffic halves to 0.5 × $8192^{2}$ B = 4096 × 8192 B (denominator 4M + 4096); setting AI(M) ≥ 281.25 FLOP/B gives 16,384M ≥ 1,125M + 1,152,000, or 15,259M ≥ 1,152,000, so M ≥ 75.5 and smallest M = \textbf{76}.
+At M = 1, FP8 moves 2 × 8192 + 1 × $8192^{2}$ + 2 × 8192 = 67,141,632 B in 67,141,632 B ÷ (8 × $10^{12}$ B/s) = 8.39 µs, and 4-bit at M = 1 moves 33,587,200 B in 33,587,200 B ÷ (8 × $10^{12}$ B/s) = 4.20 µs—cutting the M = 1 decode floor nearly with weight bytes and moving the compute-bound edge from 302 to 151 to 76.
+If math also runs on FP8 Tensor Cores, the dense peak doubles to 4500 TFLOP/s and the ridge to 562.5 FLOP/B, requiring its own calculation.
+
+\textbf{Common mistake.} Saying M = 281 suffices because AI ≈ M ignores the 2M input/output term: AI(281) is only 263.0 FLOP/B, short of M = 302. Larger M also raises request latency and KV cache size, so 302 locates this single layer’s roof rather than an automatic serving target.
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{A kernel tuned on the B300 became slow after the move to an A100}
+\label{ch01:p07}
+A streaming kernel tuned on B300 uses 256 threads per CTA, 64 registers per thread, 56 KiB of shared memory per CTA (57,344 B), and one 4 B load per thread; after moving to an A100, its bandwidth dropped sharply.
+Assume a 600-cycle memory latency on both GPUs at 2.032 GHz (B300 max) and 1.41 GHz (A100); with the measured 754-cycle HBM latency (section~\ref{ch01:latency-hiding}), the numbers scale by 754 ÷ 600 = 1.257 (bytes in flight and thread counts rise by 25.7 \%).
+B300 vs A100: 148 vs 108 SMs, 8 TB/s vs 2.039 TB/s bandwidth, and 228 KiB vs 164 KiB shared memory per SM (1 KiB = 1,024 B), with every other limit equal.
+
+\textbf{(a)} Find the resident CTAs per SM, occupancy, and bottleneck on each GPU.
+\textbf{(b)} Find the in-flight bytes per SM each GPU needs, and the bandwidth ceiling with one 4 B load per thread.
+\textbf{(c)} To get 3 CTAs back on the A100, how many bytes of shared memory can each CTA request at most, and how many loads per thread does the kernel then need?
+\textbf{(d)} What happens if each thread issues a 16 B 128-bit ($4 \times \text{Float32}$) vector load instead of a 4 B load?
+
+\begin{solution}
+First find resident CTAs on each GPU from its per-SM resource limits (section~\ref{ch01:occupancy}), then check whether resident threads supply enough bytes in flight (section~\ref{ch01:latency-hiding}).
+
+\textbf{(a)} The thread limit is 2048 ÷ 256 = 8 CTAs, and the CTA limit is 32.
+A warp needs 64 registers × 32 threads = 2,048 registers (16,384 registers per 8-warp CTA), so the register limit is 65,536 ÷ 16,384 = 4 CTAs on both GPUs.
+Each CTA also needs 57,344 B plus 1 KiB (1,024 B) reserved by CUDA = 58,368 B (already a multiple of 128 B, so no rounding).
+
+\textbf{B300.} With 228 KiB = 233,472 B of shared memory per SM, dividing by 58,368 B gives 233,472 B ÷ 58,368 B = 4.0, so 4 CTAs fit.
+The register limit is also 4 CTAs per SM, giving \textbf{4 CTAs per SM} (32 warps, 1,024 threads, 32 ÷ 64 = 50\% occupancy); registers and shared memory both allow exactly 4 CTAs and co-limit occupancy.
+
+\textbf{A100.} With 164 KiB = 167,936 B of shared memory per SM, dividing by 58,368 B gives 167,936 B ÷ 58,368 B = 2.88, rounding down to \textbf{2 CTAs per SM} (16 warps, 512 threads, 16 ÷ 64 = \textbf{25 \%} occupancy), limited by shared memory alone.
+
+\textbf{(b)} By Little’s law (bandwidth × latency), B300 latency at the 2.032 GHz maximum clock is 600 cycles ÷ (2.032 × $10^{9}$ cycles/s) = 295.3 ns (a lower running clock lengthens latency and raises required bytes; using the 754-cycle HBM latency from section~\ref{ch01:latency-hiding} scales bytes in flight by 754 ÷ 600 = 1.257).
+B300 needs $8 \times 10^{12}\text{ B/s} \times 295.3 \times 10^{-9}\text{ s} = 2,362,205\text{ B}$, or $2,362,205 / 148 = \mathbf{15,961\text{ B per SM}}$; with 1,024 resident threads and one 4 B load each, the SM keeps 4,096 B in flight for a ceiling of $4,096 / 15,961 = \mathbf{25.7\%}$, needing $\lceil 15,961 / 4,096 \rceil = \lceil 3.90 \rceil = 4$ loads per thread to saturate bandwidth.
+
+For A100 at 1.41 GHz, latency is $600 / (1.41 \times 10^{9}\text{ cycles/s}) = 425.5\text{ ns}$, needing $2.039 \times 10^{12}\text{ B/s} \times 425.5 \times 10^{-9}\text{ s} = 867,660\text{ B}$, or $867,660 / 108 = \mathbf{8,034\text{ B per SM}}$; with 512 resident threads and one 4 B load each, the SM keeps 2,048 B in flight for a ceiling of $2,048 / 8,034 = \mathbf{25.5\%}$, needing $\lceil 8,034 / 2,048 \rceil = \lceil 3.92 \rceil = 4$ loads per thread.
+
+\textbf{(c)} Fitting 3 CTAs in 167,936 B caps each CTA at 167,936 B ÷ 3 = 55,978 B, or 437 × 128 B = 55,936 B in 128 B allocation steps.
+Subtracting the 1 KiB reserve leaves a request limit of 55,936 − 1,024 = 54,912 B (53.6 KiB, or 2,432 B = 2.4 KiB less than 57,344 B; check: (54,912 + 1,024) × 3 = 167,808 B, fitting in 167,936 B).
+With 3 CTAs (768 resident threads, 37.5\% occupancy), each thread needs 8,034 ÷ (768 × 4) = 2.62 loads, or 3 loads per thread.
+
+\textbf{(d)} A 16 B 128-bit vector load (requiring 16 B address alignment) quadruples in-flight bytes per SM without adding threads: on A100, 512 threads × 16 B = 8,192 B (102\% of 8,034 B), so one load per thread reaches a 100\% ceiling; on B300, 1,024 threads × 16 B = 16,384 B (103\% of 15,961 B, reaching 100\% with one load per thread there too).
+Vectorizing loads avoids cutting shared memory; verify per-thread registers with \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v} (or runtime residency with \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor}) before and after porting.
+
+\textbf{Common mistake.} Do not blame A100’s 108 SMs for the whole slowdown—SM count is already in the per-SM calculation; shared memory cutting residency from 4 CTAs to 2 is the real cause.
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch01:summary}
+
+GPU speed rests on two quantities: enough independent work (high occupancy, ILP, or wide vectors per thread) to hide latency while waiting on memory, and arithmetic intensity (FLOP per byte moved). Five formulas summarize the chapter:
+(1) time floor: $T \ge \max(F / P_{\text{peak}},\, Q / B_{\text{peak}})$ (total FLOPs over peak compute vs.\ bytes moved over peak bandwidth);
+(2) ridge point: $\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$, separating memory-bound kernels below the ridge from compute-bound kernels above it;
+(3) bytes in flight: $Q_{\text{flight}} = B \cdot L$ (bandwidth times latency) for pending memory requests needed to saturate bandwidth;
+(4) occupancy: $\text{occ} = W_{\text{active}} / W_{\max}$ (resident warps out of 64 warps per SM), set by the minimum of register, shared-memory, thread, and CTA-slot limits; and
+(5) warp divergence: splitting a warp into $P$ equal-length branch paths serializes them to efficiency $\eta = 1/P$.
+
+On the B300 SXM6 that ran this book’s labs, measured peaks are 6720.7 GB/s HBM bandwidth and 1770.6 TFLOP/s BF16 GEMM, placing the BF16 ridge at 263.5 FLOP/B (1770.6 TFLOP/s ÷ 6.7207 TB/s) vs 281.25 FLOP/B from vendor peaks (2250 TFLOP/s and 8 TB/s per GPU; H100: 295 FLOP/B).
+FP32 vector add on $2^{26}$ elements (8 B read + 4 B write = 12 B × $2^{26}$ = 768 MiB = 805,306,368 B, intensity 1 FLOP / 12 B = 0.083 FLOP/B) has a B300 floor of 100.66 µs at 8 TB/s or 119.8 µs at 6720.7 GB/s (H100: 240.4 µs at 3.35 TB/s), capping throughput at 666.7 GFLOP/s vendor and 560 GFLOP/s measured—0.75\% (0.89\% vendor) of the 75 TFLOP/s FP32 peak.
+Batch-1 4096 × 4096 BF16 GEMV (LLM decode) moves 2 B × ($4096^{2}$ + 2 × 4096) = 33,570,816 B, giving a 4.20 µs floor at 8 TB/s or 5.0 µs at 6720.7 GB/s (H100: 10.0 µs at 3.35 TB/s).
+A 4096 × 4096 BF16 GEMM does 2 × $4096^{3}$ = 137.4 GFLOP and moves 100,663,296 B (96 MiB): its compute floor of 61.08 µs at 2250 TFLOP/s or 77.6 µs at 1770.6 TFLOP/s exceeds its memory floor of 12.58 µs or 15.0 µs by 4.9× and 5.2×, making it compute-bound (H100: 139.0 µs at 989 TFLOP/s).
+Since square BF16 GEMM has I = n/3 FLOP/B, crossover n* = 3 × ridge sits at n* = 843.75 vendor and n* ≈ 790 at 263.5 FLOP/B measured (H100: n* ≈ 886).
+
+\begin{callout}{Bridge to the next chapter}
+For memory-bound kernels, cut bytes moved or raise memory parallelism; for compute-bound kernels, keep compute units busy.
+\xref{ch05:why}{Chapter 2} builds CuTe Python's layout algebra—mapping multi-dimensional logical coordinates, hierarchical tiles, and \texttt{TV-Layout} thread-value partitions to linear memory offsets without hand-written index arithmetic.
+\xref{ch02:transactions}{Chapter 3} then turns those layouts and this chapter's bandwidth rules into high-throughput CuTe Python kernels: 128 B cache-line coalescing, \xref{ch02:vector}{128-bit vectorized \texttt{TiledCopy} loads and stores}, and intra-CTA reductions, \xref{ch02:scan}{scans}, and \xref{ch02:atomics}{warp-aggregated atomics}.
+\end{callout}
+
+\section{Further reading}\label{ch01:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/index.html}{NVIDIA}{CUDA Programming Guide}{Main reference for the SIMT execution model, warps, memory hierarchy, and resource limits of each compute capability.}
+\refcard{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{NVIDIA}{CUDA C++ Best Practices Guide}{Covers coalescing, occupancy, and latency-hiding rules alongside this chapter.}
+\refcard{https://docs.nvidia.com/cuda/ampere-tuning-guide/index.html}{NVIDIA}{Ampere GPU Tuning Guide}{Tables of A100 (SM80) resource limits used as the baseline for comparing GPU generations.}
+\refcard{https://docs.nvidia.com/cuda/hopper-tuning-guide/index.html}{NVIDIA}{Hopper Tuning Guide}{Reference for H100 SM configuration and its 228 KiB shared memory capacity.}
+\refcard{https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html}{NVIDIA}{Blackwell Tuning Guide}{Main source for Blackwell limits on compute capability 10.x and GB200’s 126 MiB L2 cache.}
+\refcard{https://docs.nvidia.com/nsight-compute/NsightCompute/index.html}{NVIDIA}{Nsight Compute Documentation}{Defines achieved occupancy, memory throughput, and how profiler metrics map to the roofline model.}
+\refcard{https://horace.io/brrr_intro.html}{Horace He}{Making Deep Learning Go Brrrr From First Principles}{Accessible introduction to compute-bound, memory-bound, and launch/Python overhead-bound kernels.}
+\refcard{https://docs.nersc.gov/tools/performance/roofline/}{NERSC}{Roofline Performance Model documentation}{Step-by-step guide to applying roofline charts to real measurements.}
+\refcard{https://arxiv.org/abs/2402.13499}{Luo et al.}{Benchmarking and Dissecting the Nvidia Hopper GPU Architecture}{Micro-benchmark latency and throughput measurements for Hopper; sections~\ref{ch01:why-gpu}, \ref{ch01:memory-hierarchy}, and~\ref{ch01:latency-hiding} cite its H800 numbers against B300.}
+\refcard{https://modal.com/gpu-glossary}{Modal}{GPU Glossary}{Short definitions of SM, warp, and memory-hierarchy terms.}
+\end{refcards}

@@ -1,0 +1,2057 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch03_ptx_sass_memory_model.html; hand-edited afterwards.
+\chapter{The CuTe Compile Pipeline (\texttt{Python} → \texttt{MLIR} → \texttt{PTX} → \texttt{SASS}), State Spaces, Inline PTX \& Proxy Memory Model}\label{ch03}
+
+\begin{chapterlead}
+Chapter 3 showed how coalesced layouts, 128-bit \texttt{TiledCopy}, warp shuffles, and \texttt{cute.arch} synchronization control memory traffic in CuTe Python; every \texttt{@cute.kernel} lowers through MLIR and NVVM IR into virtual PTX and native Blackwell SM103 SASS instructions.
+Inspecting that lowered PTX and SASS—and understanding \texttt{cp.async} commit groups, \texttt{mbarrier} byte counters, inline PTX, and generic-vs-async proxy fences—turns bandwidth cliffs and intermittent stale-data bugs (such as the Tensor Memory Accelerator, TMA, reading old shared-memory values after a store) into verifiable hardware facts.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Trace the 5-stage CuTe Python compilation pipeline (\texttt{@cute.kernel} $\to$ MLIR $\to$ NVVM IR $\to$ PTX $\to$ SM103 SASS via \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} and \texttt{cute.compile}), distinguish AOT \texttt{ptxas} cubins from driver JIT, and configure multi-GPU fatbin \texttt{-arch}/\texttt{-gencode} targets.
+\item Decode PTX state spaces (\texttt{.reg}, \texttt{.global}, \texttt{.shared}, \texttt{.local}, \texttt{.param}, \texttt{.const}) and syntax \texttt{[@\%p] opcode.mod.type dst, src}, counting global bytes, FLOPs ($\text{AI} = \text{FLOP} / \text{Bytes}$), and virtual register slots in \texttt{vec\_add}.
+\item Use low-level \texttt{cute.arch} synchronization and copy primitives (\texttt{cp\_async\_commit\_group}, \texttt{cp\_async\_wait\_group}, \texttt{mbarrier\_*}, \texttt{fence\_view\_async\_shared}) alongside \texttt{ld.global.nc} and raw \texttt{asm volatile} constraints (\texttt{"r"}, \texttt{"l"}, \texttt{"n"}, \texttt{"f"}, \texttt{"memory"}).
+\item Distinguish the generic proxy from the async proxy and apply directional visibility rules: \texttt{fence.proxy.async.shared::cta}, \texttt{bar.sync} (\texttt{cute.arch.sync\_threads()}), \texttt{mbarrier} (\texttt{expect\_tx}, \texttt{try\_wait.parity}), and \texttt{wait\_group.read}.
+\item Inspect dumped \texttt{.sass} files, \texttt{cuobjdump}, and \texttt{nvdisasm} to verify vectorized \texttt{LDG.E.128}, register spills (\texttt{LDL}/\texttt{STL}), async \texttt{LDGSTS}, and \texttt{SYNCS.*}/\texttt{UBLKCP} instructions.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Notation in this chapter}
+CuTe Python examples use \texttt{nvidia-cutlass-dsl 4.9.0} (\texttt{cutlass.cute} and \texttt{cutlass.cute.arch}), PTX syntax follows the official PTX ISA specification, and inline-PTX listings annotate correspondence with \texttt{[CUTLASS]}, \texttt{[ISA]}, and \texttt{[LOCAL]}; all B300 (\texttt{sm\_103a}) dumps and measurements come from \texttt{labs/ch03\_vec\_add\_cute\_b300.py} and \texttt{labs/ch03\_ptx\_inline\_fence.cu} in section~\ref{ch03:labs-drills}.
+\end{callout}
+
+\begin{callout}{What this chapter builds on}
+Prerequisites: \xref{ch01:memory-hierarchy}{Chapter 1, section 3} (SM, warp, registers, SMEM, HBM), \xref{ch05}{Chapter 2} (\texttt{cute.Layout} and \texttt{cute.Tensor}), and \xref{ch02:vector}{Chapter 3, section 3} (128-bit \texttt{CopyUniversalOp} with \texttt{assumed\_align=16}, warp shuffles, and \texttt{cute.arch.sync\_threads()}).
+Sections 1–5 trace MLIR/PTX/SASS lowering and inline PTX; sections 6–8 introduce the asynchronous copy, \texttt{mbarrier}, and cross-proxy ordering primitives used immediately by \xref{ch11}{Chapter 5}’s profiler triage and assembled into multi-stage GEMM and TMA pipelines in \xref{ch04:step8}{Chapter 7, section 8} and \xref{ch07:mbarrier}{Chapter 8, section 3}.
+\end{callout}
+
+\section{The compile pipeline: CuTe Python, MLIR, NVVM, PTX, and SASS}\label{ch03:pipeline}
+
+Unlike an x86 compiler emitting one fixed ISA, NVIDIA changes native GPU machine code (\textbf{SASS}) every architecture generation and interposes a forward-compatible virtual ISA (\textbf{PTX}).
+A CuTe Python \texttt{@cute.kernel} build executes five lowering stages (with \texttt{nvcc} CUDA C++ entering the same backend at stage 3):
+
+\begin{enumerate}
+\item Trace Python \texttt{@cute.jit} host launchers and \texttt{@cute.kernel} device functions into typed \textbf{CuTe MLIR} (\texttt{!cute.memref}, \texttt{!cute.layout}).
+\item Lower CuTe dialects into \textbf{NVVM MLIR} (\texttt{nvvm.mbarrier.*}, \texttt{nvvm.cp.async.*}, \texttt{nvvm.fence.proxy}).
+\item Emit \textbf{NVVM IR} (LLVM intermediate representation; \texttt{nvcc} device C++ joins here) and run LLVM optimization passes.
+\item Emit \textbf{PTX} virtual assembly with unbounded virtual registers and explicit state spaces.
+\item Assemble PTX via \texttt{ptxas} into an SM-specific \textbf{cubin} (\textbf{SASS}, e.g.\ \texttt{sm\_103a} on B300), performing physical register allocation, instruction scheduling, and hardware \textbf{scoreboard} barrier insertion (tracking pending memory reads so dependent instructions stall until operands arrive).
+\end{enumerate}
+
+Setting \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} and \texttt{CUTE\_DSL\_DUMP\_DIR=./tmp} (or passing \texttt{options="--gpu-arch sm\_103a --keep-ptx --keep-sass --dump-dir ./tmp"} to \texttt{cute.compile}) writes the exact cleaned \texttt{.mlir}, \texttt{.ptx}, \texttt{.cubin}, and \texttt{.sass} artifacts to disk for direct inspection.
+\textbf{AOT} (ahead-of-time) compilation runs \texttt{ptxas} at build time; \textbf{JIT} (just-in-time) compilation runs inside the CUDA driver at program startup when no matching cubin is present in the executable’s \textbf{fatbin} (which bundles multiple \texttt{sm\_XX} cubins alongside \texttt{compute\_XX} PTX for major.minor compute capabilities such as 10.0):
+
+\dualfigure{ch03-fig01}{The 5-stage CuTe Python lowering pipeline (\texttt{@cute.kernel} → MLIR → NVVM IR → PTX → \texttt{ptxas} → \texttt{sm\_103a} SASS), with \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} artifact dumps and secondary \texttt{.cu} entry.
+A cubin matching the GPU runs directly without JIT; the driver JIT-compiles PTX only when a fatbin has PTX and no matching cubin.}
+
+Plain PTX (\texttt{compute\_100}) JIT-compiles onto any GPU with CC $\ge 10.0$, whereas architecture-accelerated \texttt{a} targets (\texttt{sm\_90a} for Hopper warpgroup \texttt{wgmma}, \texttt{sm\_100a} for B200, \texttt{sm\_103a} for B300 \texttt{tcgen05}; \xref{ch07}{Chapter 8}–\xref{ch08:tcgen05}{Chapter 9}) unlock exact-SM instructions at the cost of running \emph{only} on that exact CC (\texttt{compute\_100a} runs only on 10.0).
+From CC 10.0 onward, family-accelerated \texttt{f} targets (\texttt{sm\_100f}) expose instructions shared across 10.0, 10.3, and 10.7 (excluding chip-specific ops such as \texttt{tcgen05.mma.kind::i8}, present on \texttt{sm\_100a} but absent on \texttt{sm\_103a}).
+When packaging precompiled C++/CUDA wheel binaries (\texttt{nvcc}), each \texttt{-gencode arch=compute\_XX,code=YY} flag appends one image to the fatbin (\texttt{arch=compute\_XX} sets the PTX virtual target, \texttt{code=sm\_XX} emits a SASS cubin, \texttt{code=compute\_XX} embeds PTX), and shorthand \texttt{-arch=sm\_80} embeds both \texttt{sm\_80} cubin and \texttt{compute\_80} PTX:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.23\linewidth}l>{\raggedright\arraybackslash}p{0.27\linewidth}}
+\toprule
+\textbf{Flag} & \textbf{What goes into the fatbin} & \textbf{Note} \\
+\midrule
+\texttt{-arch=sm\_80} & cubin sm\_80 + PTX compute\_80 & The most common short form \\
+\texttt{-gencode arch=compute\_80,code=sm\_80} & cubin sm\_80 only & No PTX, so there is no JIT safety net \\
+\texttt{-gencode arch=compute\_80,code=compute\_80} & PTX compute\_80 only & JIT on every run (unless the JIT cache has it) \\
+Several \texttt{-gencode} & Every image you list & The executable gets bigger and the build gets slower \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Worked example—dispatching a single \texttt{-arch=sm\_80} binary across five GPUs:
+
+\begin{itemize}
+\item \textbf{A100 (CC 8.0):} exact \texttt{sm\_80} cubin match, zero JIT.
+\item \textbf{RTX 4090 (8.9):} cubin runs natively because SASS is minor-version forward-compatible within a major family ($\text{major}_{\text{cubin}} = \text{major}_{\text{GPU}}$ and $\text{minor}_{\text{cubin}} \le \text{minor}_{\text{GPU}}$, $8.0 \le 8.9$).
+\item \textbf{H100 (9.0) and B300 (10.3):} major version differs, so the driver JIT-compiles \texttt{compute\_80} PTX into H100/B300 SASS (when the driver supports the PTX ISA version—\texttt{nvcc} 13.0 on driver 580; \texttt{nvcc} 13.4 requires an \texttt{sm\_103a} cubin), executing untuned \texttt{sm\_80} code after startup JIT latency.
+\item \textbf{T4 (7.5):} neither cubin nor newer \texttt{compute\_80} PTX can target CC 7.5, failing with \texttt{no kernel image is available for execution on the device}.
+\end{itemize}
+
+In CuTe Python, host-side capability checks (\texttt{torch.cuda.get\_device\_capability()}) pair directly with \texttt{cute.compile(..., options="--gpu-arch ...")} on the active device so an unsupported GPU raises an immediate assertion instead of silently running an empty fallback (verified on B300 in \texttt{labs/ch03\_vec\_add\_cute\_b300.py}):
+
+\begin{lstlisting}[language=Python,title={arch\_guard\_cute.py · host capability check + explicit CuTe Python target compile}]
+@cute.kernel
+def arch_guard_kernel(gOut: cute.Tensor, gRan: cute.Tensor):
+    tid, _, _ = cute.arch.thread_idx()
+    gOut[tid] = cutlass.Float32(1.0)
+    if tid == 0:
+        gRan[0] = cutlass.Int32(1)
+
+@cute.jit
+def launch_arch_guard(mOut: cute.Tensor, mRan: cute.Tensor):
+    arch_guard_kernel(mOut, mRan).launch(grid=(1, 1, 1), block=(32, 1, 1))
+
+major, minor = torch.cuda.get_device_capability()
+assert major >= 9, f"requires sm_90+, got cc {major}.{minor}"
+fn = cute.compile(
+    launch_arch_guard, from_dlpack(out), from_dlpack(ran),
+    options=f"--gpu-arch sm_{major}{minor}a",
+)
+fn(from_dlpack(out), from_dlpack(ran))
+\end{lstlisting}
+
+\begin{callout}{Compile time vs run time in precompiled fatbins}
+When calling into precompiled C++ extensions (kept here because multi-GPU wheel fatbins dispatch offline-compiled cubins via the CUDA driver), \texttt{\_\_CUDA\_ARCH\_\_} reflects the compile-time device pass target (e.g.\ \texttt{800} under \texttt{-arch=sm\_80}), never the physical GPU at run time: guarding \texttt{sm\_90} PTX inside \texttt{\#if \_\_CUDA\_ARCH\_\_ >= 900} and compiling with \texttt{-arch=sm\_80} strips the kernel body into a silent no-op even on H100 or B300.
+Always pair compile-time \texttt{\_\_CUDA\_ARCH\_\_} guards with host capability checks and a kernel-written \texttt{ran} flag:
+\end{callout}
+
+\begin{lstlisting}[language=C++,title={arch\_guard.cu · precompiled C++ fatbin comparison: build target decides which body exists}]
+__global__ void k(float* out, int* ran) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    out[threadIdx.x] = 1.0f;          // this path exists only in the pass compiled for sm_90 or higher
+    if (threadIdx.x == 0) *ran = 1;   // send proof back to the host that the body existed
+#else
+    // the -arch=sm_80 pass keeps only this empty else. Write a fallback, or leave *ran at 0 so the caller notices.
+#endif
+}
+\end{lstlisting}
+
+\begin{practice}{2}{The binary that fails on A100}
+\label{ch03:p01}
+A kernel is a function that runs on the GPU across many threads at once.
+A team builds one binary that holds CUDA kernels.
+The team ships this binary to servers with A100, RTX 4090, and H100 GPUs.
+
+A new build fails on an A100 server.
+The log below shows the commands and the error.
+
+\begin{lstlisting}[title={app.log (example)}]
+$ nvcc -O3 -arch=sm_90a app.cu -o app
+$ ./app        # A100 server
+CUDA error: no kernel image is available for execution on the device
+\end{lstlisting}
+
+Each GPU has a compute capability (cc).
+The cc is a version number, such as 8.0 for A100, that names the GPU architecture.
+This problem uses six GPUs, with cc values of T4 (7.5), A100 (8.0), RTX 4090 (8.9), H100 (9.0), B200 (10.0), and B300 (10.3).
+
+B300 (SM103) is the primary GPU of this book.
+B200 (10.0) belongs to the same major generation.
+
+A cubin is binary machine code for one GPU architecture.
+It holds SASS, the native machine code of that architecture.
+
+The driver, which is the GPU software that loads and runs your program, can compile PTX for a GPU at run time.
+This run-time compile is called JIT compilation.
+
+The team tests three builds:
+
+\begin{itemize}
+\item Build A: \texttt{-gencode arch=compute\_80,code=sm\_80 -gencode arch=compute\_90,code=sm\_90 -gencode arch=compute\_90,code=compute\_90}
+\item Build B: \texttt{-arch=sm\_90a}
+\item Build C: \texttt{-arch=sm\_90}
+\end{itemize}
+
+For each build and each GPU, the verdict is one of three: cubin runs, JIT runs, or error.
+Answer these four parts.
+
+\begin{itemize}
+\item (a) Give the verdict for each build and each GPU.
+\item (b) Explain why the log appeared.
+\item (c) Choose the build to ship.
+\item (d) The H100 code uses wgmma, the Hopper matrix multiply instruction that runs across a warpgroup.
+The same binary must also run on A100.
+Write the build line.
+\end{itemize}
+
+\begin{solution}
+Part (a) starts with the naming.
+The name \texttt{sm\_XY} is a cubin target, and \texttt{compute\_XY} is a PTX target.
+The \texttt{a} suffix, as in \texttt{sm\_90a}, marks an architecture-specific feature set, and it trades compatibility for features.
+
+A fatbin is a container that holds PTX and one or more SASS images for different GPUs.
+The shorthand \texttt{-arch=sm\_XY} adds one cubin and one PTX image for that target.
+Build A adds three images, because each of its three \texttt{-gencode} options adds one image.
+
+The driver picks an image with six rules.
+
+\begin{enumerate}
+\item Rule 1: A cubin runs when the GPU has the same major number and a minor number at least as high as the cubin minor number.
+\item Rule 2: A cubin with the \texttt{a} suffix runs only on exactly the same cc.
+\item Rule 3: If no cubin fits, the driver JIT compiles plain PTX when the GPU cc is at least the PTX cc.
+PTX with the \texttt{a} suffix JIT compiles only on exactly the same cc.
+\item Rule 4: If a usable cubin exists, the cubin wins.
+\item Rule 5: If no image fits, the run fails with the error “no kernel image is available for execution on the device”.
+\item Rule 6: JIT also needs a PTX version that the driver knows.
+Driver 580 accepts PTX up to version 9.0. nvcc 13.4 writes PTX 9.4, and the run stops with “the provided PTX was compiled with an unsupported toolchain”.
+\end{enumerate}
+
+JIT compilation goes only toward the same GPU or a newer one.
+It never goes toward an older generation.
+
+To fill each cell, ask two questions in order.
+First, is there a cubin with the same major number that fits?
+Second, if not, can this GPU use the PTX image?
+
+Here is the worked answer for part (a):
+
+\begin{itemize}
+\item RTX 4090 (8.9), build A: The cubin \texttt{sm\_80} has major number 8, and its minor number 0 is at most 9, so Rule 1 fits it.
+The cubin \texttt{sm\_90} does not match, because its major number is 9.
+Rule 4 picks the \texttt{sm\_80} cubin, so the verdict is \textbf{cubin runs}.
+\item A100 (8.0), build C: The cubin \texttt{sm\_90} has major number 9, which does not match 8.
+The PTX \texttt{compute\_90} has cc 9.0, which is greater than 8.0, so the driver cannot JIT compile it.
+No image fits, so the verdict is \textbf{error} (Rule 5).
+\item B200 (10.0) and B300 (10.3), builds A and C: No cubin has major number 10.
+The PTX \texttt{compute\_90} has cc 9.0, which is at most 10.0 and at most 10.3, so the verdict is \textbf{JIT runs} (Rule 3).
+That holds with nvcc 13.0, where the PTX is version 9.0 [B300 measured for build C].
+With nvcc 13.4 the PTX is version 9.4, and Rule 6 stops the run.
+\item B200 (10.0) and B300 (10.3), build B: The cubin \texttt{sm\_90a} runs only on exactly cc 9.0, and the PTX \texttt{compute\_90a} has the same limit.
+Neither GPU matches, so the verdict is \textbf{error}.
+An \texttt{sm\_90a} cubin on B300 fails with error 209 (\texttt{cudaErrorNoKernelImageForDevice}), as build B does.
+\item T4 (7.5), all builds: No image has major number 7, and the PTX images are above 7.5.
+The verdict is \textbf{error} in every build.
+\end{itemize}
+
+The table below gives the verdict for every cell.
+
+\begin{tablewrap}
+\begin{tabular}{llll}
+\toprule
+\textbf{GPU (cc)} & \textbf{Build A} & \textbf{Build B (sm\_90a)} & \textbf{Build C (sm\_90)} \\
+\midrule
+T4 (7.5) & error & error & error \\
+A100 (8.0) & cubin sm\_80 & error & error \\
+RTX 4090 (8.9) & cubin sm\_80 ($8.0 \le 8.9$) & error & error \\
+H100 (9.0) & cubin sm\_90 & cubin sm\_90a & cubin sm\_90 \\
+B200 (10.0) & JIT (PTX compute\_90; nvcc 13.0 only) & error & JIT (PTX compute\_90; nvcc 13.0 only) \\
+B300 (10.3) & JIT (PTX compute\_90; nvcc 13.0 only) & error & JIT (PTX compute\_90; nvcc 13.0 only) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For part (b), the log line uses \texttt{-arch=sm\_90a}, which is build B. The machine is an A100 with cc 8.0.
+The table cell for build B and A100 is error.
+
+The cubin \texttt{sm\_90a} runs only on exactly cc 9.0, and 8.0 is not 9.0.
+The PTX \texttt{compute\_90a} has the same limit, so the driver cannot JIT compile it.
+The \texttt{a} suffix gives one generation’s features, and the cost is compatibility with other GPUs.
+
+The result is that \textbf{build B has no image that runs on A100}, so the run fails with “no kernel image”.
+
+For part (c), the team needs A100, RTX 4090, and H100 to run.
+The team also needs B200 and B300 to work.
+
+\begin{itemize}
+\item Build A covers A100 and RTX 4090 with cubins, H100 with the \texttt{sm\_90} cubin, and B200 and B300 with JIT compilation.
+\item Build C fails on A100 and RTX 4090.
+\item Build B fails on every GPU except H100.
+\end{itemize}
+
+Build A is the only build that covers every required GPU. The result is to \textbf{ship build A}.
+
+Build A has two costs.
+The executable is larger, and the build takes longer.
+On B200 and B300, the first run is slow, because the driver compiles the \texttt{compute\_90} PTX into machine code first.
+
+With nvcc 13.4, add a cubin for \texttt{sm\_103a}.
+The driver then runs that cubin on B300 and skips the JIT step.
+
+For part (d), two images are needed.
+One is an \texttt{sm\_90a} cubin for H100, which runs wgmma.
+The other is an \texttt{sm\_80} cubin for A100.
+
+Write this build line: \texttt{-gencode arch=compute\_80,code=sm\_80 -gencode arch=compute\_90a,code=sm\_90a}.
+H100 picks the \texttt{sm\_90a} cubin, and A100 picks the \texttt{sm\_80} cubin.
+
+Guard the wgmma code in the source.
+Wrap the wgmma path in \texttt{\#if defined(\_\_CUDA\_ARCH\_\_) \&\& \_\_CUDA\_ARCH\_\_ >= 900}, and put the fallback in \texttt{\#else}.
+
+The macro \texttt{\_\_CUDA\_ARCH\_FEAT\_SM90\_ALL} marks the features that only \texttt{sm\_90a} has.
+CUTLASS wgmma wrappers check both \texttt{\_\_CUDA\_ARCH\_\_ >= 900} and this macro.
+
+To cover B300, add \texttt{-gencode arch=compute\_80,code=compute\_80}.
+This line lets the driver JIT compile plain PTX for cc 8.0 on any newer GPU. Without it, a B300 server fails, because the \texttt{sm\_90a} cubin matches only cc 9.0, and the build line has no plain PTX for the driver to JIT compile.
+
+The result is \textbf{the two \texttt{-gencode} lines and the \texttt{\#else} fallback}.
+Add the \texttt{compute\_80} line when B300 must run.
+
+To check the answer, test three cases.
+
+\begin{itemize}
+\item An 8.9 GPU with \texttt{sm\_80} and \texttt{sm\_90} cubins picks the \texttt{sm\_80} cubin.
+\item Build A on B200 (10.0) JIT compiles the \texttt{compute\_90} PTX.
+\item In build B, only H100 picks a cubin.
+\end{itemize}
+
+Is \texttt{sm\_90a} PTX forward compatible, so the driver can JIT compile it on B200?
+No.
+PTX with the \texttt{a} suffix runs only on its own cc.
+
+With \texttt{-arch=sm\_90}, can the PTX JIT compile on A100?
+No.
+The driver JIT compiles only toward the same GPU or a newer one, never an older one.
+
+If the build succeeds, does the run succeed?
+No.
+Use \texttt{cuobjdump -lelf} and \texttt{cuobjdump -lptx} to list the images inside the binary.
+
+What happens with an empty \texttt{\#else} fallback?
+The code gives wrong results on A100, not an error.
+
+\end{solution}
+
+\end{practice}
+
+\section{PTX anatomy: state spaces, types, and instruction syntax}\label{ch03:ptx-anatomy}
+
+PTX is typed three-address code with destination on the left and source operands on the right:
+
+\begin{formula}
+\texttt{[@\%p] opcode[.modifier…].type dst, src1[, src2[, src3]];}
+\end{formula}
+
+A 1-bit predicate guard \texttt{@\%p} (or negated \texttt{@!\%p}) executes the instruction only on active lanes, replacing short \texttt{if} branches (\texttt{bra}).
+Opcodes span scalar/memory ops (\texttt{add}, \texttt{mad}, \texttt{ld}, \texttt{st}) through TMA (\texttt{cp.async.bulk.tensor}, \xref{ch07:tma}{Chapter 8, section 4}) and Blackwell Tensor Cores (\texttt{tcgen05.mma}, \xref{ch08:tcgen05}{Chapter 9, section 2}); modifiers select state space (\texttt{.global}, \texttt{.shared::cta}), cache policy (\texttt{.ca}, \texttt{.cg}), ordering (\texttt{.release} flushes prior writes first; \texttt{.acquire} orders subsequent reads after), or rounding (\texttt{.rn}); and \texttt{.type} sets operand width (\texttt{.b32}, \texttt{.u32}, \texttt{.s32}, \texttt{.f32}, \texttt{.f16}, \texttt{.bf16}) so \texttt{ld.global.f32} moves 4 B and \texttt{ld.global.v4.f32} moves $\text{Bytes} = \text{width} \times v = 4\text{ B} \times 4 = 16\text{ B}$.
+By convention \texttt{\%r}, \texttt{\%rd}, \texttt{\%f}, and \texttt{\%p} name 32-bit integers, 64-bit pointers, FP32 values, and predicates (\texttt{.reg.b32 \%r<6>;} declares 6 virtual registers \texttt{\%r0..\%r5} even if \texttt{\%r0} is unused), while read-only special registers \texttt{\%tid.x}, \texttt{\%ntid.x}, and \texttt{\%ctaid.x} lower \texttt{cute.arch.thread\_idx()}, \texttt{cute.arch.block\_dim()}, and \texttt{cute.arch.block\_idx()} (CUDA C++ \texttt{threadIdx.x}, \texttt{blockDim.x}, \texttt{blockIdx.x}):
+
+\dualfigure{ch03-fig02}{The anatomy of a PTX instruction.
+Multiply the type width by the vector count to get the bytes moved: 4 B × 4 = 16 B.}
+
+\begin{itemize}
+\item \textbf{Scalar load \texttt{ld.global.f32 \%f1, [\%rd1]}}: $\text{width} = 4\text{ B}$, $v = 1 \to \mathbf{4\text{ B}}$ moved.
+\item \textbf{Packed load \texttt{ld.shared.v4.b16 \{\%h0..\}, [\%r2]}} (four 16-bit BF16 elements): $\text{width} = 2\text{ B}$, $v = 4 \to \mathbf{8\text{ B}}$ moved; \textbf{\texttt{ld.global.nc.v4.f32}}: $4\text{ B} \times 4 \to \mathbf{16\text{ B}}$ moved.
+\item \textbf{Unused virtual slots \texttt{.reg.b64 \%rd<6>;}} (using only \texttt{\%rd1..\%rd2}): $S_{\text{virt}} = 6 \times (64 / 32) \to \mathbf{12\text{ 32-bit virtual slots}}$ declared (physical SASS registers depend only on live ranges).
+\end{itemize}
+
+\subsection{State space: “memory” is not one thing}\label{ch03:state-space-memory-is-not-one-thing}
+
+PTX partitions physically distinct storage tiers into explicit \textbf{state spaces}, determining sharing scope, pointer width, latency, and visibility rules (section~\ref{ch03:proxy}):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}l>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{State space} & \textbf{Physical place / who shares it} & \textbf{Address width} & \textbf{Access and cautions} \\
+\midrule
+\texttt{.reg} & SM register file, private to one thread & — & Fastest. You cannot take its address. Too many registers lower occupancy and cause a spill (the compiler runs out of registers and pushes values out to slow local memory) \\
+\texttt{.global} & HBM (the whole device) & 64-bit & \texttt{ld.global}/\texttt{st.global}, or an asynchronous copy. Latency is hundreds of cycles \\
+\texttt{.shared::cta} & SRAM inside the SM (fast static memory on the chip), shared inside one CTA & 32-bit & \texttt{ld.shared}/\texttt{st.shared} (\texttt{cutlass.memory.SmemAllocator} in CuTe Python; raw C++ inline PTX converts a generic pointer via \texttt{\_\_cvta\_generic\_to\_shared}) \\
+\texttt{.shared::cluster} & SMEM of another CTA in the cluster (DSMEM = distributed shared memory: a CTA reads and writes the shared memory of another CTA in the same cluster directly) & 32-bit & Get the remote address with \texttt{mapa.shared::cluster} (\xref{ch07}{Chapter 8}, \xref{ch08}{Chapter 9}) \\
+\texttt{.local} & Memory private to a thread (physically L1/L2/HBM) & 64-bit & Register spills (defined above) and dynamically indexed arrays go here. Avoid it in hot loops \\
+\texttt{.param} & Kernel arguments (read-only) & — & Read the tensor pointers, dynamic strides, scalars, and 128 B TMA descriptors (\texttt{make\_tiled\_tma\_atom}, \xref{ch07:tma}{Chapter 8, section 4}) passed by the host via \texttt{ld.param} \\
+\texttt{.const} & Constant memory (read-only, cached) & — & Cache use is efficient when all threads of a warp read the same address. Total size is 64 KiB/GPU (65,536 B/GPU). \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Three architectural rules govern PTX addressing: (1) on-chip SMEM is at most 228 KiB/SM on B300, so \texttt{.shared::cta} and \texttt{.shared::cluster} take 32-bit state-space offsets (\texttt{SmemAllocator} emits \texttt{!llvm.ptr<3>} directly in CuTe MLIR, whereas raw C++ inline PTX converts 64-bit generic pointers via \texttt{\_\_cvta\_generic\_to\_shared} and maps peer CTAs via \texttt{mapa.shared::cluster}), while unqualified loads such as \texttt{ld.f32 \%f2, [\%rd4]} resolve 64-bit generic addresses at run time unless lowered statically (section~\ref{ch03:inline-ptx}); (2) \texttt{.local} is thread-private in scope but backed by off-chip HBM (cached in L1/L2), making spills expensive; and (3) Blackwell \textbf{TMEM} is a dedicated accumulator space inaccessible to \texttt{ld}/\texttt{st}, reached exclusively via \texttt{tcgen05.\{alloc,mma,ld,st,cp,dealloc\}} (\xref{ch08}{Chapter 9}).
+Four quick state-space checks:
+
+\begin{enumerate}
+\item \texttt{ld.param.u64 \%rd1, [p]} reads from \texttt{.param}.
+\item \texttt{st.shared.f32 [\%r2], \%f1} writes to \texttt{.shared}.
+\item \texttt{ld.global.nc.v4.f32 \{…\}, [\%rd3]} reads from \texttt{.global}.
+\item \texttt{ld.f32 \%f2, [\%rd4]} carries no qualifier, so it uses a 64-bit generic address.
+\end{enumerate}
+
+\subsection{Reading vec\_add by hand: 12 B, 1 FLOP, 30 slots}\label{ch03:reading-vec-by-hand-12-b-1-flop-30-s}
+
+Count instructions, global bytes, FLOPs, and virtual register slots on \texttt{vec\_add}.
+On B300 (\texttt{labs/ch03\_evidence/ch03\_vec\_add\_cute\_b300.log}), dumping \texttt{vec\_add\_kernel} via \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} lowers \texttt{!cute.memref<f32, gmem, "(1048576):(1)">} (87-line MLIR) into a 60-line \texttt{sm\_103a} PTX file and a 65-line SM103 SASS cubin; the 7-line CUDA C++ \texttt{vec\_add.cu} companion stays alongside \texttt{vec\_add.ptx} because both frontends target the exact same hardware PTX/SASS ISA:
+
+\begin{lstlisting}[language=Python,title={vec\_add\_cute.py · CuTe Python (dumped via CUTE\_DSL\_KEEP=ptx,sass on B300)}]
+@cute.kernel
+def vec_add_kernel(
+    gA: cute.Tensor, gB: cute.Tensor, gC: cute.Tensor, n: cutlass.Int32
+):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        gC[i] = gA[i] + gB[i]
+
+@cute.jit
+def launch_vec_add(
+    mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor, n: cutlass.Int32
+):
+    threads = 256
+    blocks = (n + threads - 1) // threads
+    vec_add_kernel(mA, mB, mC, n).launch(grid=(blocks, 1, 1), block=(threads, 1, 1))
+
+compiled = cute.compile(
+    launch_vec_add, from_dlpack(a), from_dlpack(b), from_dlpack(c), cutlass.Int32(n),
+    options="--keep-ptx --keep-sass --dump-dir ./tmp",
+)
+\end{lstlisting}
+
+\begin{lstlisting}[language=C++,title={vec\_add.cu}]
+__global__ void vec_add(const float* a, const float* b, float* c, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;   // → mov ×3 + mad.lo.s32
+    if (i < n) {                                     // → setp + @p bra
+        c[i] = a[i] + b[i];                          // → ld ×2, add.f32, st
+    }
+}
+\end{lstlisting}
+
+\begin{lstlisting}[title={vec\_add.ptx (hand-written for this book)}]
+.visible .entry vec_add(.param .u64 param_a, .param .u64 param_b,
+                        .param .u64 param_c, .param .u32 param_n)
+{
+  .reg .pred %p<2>;   // 2 predicate registers
+  .reg .f32  %f<4>;   // 4 FP32 virtual registers
+  .reg .b32  %r<6>;   // 6 32-bit virtual registers
+  .reg .b64  %rd<10>; // 10 64-bit (pointer) virtual registers
+  ld.param.u64 %rd1, [param_a];      // argument -> register (.param space)
+  ld.param.u64 %rd2, [param_b];
+  ld.param.u64 %rd3, [param_c];
+  ld.param.u32 %r1,  [param_n];
+  mov.u32 %r2, %ctaid.x;             // blockIdx.x   (special register, read-only)
+  mov.u32 %r3, %ntid.x;              // blockDim.x
+  mov.u32 %r4, %tid.x;               // threadIdx.x
+  mad.lo.s32 %r5, %r2, %r3, %r4;     // i = ctaid*ntid + tid
+  setp.ge.s32 %p1, %r5, %r1;         // p1 = (i >= n)
+  @%p1 bra EXIT;                     // predicated branch
+  mul.wide.s32 %rd4, %r5, 4;         // byte offset = i*4 (widen 32→64-bit)
+  add.s64 %rd5, %rd1, %rd4;          // &a[i]
+  add.s64 %rd6, %rd2, %rd4;          // &b[i]
+  add.s64 %rd7, %rd3, %rd4;          // &c[i]
+  ld.global.f32 %f1, [%rd5];         // 4 B
+  ld.global.f32 %f2, [%rd6];         // 4 B
+  add.f32 %f3, %f1, %f2;             // 1 FLOP
+  st.global.f32 [%rd7], %f3;         // 4 B
+EXIT:
+  ret;
+}
+\end{lstlisting}
+
+Read short PTX kernels in five steps: (1) \texttt{.reg} declarations, (2) \texttt{ld.param} argument loads, (3) thread indexing ($i = \texttt{bidx} \cdot \texttt{bdim} + \texttt{tidx}$ from \texttt{cute.arch.block\_idx()}, \texttt{block\_dim()}, \texttt{thread\_idx()} $\to$ 3 \texttt{mov} + 1 \texttt{mad.lo.s32}), (4) bounds guard ($i < n$ $\to$ \texttt{setp} + \texttt{@\%p1 bra}), and (5) global memory loads/stores.
+Prepending \texttt{.version 9.0}, \texttt{.target sm\_103a}, and \texttt{.address\_size 64} loads and runs this file directly via the CUDA driver API on B300 with \texttt{max|err|} = 0 (driver 580 accepts PTX 9.0 rather than \texttt{nvcc} 13.4’s PTX 9.4).
+
+Three static counts match the interactive PTX inspector below: (1) \textbf{19 instructions} on an in-bounds thread (4 \texttt{ld.param} + 3 \texttt{mov} + 1 \texttt{mad.lo.s32} + 1 \texttt{setp} + 1 \texttt{bra} + 1 \texttt{mul.wide} + 3 \texttt{add.s64} + 2 \texttt{ld.global} + 1 \texttt{add.f32} + 1 \texttt{st.global} + 1 \texttt{ret}, with 15 setup ops and 4 payload ops; out-of-bounds threads execute 10 setup ops + \texttt{ret} = 11); (2) \textbf{12 B/thread} global traffic (8 B from two \texttt{ld.global.f32} + 4 B from \texttt{st.global.f32}) and 1 FLOP/thread, giving $\text{AI} = \text{FLOP} / \text{Bytes} = \frac{1}{12} \approx 0.083\text{ FLOP/B}$ (matching \xref{ch01}{Chapter 1}); and (3) \textbf{30 virtual 32-bit register slots/thread} ($S_{\text{virt}} = \sum_{k} c_{k} \cdot \frac{w_{k}}{32} = 4 + 6 + 10 \times 2 = 30$, plus 2 predicates; unused \texttt{\%f0} still counts in \texttt{\%f<4>}, whereas \texttt{ptxas -v} allocates physical registers by liveness).
+
+Tracing $n = 1000$ and $\texttt{bdim} = 256$ on block 3: thread 5 (\texttt{\%ctaid.x = 3}, \texttt{\%ntid.x = 256}, \texttt{\%tid.x = 5}) computes $i = 3 \times 256 + 5 = 773$ (\texttt{mad.lo.s32}), evaluates $773 \ge 1000$ as false, widens $\text{off} = 4 i = 773 \times 4\text{ B} = 3,092\text{ B}$ to 64 bits via \texttt{mul.wide.s32} (preventing 32-bit overflow), and reads \texttt{0x1000 + 3,092 B = 0x1C14} (7,188 decimal); thread 237 computes $3 \times 256 + 237 = 1005 \ge 1000$ and branches straight to \texttt{EXIT}.
+
+\begin{practice}{2}{Read a vectorized SAXPY in PTX}
+\label{ch03:p02}
+SAXPY computes $y_{i} \leftarrow a x_{i} + y_{i}$ for each index \texttt{i}.
+This 128-bit vectorized version (\texttt{CopyUniversalOp} with \texttt{assumed\_align=16} in CuTe Python) processes 4-element FP32 vector groups per thread.
+Each 4-element FP32 vector group holds four 4-byte floats ($4 \times 4\text{ B} = 16\text{ B}$).
+
+Here B stands for byte, and one byte is 8 bits.
+In this problem, \texttt{n} counts 16 B four-element groups, not scalar floats.
+The PTX below comes from a code review of the kernel.
+
+\begin{lstlisting}[title={saxpy4.ptx, the PTX from the review}]
+.visible .entry saxpy4(.param .u64 px, .param .u64 py, .param .f32 pa, .param .u32 pn)
+{
+  .reg .pred %p<2>;
+  .reg .f32  %f<14>;
+  .reg .b32  %r<6>;
+  .reg .b64  %rd<8>;
+  ld.param.u64 %rd1, [px];
+  ld.param.u64 %rd2, [py];
+  ld.param.f32 %f1, [pa];
+  ld.param.u32 %r1, [pn];
+  mov.u32 %r2, %ctaid.x;
+  mov.u32 %r3, %ntid.x;
+  mov.u32 %r4, %tid.x;
+  mad.lo.s32 %r5, %r2, %r3, %r4;
+  setp.ge.s32 %p1, %r5, %r1;
+  @%p1 bra EXIT;
+  mul.wide.s32 %rd3, %r5, 16;
+  add.s64 %rd4, %rd1, %rd3;
+  add.s64 %rd5, %rd2, %rd3;
+  ld.global.nc.v4.f32 {%f2, %f3, %f4, %f5}, [%rd4];
+  ld.global.v4.f32 {%f6, %f7, %f8, %f9}, [%rd5];
+  fma.rn.f32 %f10, %f1, %f2, %f6;
+  fma.rn.f32 %f11, %f1, %f3, %f7;
+  fma.rn.f32 %f12, %f1, %f4, %f8;
+  fma.rn.f32 %f13, %f1, %f5, %f9;
+  st.global.v4.f32 [%rd5], {%f10, %f11, %f12, %f13};
+EXIT:
+  ret;
+}
+\end{lstlisting}
+
+Each thread handles one 16 B four-FP32 vector group.
+The example thread has \texttt{ctaid} = 3, \texttt{ntid} = 256, and \texttt{tid} = 5.
+The example bound is \texttt{n} = 1000.
+
+AI (arithmetic intensity) is the FLOP done for each byte moved from memory.
+FLOP is one floating-point operation, such as one add or one multiply.
+A warp is a group of 32 threads.
+
+\begin{itemize}
+\item (a) Count the instructions in one thread.
+Give the count for each kind.
+\item (b) Count the global bytes and the FLOP for one thread and for one warp.
+Then find the AI.
+\item (c) Use a scalar SAXPY for the same 4 elements.
+Count its load and store instructions, and find its AI.
+\item (d) Find the SASS evidence that vectorization happened.
+\item (e) Explain why \texttt{x} has \texttt{.nc} but \texttt{y} does not.
+\item (f) Find the byte offset in \texttt{x} that a thread with \texttt{ctaid} 3, \texttt{ntid} 256, and \texttt{tid} 5 reads.
+\end{itemize}
+
+\begin{solution}
+For part (a), read the PTX in this order: declarations and parameters first, then the thread index, then the bounds check, then the load and store widths.
+Section~\ref{ch03:reading-vec-by-hand-12-b-1-flop-30-s} explains each step in more detail.
+
+Count each instruction line by its kind.
+Do not count \texttt{.reg} declarations, the \texttt{EXIT:} label, or braces, because they are not instructions.
+The table below gives the count for each kind.
+
+\begin{tablewrap}
+\begin{tabular}{lr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Kind} & \textbf{Count (per thread)} & \textbf{Lines} \\
+\midrule
+\texttt{ld.param} & 4 & \texttt{.u64} 2, \texttt{.f32} 1, \texttt{.u32} 1 \\
+\texttt{mov} & 3 & ctaid, ntid, tid \\
+\texttt{mad} & 1 & thread index i \\
+\texttt{setp} & 1 & bounds check \\
+\texttt{bra} & 1 & exit if out of range \\
+\texttt{mul.wide} & 1 & i × 16 B \\
+\texttt{add.s64} & 2 & x address, y address \\
+\texttt{ld.global} & 2 & read x (\texttt{.nc}), read y \\
+\texttt{fma} & 4 & 4 elements \\
+\texttt{st.global} & 1 & write y \\
+\texttt{ret} & 1 & end \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For part (a), the counts add up to \textbf{21 instructions per thread}.
+The sum is 4 + 3 + 1 + 1 + 1 + 1 + 2 + 2 + 4 + 1 + 1 = 21.
+
+\begin{itemize}
+\item Loads: 6, which is 4 \texttt{ld.param} plus 2 \texttt{ld.global}.
+\item Real work lines: 7, which is 2 \texttt{ld.global}, 4 \texttt{fma}, and 1 \texttt{st.global}.
+\item Other lines: 14, which cover the parameters, the indexes, the bounds check, and the address math.
+\end{itemize}
+
+For part (b), global bytes come from the width of each load and store.
+The width is the vector width times the element size.
+
+\begin{itemize}
+\item \texttt{ld.global.nc.v4.f32} moves 4 × 4 B = 16 B.
+\item The second \texttt{ld.global.v4.f32} moves 16 B.
+\item \texttt{st.global.v4.f32} moves 16 B.
+\end{itemize}
+
+The total is 16 B + 16 B + 16 B = \textbf{48 B/thread}.
+The four \texttt{ld.param} loads read kernel arguments from the \texttt{.param} space, not from global memory, so they are not in this total.
+
+Per warp, 32 threads/warp × 48 B/thread = \textbf{1,536 B/warp}.
+
+One FMA (fused multiply-add) is one instruction that does a multiply and an add, so it counts as 2 FLOP. Four FMA give 4 × 2 FLOP = \textbf{8 FLOP/thread}.
+Per warp, 32 threads/warp × 8 FLOP/thread = \textbf{256 FLOP/warp}.
+
+The AI is 8 FLOP ÷ 48 B = \textbf{0.1667 FLOP/B}.
+
+For part (c), a scalar SAXPY uses 2 loads (\texttt{x} and \texttt{y}) and 1 store for each element.
+That is 3 instructions per element.
+For 4 elements, 4 × 3 = \textbf{12 instructions}.
+
+The 16 B vectorized (\texttt{.v4.f32}) version uses 2 loads and 1 store for the same 4 elements.
+That is \textbf{3 instructions}, which is 1/4 of the scalar count.
+
+The scalar AI is 2 FLOP ÷ 12 B = 0.1667 FLOP/B. The 16 B vectorized AI is 8 FLOP ÷ 48 B = 0.1667 FLOP/B. The result is that the memory instruction count drops from 12 to 3, and the AI stays at 0.1667 FLOP/B.
+
+For part (d), PTX already has \texttt{ld.global.v4} loads.
+The expected SASS shows 2 \texttt{LDG.E.128} loads, 1 \texttt{STG.E.128} store, and 4 \texttt{FFMA} instructions.
+LDG and STG are the SASS load and store instructions for global memory.
+
+If the SASS shows 8 \texttt{LDG.E} loads of 32 bits instead, ptxas split the wide loads.
+If the PTX has four scalar \texttt{ld} instructions, the cause is in the source, such as a type or a cast.
+
+Check the PTX first.
+Then check the SASS for 2 \texttt{LDG.E.128} and 1 \texttt{STG.E.128}.
+
+For part (e), the \texttt{.nc} qualifier is a promise that nobody writes this address while the kernel runs.
+The kernel only reads \texttt{x}, so the promise holds for \texttt{x}.
+
+The kernel writes \texttt{y} with \texttt{st.global.v4.f32 [\%rd5]}.
+Even if each thread writes only its own slot, any write to that address during the kernel breaks the promise.
+So \texttt{.nc} on \texttt{y} is a violation, and the correct PTX shape gives \texttt{x} the \texttt{.nc} qualifier and gives \texttt{y} a plain \texttt{ld.global}.
+
+In CuTe Python, \texttt{x} is passed as an immutable input tensor (\texttt{from\_dlpack(x, assumed\_align=16)}) while \texttt{y} is updated in place (in CUDA C++, \texttt{const \_\_restrict\_\_} on \texttt{x} expresses the same read-only contract).
+
+For part (f), the \texttt{mad.lo.s32} instruction computes the index.
+It is 3 × 256 + 5 = 773 = i.
+
+The \texttt{mul.wide.s32} instruction converts the index to bytes: $773 \times 16\text{ B/group} = 12,368\text{ B}$, as a 64-bit value.
+
+The thread reads 16 B at \texttt{px + 12,368}.
+The byte offset is \textbf{12,368 B}.
+For comparison, a scalar float offset would be 773 × 4 B = 3,092 B.
+
+Check the bounds test with thread 237 of the same block.
+Its index is i = 3 × 256 + 237 = 1005.
+
+With \texttt{n} = 1000, the \texttt{setp} test is true, so the thread jumps to \texttt{EXIT} at once.
+
+\texttt{n} counts 16 B four-element vector groups.
+If the host passes a float count, the offset is still i × 16 B, but the bounds check becomes 4 times looser.
+In a large grid, threads past the real end read and write beyond the array.
+
+The declarations give \texttt{\%f<14>} = 14 f32 slots, \texttt{\%r<6>} = 6 b32 slots, and \texttt{\%rd<8>} = 8 b64 registers × 2 slots = 16 slots.
+The total is 14 + 6 + 16 = \textbf{36 slots/thread}.
+This is a count of declared virtual registers, not the real SASS count, so run \texttt{ptxas -v} for the real number.
+
+Does vectorization raise the AI? No, because it does not change the bytes moved or the work done.
+It changes the instruction count and the bytes in flight, as Chapter 3, \xref{ch02:vector}{Section 3} explains.
+
+Can I add \texttt{.nc} to every pointer that the kernel reads?
+No.
+If the same kernel writes that array, \texttt{.nc} gives undefined behavior.
+
+Does \texttt{.reg.f32 \%f<14>} mean 14 real registers?
+No.
+It is a virtual register declaration only.
+
+\end{solution}
+
+\end{practice}
+
+\section{Reading SASS: what the compiler really produced}\label{ch03:sass}
+
+PTX expresses compiler intent, whereas \textbf{SASS} reveals the exact machine instructions \texttt{ptxas} scheduled onto physical registers, scoreboard barriers, 16 B vector loads, and DRAM-backed \texttt{.local} \textbf{register spills} (section~\ref{ch03:state-space-memory-is-not-one-thing}).
+Dump MLIR, PTX, cubin, and SM103 SASS directly from CuTe Python on B300—and inspect precompiled cubins or \texttt{ptxas} spill reports with \texttt{cuobjdump}/\texttt{nvdisasm}/\texttt{nvcc -Xptxas -v} (kept because \texttt{cuobjdump} and \texttt{ptxas -v} inspect any compiled GPU cubin):
+
+\begin{lstlisting}[language=bash,title={shell · dumping CuTe Python MLIR/PTX/SASS and inspecting cubins on B300 (sm\_103a)}]
+# 1) Primary CuTe Python dump: saves *_clean.mlir, *.sm_103a.ptx, *.sm_103a.cubin, and *.sass
+CUTE_DSL_KEEP=ir,ptx,cubin,sass CUTE_DSL_LINEINFO=1 CUTE_DSL_DUMP_DIR=./tmp \
+    python labs/ch03_vec_add_cute_b300.py
+
+# 2) Disassemble or list ELF sections of any dumped cubin or precompiled wheel binary
+cuobjdump -sass ./tmp/*.sm_103a.cubin | less    # or: nvdisasm ./tmp/*.sm_103a.cubin
+cuobjdump -lelf ./tmp/*.sm_103a.cubin           # list embedded sm_XX targets
+
+# 3) Standalone PTX/C++ ptxas register & spill report (-Xptxas -v)
+nvcc -arch=sm_103a -lineinfo -Xptxas -v -cubin vec_add.cu -o vec_add.cubin
+\end{lstlisting}
+
+Here \texttt{CUTE\_DSL\_LINEINFO=1} (like \texttt{nvcc -lineinfo}) emits \texttt{.loc} source-line tables for \texttt{ncu}, while \texttt{ptxas -v} prints \texttt{ptxas info : 0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads} and \texttt{Used 12 registers, used 0 barriers} on B300 (any nonzero spill count warrants immediate hot-loop inspection).
+On B300 (\texttt{labs/ch03\_evidence/ch03\_vec\_add\_cute\_b300.log}), \texttt{vec\_add\_kernel}’s 65-line SM103 \texttt{.sass} dump and \texttt{vec\_add.cu}’s \texttt{cuobjdump -sass} output execute the exact same \texttt{S2R}/\texttt{ISETP.GE.AND}/\texttt{IMAD.WIDE}/\texttt{LDG.E}/\texttt{FADD}/\texttt{STG.E} core:
+
+\begin{lstlisting}[title={vec\_add\_kernel SM103 SASS core (labs/ch03\_evidence/ch03\_vec\_add\_cute\_b300.log)}]
+S2R   R9, SR_TID.X ;                     // tidx = cute.arch.thread_idx()[0]
+S2R   R0, SR_CTAID.X ;                   // bidx = cute.arch.block_idx()[0]
+ISETP.GE.AND P0, PT, R9, UR4, PT ;       // P0 = (i >= n), where R9 holds i = bidx*256 + tidx
+@P0 EXIT ;
+IMAD.WIDE R2, R9, 0x4, R2 ;              // 64-bit &gA[i] = base_a + 4*i
+LDG.E R2, desc[UR4][R2.64] ;             // 4 B global load gA[i]
+IMAD.WIDE R4, R9, 0x4, R4 ;              // 64-bit &gB[i] = base_b + 4*i
+LDG.E R5, desc[UR4][R4.64] ;             // 4 B global load gB[i]
+IMAD.WIDE R6, R9, 0x4, R6 ;              // 64-bit &gC[i] = base_c + 4*i
+FADD  R9, R2, R5 ;                       // 1 FP32 FLOP
+STG.E desc[UR4][R6.64], R9 ;             // 4 B global store gC[i]
+EXIT ;
+\end{lstlisting}
+
+\begin{lstlisting}[title={vec\_add.cu companion, cuobjdump -sass for sm\_103a, first 14 instruction lines}]
+LDC   R1, c[0x0][0x37c] ;
+S2R   R0, SR_TID.X ;
+S2UR  UR4, SR_CTAID.X ;
+LDCU  UR5, c[0x0][0x398] ;
+LDC   R9, c[0x0][0x360] ;
+IMAD  R9, R9, UR4, R0 ;
+ISETP.GE.AND P0, PT, R9, UR5, PT ;
+@P0 EXIT ;
+LDC.64 R2, c[0x0][0x380] ;
+LDCU.64 UR4, c[0x0][0x358] ;
+LDC.64 R4, c[0x0][0x388] ;
+LDC.64 R6, c[0x0][0x390] ;
+IMAD.WIDE R2, R9, 0x4, R2 ;
+LDG.E R2, desc[UR4][R2.64] ;
+\end{lstlisting}
+
+In B300 SASS, \texttt{R} denotes a per-thread 32-bit register (paired as \texttt{R2}/\texttt{R3} for \texttt{R2.64}), \texttt{UR} denotes a warp-wide uniform register, \texttt{P} denotes a predicate (\texttt{@P0}), and \texttt{c[0x0]} denotes constant bank 0 holding kernel parameters and block dimensions.
+\texttt{S2R} and \texttt{S2UR} read \texttt{\%tid.x} into \texttt{R0} and \texttt{\%ctaid.x} into \texttt{UR4}; \texttt{IMAD} and \texttt{ISETP.GE} compute $i$ and exit out-of-bounds lanes; \texttt{IMAD.WIDE} forms the 64-bit byte address $4 i$; and \texttt{LDG.E R2, desc[UR4][R2.64]} loads \texttt{a[i]} via descriptor \texttt{UR4}—compressing section~\ref{ch03:reading-vec-by-hand-12-b-1-flop-30-s}’s 30 virtual PTX slots down to 12 physical registers through liveness reuse:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Intent in PTX} & \textbf{Common evidence in SASS} & \textbf{Meaning / warning sign} \\
+\midrule
+\texttt{ld.global.f32} / \texttt{.v4.f32} & \texttt{LDG.E} / \texttt{LDG.E.128} & Did 128-bit \texttt{CopyUniversalOp} vectorization happen? Check for \texttt{.128}; four scalar \texttt{LDG.E} ops mean alignment (\texttt{assumed\_align=16}) or stride blocked vectorization \\
+\texttt{st.global} & \texttt{STG.E} (\texttt{.128}) & Store width and count \\
+\texttt{ld.shared}/\texttt{st.shared} & \texttt{LDS}/\texttt{STS} & Number of SMEM accesses (bank conflict analysis is in \xref{ch06}{Chapter 6}) \\
+\texttt{cp.async.*} & \texttt{LDGSTS} & Did you get an async global→shared copy that skips registers? \\
+local memory (spill) & \texttt{LDL}/\texttt{STL} & \textbf{Spill signal.} Investigate at once if it sits inside a hot loop \\
+\texttt{bar.sync} & \texttt{BAR.SYNC} & Number of block barriers. More than you expect means useless synchronization \\
+\texttt{fma}/\texttt{mad} & \texttt{FFMA} & Fused multiply-add. If it is split into FMUL+FADD, fusion was blocked \\
+mbarrier / bulk copy (asynchronous bulk copy such as TMA) (Hopper+) & \texttt{SYNCS.*}, \texttt{UBLKCP} family & These names change most often. SYNCS is a synchronization-unit instruction, UBLKCP is a bulk copy, and UTMALDG is a global→shared TMA tensor load. The spelling depends on the GPU generation and CUDA version, so check the cuobjdump output yourself \\
+short \texttt{if} & predicated instructions instead of a branch (\texttt{BRA}) & There is no branch (\texttt{BRA}) and no reconvergence cost (diverged threads rejoining). Inactive lanes still take the same instruction slot, so check the active-lane ratio separately (\xref{ch01}{Chapter 1}) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+To diagnose why a 128-bit \texttt{TiledCopy} (\texttt{CopyUniversalOp}) rewrite fails to speed up a kernel, diff PTX and SASS in order: if PTX emits four scalar \texttt{ld} ops instead of \texttt{ld.global.v4}, missing \texttt{assumed\_align=16} or non-unit contiguous strides blocked vectorization; if PTX emits \texttt{ld.global.v4} but SASS emits four \texttt{LDG.E} ops, \texttt{ptxas} split the load; and if SASS emits \texttt{LDG.E.128} ($a \cdot b + c$ likewise fusing into \texttt{FFMA} rather than \texttt{FMUL}+\texttt{FADD}), the kernel is already at \xref{ch01}{Chapter 1}’s HBM bandwidth roof.
+
+\begin{callout}{Inspecting PTX/SASS locally vs.\ Godbolt}
+Use \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} locally on any CUDA host for \texttt{@cute.kernel} functions, or paste small PTX/C++ companions such as \texttt{vec\_add.cu} into Compiler Explorer (Godbolt) when away from a GPU machine to check the 19-instruction, 12 B/thread, 1 FLOP/thread counts side by side.
+\end{callout}
+
+\begin{workedexample}{Physical SASS register count vs.\ B300 CTA occupancy (65,536 registers/SM)}
+On NVIDIA B300 ($65,536$ 32-bit registers/SM, max $2,048$ threads $= 64$ warps/SM) with $256$-thread CTAs ($8$ warps/CTA), trace resident CTAs and SM occupancy $\lfloor 65,536 / (256 \cdot R_{\text{alloc}}) \rfloor$ across three \texttt{ptxas -v} register counts:
+\begin{itemize}
+\item \textbf{\texttt{vec\_add} at $12$ regs/thread} (rounded to $16$ at $8$-register per-thread, i.e.\ $256$-register per-warp, granularity): $256 \times 16 = 4,096\text{ regs/CTA}$ ($\lfloor 65,536 / 4,096 \rfloor = 16$), capped by the $2,048$-thread limit at $\mathbf{8\text{ CTAs/SM}}$ ($2,048$ threads, $\mathbf{100\%}$ occupancy).
+\item \textbf{Tiled GEMM at $64$ regs/thread}: $256 \times 64 = 16,384\text{ regs/CTA} \to \lfloor 65,536 / 16,384 \rfloor = \mathbf{4\text{ CTAs/SM}}$ ($1,024$ threads, $\mathbf{50.0\%}$ occupancy).
+\item \textbf{One-register cliff at $65$ regs/thread} (rounded to $72$ at $8$-register per-thread granularity): $256 \times 72 = 18,432\text{ regs/CTA} \to \lfloor 65,536 / 18,432 \rfloor = \mathbf{3\text{ CTAs/SM}}$ ($768$ threads, $\mathbf{37.5\%}$ occupancy).
+\end{itemize}
+\end{workedexample}
+
+\section{Inline PTX: doing what the compiler cannot do for you}\label{ch03:inline-ptx}
+
+In CuTe Python, \texttt{cutlass.cute.arch} exposes first-class intrinsics (\texttt{cp\_async\_commit\_group}, \texttt{cp\_async\_wait\_group}, \texttt{mbarrier\_*}, \texttt{fence\_view\_async\_shared}, and \texttt{elect\_one} in \xref{ch07:mbarrier}{Chapter 8, section 3}) that emit NVVM MLIR ops directly, while tiled abstractions (\texttt{cpasync.CopyG2SOp} in \xref{ch04:step8}{Chapter 7, section 8} and \texttt{CopyBulkTensorTileG2SOp} in \xref{ch07:tma}{Chapter 8, section 4}) wrap complete copy stages.
+When you read or write custom C++/CUTLASS extensions—or microbenchmark exact hardware instructions—primitives without native C++ syntax are emitted via GCC-style \textbf{inline PTX} \texttt{asm} statements:
+
+\begin{formula}
+\texttt{asm volatile("PTX template \%0, \%1, \%2;" : "=r"(output) : "r"(input1), "l"(pointer) : "memory");}
+\end{formula}
+
+Operand constraints match PTX width and register class: \texttt{"h"} (\texttt{.u16}), \texttt{"r"} (\texttt{.u32}, including 32-bit SMEM offsets), \texttt{"l"} (\texttt{.u64} global pointers and descriptors), \texttt{"f"} (\texttt{.f32}), and \texttt{"n"} (compile-time integer immediates), prefixed by \texttt{"="} for write-only outputs and \texttt{"+"} for read-modify-write operands.
+These hardware inline-PTX listings stay in CUDA C++ because \texttt{cute.arch.inline\_ptx} in \texttt{nvidia-cutlass-dsl 4.9.0} rewrites \texttt{\%} to \texttt{\$} (breaking special registers like \texttt{\%laneid}) and abstracts raw \texttt{asm volatile} register-width constraints, \texttt{\_\_cvta\_generic\_to\_shared}, and \texttt{"memory"} clobber rules:
+
+\begin{lstlisting}[language=C++,title={inline\_ptx\_basics.cu · CUTLASS spelling · runs on Hopper and Blackwell GPUs (sm\_90a and later)}]
+// (1) generic pointer -> 32-bit address in the shared state space.
+//     A PTX .shared instruction needs an offset inside the shared space, not a "generic address".
+__device__ __forceinline__ uint32_t smem_u32(const void* p) {
+    return (uint32_t)__cvta_generic_to_shared(p);      // same role as cute::cast_smem_ptr_to_uint
+}
+
+// (2) cp.async 16 B: same spelling as CUTLASS SM80_CP_ASYNC_CACHEGLOBAL
+__device__ __forceinline__ void cp_async_16B(void* smem_dst, const void* gmem_src) {
+    asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], %2;\n"
+                 :: "r"(smem_u32(smem_dst)),   // 32-bit: shared address  -> "r"
+                    "l"(gmem_src),             // 64-bit: global pointer  -> "l"
+                    "n"(16)                    // compile-time constant   -> "n"
+                 : "memory");                  // the compiler must not move memory accesses across it (the original CUTLASS cp.async wrapper has no clobber)
+}
+__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+template <int N>
+__device__ __forceinline__ void cp_async_wait()   { asm volatile("cp.async.wait_group %0;\n" :: "n"(N)); }
+
+// (3) read-only (non-coherent) load, spelled as in [ISA]
+__device__ __forceinline__ float ld_nc_f32(const float* p) {
+    float v;
+    asm volatile("ld.global.nc.f32 %0, [%1];" : "=f"(v) : "l"(p));
+    return v;
+}
+
+// (4) elect.sync: exactly 1 active lane gets predicate=1  [CuTe Python (Chapter 8): with cute.arch.elect_one():]
+__device__ __forceinline__ uint32_t elect_one_sync() {
+    uint32_t pred = 0;
+    asm volatile(
+        "{\n\t"
+        ".reg .pred %%px;\n\t"                       // %% escapes a literal % in the asm template
+        "elect.sync _|%%px, 0xFFFFFFFF;\n\t"
+        "@%%px mov.s32 %0, 1;\n\t"
+        "}\n"
+        : "+r"(pred) :: "memory");
+    return pred;
+}
+\end{lstlisting}
+
+Three colons divide \texttt{asm volatile("template" : outputs : inputs : clobbers);} (retaining colons when fields are empty: \texttt{::} omits outputs, \texttt{:::} omits outputs and inputs), numbering placeholders \texttt{\%0, \%1, ...} across outputs then inputs and escaping literal register sigils as \texttt{\%\%} (as in \texttt{elect\_one\_sync}, which elects one of a warp’s 32 lanes with \texttt{"+r"(pred)}).
+Thus \texttt{ld\_nc\_f32} binds output \texttt{\%0} (\texttt{"=f"(v)}) and input \texttt{\%1} (\texttt{"l"(p)}) to emit \texttt{ld.global.nc.f32 \%f7, [\%rd3];}, whereas output-free \texttt{cp\_async\_16B} binds \texttt{\%0} (\texttt{"r"} SMEM offset), \texttt{\%1} (\texttt{"l"} GMEM pointer), and \texttt{\%2} (\texttt{"n"(16)} immediate).
+
+\subsection{volatile and the “memory” clobber: why you need both}\label{ch03:volatile-and-the-memory-clobber-why-}
+
+Without \texttt{volatile}, the compiler treats an \texttt{asm} block as a pure expression and may dead-code-eliminate, common-subexpression-elimination (CSE) merge, or hoist output-free instructions (\texttt{mbarrier}, fences, \texttt{cp.async.commit\_group}).
+Without the \texttt{"memory"} clobber, the compiler may still reorder surrounding C++ loads and stores across the \texttt{asm}: if \texttt{tile[7] = x;} sinks below \texttt{asm volatile("fence.proxy.async.shared::cta;")}, the TMA store reads stale SMEM intermittently even though the hardware fence instruction is present (whereas read-only \texttt{ld.global.nc} safely omits \texttt{"memory"} so the compiler can schedule it freely).
+In short: \texttt{volatile} pins the \texttt{asm} itself; \texttt{"memory"} prevents C++ memory ops from crossing it.
+
+\begin{callout}{The three most common inline asm accidents}
+\begin{itemize}
+\item \textbf{Pointer width mismatch:} convert generic pointers via \texttt{\_\_cvta\_generic\_to\_shared} before passing to 32-bit \texttt{"r"} (global pointers use 64-bit \texttt{"l"}).
+\item \textbf{Duplicate inlined labels:} scope spin-loop labels like \texttt{LAB\_WAIT:} inside PTX braces \texttt{\{ ... \}} as CUTLASS does rather than relying on GCC’s \texttt{\%=}.
+\item \textbf{Unescaped \texttt{\%}:} double every literal PTX register percent sign (\texttt{\%\%px}, \texttt{\%\%laneid}) inside operand templates.
+\end{itemize}
+\end{callout}
+
+\begin{itemize}
+\item \textbf{\texttt{asm volatile("fence.proxy.async.shared::cta;" ::: "memory");}}: pinned in place, and C++ \texttt{tile[i] = x} cannot sink across it $\to$ \textbf{safe}.
+\item \textbf{\texttt{asm volatile("fence.proxy.async.shared::cta;");}} (missing \texttt{"memory"}): fence emits, but C++ stores can reorder below it $\to$ \textbf{stale TMA read}.
+\item \textbf{\texttt{asm("cp.async.commit\_group;" ::: "memory");}} (missing \texttt{volatile} on output-free \texttt{asm}): compiler may hoist or dead-code-eliminate the commit $\to$ \textbf{broken group count}.
+\end{itemize}
+
+\section{ld.global.nc: a promise that nobody writes}\label{ch03:ld-nc}
+
+Ordinary \texttt{ld.global} instructions enforce cache coherence against concurrent global stores; adding \texttt{.nc} (non-coherent)—emitted when MLIR/LLVM proves a \texttt{cute.Tensor} is read-only and non-overlapping (or via \texttt{const \_\_restrict\_\_} / inline \texttt{ld.global.nc} in C++)—promises that \emph{no thread writes that buffer through any view during the kernel}, routing loads through the read-only constant/texture cache path (verify \texttt{LDG.E.CONSTANT} in SASS).
+Immutable weights, lookup tables, and read-only input tensors satisfy this contract, whereas reading \texttt{gBuf[i]} with \texttt{.nc} while neighboring threads update \texttt{gBuf[i+1]} yields undefined stale reads.
+
+\begin{itemize}
+\item \textbf{Disjoint read-only table \texttt{gY[i] = gW[i \% 1024] * gX[i]}} (\texttt{gW, gX} never written during kernel): \texttt{ld.global.nc} on \texttt{gW} ($4,096\text{ B}$) and \texttt{gX} $\to$ \textbf{valid}.
+\item \textbf{In-place update \texttt{gX[i] = gX[i] + 1.0}}: same thread writes \texttt{gX[i]} during the kernel $\to$ \texttt{.nc} on \texttt{gX} is \textbf{undefined behavior}.
+\item \textbf{Aliased views \texttt{step(buf[1:], buf[:-1])}} where tensor \texttt{gA} reads \texttt{buf[i+1]} via \texttt{.nc} and \texttt{gB} writes \texttt{buf[i]}: cross-thread write overlaps \texttt{gA} $\to$ \textbf{undefined stale read}.
+\end{itemize}
+
+\section{cp.async: asynchronous copy counted in groups}\label{ch03:cp-async}
+
+Whereas \texttt{ld.global.nc} still stalls on a destination register before any SMEM write, \texttt{cp.async} (on \texttt{sm\_80}+) streams directly from GMEM into SMEM without occupying thread registers, holding $B_{\text{in-flight}} = \text{BW} \times T_{\text{lat}}$ (Little’s law, \xref{ch01}{Chapter 1}) in hardware memory queues while warps keep executing math.
+In CuTe Python (\xref{ch04:step8}{Chapter 7, section 8}’s \texttt{cute.nvgpu.cpasync.CopyG2SOp}), two cache modes map to PTX with the 128 B L2 prefetch hint (\texttt{.L2::128B}): \texttt{cp.async.ca.shared.global.L2::128B} (4 B, 8 B, or 16 B, cached in L1 + L2) and \texttt{cp.async.cg.shared.global.L2::128B} (16 B only, bypassing L1 to cache only in L2); an optional fourth operand \texttt{src\_size} copies \texttt{src\_size} valid bytes (e.g.\ \texttt{src\_size = 4} on a 16 B boundary tail) and zero-fills the remaining 12 B in SMEM without reading out of bounds (Practice~\ref{ch03:p05}).
+
+Per-thread hardware FIFO queues track completion in groups via CuTe Python’s \texttt{cute.arch.cp\_async\_commit\_group()} (\texttt{cp.async.commit\_group}), which seals all prior ungrouped \texttt{cp.async} copies from that thread into one group, and \texttt{cute.arch.cp\_async\_wait\_group(N)} (\texttt{cp.async.wait\_group N}), which stalls the thread only until \emph{at most the $N$ newest committed groups remain in flight}—retiring every older group ($N = 0$ drains all groups; $N$ counts groups allowed to stay unfinished, never groups waited on).
+
+\begin{itemize}
+\item \textbf{Interior 16 B chunk} ($8$ valid BF16 elements, $16$-byte aligned): \texttt{src\_size = 16} $\to$ copies $\mathbf{16\text{ B}}$, zero-fills $\mathbf{0\text{ B}}$ in SMEM.
+\item \textbf{Boundary tail chunk} ($3$ valid BF16 elements $= 6\text{ B}$ remaining): \texttt{src\_size = 6} $\to$ copies $\mathbf{6\text{ B}}$ from GMEM, zero-fills $\mathbf{10\text{ B}}$ in SMEM.
+\item \textbf{Fully out-of-bounds chunk} ($0$ valid elements past row end): \texttt{src\_size = 0} $\to$ reads $\mathbf{0\text{ B}}$ from GMEM and zero-fills $\mathbf{16\text{ B}}$ in SMEM, \emph{provided} \texttt{gmem\_src} is still $16\text{ B}$-aligned ($\text{addr} \bmod 16 = 0$).
+\end{itemize}
+
+\subsection{Do the group arithmetic by hand}\label{ch03:do-the-group-arithmetic-by-hand}
+
+After \texttt{wait\_group N} following $C$ cumulative commits, the number of oldest groups guaranteed complete is $G_{\text{done}} = \max(0,\, C - N)$.
+In a 3-stage ring buffer where the prologue commits stages 0 and 1 ($C = 2$) and iteration $k$ commits stage $k + 2$ before executing \texttt{wait\_group 2}:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.21\linewidth}l>{\raggedright\arraybackslash}p{0.29\linewidth}l}
+\toprule
+\textbf{Moment} & \textbf{Cumulative commits (count)} & \textbf{Groups guaranteed done right after wait\_group 2 (count)} & \textbf{Stage to consume (index)} \\
+\midrule
+end of prologue & 2 (stages 0, 1) & (no wait yet) & – \\
+iteration k=0: issue and commit stage 2 & 3 & 3 − 2 = 1 (stage 0) & 0 $\checkmark$ \\
+iteration k=1: issue and commit stage 3 & 4 & 4 − 2 = 2 (0, 1) & 1 $\checkmark$ \\
+iteration k=2: issue and commit stage 4 & 5 & 5 − 2 = 3 (0, 1, 2) & 2 $\checkmark$ \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At iteration $k$, cumulative commits are $C(k) = k + 3$ and guaranteed-done groups are $G_{\text{done}}(k) = (k + 3) - 2 = k + 1$, proving stages $0..k$ have landed while up to 2 newer stages remain in flight.
+Waiting \emph{after} the loop’s new commit uses $N = S - 1$ ($N = 2$ for 3 stages, $N = 1$ for \texttt{labs/ch03\_ptx\_inline\_fence.cu}’s 2-stage loop where $2 - 1 = 1$), whereas waiting \emph{before} the new commit uses $N = S - 2$ ($N = 2$ for 4 stages in Quick Drill~\ref{ch03:p04}; verified in section~\ref{ch03:lab}’s calculator).
+
+\dualfigureunnumbered{ch03-cp-async}{A 3-stage \texttt{cp.async} pipeline with \texttt{wait\_group 2} after the commit: after the commit of iteration $k$ there are $k + 3$ groups, so $k + 1$ are done and stage $k$ can be consumed.}
+
+\begin{callout}{The empty group and the last iteration}
+In drain iterations with no tile left to prefetch, skipping \texttt{cp\_async\_commit\_group()} freezes $C$ and lets \texttt{cp\_async\_wait\_group(N)} read an unarrived tile (Quick Drill~\ref{ch03:p04}(c)); always commit an empty group (zero-cost, verified on B300 in \texttt{labs/ch03\_vec\_add\_cute\_b300.py} and \texttt{labs/ch03\_ptx\_inline\_fence.cu}) so $C(k)$ advances uniformly, and follow \texttt{cp\_async\_wait\_group(N)} with \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}) before reading SMEM written by other threads.
+\end{callout}
+
+\begin{practice}{3}{Fix a 4-stage cp.async pipeline}
+\label{ch03:p04}
+A GEMM kernel (general matrix-matrix multiply, $C = \alpha A B + \beta C$) reads its tiles with \texttt{cp.async}.
+That instruction copies data from global memory to shared memory without using registers.
+The kernel splits the matrix into \texttt{T = 8} tiles, which are rectangular blocks, and it runs a pipeline of \texttt{STAGES = 4} stages.
+
+A bug report says that the sum of the last two tiles is sometimes wrong.
+The senior engineer wrote the loop in the order below.
+
+The prologue issues tiles 0, 1 and 2, and it commits after each issue.
+Each commit closes a commit group, which is a set of asynchronous copies that one wait can track.
+Each iteration \emph{k} then runs a wait, a barrier, an issue and a compute, in that order.
+
+\begin{lstlisting}[language=Python,title={pipeline4.py · CuTe Python loop under review}]
+# prologue: issue tiles 0..STAGES-2 and call cp_async_commit_group() each time (3 commits)
+for k in range(T):
+    cute.arch.cp_async_wait_group(STAGES - 1)    # (1) intended to wait until tile k arrives
+    cute.arch.sync_threads()
+    nxt = k + STAGES - 1
+    if nxt < T:
+        issue_tile(nxt)                          # issue tile nxt into slot (nxt % STAGES)
+        cute.arch.cp_async_commit_group()        # (2) commit only when we issued
+    compute_tile(k)
+\end{lstlisting}
+
+The question has five parts.
+Answer each part for the loop above.
+
+\begin{itemize}
+\item (a) Find the correct N for the wait in each iteration.
+\item (b) Check whether N = STAGES − 1 is safe.
+\item (c) Find the iteration and the tile that break, because the loop commits only when it issues a tile.
+\item (d) Explain why \texttt{cute.arch.cp\_async\_wait\_group(0)} is not the answer.
+\item (e) Write the fixed loop.
+\end{itemize}
+
+\begin{solution}
+These key terms are used in every part.
+
+\begin{itemize}
+\item The cumulative commit count is the number of commit group calls up to a point in the loop.
+\item One commit group holds one tile.
+\item \texttt{wait\_group N} means that all groups except the newest N are complete.
+\item The guaranteed complete count is the cumulative commit count minus N. If the result is negative, use 0 (see Section~\ref{ch03:cp-async}).
+\item N is the number of groups that stay in flight.
+It is not the number of groups to wait for.
+\end{itemize}
+
+(a) What we want: the largest N that still makes tile k ready in iteration k.
+Iteration k computes tile k, so tiles 0 to k must have arrived.
+That needs k + 1 groups.
+
+Before the wait of iteration k, the cumulative commit count is 3 + k.
+The 3 come from the prologue, and k more come from iterations 0 to k − 1.
+
+The guaranteed complete count is $3 + k - N$. We need $3 + k - N \ge k + 1$.
+That gives $3 - N \ge 1$, so $N \le 2$.
+
+A larger N gives more overlap, so we take the largest safe value.
+The result is \textbf{N = 2}, which equals STAGES − 2.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrrrrrr}
+\toprule
+\textbf{k} & \textbf{0} & \textbf{1} & \textbf{2} & \textbf{3} & \textbf{4} & \textbf{5} & \textbf{6} & \textbf{7} \\
+\midrule
+Cumulative commits (count, just before wait) & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
+Guaranteed complete (groups, N = 2) & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 \\
+Needed groups (groups, k + 1) & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 \\
+Groups allowed in flight (at most N = 2, groups) & 2 & 2 & 2 & 2 & 2 & 2 & 2 & 2 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The table above shows the fixed loop, which commits in every iteration.
+For N = 2, the guaranteed complete count equals the needed count in every row.
+Each row allows at most 2 groups in flight.
+
+Section~\ref{ch03:do-the-group-arithmetic-by-hand} uses a wait after the commit, so N = STAGES − 1 there.
+Here the wait comes before the commit in the same iteration.
+One fewer commit is stacked, so N = STAGES − 2 here.
+
+(b) What we want: see whether N = STAGES − 1 = 3 is safe.
+The guaranteed count is 3 + k − 3 = k, and the needed count is k + 1.
+The guaranteed count is always one short.
+
+For k = 0, there are 3 commits and 0 guaranteed, so the arrival of tile 0 is not guaranteed.
+The same holds for tile k in every iteration.
+Most runs pass by luck, because the copy usually finishes first.
+
+When memory slows down, the kernel reads stale data.
+This does not match the bug report, which says only the last two tiles are wrong.
+Part (c) explains that symptom.
+
+(c) What we want: the iteration and the tile that break.
+The loop issues a tile only when k + 3 < 8.
+That is $k \le 4$, so commits happen only in iterations 0 to 4.
+
+The cumulative commit count before the wait is 3 + k up to k = 5, where it reaches 8.
+It stays at 8 for k = 6 and k = 7, because there is no commit in iterations 5, 6 and 7.
+
+With the correct N = 2, the guaranteed count is the commit count minus 2.
+
+\begin{itemize}
+\item k = 5: 8 − 2 = 6 guaranteed, and 6 needed.
+This is safe.
+\item k = 6: 8 − 2 = 6 guaranteed, and 7 needed.
+This is short.
+\item k = 7: 8 − 2 = 6 guaranteed, and 8 needed.
+This is short.
+\end{itemize}
+
+From iteration 6 on, tiles 6 and 7 are read with no arrival guarantee.
+This matches the bug report, where the sum of the last two tiles is sometimes wrong.
+
+(d) What we want: a reason to avoid \texttt{cute.arch.cp\_async\_wait\_group(0)}.
+With N = 0, the guaranteed count is the commit count minus 0, which is always enough.
+But no group stays in flight.
+
+Then every issued tile must arrive before compute starts.
+The pipeline has no lookahead and less room to hide latency.
+A copy issued after the wait still overlaps compute of tile k, but the pipeline is effectively shallow.
+
+So we use the largest safe N, which is 2.
+
+(e) What we want: a loop that is safe in every iteration.
+The cause is that the loop skips the commit when no tile is left to issue.
+
+The fix commits an empty group in that case too.
+The cumulative count stays at 3 + k in every iteration, and N = 2 from part (a) still holds.
+
+An empty group completes at once, so its cost is almost nothing (see Section~\ref{ch03:cp-async}).
+The fixed loop is below.
+
+\begin{lstlisting}[language=Python,title={pipeline4\_fixed.py · fixed CuTe Python loop}]
+for k in range(T):
+    cute.arch.cp_async_wait_group(STAGES - 2)    # latest 2 groups may stay in flight -> tile k has arrived
+    cute.arch.sync_threads()
+    nxt = k + STAGES - 1
+    if nxt < T:
+        issue_tile(nxt)
+    cute.arch.cp_async_commit_group()            # commit an empty group even when nothing was issued
+    compute_tile(k)
+\end{lstlisting}
+
+Check the fixed loop.
+The guaranteed count equals the needed count in each iteration, and at most 2 groups stay in flight.
+
+Now check the three wrong choices.
+With N = 3, the guaranteed count at k = 0 is 0.
+With N = 0, no group stays in flight.
+
+Without the empty commit, at k = 6 the loop has 8 commits, 6 complete and 7 needed.
+
+Two errors are easy to make.
+First, the loop skips the commit in the last iterations, because no tile is left to issue.
+The \texttt{wait\_group} call counts committed groups, so an empty group is a placeholder that keeps the count right.
+
+Second, a reader takes N as the number of groups to wait for.
+N is the number of groups to leave in flight.
+
+The B300 run shows the failure of the faulty loop.
+That harness used 3 stages, so its wait was \texttt{STAGES - 1} and its skipped commit was the same bug.
+In the first launch it wrote 3,596 wrong outputs of 10,240, and in the 2,000th launch it still wrote 256.
+The fixed loop wrote 0 wrong outputs in both launches.
+
+\end{solution}
+
+\end{practice}
+
+\section{mbarrier: a completion signal that counts arrivals and arriving bytes}\label{ch03:mbarrier}
+
+Per-thread \texttt{cp.async} commit groups cannot track bulk transfers issued by a single elected thread on behalf of an entire CTA; unlike \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}), which synchronizes only threads, an \textbf{mbarrier} is an 8-byte-aligned 64-bit SMEM state machine tracking two counters simultaneously: pending thread \textbf{arrivals} and pending asynchronous \textbf{transaction bytes} (\texttt{tx-count}).
+The current \textbf{phase} completes—flipping the 1-bit phase parity and resetting the arrival counter—only at the exact instant \emph{both} counters reach 0, exposed in CuTe Python via \texttt{cute.arch.mbarrier\_*} (verified on B300 in \texttt{labs/ch03\_vec\_add\_cute\_b300.py}) and lowered to four PTX steps:
+
+\begin{enumerate}
+\item Initialize expected thread arrivals (typically 1) via \texttt{cute.arch.mbarrier\_init(mbar, count)} (\texttt{mbarrier.init.shared::cta.b64}), followed by \texttt{cute.arch.mbarrier\_init\_fence()} (\texttt{fence.mbarrier\_init.release.cluster}) and \texttt{cute.arch.sync\_threads()}.
+\item Register 1 arrival plus expected bytes atomically via \texttt{cute.arch.mbarrier\_arrive\_and\_expect\_tx(mbar, bytes)} (\texttt{mbarrier.arrive.expect\_tx.shared::cta.b64}).
+\item Issue \texttt{cp.async.bulk} or TMA referencing \texttt{[addr]}; the copy engine decrements \texttt{tx-count} via hardware \texttt{complete\_tx} as bytes land in SMEM.
+\item Wait on phase parity via \texttt{cute.arch.mbarrier\_wait(mbar, parity)} (which lowers to \texttt{mbarrier.try\_wait.parity.shared.b64} with a \texttt{10000000}-ns \texttt{NANOSLEEP.SYNCS} hint on SM103).
+\end{enumerate}
+
+Tracing \texttt{init(1)} with two 16,384 B tiles ($A$ and $B$, totaling 32,768 B):
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.34\linewidth}l}
+\toprule
+\textbf{Event} & \textbf{Remaining arrivals (count)} & \textbf{tx-count (expected bytes still to arrive, B)} & \textbf{Phase complete?} \\
+\midrule
+init(1) & 1 & 0 B & – \\
+\texttt{arrive.expect\_tx} 32,768 B & 0 & 32,768 B & No (tx remains) \\
+A tile arrives (complete\_tx 16,384 B) & 0 & 16,384 B & No \\
+B tile arrives (complete\_tx 16,384 B) & 0 → back to 1 & 0 B & \textbf{Yes}, phase bit flips \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Registered and delivered byte counts must match identically (PTX leaves mismatched counts undefined)—and because TMA always writes the full SMEM box (zero-filling out-of-bounds coordinates), \texttt{expect\_tx} must always register the full box size even on boundary tiles.
+Under-registering only tile $A$ (16,384 B) flips the phase prematurely when $A$ lands so consumers read unarrived $B$, while $B$’s arrival drives \texttt{tx-count} to $-16,384\text{ B}$ and corrupts the next phase; over-registering 36,864 B when 32,768 B arrives leaves \texttt{tx-count} $> 0$ forever, and in \texttt{labs/ch03\_expect\_tx\_bounded\_b300.cu} on B300, under-registering 29,696 B against 32,768 B delivered times out after 1,000,000 polls with \texttt{phase completed = 0} (whereas matching 32,768 B completes in 1 poll).
+
+\dualfigureunnumbered{ch03-mbarrier}{One mbarrier phase for an A tile and a B tile of 16,384 B each: \texttt{arrive.expect\_tx} registers 32,768 B, the phase completes when both tiles have arrived, and registering only the A tile completes it too early and leaves the tx-count at $-16,384$ B.}
+
+Across multi-round reuse of a single mbarrier, round $r$ waits on $\text{parity}(r) = r \bmod 2$ (0, 1, 0, 1 for rounds 0..3); an off-by-one parity either falls straight through on the prior phase’s stale data or deadlocks waiting for the wrong phase:
+This unabstracted 1D \texttt{cp.async.bulk} + \texttt{mbarrier} sequence stays in raw inline PTX/C++ to show every hardware instruction and fence side by side before \xref{ch07:ring}{Chapter 8, section 5} wraps multi-stage TMA rings in CuTe Python’s \texttt{PipelineTmaAsync}.
+
+\begin{lstlisting}[language=C++,title={mbarrier\_tma\_pattern.cu · CUTLASS spelling · runs on Hopper and Blackwell GPUs (sm\_90a and later)}]
+// ---- the simplest form: producer and consumer in one CTA (cp.async.bulk 1D load → process → 1D store) ----
+__shared__ __align__(128) float tile[1024];          // 4 KiB (KiB = 1024 B). Bulk copy size must be a multiple of 16 B
+__shared__ __align__(8)   uint64_t bar;              // an mbarrier is a shared object aligned to 8 B
+
+if (threadIdx.x == 0) {
+    // init(count=1): number of threads that must arrive is 1  [CUTLASS: ClusterBarrier::init]
+    asm volatile("mbarrier.init.shared::cta.b64 [%1], %0;\n" :: "r"(1), "r"(smem_u32(&bar)) : "memory");
+    asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+}
+__syncthreads();                                     // use the barrier only after everyone can see the init
+
+if (threadIdx.x == 0) {
+    // 1 arrival + register "4096 B expected"  [CUTLASS: ClusterTransactionBarrier::arrive_and_expect_tx]
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%1], %0;\n"
+                 :: "r"(4096), "r"(smem_u32(&bar)) : "memory");
+    // the same thread issues the bulk copy right away. complete_tx happens for each arriving byte [CUTLASS: SM90_BULK_COPY_G2S]
+    asm volatile("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];\n"
+                 :: "r"(smem_u32(tile)), "l"(gmem_ptr), "r"(4096), "r"(smem_u32(&bar)) : "memory");
+}
+// every thread waits for phase 0 to complete [CUTLASS: ClusterBarrier::wait — the label has a fixed name inside { }]
+{
+    uint32_t addr = smem_u32(&bar), parity = 0, ticks = 0x989680;
+    asm volatile(
+        "{\n\t.reg .pred P1;\n\t"
+        "LAB_WAIT:\n\t"
+        "mbarrier.try_wait.parity.shared::cta.b64 P1, [%0], %1, %2;\n\t"
+        "@P1 bra DONE;\n\t"
+        "bra LAB_WAIT;\n\t"
+        "DONE:\n\t}\n"
+        :: "r"(addr), "r"(parity), "r"(ticks) : "memory");
+}
+// the data TMA wrote is visible to generic reads once the wait above succeeds (no extra fence needed)
+for (int j = threadIdx.x; j < 1024; j += blockDim.x) tile[j] += 1.0f;   // generic proxy write
+asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");          // ★ make generic → async visible
+__syncthreads();                                                         // issue only after every thread has finished its fence + write
+if (threadIdx.x == 0) {
+    asm volatile("cp.async.bulk.global.shared::cta.bulk_group [%0], [%1], %2;\n"
+                 :: "l"(gmem_out), "r"(smem_u32(tile)), "r"(4096) : "memory");   // the async proxy reads SMEM
+    asm volatile("cp.async.bulk.commit_group;");
+    asm volatile("cp.async.bulk.wait_group.read 0;" ::: "memory");       // until the SMEM read is done (prevents WAR)
+}
+\end{lstlisting}
+
+In this single-CTA producer/consumer pattern, thread 0 initializes 8 B-aligned \texttt{bar} (\texttt{count = 1}) behind \texttt{fence.mbarrier\_init} + \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}), calls \texttt{arrive.expect\_tx 4096} and launches \texttt{tile[1024]} ($1024 \times 4\text{ B} = 4,096\text{ B} = 4\text{ KiB}$, a valid multiple of 16 B; by contrast, a $3 \times 5$ FP16 tile is $30\text{ B}$ and triggers a 16 B alignment warning in section~\ref{ch03:lab}’s lab), all threads spin on brace-scoped \texttt{LAB\_WAIT} with \texttt{suspendTimeHint} \texttt{ticks = 0x989680}, update \texttt{tile} via the generic proxy, execute \texttt{fence.proxy.async.shared::cta} + \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}), and thread 0 issues the bulk store followed by \texttt{cp.async.bulk.wait\_group.read 0} before SMEM reuse or kernel exit.
+For a BF16 GEMM stage loading both $A$ ($128 \times 64 \times 2\text{ B} = 16,384\text{ B}$, $B_{M} B_{K} \times 2\text{ B}$) and $B$ ($16,384\text{ B}$) onto one barrier, \texttt{arrive.expect\_tx} registers $(B_{M} + B_{N}) B_{K} \times 2\text{ B} = 16,384 + 16,384 = 32,768\text{ B}$.
+
+\begin{practice}{4}{Fix a TMA hang at M = 1000}
+\label{ch03:p06}
+A BF16 GEMM uses \texttt{BM = 128} and \texttt{BK = 64}, where \texttt{BK} is the K tile depth.
+Each stage loads an A tile and a B tile of 128 × 64 with TMA. The stage waits on an mbarrier, which is a barrier in shared memory that counts arrivals and bytes.
+
+The helper \texttt{expect\_tx(...)} wraps \texttt{mbarrier.arrive.expect\_tx}.
+That instruction counts one arrival and sets the bytes that the phase must receive.
+An optimization PR changed the byte count, so that the last M tile counts only its valid rows.
+
+After the PR, M = 1024 and M = 2048 work.
+The kernel hangs only at M = 1000.
+
+\begin{lstlisting}[language=Python,title={expect\_tx\_pr.py · CuTe Python host/kernel logic under review}]
+m_valid = min(BM, M - tile_m * BM)                       # smaller than BM on the last M tile
+tx_a = m_valid * BK * 2                                  # BF16 = 2 B: PR counts only valid rows
+tx_b = BN * BK * 2                                       # B box is unchanged (128 x 64 BF16)
+cute.arch.mbarrier_arrive_and_expect_tx(full_bar[stage], tx_a + tx_b)
+tma_load_a(sA[stage], tile_m, k_tile, full_bar[stage])
+tma_load_b(sB[stage], tile_n, k_tile, full_bar[stage])
+\end{lstlisting}
+
+Answer the five parts below.
+
+\begin{itemize}
+\item (a) At M = 1000, how many rows are valid in the last tile along M, and how many bytes must \texttt{expect\_tx} register?
+\item (b) How many bytes does the PR register, and how many bytes does TMA deliver?
+\item (c) Trace the mbarrier state for the correct code and for the PR code.
+\item (d) Explain why the kernel hangs at M = 1000 but not at M = 1024.
+\item (e) Give the fix, and name ways to find this bug faster.
+\end{itemize}
+
+\begin{solution}
+The main idea is about two counters.
+An mbarrier phase completes only when the remaining arrivals are 0 and the tx-count is exactly 0.
+The tx-count is the bytes still expected, which equals the registered bytes minus the arrived bytes.
+
+This solution treats each tile as one arrival.
+Real hardware delivers bytes in pieces, so the intermediate states depend on the implementation.
+
+(a) What we want: the byte count that the correct \texttt{expect\_tx} registers at M = 1000.
+TMA writes the whole box of 128 × 64 into shared memory.
+Rows outside the matrix are filled with zero, so the arriving bytes always equal the box size.
+
+\begin{itemize}
+\item Tiles = $\lceil 1000 / 128 \rceil = 8$, because 1000 ÷ 128 = 7.8125 rounds up.
+The last tile is tile 7.
+\item Valid rows = 1000 − 7 × 128 = 1000 − 896 = \textbf{104 rows}.
+\item An A box (the rectangle that one TMA copy moves) holds 128 rows × 64 columns × 2 B/element = 16,384 B.
+\item A B tile = 128 × 64 elements × 2 B/element = 16,384 B per tile.
+\item Sum = 16,384 B + 16,384 B = \textbf{32,768 B}.
+\end{itemize}
+
+\textbf{Result: the last tile has 104 valid rows, and the correct \texttt{expect\_tx} is 32,768 B per stage.}
+
+CuTe Python’s \texttt{PipelineTmaAsync} (\xref{ch07:ring}{Chapter 8, section 5}) computes \texttt{tx\_count} at compile time from the shared memory tile layout (\texttt{cute.size\_in\_bytes}), so the byte count never shrinks on boundary tiles.
+
+(b) What we want: the bytes that the PR registers.
+The formula is $\text{tx}_{a} = m_{\text{valid}} \times B_{K} \times 2\text{ B} = 104 \times 64 \times 2 = \textbf{13,312 B}$.
+
+The PR leaves the B tile unchanged, so tx\_b = 16,384 B. The registered total is 13,312 + 16,384 = \textbf{29,696 B}.
+
+TMA delivers 32,768 B. The difference is 32,768 − 29,696 = 3,072 B. That is 24 rows outside the boundary, because 24 × 64 × 2 B = 3,072 B.
+
+\textbf{Result: the PR registers 29,696 B, but 32,768 B arrive.}
+
+(c) What we want: the mbarrier state after each event.
+Each event shows three values: the remaining arrivals (count), the tx-count (B) and the completed phases (count).
+The barrier starts with \texttt{init(1)}, so the remaining arrivals start at 1.
+
+\begin{tablewrap}
+\begin{tabular}{lrrlrlr}
+\toprule
+\textbf{Event} & \multicolumn{3}{l}{\textbf{Correct (32,768 B registered)}} & \multicolumn{3}{l}{\textbf{PR (29,696 B registered, last tile)}} \\
+\textbf{} & \textbf{Remaining arrivals (count)} & \textbf{tx (B)} & \textbf{Completed phases (count)} & \textbf{Remaining arrivals (count)} & \textbf{tx (B)} & \textbf{Completed phases (count)} \\
+\midrule
+arrive.expect\_tx & 0 & 32768 & 0 & 0 & 29696 & 0 \\
+A arrives (16384 B) & 0 & 16384 & 0 & 0 & 13312 & 0 \\
+B arrives (16384 B) & 1 & 0 & \textbf{1} & 0 & \textbf{−3072} & 0 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In the correct case, \texttt{arrive.expect\_tx} gives (0, 32768, 0), and arrival A moves the state to (0, 16384, 0).
+After B, the phase completes, so the completed phases count is 1.
+
+The table shows the state after completion, which is (1, 0, 1).
+The arrivals reset to 1 for the next phase.
+
+In the PR case, the states are (0, 29696, 0) and then (0, 13312, 0).
+After B, the tx-count goes past 0 to −3,072 B. In this ordering no phase completes, and the last state is (0, −3072, 0).
+
+(d) What we want: the likely reason for the hang.
+The PR tx-count ends at −3,072 B, which is not exactly 0.
+In this ordering the phase never completes, so the consumer’s \texttt{try\_wait.parity} call stays false.
+
+On real hardware, the moment looks different when bytes arrive in pieces, which depends on the implementation.
+If the registered value and the arriving bytes differ, the behavior is undefined.
+It shows as a hang or as pollution of the next phase (Section~\ref{ch03:mbarrier}).
+
+M = 1024 did not show the bug.
+Its last tile along M is full, with 128 rows, so m\_valid = 128.
+The PR value is 128 × 64 × 2 B + 16,384 B = 32,768 B, which is the correct value.
+
+\textbf{Result: the bug appears only when M is not a multiple of BM = 128.
+Then the registered and arrived bytes differ, which can cause a hang or an early phase completion.}
+
+(e) What we want: the fix, and faster ways to find this bug.
+The cause is that \texttt{expect\_tx} is computed from the valid bytes, not from the bytes that arrive.
+
+\texttt{expect\_tx} must use the constant box size, and it must not use \texttt{m\_valid}.
+The fixed compile-time constant in CuTe Python is \texttt{TX\_BYTES = (BM + BN) * BK * 2} (or \texttt{cute.size\_in\_bytes(cutlass.BFloat16, sA\_stage\_layout) + cute.size\_in\_bytes(cutlass.BFloat16, sB\_stage\_layout)}).
+
+With \texttt{BM} = \texttt{BN} = 128 and \texttt{BK} = 64, the value is (128 + 128) rows × 64 columns × 2 B/element = \textbf{32,768 B} per stage.
+The valid-row count still matters, but only for the epilogue mask or the TMA store boundary handling.
+
+There are three faster ways to find this bug.
+
+\begin{enumerate}
+\item Add M values that are not multiples of BM to the tests: 1, 100, 1000 and 1023.
+\item In debug harnesses, bound the number of \texttt{mbarrier\_try\_wait} polls and abort on timeout so a hang becomes an immediate failure (as in \texttt{labs/ch03\_expect\_tx\_bounded\_b300.cu}).
+\item Assert at compile/trace time in Python (\texttt{assert tx\_bytes == (BM + BN) * BK * 2}) that the registered \texttt{expect\_tx} equals the full SMEM box byte size.
+\end{enumerate}
+
+\textbf{Result: TX is the constant 32,768 B, and the tests include M values that are not multiples of 128.}
+
+Check the box size: 128 × 64 × 2 = 16,384 B. The 104-row piece is 13,312 B.
+
+The correct states (arrival, tx, phase) are (0, 32768, 0), then (0, 16384, 0), then (1, 0, 1).
+In one ordering, the PR’s last state is (0, −3072, 0).
+
+In one ordering, the “register only A” example from Section~\ref{ch03:mbarrier} goes (0, 16384, 0), then (1, 0, 1), then (1, −16384, 1).
+The phase opens early, and the next phase is polluted.
+
+First, do not assume that fewer bytes arrive near the boundary because the kernel reads less.
+TMA writes the full box and fills the outside rows with zero.
+This differs from the \texttt{src\_size} of \texttt{cp.async} in Practice~\ref{ch03:p05} (Exercise ex03 Practice 5), where the copied bytes shrink.
+
+Second, do not suspect the parity as soon as a hang appears.
+Here the parity is correct.
+The byte total is wrong.
+
+\end{solution}
+
+\end{practice}
+
+\section{The hard part of the memory model: generic proxy vs async proxy}\label{ch03:proxy}
+
+In the PTX memory consistency model, two operations issued by the \emph{same thread in program order} have \textbf{no automatic ordering across distinct proxies}.
+A \textbf{proxy} is an independent hardware access path to the same physical SMEM: SIMT \texttt{ld}/\texttt{st} instructions traverse the \textbf{generic proxy} via the SM’s load/store unit (LSU), whereas TMA (\xref{ch07:tma}{Chapter 8, section 4}) and \texttt{cp.async.bulk} (section~\ref{ch03:mbarrier}) traverse the \textbf{async proxy} via the asynchronous copy engine, with separate per-path buffers and coherence views that do not snoop each other without an explicit cross-proxy fence (\texttt{cute.arch.fence\_view\_async\_shared()}, lowering to \texttt{fence.proxy.async.shared::cta}).
+
+In a 128-thread epilogue where every thread writes \texttt{tile[t]} via \texttt{st.shared} (\texttt{G\_ST}) and thread 0 issues a TMA store \texttt{cp.async.bulk} (\texttt{A\_LD}), omitting \texttt{fence.proxy.async} (\texttt{FENCE\_PA}) leaves writes buffered on the LSU generic side even after \texttt{bar.sync}, while omitting \texttt{bar.sync} (\texttt{SYNC}) lets thread 0 launch TMA before thread 77 completes its store and fence (and placing the fence \emph{after} \texttt{bar.sync} fails identically, as shown in section~\ref{ch03:lab}’s “Fence comes after the barrier (unsafe)” preset).
+The full round-trip across both proxy directions runs in 7 steps:
+
+\begin{enumerate}
+\item Thread 0 issues a TMA load and registers expected bytes (\texttt{tx-count}) via \texttt{mbarrier.arrive.expect\_tx}.
+\item The async engine writes SMEM and decrements \texttt{tx-count} via hardware \texttt{complete\_tx}.
+\item Reaching \texttt{tx-count = 0} flips the mbarrier phase; \texttt{try\_wait.parity} implicitly establishes async-to-generic visibility with no extra fence.
+\item Threads read and update the tile in SMEM via the generic proxy (\texttt{ld.shared}/\texttt{st.shared}).
+\item Issuing \texttt{cp.async.bulk} store immediately here is a cross-proxy bug (stale SMEM read).
+\item Safe epilogue order: all writers execute \texttt{st.shared} $\to$ all writers execute \texttt{fence.proxy.async.shared::cta} $\to$ \texttt{bar.sync} $\to$ thread 0 issues \texttt{cp.async.bulk} store.
+\item Reuse or overwrite the SMEM buffer only after \texttt{cp.async.bulk.commit\_group} and \texttt{wait\_group.read} retire.
+\end{enumerate}
+
+\dualfigure{ch03-fig03}{Generic proxy (\texttt{ld.shared}/\texttt{st.shared}) and async proxy (\texttt{TMA load}/\texttt{TMA store}) sharing one 4,096 B SMEM tile, with directional ordering rules.}
+
+\dualfigure{ch03-fig04}{The 7-step round-trip across async and generic proxies on a 4,096 B SMEM tile: \texttt{mbarrier} (\texttt{complete\_tx} + \texttt{try\_wait.parity}) orders async to generic, while \texttt{fence.proxy.async.shared::cta} + \texttt{bar.sync} orders generic to async.}
+
+On B300 (\texttt{sm\_103a}, full dump in section~\ref{ch03:b300-measured}), the four cross-proxy primitives lower to distinct SASS instructions:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.30\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}l}
+\toprule
+\textbf{PTX (sm\_103a)} & \textbf{SASS on B300} & \textbf{Role} \\
+\midrule
+\texttt{fence.proxy.async.shared::cta} & \texttt{MEMBAR.ALL.CTA} + \texttt{FENCE.VIEW.ASYNC.S} & Generic to async (the fence) \\
+\texttt{mbarrier.try\_wait.parity} & \texttt{SYNCS.PHASECHK.TRANS64.TRYWAIT} & Async to generic (the wait) \\
+\texttt{cp.async.bulk.shared::cluster.global.mbarrier::complete\_tx::bytes} & \texttt{UBLKCP.S.G} & Async copy writes shared memory \\
+\texttt{cp.async.bulk.wait\_group.read 0} & \texttt{DEPBAR.LE SB0, 0x0} & Async read of shared memory is done \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{Rules by direction}\label{ch03:rules-by-direction}
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Situation} & \textbf{Synchronization needed} & \textbf{Reason / source} \\
+\midrule
+A thread does \texttt{st.shared} → the async proxy reads that SMEM (TMA store and similar) & \texttt{fence.proxy.async.shared::cta} (+ \texttt{bar.sync} if the issuing thread differs from the writers) & Makes generic writes visible to the async proxy \\
+TMA load / \texttt{cp.async.bulk} writes SMEM → a thread does \texttt{ld.shared} & \texttt{mbarrier.try\_wait.parity} succeeds (no fence needed) & When the bulk copy finishes and the tx-count (the number of bytes still expected, section~\ref{ch03:mbarrier}) reaches 0 B, the mbarrier completes the phase and the proxy synchronization together. So the moment try\_wait.parity succeeds, the data is visible to the generic proxy. \\
+Right after \texttt{mbarrier.init} (barrier initialization, section~\ref{ch03:mbarrier}), another thread or async unit uses the barrier & \texttt{fence.mbarrier\_init.release.cluster} + barrier & Makes the init result visible to every participant in the cluster \\
+The async proxy is reading SMEM (TMA store) → you overwrite the same SMEM & \texttt{cp.async.bulk.commit\_group} + \texttt{cp.async.bulk.wait\_group.read N} & The signal “reading is done”. Without it you get WAR (write-after-read: overwriting data that is still being read) \\
+Generic code edits a tensormap (TMA descriptor) and then TMA uses it & \texttt{fence.proxy.tensormap::generic.release.gpu} and similar & The descriptor also has its own proxy path. This chapter only mentions it \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Notice the asymmetry: async-to-generic TMA loads bundle arrival and proxy visibility inside \texttt{mbarrier}, whereas generic-to-async TMA epilogue stores have no hardware mbarrier and rely strictly on explicit \texttt{fence.proxy.async.shared::cta} (\texttt{cute.arch.fence\_view\_async\_shared()}); generic-read-before-TMA-overwrite ordering across loop iterations is governed by \xref{ch07:ring}{Chapter 8, section 5}’s full/empty \texttt{mbarrier} ring.
+
+\begin{itemize}
+\item \textbf{Async TMA load $\to$ generic \texttt{ld.shared}}: \texttt{[UBLKCP.S.G, mbarrier.try\_wait.parity, ld.shared]} $\to$ \textbf{safe} ($0$ extra fences; \texttt{complete\_tx} orders async $\to$ generic).
+\item \textbf{128-thread \texttt{st.shared} $\to$ thread-0 TMA store}: \texttt{[st.shared, fence.proxy.async.shared::cta, bar.sync, UBLKCP.G.S]} $\to$ \textbf{safe} (dropping either the fence or \texttt{bar.sync} leaks stale SMEM).
+\item \textbf{TMA store $\to$ next-tile \texttt{st.shared} overwrite of same SMEM}: \texttt{[UBLKCP.G.S, commit\_group, wait\_group.read 0, bar.sync, st.shared]} $\to$ \textbf{safe} (omitting \texttt{wait\_group.read} triggers a cross-proxy WAR race).
+\end{itemize}
+
+\section{Interactive lab: PTX/SASS inspector \& proxy fence timeline}\label{ch03:lab}
+
+The three-part interactive lab below pairs a PTX-to-SM103 SASS inspector (Part A: CuTe Python \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} presets \texttt{vec\_add}, \texttt{ld.nc.v4 + fma}, \texttt{cp.async 16B ×2}, and \texttt{mbarrier + bulk copy}, mapping each PTX line to its B300 SASS mnemonic while counting opcodes, state-space bytes, $\text{AI} = \text{FLOP} / \text{Bytes}$, and $\sum (\text{count} \times \text{width} / 32)$ virtual register slots), a 4-thread generic/async proxy hazard simulator (Part B: \texttt{ST}, \texttt{LD}, \texttt{FENCE} for \texttt{all} or thread \texttt{0..3}, plus \texttt{BAR}, \texttt{BULK\_STORE}, \texttt{BULK\_WAIT}, \texttt{BULK\_LOAD}, \texttt{MBAR\_WAIT}, defaulting to “Missing fence (unsafe)” from section~\ref{ch03:proxy}), and a \texttt{cp.async} / \texttt{expect\_tx} calculator (Part C: $C, N \in [0, 16]$ defaulting to $C = 3, N = 2$; $128 \times 64$ tiles at 1 B FP8, 2 B BF16/FP16, or 4 B FP32 across 1..8 loads, default 2):
+
+\duallab{ch03-fig05}{PTX/SASS inspector · proxy fence timeline}
+
+\begin{enumerate}
+\item Load \texttt{vec\_add} in Part A to confirm 19 instructions, 12 B/thread, 1 FLOP/thread, AI 0.083 FLOP/B, 30 virtual register slots, and 2 predicates; then replace both \texttt{ld.global.f32} lines with \texttt{ld.global.v4.f32 \{\%f0,\%f1,\%f2,\%f3\}, [\%rd5];} and observe the byte shift.
+\item In Part B’s “Missing fence (unsafe)” preset, insert \texttt{FENCE all} between \texttt{ST all} and \texttt{BAR} (clicking \texttt{+ FENCE all} appends after \texttt{BULK\_STORE} and leaves the hazard), then compare against “Fence but no barrier” and “Only T0 writes and issues” (safe without \texttt{BAR} because thread 0 is the sole writer and issuer).
+\item Set $C = 4, N = 1$ in Part C to verify $C - N = 4 - 1 = 3$ guaranteed-done groups (compare question 2 in section~\ref{ch03:quiz}).
+\end{enumerate}
+
+\section{Pitfalls you will meet in real code}\label{ch03:pitfalls}
+
+Four silent bugs survive small unit tests without raising CUDA errors:
+\begin{itemize}
+\item \textbf{Missing cross-proxy fence:} passes 99\% of runs yet intermittently reads stale SMEM under clock/load shifts (and \texttt{compute-sanitizer --tool racecheck}, \xref{ch11:sanitizer}{Chapter 5, section 5}, catches only some SMEM races, not every proxy hazard); enforce section~\ref{ch03:proxy}’s table by construction.
+\item \textbf{Mismatched target architecture:} omitting host capability checks before \texttt{cute.compile(..., options="--gpu-arch sm\_103a")}—or building precompiled C++ extensions with \texttt{-arch=sm\_80} so \texttt{sm\_90}+ \texttt{\#if \_\_CUDA\_ARCH\_\_} bodies strip to a silent no-op (section~\ref{ch03:pipeline})—fails on mixed fleets; check \texttt{torch.cuda.get\_device\_capability()}, verify cubins with \texttt{cuobjdump}, and assert a kernel-written flag.
+\item \textbf{Early \texttt{mbarrier} pass (wrong parity):} failing to flip expected parity each time the ring wraps around \texttt{STAGES} lets \texttt{try\_wait.parity} succeed immediately on the previous phase’s stale data.
+\item \textbf{Stuck \texttt{mbarrier} wait (\texttt{expect\_tx} mismatch):} registering valid bytes instead of full TMA box bytes deadlocks the phase where \texttt{compute-sanitizer} rarely pinpoints the cause; test non-multiple boundary sizes at small stage counts (\xref{ch07:mbarrier}{Chapter 8, section 3}).
+\end{itemize}
+
+\section{Self-check}\label{ch03:quiz}
+
+\begin{quiz}{A precompiled C++ extension binary is built only with \texttt{-arch=sm\_80} by nvcc 13.0 and runs on B300.
+The TMA path inside \texttt{\#if \_\_CUDA\_ARCH\_\_ >= 900} returns an empty result.
+What is the most likely cause?}
+\correct{The build target is sm\_80, so the compiler removed the sm\_90 guard body.}{\_\_CUDA\_ARCH\_\_ is set by the build target, and in the sm\_80 device pass it is 800.
+So the sm\_90 body compiles to nothing, and running on B300 does not change this.}
+\incorrect{At run time, the program detects B300 and turns the guard on.}{The compiler sets \_\_CUDA\_ARCH\_\_ at compile time.
+The program does not ask the GPU at run time.}
+\incorrect{cudaGetLastError reports success, so the body must have run.}{A kernel can launch with no error and still have an empty body.
+A clean error code does not prove that the intended code ran.}
+\incorrect{PTX ran out of virtual registers, so the compiler dropped the body.}{PTX has unlimited virtual registers, so a register shortage cannot delete the body.
+The macro guard is the cause.}
+\end{quiz}
+
+\begin{quiz}{A 3-stage \texttt{cp.async} pipeline issues 4 \texttt{commit\_group} operations.
+Then it runs \texttt{cp.async.wait\_group 2}.
+How many groups are guaranteed complete right after that?}
+\correct{2 groups}{wait\_group N waits until every group except the N newest is done. 4 − 2 = 2 oldest groups are complete, and the 2 newest can still be in flight.}
+\incorrect{4 groups}{To guarantee that all 4 are done, use wait\_group 0.
+The argument 2 leaves the 2 newest groups alone.}
+\incorrect{0 groups}{N counts the newest groups that the wait leaves alone, not the groups it waits for.
+So 4 − 2 = 2 groups complete.}
+\incorrect{3 groups}{4 − 2 = 2 is the guaranteed count.
+The value 3 is for N = 1.}
+\end{quiz}
+
+\begin{quiz}{In which case is \texttt{fence.proxy.async} needed?}
+\correct{Many threads wrote a tile with st.shared, and one thread sends it out with a bulk store.}{The writers use the generic proxy, and the bulk store reads through the async proxy.
+With many writers, bar.sync must order their fences before the issuing thread.}
+\incorrect{A TMA load finished, the mbarrier try\_wait.parity succeeded, and a thread reads the tile with ld.shared.}{For an async write followed by a generic read, complete\_tx and try\_wait.parity already guarantee visibility.
+No extra fence is needed.}
+\incorrect{Thread A writes with st.shared, and thread B reads with ld.shared after cute.arch.sync\_threads() (bar.sync).}{Everything stays in the generic proxy.
+Ordinary CTA synchronization via cute.arch.sync\_threads() (bar.sync) is enough.}
+\incorrect{A thread only computes register values.}{Registers do not involve proxies.
+A fence is about memory visibility.}
+\end{quiz}
+
+\begin{quiz}{An inline PTX (\texttt{asm volatile}) wrapper passes a shared memory tile pointer to \texttt{cp.async}.
+Which way is correct?}
+\correct{Convert the pointer to a 32-bit shared address with \_\_cvta\_generic\_to\_shared, and pass it with the r constraint.}{The instruction needs a 32-bit shared address, so convert with \_\_cvta\_generic\_to\_shared and pass it with the r constraint.
+A 64-bit global pointer uses the l constraint instead.}
+\incorrect{Pass the generic pointer as it is, with the l constraint.}{A generic 64-bit pointer used as a shared address means something else.
+Its upper bits are cut off, or it points into another memory space.}
+\incorrect{Pass it with the n constraint.}{The n constraint is for compile-time constants.
+It cannot carry a shared address that is known only at run time.}
+\incorrect{Add only the memory clobber, and the address converts itself.}{The memory clobber stops compiler reordering of memory operations.
+It does not convert an address or fix the address width.}
+\end{quiz}
+
+\begin{quiz}{A GEMM loads an A tile of 128 × 64 and a B tile of 128 × 64, both BF16, on the same mbarrier.
+How many bytes does \texttt{arrive.expect\_tx} register?}
+\correct{32,768 B}{One tile is 128 × 64 × 2 B = 16,384 B, so two tiles give 32,768 B. The registered and arrived bytes must match exactly for the phase to complete.}
+\incorrect{16,384 B}{That is the size of one tile only.
+The bytes of the second load push the tx-count out of balance.}
+\incorrect{65,536 B}{That value uses 4 B per element (FP32).
+BF16 uses 2 B per element.}
+\incorrect{8,192}{8,192 is only the element count of one tile (128 × 64), and expect\_tx takes bytes, not elements.
+The right value is 2 B per BF16 element × 128 × 64 elements × 2 tiles = 32,768 B.}
+\end{quiz}
+
+\begin{quiz}{The vec\_add PTX has 2 \texttt{ld.global.f32}, 1 \texttt{add.f32}, and 1 \texttt{st.global.f32}.
+What is the global traffic per thread, and what is the arithmetic intensity?}
+\correct{12 B/thread, AI ≈ 0.083 FLOP/B}{The traffic is 4 B + 4 B + 4 B = 12 B per thread, and the work is 1 FLOP per thread.
+So AI = 1 FLOP/thread ÷ 12 B/thread ≈ 0.083 FLOP/B, the same as vector add in Chapter 1.}
+\incorrect{8 B/thread, AI = 0.125 FLOP/B}{8 B counts only the reads.
+The 4 B store is traffic to HBM too.}
+\incorrect{28 B/thread, AI ≈ 0.036 FLOP/B}{ld.param reads kernel arguments from the \texttt{.param} space, so they are not global traffic.
+Each thread reads them once, so their share is tiny.}
+\incorrect{12 B/thread, AI = 1 FLOP/B}{With 1 FLOP and 12 B, the AI is far below 1 FLOP/B. A ratio of 1 FLOP/B is closer to RMSNorm.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch03:labs-drills}
+
+\textbf{Primary CuTe Python Lab (\texttt{labs/ch03\_vec\_add\_cute\_b300.py}):} runs \texttt{arch\_guard\_kernel}, \texttt{vec\_add\_kernel}, and \texttt{mbarrier\_proxy\_demo\_kernel} (\texttt{mbarrier\_init}, \texttt{fence\_view\_async\_shared}, \texttt{cp\_async\_commit\_group}/\texttt{wait\_group}, \texttt{mbarrier\_arrive}/\texttt{mbarrier\_wait}) on B300 (\texttt{sm\_103a}, \texttt{nvidia-cutlass-dsl 4.9.0}), dumps cleaned \texttt{.mlir}, \texttt{.ptx}, \texttt{.cubin}, and \texttt{.sass} files via \texttt{CUTE\_DSL\_KEEP=ir,ptx,cubin,sass}, and verifies \texttt{max|err| = 0.0} (logged in \texttt{labs/ch03\_evidence/ch03\_vec\_add\_cute\_b300.log}):
+
+\begin{lstlisting}[language=bash,title={shell (B300 GPU machine, primary CuTe Python lab)}]
+CUTE_DSL_KEEP=ir,ptx,cubin,sass CUTE_DSL_LINEINFO=1 CUTE_DSL_DUMP_DIR=./tmp_ch03_dump \
+    python labs/ch03_vec_add_cute_b300.py
+\end{lstlisting}
+
+\textbf{Inline-PTX \& Cycle-Latency Companion Labs (\texttt{labs/ch03\_ptx\_inline\_fence.cu}, \texttt{labs/ch03\_expect\_tx\_bounded\_b300.cu}, \texttt{labs/ch03\_sass\_latency\_copy\_b300.cu}):} kept in raw CUDA C++/\texttt{asm volatile} so dependent-chain \texttt{clock64()} instruction-latency microbenchmarks and 1D \texttt{cp.async.bulk} / bounded \texttt{expect\_tx} probes emit exact PTX unperturbed by MLIR lowering:
+
+\begin{lstlisting}[language=bash,title={shell (GPU machine)}]
+# B300 (sm_103a). On H100 (sm_90) use -arch=sm_90 instead.
+nvcc -O3 -arch=sm_103a -std=c++17 labs/ch03_ptx_inline_fence.cu -o ch03 && ./ch03
+nvcc -arch=sm_103a -ptx labs/ch03_ptx_inline_fence.cu -o ch03.ptx
+nvcc -arch=sm_103a -cubin labs/ch03_ptx_inline_fence.cu -o ch03.cubin && cuobjdump -sass ch03.cubin | less
+\end{lstlisting}
+
+\textbf{Exercise \texttt{ex03} (\texttt{exercises/problems/ex03\_ptx\_proxy.md} and the exercises appendix):} automated checks for PTX counting, \texttt{cp.async} group arithmetic, and proxy fence verdicts:
+
+\begin{lstlisting}[language=bash,title={shell}]
+python -m pytest exercises/test_part1.py -k ex03 -q
+\end{lstlisting}
+
+\subsection{Measured: this lab on NVIDIA B300}\label{ch03:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (compute capability 10.3, \texttt{sm\_103a}, 148 SMs), driver 580.178.04; CuTe Python stack: Python 3.13.5, \texttt{torch 2.13.0+cu130}, \texttt{nvidia-cutlass-dsl 4.9.0}, CUDA 13.0 (\texttt{labs/ch03\_evidence/ch03\_vec\_add\_cute\_b300.log}); standalone inline-PTX stack: \texttt{nvcc} 13.4.92 with \texttt{-arch=sm\_103a}, \texttt{cuobjdump} 13.5.37 (\texttt{labs/ch03\_ptx\_inline\_fence.cu}).
+The GPU was idle before every run (0 \% utilization, 0 MiB memory, no process).
+\end{callout}
+
+Running \texttt{labs/ch03\_vec\_add\_cute\_b300.py} with \texttt{CUTE\_DSL\_KEEP=ir,ptx,cubin,sass} on B300 verifies all three CuTe Python kernels (\texttt{max|err| = 0.0}) and dumps all three lowering tiers (\texttt{mlir=3, ptx=3, sass=3}): \texttt{vec\_add\_kernel} lowers 87 lines of CuTe MLIR (\texttt{!cute.memref<f32, gmem, "(1048576):(1)">}) into 60 lines of \texttt{sm\_103a} PTX (\texttt{ld.global.b32}, \texttt{add.f32}, \texttt{st.global.b32}) and 65 lines of SM103 SASS (\texttt{LDG.E}, \texttt{FADD}, \texttt{STG.E}), while \texttt{mbarrier\_proxy\_demo\_kernel} lowers \texttt{nvvm.mbarrier.*}, \texttt{nvvm.fence.proxy}, and \texttt{nvvm.cp.async.*} into 92 lines of PTX and 100 lines of SM103 SASS (\texttt{SYNCS.EXCH.64}, \texttt{FENCE.VIEW.ASYNC.S}, \texttt{LDGDEPBAR}, \texttt{DEPBAR.LE SB0, 0x0}, \texttt{SYNCS.ARRIVE.TRANS64.A1T0}, \texttt{SYNCS.PHASECHK.TRANS64.TRYWAIT}):
+
+\begin{lstlisting}[title={B300 CuTe Python run \& dump log (labs/ch03\_evidence/ch03\_vec\_add\_cute\_b300.log, excerpt)}]
+device: NVIDIA B300 SXM6 PC (cc 10.3)
+cutlass-dsl: 4.9.0, torch: 2.13.0+cu130
+[1] arch_guard_cute (sm_103a): ran=1 max|err|=0.0 PASS
+[2] vec_add_cute (N=1048576): max|err|=0.0 PASS
+[3] mbarrier_proxy_demo_cute (32 lanes): max|err|=0.0 PASS
+[4] dumped artifacts: mlir=3, ptx=3, sass=3
+    vec_add PTX (60 lines)  -> SASS (65 lines): ['LDG', 'FADD', 'STG']
+    c11 PTX     (92 lines)  -> SASS (100 lines):
+      mbarrier.init.shared.b64        -> SYNCS.EXCH.64 URZ, [UR6], UR4
+      fence.proxy.async.shared::cta   -> FENCE.VIEW.ASYNC.S
+      cp.async.commit_group / wait 0  -> LDGDEPBAR / DEPBAR.LE SB0, 0x0
+      mbarrier.try_wait.parity        -> SYNCS.PHASECHK.TRANS64.TRYWAIT + NANOSLEEP.SYNCS 0x989680
+ALL CHECKS PASSED
+\end{lstlisting}
+
+Building the companion inline-PTX lab \texttt{labs/ch03\_ptx\_inline\_fence.cu} with \texttt{nvcc -O3 -arch=sm\_103a -std=c++17 ../labs/ch03\_ptx\_inline\_fence.cu -o ch03} (exit 0) and running across two independent processes on B300 likewise confirms exact agreement (\texttt{max|err| = 0}, distinct from section~\ref{ch03:lab}’s static 19-instruction, 12 B/thread, 1 FLOP/thread \texttt{vec\_add} counts):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.28\linewidth}l}
+\toprule
+\textbf{Check} & \textbf{What it tests} & \textbf{max|err| (absolute error, in the unit of the element values, largest over all elements)} & \textbf{Result of 2 runs} \\
+\midrule
+{}[A] & \texttt{ld.global.nc} kernel & 0 & 0 both times \\
+{}[B] & \texttt{cp.async} 2-stage pipeline & 0 & 0 both times \\
+{}[C/D] & mbarrier + \texttt{cp.async.bulk} + \texttt{fence.proxy.async} & 0 & 0 both times \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{lstlisting}[title={B300 run log (excerpt)}]
+$ ./build/ch03
+device: NVIDIA B300 SXM6 PC (sm_103)
+[A] ld.global.nc     : max|err| = 0
+[B] cp.async 2-stage : max|err| = 0
+[C/D] bulk+mbarrier  : max|err| = 0
+ALL CHECKS PASSED
+[exit=0]
+\end{lstlisting}
+
+Disassembling the same source via \texttt{nvcc -ptx} (\texttt{ch03.ptx}, 304 lines, including \texttt{fence.mbarrier\_init.release.cluster;} at line 188 and \texttt{cp.async.bulk.commit\_group;} at line 296) and \texttt{cuobjdump -sass} (\texttt{ch03.sass}, 547 lines, including \texttt{NANOSLEEP.SYNCS 0x989680} at line 87 for section~\ref{ch03:mbarrier}’s \texttt{ticks = 0x989680}) confirms section~\ref{ch03:sass}’s mnemonic mapping on SM103:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{PTX (\texttt{ch03.ptx} line)} & \textbf{SASS sm\_103 (\texttt{ch03.sass} line)} \\
+\midrule
+\texttt{ld.global.nc.f32 \%r6, [\%rd3];} (41) & \texttt{LDG.E.CONSTANT R2, desc[UR4][R2.64];} (505) \\
+\texttt{cp.async.cg.shared.global.L2::128B [\%r10], [\%rd7], 16;} (87) & \texttt{LDGSTS.E.BYPASS.LTC128B.128 [R7], desc[UR4][R2.64];} (354) \\
+\texttt{cp.async.commit\_group;} (91) & \texttt{LDGDEPBAR;} (356) \\
+\texttt{cp.async.wait\_group 1;} (124) & \texttt{DEPBAR.LE SB0, 0x1;} (414) \\
+\texttt{mbarrier.init.shared::cta.b64 [\%r13], \%r12;} (184) & \texttt{@!UP1 SYNCS.EXCH.64 URZ, [UR13], UR4;} (53) \\
+\texttt{mbarrier.arrive.expect\_tx.shared::cta.b64 \_, [\%r15], \%r14;} (197) & \texttt{@!P0 SYNCS.ARRIVE.TRANS64 RZ, [UR13], R0;} (69) \\
+\texttt{cp.async.bulk.shared::cluster.global.mbarrier::complete\_tx::bytes [\%r16], [\%rd6], \%r14, [\%r15];} (202) & \texttt{@!UP0 UBLKCP.S.G [UR12], [UR4], UR8;} (73) \\
+\texttt{mbarrier.try\_wait.parity.shared::cta.b64 P1, [\%r17], \%r18, \%r19;} (213) & \texttt{SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R3+URZ], R0;} (85) \\
+\texttt{fence.proxy.async.shared::cta;} (284) & \texttt{MEMBAR.ALL.CTA;} (243) followed by \texttt{FENCE.VIEW.ASYNC.S;} (245) \\
+\texttt{cp.async.bulk.global.shared::cta.bulk\_group [\%rd7], [\%r47], \%r48;} (292) & \texttt{UBLKCP.G.S [UR6], [UR4], UR5;} (259) \\
+\texttt{cp.async.bulk.wait\_group.read 0;} (299) & \texttt{DEPBAR.LE SB0, 0x0;} (263) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Measured SM103 instruction latencies and copy-path bandwidth (\texttt{labs/ch03\_sass\_latency\_copy\_b300.cu}, log \texttt{labs/pass\_c1\_evidence/ch03\_sass\_latency\_copy\_b300.log}):}
+Timing 4,096 dependent operations via \texttt{clock64()} on B300 (median of 5 runs) measures dependent latency of \textbf{23.00 cycles/op} for \texttt{FFMA} (\texttt{fma.rn.f32}) and \texttt{IMAD} (\texttt{mad.lo.s32}), \textbf{24.01 cycles/op} for \texttt{SHFL.DOWN}, \textbf{35.01 cycles/op} for \texttt{LDS.128} (SMEM), and \textbf{62.00 cycles/op} for an \texttt{mbarrier} arrive+wait round-trip.
+Across a 256 MiB HBM$\to$SMEM$\to$HBM copy ($16\text{ KiB/CTA}$, grid 592, block 256), all four copy engines saturate within 3\% of each other: register-staged \texttt{LDG+STS} reaches $5{,}669.9\text{ GB/s}$ ($0.095\text{ ms}$), \texttt{cp.async.ca} reaches $5{,}815.3\text{ GB/s}$ ($0.092\text{ ms}$), \texttt{cp.async.cg} reaches \textbf{5,843.7 GB/s} ($0.092\text{ ms}$), and 1D \texttt{cp.async.bulk} reaches $5{,}785.2\text{ GB/s}$ ($0.093\text{ ms}$)—confirming that async copies win primarily by freeing registers and overlapping compute rather than raising raw peak copy bandwidth.
+
+Note two SASS patterns: instructions carry detailed qualifiers (\texttt{LDG.E.CONSTANT}, \texttt{LDGSTS.E.BYPASS.LTC128B.128}), and a single PTX fence (\texttt{fence.proxy.async}) expands into multiple SASS ops (\texttt{MEMBAR.ALL.CTA} + \texttt{FENCE.VIEW.ASYNC.S}).
+Reproducing the \texttt{\_\_CUDA\_ARCH\_\_} trap on B300 by compiling \texttt{compute\_80} only under \texttt{nvcc} 13.0 (required because \texttt{nvcc} 13.4 PTX exceeds driver 580’s JIT ceiling and raises \texttt{the provided PTX was compiled with an unsupported toolchain}) prints \texttt{[C/D] SKIP (this binary was built for a target below sm\_90, so the mbarrier/bulk body is empty: rebuild with -arch=sm\_90)} and \texttt{ran=0 ... empty fallback body (compiled for < sm\_90)}, whereas \texttt{-arch=sm\_103a} executes the body and prints \texttt{ran=1}.
+
+\section{Practice problems}\label{ch03:practice}
+
+Work each multi-concept debugging and design problem below on paper using Section~\ref{ch03:pipeline}’s fatbin dispatch rules and Section~\ref{ch03:proxy}’s proxy visibility table before opening its step-by-step solution.
+
+\begin{callout}{How to run the checks}
+Run the CPU-only verification suite for all Chapter 4 practice problems from the repository root:
+
+\begin{lstlisting}[language=bash,title={shell, from the book root}]
+python -m pytest -q exercises/test_practice_ch03.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{3}{Find eleven bugs in inline PTX}
+\label{ch03:p03}
+Raw \texttt{asm volatile} stays in CUDA C++ here because \texttt{cute.arch.inline\_ptx} in \texttt{nvidia-cutlass-dsl 4.9.0} rewrites \texttt{\%} to \texttt{\$} and abstracts register-width constraints and \texttt{"memory"} clobbers.
+A new hire wrote a helper in inline PTX (\texttt{asm volatile}).
+
+The helper starts a TMA 1D copy.
+
+The first build fails with three errors.
+After a quick patch, the values are sometimes wrong.
+
+\begin{lstlisting}[language=C++,title={tma\_helpers.cu, with bugs}]
+__device__ void issue_tile(float* smem_tile, const float* gsrc, uint64_t* bar, uint32_t bytes) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
+                 :: "l"(bar), "n"(bytes));                                    // (A)
+    asm("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+        :: "r"(smem_tile), "l"(gsrc), "r"(bytes), "r"(bar));                  // (B)
+}
+
+__device__ void wait_phase(uint64_t* bar, uint32_t parity) {
+    asm volatile("LAB_WAIT: mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n"
+                 "@!p bra LAB_WAIT;"
+                 :: "r"(smem_u32(bar)), "r"(parity));                         // (C)
+}
+
+__device__ uint32_t lane_id() {
+    uint32_t id;
+    asm("mov.u32 %0, %laneid;" : "=r"(id));                                   // (D)
+    return id;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[title={build log of the file above (B300, nvcc 13.4.92, -arch=sm\_103a; file name and line numbers left out)}]
+error: an asm operand must be an integral constant expression
+error: asm operand type size(8) does not match type/size implied by constraint 'r'
+error: asm operand type size(8) does not match type/size implied by constraint 'r'
+3 errors detected in the compilation
+\end{lstlisting}
+
+The file has three functions: \texttt{issue\_tile}, \texttt{wait\_phase}, and \texttt{lane\_id}.
+The labels (A) to (D) mark four regions of asm code.
+A lane is one of the 32 thread positions in a warp.
+
+An mbarrier is a barrier in shared memory that counts arrivals and bytes.
+A generic pointer is a 64-bit address.
+The helper \texttt{smem\_u32} turns a generic pointer into a 32-bit shared memory address, and it wraps \texttt{\_\_cvta\_generic\_to\_shared}.
+
+\begin{itemize}
+\item (a) Find every problem and number them.
+\item (b) Give the symptom of each problem.
+\item (c) Write the fixed code.
+\item (d) Say how to check the fix.
+\end{itemize}
+
+\begin{solution}
+For parts (a) and (b), check each asm line with the same five categories, in the same order.
+The categories are the constraint letters, \texttt{volatile}, the \texttt{"memory"} clobber, the labels, and the \texttt{\%} escapes.
+The asm form is \texttt{asm volatile("template": outputs: inputs: clobbers)}.
+
+A constraint letter follows the PTX width that the place expects.
+
+\begin{itemize}
+\item A shared address is 32 bits, so it uses \texttt{"r"}.
+\item A global pointer is 64 bits, so it uses \texttt{"l"}.
+\item A compile-time constant uses \texttt{"n"}.
+\end{itemize}
+
+For part (a), the bug count per function is:
+
+\begin{itemize}
+\item (A) has 3 bugs.
+Bug 1 is \texttt{"l"(bar)}.
+Bug 2 is \texttt{"n"(bytes)}.
+Bug 3 has no \texttt{"memory"}.
+\item (B) has 4 bugs: bug 4 has no \texttt{volatile}, bug 5 is \texttt{"r"(smem\_tile)}, bug 6 is \texttt{"r"(bar)}, and bug 7 has no \texttt{"memory"}.
+\item (C) has 3 bugs: bug 8 puts the label \texttt{LAB\_WAIT:} outside \texttt{\{ \}}, bug 9 uses predicate \texttt{p} without a declaration, and bug 10 has no \texttt{"memory"}.
+\item (D) has 1 bug: bug 11 uses \texttt{\%laneid} without the escape.
+\end{itemize}
+
+The total is 3 + 4 + 3 + 1 = \textbf{11 bugs}.
+
+For part (b), each bug has one symptom.
+
+\begin{itemize}
+\item Bug 1, \texttt{"l"(bar)}: \texttt{bar} is a generic 64-bit pointer, but the mbarrier needs a 32-bit shared address.
+The address is read wrongly, so the result is wrong.
+The fix is \texttt{"r"(smem\_u32(bar))}.
+\item Bug 2, \texttt{"n"(bytes)}: \texttt{bytes} is a run-time variable, and \texttt{"n"} takes only compile-time constants.
+The build fails with a compile error.
+The fix is \texttt{"r"(bytes)}.
+\item Bugs 3 and 7, no \texttt{"memory"} on the expect\_tx and cp.async.bulk lines: The compiler can move C++ shared memory accesses across the copy.
+A read can get an old value from before the copy, or a write can overwrite a slot that the copy still fills.
+\item Bug 4, no \texttt{volatile} on asm B: \texttt{volatile} tells the compiler not to delete, merge, or move this asm block.
+Without it, you rely on implicit compiler rules for an output-less \texttt{asm}, and an optimizer pass can reorder or drop the copy without warning.
+\item Bugs 5 and 6, \texttt{"r"(smem\_tile)} and \texttt{"r"(bar)}: a 64-bit pointer goes into a 32-bit \texttt{"r"} input. nvcc stops the build with \texttt{asm operand type size(8) does not match type/size implied by constraint 'r'}.
+The fix is \texttt{smem\_u32(...)} on both.
+\item Bug 8, label \texttt{LAB\_WAIT:} outside \texttt{\{ \}}: If the function is inlined twice, the same label appears twice. ptxas then reports a duplicate label error.
+\item Bug 9, predicate \texttt{p} not declared: ptxas rejects an undeclared register.
+Declare it with \texttt{.reg.pred}.
+\item Bug 10, no \texttt{"memory"} on the wait: The compiler can move the shared memory read above the wait.
+The wait succeeds, but the read runs too early.
+\item Bug 11, \texttt{\%laneid} in the template: A \texttt{\%} starts an operand reference, so the name needs \texttt{\%\%laneid}.
+An unescaped \texttt{\%l} gives a compile error.
+\end{itemize}
+
+In the measured build, the compile stops for bugs 2, 5, and 6.
+Bug 1 compiles, because \texttt{"l"} takes the 64-bit pointer, and it gives a wrong address.
+That build stopped before the PTX assembler (ptxas) ran, so bugs 8, 9, and 11 were not reached there.
+Bugs 3, 7, and 10 build and give wrong values only sometimes.
+
+Bugs 3, 7, and 10 together are the likely cause of the reported wrong values.
+Their effect depends on optimization and timing.
+
+For part (c), the fixed code below applies every fix from part (b) at once.
+It converts the pointers with \texttt{smem\_u32(...)}, changes \texttt{"n"(bytes)} to \texttt{"r"(bytes)}, adds \texttt{volatile} and \texttt{"memory"} to every asm, wraps the label in \texttt{\{ \}}, declares the predicate with \texttt{.reg.pred}, and writes \texttt{\%\%laneid}.
+
+\begin{lstlisting}[language=C++,title={tma\_helpers\_fixed.cu, fixed}]
+__device__ void issue_tile(float* smem_tile, const float* gsrc, uint64_t* bar, uint32_t bytes) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
+                 :: "r"(smem_u32(bar)), "r"(bytes) : "memory");
+    asm volatile("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+                 :: "r"(smem_u32(smem_tile)), "l"(gsrc), "r"(bytes), "r"(smem_u32(bar)) : "memory");
+}
+
+__device__ void wait_phase(uint64_t* bar, uint32_t parity) {
+    asm volatile("{\n\t.reg .pred P1;\n\t"
+                 "LAB_WAIT:\n\t"
+                 "mbarrier.try_wait.parity.shared::cta.b64 P1, [%0], %1;\n\t"
+                 "@P1 bra DONE;\n\t"
+                 "bra LAB_WAIT;\n\t"
+                 "DONE:\n\t}\n"
+                 :: "r"(smem_u32(bar)), "r"(parity) : "memory");
+}
+
+__device__ uint32_t lane_id() {
+    uint32_t id;
+    asm volatile("mov.u32 %0, %%laneid;" : "=r"(id));
+    return id;
+}
+\end{lstlisting}
+
+The fixed \texttt{lane\_id} also has \texttt{volatile}.
+This change is not one of the 11 bugs.
+The lane id never changes for a thread, so the result is the same without it, and adding \texttt{volatile} records that intent.
+
+The fixed wait block declares predicate \texttt{P1} inside \texttt{\{ \}}.
+It uses the label \texttt{LAB\_WAIT}, the exit label \texttt{DONE}, and the branches \texttt{@P1 bra DONE;} and \texttt{bra LAB\_WAIT;}.
+
+For part (d), check the fix in four steps.
+
+\begin{itemize}
+\item Dump the PTX with \texttt{nvcc -arch=sm\_103a -ptx}, which targets B300, the target of this book’s labs.
+Make sure that the mbarrier and \texttt{cp.async.bulk} address operands are 32-bit shared registers (\texttt{\%r…}).
+\item Make sure that \texttt{bra LAB\_WAIT} sits inside the \texttt{\{ \}} block.
+\item Write a test kernel that calls the same function in two places.
+Make sure that the duplicate label error is gone.
+\item On a GPU, run \texttt{compute-sanitizer} to find shared memory access errors, and run its \texttt{racecheck} tool to find data races.
+\end{itemize}
+
+Do not assume that this tool catches every proxy visibility error.
+Section~\ref{ch03:pitfalls} covers that limit.
+
+The result is \textbf{the PTX check, the call-twice test, and compute-sanitizer, used together}.
+
+The constraint letters follow the type width.
+A 32-bit unsigned value uses \texttt{"r"}, a 64-bit value uses \texttt{"l"}, a float uses \texttt{"f"}, and a compile-time constant uses \texttt{"n"}.
+In asm with no outputs, \texttt{\%0} is the first input.
+
+Does code that compiles count as correct?
+No, it does not.
+A missing \texttt{"memory"} clobber builds without any message, so code like this looks fine.
+
+Does a pointer width bug show up in small tests?
+Not always.
+It looks fine while the addresses are small, and it gives wrong results when the addresses grow.
+
+Does a missing \texttt{"memory"} clobber fail every time?
+No.
+It gives wrong values only sometimes, and the optimization and timing decide when.
+
+How do you catch these bugs?
+Use the five categories as a checklist, and apply it to every asm line.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Find the misaligned copy at K = 1004}
+\label{ch03:p05}
+A BF16 (16-bit floating-point format) matrix \texttt{A[M][K]} is stored row-major, so the elements of one row sit next to each other.
+The start of the array is aligned to 256 B. Each copy uses \texttt{cp.async.cg} with 16 B pieces.
+
+A K tile is the slice of the K dimension that one stage loads.
+One K tile holds 32 elements, which is 64 B. So one tile row has four 16 B pieces.
+
+The data team changed K from 1000 to 1004.
+The run below is from B300.
+It is a misaligned cp.async kernel, and it printed the CUDA error text.
+
+\begin{lstlisting}[title={B300 run log (excerpt)}]
+misaligned address
+\end{lstlisting}
+
+Answer the five parts below.
+
+\begin{itemize}
+\item (a) Show that K = 1000 is safe for 16 B copies.
+\item (b) Find the start of row 1 modulo 16 at K = 1004, and explain the failing address.
+\item (c) Find the \texttt{src\_size} of each piece and the zero-filled bytes for the last K tile at K = 1000.
+\item (d) Find the largest cp.async piece size that works at K = 1004, 1002 and 1001.
+\item (e) Compare two fixes for K = 1004.
+\end{itemize}
+
+\begin{solution}
+These facts are used in every part.
+
+\begin{itemize}
+\item Row r starts at $r \times K \times 2\text{ B}$ from the start of the array.
+BF16 uses 2 B per element.
+\item The row pitch is the distance between row starts, in bytes per row (B/row).
+\item The array start is a multiple of 16 B. So only the row pitch decides where each row starts.
+\item \texttt{cp.async.cg} accepts a 16 B piece only at a 16 B aligned address.
+This is a rule of the PTX ISA.
+\item The allowed cp.async piece sizes are 4 B, 8 B and 16 B.
+\end{itemize}
+
+(a) What we want: proof that the row pitch at K = 1000 is a multiple of 16 B. The row pitch is 1000 elements × 2 B/element = 2,000 B/row.
+
+Next, 2,000 B ÷ 16 B = 125, with no remainder.
+So every row start is a multiple of 16 B, and each 16 B piece address is aligned.
+
+\textbf{Result: the 2,000 B row pitch is a multiple of 16 B, so the alignment rule holds.}
+
+(b) What we want: the start of row 1 modulo 16 at K = 1004.
+The row pitch is 1,004 elements/row × 2 B/element = 2,008 B/row.
+
+Write 2,008 as 125 × 16 + 8.
+Row 1 starts at 2,008 B, so the remainder is 2,008 mod 16 = \textbf{8}.
+
+Row 2 starts at 4,016 B, which is 2 × 2,008 B. Since 4,016 mod 16 = 0, row 2 is aligned.
+So odd rows are off by 8 B, and even rows are aligned.
+
+Now check the failing address.
+Piece 2 of row 1 starts at 2,008 B + 2 × 16 B = 2,040 B. That is \texttt{0x7f8} in hex, and 2,040 mod 16 = 8.
+So this 16 B read starts 8 B past a 16 B boundary, the same 8 B remainder as above, and \texttt{cp.async.cg} fails with \texttt{misaligned address}.
+
+(c) What we want: the \texttt{src\_size} of each piece in the last K tile at K = 1000.
+A K tile has 32 elements.
+The count of tiles is $\lceil 1000 / 32 \rceil = 32$, because 1000 ÷ 32 = 31.25 rounds up.
+
+Tiles count from 0, so the last tile is tile 31.
+It covers elements 31 × 32 = 992 to 1,023.
+Valid elements = 1000 − 992 = 8 elements, which take 8 elements × 2 B/element = 16 B.
+
+One piece = 16 B ÷ 2 B/element = 8 elements.
+Piece 0 (elements 992 to 999) is fully valid.
+Pieces 1 to 3 lie outside the source.
+
+So \texttt{src\_size} = [16 B, 0 B, 0 B, 0 B].
+The zero-filled bytes are 0 B + 16 B + 16 B + 16 B = \textbf{48 B/row}.
+
+For comparison, tile 30 covers elements 960 to 991, and all of them are valid.
+Its \texttt{src\_size} is [16 B, 16 B, 16 B, 16 B].
+A piece that reads nothing from the source (\texttt{src\_size} = 0) still gets a valid, aligned source address.
+
+(d) What we want: the largest cp.async piece size for K = 1004, 1002 and 1001.
+The rule is to pick the largest size that divides the row pitch.
+That size is aligned in every row.
+
+\begin{itemize}
+\item K = 1004: the row pitch is 2,008 B. 2,008 ÷ 16 = 125.5, which is not a whole number. 2,008 ÷ 8 = 251, which is.
+The answer is \textbf{8 B}.
+\item K = 1002: the row pitch is 2,004 B. 2,004 ÷ 8 = 250.5, which is not a whole number. 2,004 ÷ 4 = 501, which is.
+The answer is \textbf{4 B}.
+\item K = 1001: the row pitch is 2,002 B. 2,002 ÷ 4 = 500.5, which is not a whole number.
+The answer is \textbf{none}.
+The cp.async path cannot be used, so use ordinary loads and stores.
+\end{itemize}
+
+Now check K = 1004 with 8 B pieces.
+A 64 B tile row holds 64 B ÷ 8 B = 8 pieces.
+The last tile has 1004 − 992 = 12 valid elements, which is 24 B.
+
+One piece holds 4 elements.
+So pieces 0 to 2 are valid, and pieces 3 to 7 lie outside the source.
+That gives \texttt{src\_size} = [8 B, 8 B, 8 B, 0 B, 0 B, 0 B, 0 B, 0 B].
+
+(e) What we want: two fixes for the misaligned row pitch, and a choice between them.
+The cause is that the row pitch is not a multiple of 16 B.
+
+Way 1 rounds the row pitch up.
+Round 1,004 elements up to the next multiple of 8 elements (16 B), which is 1,008 elements.
+At 2 B/element, the row pitch becomes 1,008 elements/row × 2 B/element = 2,016 B/row (126 × 16 B).
+
+\begin{itemize}
+\item Allocate that size.
+Index rows with the leading dimension, \texttt{ld = 1,008} elements.
+\item Memory grows by (1,008 elements/row ÷ 1,004 elements/row − 1) × 100 \% ≈ 0.40 \%.
+\item The 16 B path stays in use.
+The caller, the data loader, must supply a tensor with that row pitch.
+\end{itemize}
+
+Way 2 falls back to \texttt{cp.async.ca} with 8 B pieces.
+The host side does not change.
+But it needs twice as many instructions, so it is slower.
+
+When the same model runs with many K values, Way 1 is the standard fix.
+When K is misaligned only now and then, keep Way 2 as a fallback.
+This is the practical choice.
+
+Check the results.
+For K = 1000 and K = 1004, row 1 starts at offset 0 B and 8 B. Round K = 1004 up to 1008, and the row pitch becomes 2,016 B, so 16 B pieces work again.
+
+The allowed sizes for K = 1000, 1004, 1002 and 1001 are 16 B, 8 B, 4 B and none, in that order.
+
+First, do not assume that the 256 B base alignment of PyTorch’s CUDA caching allocator (\texttt{torch.empty(..., device="cuda")} with \texttt{assumed\_align=16}, or \texttt{cudaMalloc}) means that every row is aligned.
+Only the array start is guaranteed.
+The row start depends on the row length, matching the 33-float row-pitch alignment trap in \xref{ch02:a-misaligned-start-even-a-contiguous}{Chapter 3, section 2.3}.
+
+Second, do not add an \texttt{if} that skips the copy in the last K tile, which is the tail tile.
+The old values of the previous tile stay in that shared memory slot, and they mix into the MMA (matrix multiply-accumulate, the Tensor Core operation).
+Fill zeros through \texttt{src\_size} instead, so the tile shape and the sum stay correct.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Budget a double-buffered epilogue}
+\label{ch03:p07}
+The epilogue is the last step of a GEMM kernel.
+It writes the results of each tile to shared memory, then sends them out with a TMA store.
+
+Opt-in shared memory is shared memory above the default limit.
+In CuTe Python, \texttt{cutlass.memory.SmemAllocator} opts into dynamic shared memory automatically at launch (calling \texttt{cudaFuncSetAttribute} under the hood).
+On B300, the maximum opt-in shared memory per CTA (cooperative thread array, a group of threads that runs on one SM) is 232,448 B (227 KiB), and H100 has the same value.
+
+The mainloop, which is the loop over K tiles, has 4 stages.
+Each stage holds an A tile of 128 × 64 BF16 values, which is 16,384 B, and a B tile of 256 × 64 BF16 values, which is 32,768 B. The total is 49,152 B per stage.
+
+Each epilogue write sends a 64 × 128 BF16 partial tile, which is 16,384 B. The design must decide how many shared memory buffers to keep and rotate.
+
+Answer the four parts below.
+
+\begin{itemize}
+\item (a) Does the design fit in the opt-in limit?
+With 4 mainloop stages, find the largest number of epilogue buffers that fits.
+Then list the other stage and buffer pairs that fit.
+\item (b) Find N in \texttt{cp.async.bulk.wait\_group.read N}, which runs before each tile write.
+\item (c) Check the order of events on one buffer for a proxy hazard.
+\item (d) Write the epilogue loop that never overwrites a buffer that is still being read, and explain what each step does.
+\end{itemize}
+
+\begin{solution}
+Start with the units. 1 KiB = 1,024 B, so 227 KiB × 1,024 B/KiB = 232,448 B. All sizes below are in bytes (B) per block.
+
+(a) What we want: the largest set of stages and buffers that fits.
+One stage needs A at 128 × 64 × 2 B/element = 16,384 B, and B at 256 × 64 × 2 = 32,768 B. The sum is 49,152 B per stage.
+
+\begin{itemize}
+\item 4 stages and 2 buffers: the mainloop uses 4 × 49,152 = 196,608 B, and the buffers use 2 × 16,384 = 32,768 B. The total is 196,608 + 32,768 = \textbf{229,376 B} (224 KiB).
+It fits in 232,448 B, with room of 232,448 − 229,376 = \textbf{3,072 B} for small objects such as mbarriers.
+\item 4 stages and 3 buffers: 196,608 + 3 × 16,384 = 196,608 + 49,152 = \textbf{245,760 B}.
+This is over the limit by 245,760 − 232,448 = \textbf{13,312 B}.
+\item 5 stages and 2 buffers: 5 × 49,152 B/stage = 245,760 B, plus 32,768 B of buffers gives \textbf{278,528 B/block}.
+This is over the limit by 278,528 − 232,448 = \textbf{46,080 B}.
+\end{itemize}
+
+With 4 mainloop stages, the mainloop takes 4 × 49,152 B = 196,608 B. That leaves 232,448 − 196,608 = 35,840 B, and 35,840 ÷ 16,384 = 2.19, so 2 buffers is the maximum.
+Fewer stages allow more buffers.
+The table lists each pair that fits.
+
+\begin{tablewrap}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Mainloop stages (count)} & \textbf{Epilogue buffers (count)} & \textbf{Total (B/block)} & \textbf{Room (B/block)} \\
+\midrule
+4 & 2 & 229,376 & 3,072 \\
+3 & 5 & 229,376 & 3,072 \\
+2 & 8 & 229,376 & 3,072 \\
+1 & 11 & 229,376 & 3,072 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Result: 4 stages and 2 buffers is the largest configuration that fits this budget.}
+
+On B300, a launch with 245,760 B of dynamic shared memory (the 4-stage, 3-buffer total) returns \texttt{invalid argument}, and a launch with 232,448 B succeeds.
+
+(b) What we want: N for \texttt{cp.async.bulk.wait\_group.read N} before each tile write.
+N is the number of store groups allowed to stay in flight.
+
+Before tile t writes its result into buffer t mod 2, the committed store groups are the groups of tiles 0 to t − 1, which is t groups.
+For t = 0 and t = 1, each buffer is written for the first time, so there is no store to wait for.
+
+For $t \ge 2$, the buffers alternate.
+The store that last read this buffer is tile t − 2, two steps back.
+That store must finish reading, and it needs (t − 2) + 1 = t − 1 groups.
+
+After \texttt{wait\_group.read N}, the groups that finished reading are $t - N$. We need $t - N \ge t - 1$, so $N \le 1$.
+Since $1 = \text{buffers} - 1$, the answer is \textbf{N = 1}.
+
+The table below shows the case with 2 buffers.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{t} & \textbf{0} & \textbf{1} & \textbf{2} & \textbf{3} & \textbf{4} & \textbf{5} \\
+\midrule
+Buffer & 0 & 1 & 0 & 1 & 0 & 1 \\
+Complete (groups, N = 1) & 0 & 0 & 1 & 2 & 3 & 4 \\
+Needed (groups, t − 1, negative is 0) & 0 & 0 & 1 & 2 & 3 & 4 \\
+In-flight stores (count) & 0 & 1 & 1 & 1 & 1 & 1 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+N = 0 is safe too, because the complete count is t and that is always enough.
+But no store stays in flight.
+Each earlier store must finish before the next tile is written, so the 2 buffers give no benefit and the work is fully serialized.
+
+N = 2 looks faster, but it is unsafe.
+At t = 2, the complete count is 2 − 2 = 0, and 1 is needed.
+
+From tile 2 on, each iteration overwrites a buffer that is still being read.
+This is a WAR (write after read) hazard.
+Two stores in flight look faster, which makes the bug more dangerous.
+
+(c) What we want: the event order on one buffer, and a check for a proxy hazard.
+Buffer 0 is used by tiles 0 and 2.
+Each visit has a write, a fence, a sync and a store issue.
+
+Between two visits, the code waits for the read to finish, and then it syncs.
+
+Two memory paths matter here.
+The generic proxy is the normal path for loads and stores.
+The async proxy is the path that TMA uses.
+
+The symbols below name each event.
+
+\begin{itemize}
+\item \texttt{G\_ST} is a generic write (\texttt{st.shared}).
+\item \texttt{FENCE\_PA} is \texttt{fence.proxy.async}, a fence that orders memory operations between the two proxies.
+\item \texttt{SYNC} is \texttt{bar.sync}, the barrier that the threads wait at.
+\item \texttt{A\_LD} is an async read, which is the TMA store issue.
+\item \texttt{WAIT\_READ} is \texttt{cp.async.bulk.wait\_group.read}.
+\end{itemize}
+
+The sequence is \texttt{[G\_ST, FENCE\_PA, SYNC, A\_LD, WAIT\_READ, SYNC, G\_ST, FENCE\_PA, SYNC, A\_LD]}.
+It meets every rule of the proxy rules table (Section~\ref{ch03:proxy}), so there is no hazard.
+
+Removing one step causes a failure.
+
+\begin{itemize}
+\item Remove \texttt{WAIT\_READ} and the \texttt{SYNC} after it.
+The second \texttt{G\_ST} then runs right after the first \texttt{A\_LD} (TMA read) and overwrites a buffer that is still being read.
+This is a WAR hazard.
+\item Remove only \texttt{WAIT\_READ}.
+A \texttt{SYNC} alone cannot show that TMA finished reading shared memory, so the WAR hazard remains.
+\item Remove \texttt{FENCE\_PA}.
+There is no proxy visibility between \texttt{G\_ST} and \texttt{A\_LD}, so a stale value goes out.
+\item Remove the \texttt{SYNC} right before \texttt{A\_LD}.
+Thread 0 then issues the store before the fences of the other threads finish, so some slots go out with the old value.
+\end{itemize}
+
+The fence and \texttt{bar.sync} prevent different failures (Section~\ref{ch03:proxy}).
+
+(d) What we want: a loop that never overwrites a buffer that is still being read.
+Only one elected thread (\texttt{tidx == 0} / \texttt{with cute.arch.elect\_one():}, \xref{ch07:mbarrier}{Chapter 8, section 3}) issues the bulk wait; the remaining threads cannot see that \texttt{wait\_group.read} retired until a CTA barrier (\texttt{cute.arch.sync\_threads()} / \texttt{bar.sync}) orders them.
+The listing below writes the exact inline-PTX instructions in CUDA C++ before \xref{ch07:tma}{Chapter 8, section 4} wraps them in \texttt{CopyBulkTensorTileS2GOp}:
+
+\begin{lstlisting}[language=C++,title={epilogue\_double\_buffer.cu · runs on Hopper and Blackwell (sm\_90a, sm\_103a)}]
+for (int t = 0; t < tiles; ++t) {
+    int buf = t % 2;
+    if (threadIdx.x == 0)                                        // has store t-2 finished reading this buffer? (N = buffers-1 = 1)
+        asm volatile("cp.async.bulk.wait_group.read 1;" ::: "memory");
+    __syncthreads();                                              // pass the wait result to all threads
+
+    write_subtile(smem_epi[buf], t);                              // st.shared  (generic proxy write, every thread)
+    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");  // each writing thread: make generic → async visible
+    __syncthreads();                                              // confirm that every thread's fence is done
+
+    if (threadIdx.x == 0) {
+        tma_store(gmem_out, smem_epi[buf], t);                    // the async proxy reads SMEM
+        asm volatile("cp.async.bulk.commit_group;" ::: "memory");
+    }
+}
+if (threadIdx.x == 0) asm volatile("cp.async.bulk.wait_group.read 0;" ::: "memory");   // before releasing SMEM: all stores finished reading
+\end{lstlisting}
+
+The steps for each tile t are as follows.
+
+\begin{enumerate}
+\item Thread 0 runs \texttt{cp.async.bulk.wait\_group.read 1}.
+Its comment asks whether store t − 2 has finished reading this buffer.
+N = buffers − 1 = 1.
+\item \texttt{cute.arch.sync\_threads()} (\texttt{\_\_syncthreads()} / \texttt{bar.sync}) passes the wait result to all threads.
+\item Every thread writes its part of the tile with \texttt{write\_subtile(smem\_epi[buf], t)}.
+This is a generic proxy write (\texttt{st.shared}).
+\item Each writing thread runs \texttt{fence.proxy.async.shared::cta}, which makes the generic write visible to the async proxy.
+\item \texttt{cute.arch.sync\_threads()} (\texttt{\_\_syncthreads()} / \texttt{bar.sync}) confirms that every thread finished its fence.
+\item Thread 0 runs \texttt{tma\_store(gmem\_out, smem\_epi[buf], t)}, where the async proxy reads shared memory.
+Then thread 0 runs \texttt{cp.async.bulk.commit\_group}.
+\end{enumerate}
+
+After the loop, thread 0 runs \texttt{cp.async.bulk.wait\_group.read 0}, because all stores must finish reading before the shared memory is released.
+The last TMA store can still read shared memory when the loop ends, so this wait is required.
+
+Check the results.
+
+\begin{itemize}
+\item Budget: 4 stages and 2 buffers use 229,376 B, with room of 3,072 B.
+\item 5 stages give room of −46,080 B, and 3 buffers give room of −13,312 B. Both are over the limit.
+\item With 2 buffers, N = 1, and the in-flight stores are [0, 1, 1, 1, 1, 1].
+\item With N = 2, the safety for tiles 0 to 5 is [safe, safe, hazard, hazard, hazard, hazard].
+\item The B300 run of this loop with 64 tiles wrote 0 wrong values out of 16,384.
+\end{itemize}
+
+First, do not put the wait after the write.
+A wait after the write is useless, because the wait must come before the write.
+
+Second, do not call \texttt{wait\_group.read} only from thread 0 and omit \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}).
+The other threads then do not know that the wait ended, so they overwrite the buffer at once.
+
+Third, do not use a plain \texttt{cp.async.bulk.wait\_group}.
+It waits for global memory writes to finish, which is slower than needed.
+This case needs only the shared memory read to finish, so use \texttt{.read}.
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch03:summary}
+
+Inspecting virtual PTX and native SASS turns performance and correctness debugging into direct measurement, anchored by directional cross-proxy rules: generic SMEM stores read by TMA require \texttt{fence.proxy.async} + \texttt{bar.sync}, whereas async TMA loads read by threads synchronize via \texttt{mbarrier} \texttt{complete\_tx} and \texttt{try\_wait.parity}.
+Keep three numerical anchors ready: \texttt{vec\_add} executes 19 PTX instructions (4 payload ops, 30 virtual register slots, 12 B/thread, 1 FLOP/thread, $\text{AI} \approx 0.083\text{ FLOP/B}$); 4 \texttt{cp.async} commits followed by \texttt{wait\_group 2} guarantee $4 - 2 = 2$ completed groups; and two $128 \times 64$ BF16 tiles register $2 \times 16,384\text{ B} = 32,768\text{ B}$ on an mbarrier.
+
+\begin{callout}{Bridge to the next chapter}
+\xref{ch11}{Chapter 5} puts these compilation and ISA tools directly to work in measurement and debugging—pairing \texttt{torch.cuda.Event} timing with \texttt{nsys}, \texttt{ncu} Speed-of-Light and SASS stall triage (\texttt{CUTE\_DSL\_LINEINFO=1}), \texttt{compute-sanitizer}, and bitwise-deterministic reductions—before Part III climbs the CuTe Python GEMM ladder (\xref{ch04:step4-5}{Chapter 7, section 5}) and Part IV assembles \texttt{mbarrier} rings (\xref{ch07:ring}{Chapter 8, section 5}) and \texttt{fence.proxy.async} into warp-specialized Blackwell TMA pipelines (\xref{ch07:warp-spec}{Chapter 8, section 7}).
+\end{callout}
+
+\section{Further reading}\label{ch03:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html}{NVIDIA}{CUTLASS Python DSL (CuTe DSL) Documentation}{Covers \texttt{@cute.jit}, \texttt{@cute.kernel}, \texttt{cute.compile}, \texttt{CUTE\_DSL\_KEEP=ir,ptx,sass} artifact dumping, and \texttt{cutlass.cute.arch} hardware intrinsics.}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html}{NVIDIA}{PTX ISA}{This is the final reference for state spaces, instruction syntax, the memory consistency model, and the proxy fence.}
+\refcard{https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html}{NVIDIA}{CUDA Compiler Driver NVCC}{Describes the -arch, -gencode, -ptx, -cubin, and --keep options.
+It also covers the PTX, cubin, and fatbin stages, so you can repeat each step with real commands.}
+\refcard{https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html}{NVIDIA}{CUDA Binary Utilities}{Teaches you to dump SASS with cuobjdump and nvdisasm.
+It also shows what the output looks like.}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/index.html}{NVIDIA}{CUDA Programming Guide}{Start here for independent thread scheduling, the memory model, and the official definition of asynchronous copy.}
+\refcard{https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/}{NVIDIA}{NVIDIA Hopper Architecture In-Depth}{Explains, from the architecture side, why Hopper added TMA and thread block clusters.}
+\refcard{https://research.colfax-intl.com/tutorial-hopper-tma/}{Colfax Research}{Tutorial: Hopper TMA}{Walks through TMA load, store, and multicast in CuTe code.
+Multicast sends one loaded tile to several CTAs in a cluster at once.
+The tutorial connects the mbarrier and proxy ideas of this chapter to working code.}
+\refcard{https://www.aleksagordic.com/blog/matmul}{Aleksa Gordić}{Inside NVIDIA GPUs: Anatomy of high performance matmul kernels}{This article covers the architecture, PTX, and SASS, and ends with a matmul kernel.
+Read it next, after this chapter.}
+\refcard{https://arxiv.org/abs/2402.13499}{Luo et al.}{Benchmarking and Dissecting the Nvidia Hopper GPU Architecture}{Measures Hopper instruction and memory latency with microbenchmarks.
+It is a good model for measuring instead of guessing.}
+\refcard{https://godbolt.org/}{Compiler Explorer}{godbolt.org}{This online tool shows the PTX for CUDA source code, so you do not need a local nvcc.
+It is a public service, so paste only code that you can share.}
+\refcard{https://modal.com/gpu-glossary}{Modal}{GPU Glossary}{Gives short definitions of terms such as PTX, SASS, and warp.
+Check the terms in this chapter against it.}
+\end{refcards}
+

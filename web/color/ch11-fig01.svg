@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 250" role="img" aria-label="Five-step GPU profiling loop" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <defs>
+    <marker id="ar11" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect width="720" height="250" fill="#ffffff"/>
+  <g font-size="12" fill="#111827">
+    <rect x="12" y="20" width="124" height="58" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+    <text x="74" y="44" text-anchor="middle" font-weight="700">① Clean timing</text>
+    <text x="74" y="62" text-anchor="middle" font-size="10.5" fill="#475569">Event, median, p90</text>
+
+    <rect x="156" y="20" width="124" height="58" rx="9" fill="#eff6ff" stroke="#1e40af" stroke-width="1.5"/>
+    <text x="218" y="44" text-anchor="middle" font-weight="700" fill="#1e40af">② nsys</text>
+    <text x="218" y="62" text-anchor="middle" font-size="10.5" fill="#475569">Which kernel? Gaps?</text>
+
+    <rect x="300" y="20" width="124" height="58" rx="9" fill="#eff6ff" stroke="#1e40af" stroke-width="1.5"/>
+    <text x="362" y="44" text-anchor="middle" font-weight="700" fill="#1e40af">③ ncu, one kernel</text>
+    <text x="362" y="62" text-anchor="middle" font-size="10.5" fill="#475569">throughput → stalls</text>
+
+    <rect x="444" y="20" width="124" height="58" rx="9" fill="#fffbeb" stroke="#b45309" stroke-width="1.5"/>
+    <text x="506" y="44" text-anchor="middle" font-weight="700" fill="#b45309">④ Hypothesis</text>
+    <text x="506" y="62" text-anchor="middle" font-size="10.5" fill="#475569">change one thing</text>
+
+    <rect x="588" y="20" width="120" height="58" rx="9" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5"/>
+    <text x="648" y="44" text-anchor="middle" font-weight="700" fill="#15803d">⑤ No profiler</text>
+    <text x="648" y="62" text-anchor="middle" font-size="10.5" fill="#475569">re-time and verify</text>
+  </g>
+  <g stroke="#334155" stroke-width="1.5" fill="none">
+    <line x1="138" y1="49" x2="154" y2="49" marker-end="url(#ar11)"/>
+    <line x1="282" y1="49" x2="298" y2="49" marker-end="url(#ar11)"/>
+    <line x1="426" y1="49" x2="442" y2="49" marker-end="url(#ar11)"/>
+    <line x1="570" y1="49" x2="586" y2="49" marker-end="url(#ar11)"/>
+    <path d="M648 80 L648 112 L218 112 L218 82" marker-end="url(#ar11)" stroke-dasharray="5 3"/>
+  </g>
+  <text x="433" y="130" text-anchor="middle" font-size="11" fill="#475569">If faster, loop back to ② nsys: the top bottleneck shifts (Amdahl). If not, revise the hypothesis at ④.</text>
+
+  <rect x="12" y="150" width="696" height="84" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <g font-size="12" fill="#111827">
+    <text x="26" y="174" font-weight="700">What to record at each step</text>
+    <text x="26" y="194">• Profiler flags, grid/block shape, registers/thread, SMEM/CTA, clock and L2 cache control</text>
+    <text x="26" y="212">• Useful FLOP and byte counts — percent of peak tests a hypothesis, not end-to-end speed</text>
+    <text x="26" y="228" fill="#475569">• Final speedup: profiler off, identical timed region and input, checked against noise floor</text>
+  </g>
+</svg>

@@ -1,0 +1,2110 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch08_blackwell_tcgen05_tmem_dsl.html; hand-edited afterwards.
+\chapter{Blackwell tcgen05, TMEM, 2-CTA MMA \& Block-Scaled Formats}\label{ch08}
+
+\begin{chapterlead}
+On Hopper, a warpgroup (four warps, 128 threads) issued \texttt{wgmma} collectively and held the accumulator in its registers.
+Blackwell replaces almost every part of that execution model: one elected thread issues \texttt{tcgen05.mma} with 64-bit \textbf{SMEM descriptors} encoding tile addresses and layouts, while the Tensor Core accumulates into dedicated \textbf{Tensor Memory (TMEM)} instead of registers—traced here step by step in CuTe Python and PTX with every column, mask, and microscaling block count worked by hand.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Contrast \texttt{mma.sync}, \texttt{wgmma}, and \texttt{tcgen05.mma} across four axes: issuer, operand location, accumulator location, and completion barrier.
+\item From tile parameters ($M \times N$, accumulator dtype, stages), compute required TMEM columns, the power-of-two \texttt{tcgen05.alloc} count ($\ge 32$), and each warp’s accessible lane quadrant.
+\item Order the TMEM completion protocol—\texttt{tcgen05.commit} → \texttt{mbarrier} → \texttt{tcgen05.fence} → \texttt{tcgen05.ld} → \texttt{tcgen05.wait::ld}—and diagnose missing steps.
+\item Quantify 2-CTA (\texttt{cta\_group::2}) SMEM bandwidth savings and derive the TMA/MMA multicast masks (\texttt{0x1111}, \texttt{0x0005}, \texttt{0x333f}) on a 4×4 cluster.
+\item Distinguish PTX targets \texttt{sm\_100a}, \texttt{sm\_100f}, \texttt{sm\_103a}, and \texttt{sm\_103f} across SM100 (B200) and SM103 (B300), and build multi-target binaries.
+\item Quantize values by hand to MXFP8 (E4M3, one UE8M0 scale per 32 elements), MXFP4, and NVFP4 (E2M1, one UE4M3 scale per 16 elements plus an FP32 tensor scale), and read CuTe DSL host (\texttt{@cute.jit}) and device (\texttt{@cute.kernel}) code.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{What this chapter is based on}
+Primary references are NVIDIA PTX ISA 9.5 (§9.7.18) and \texttt{nvidia-cutlass-dsl 4.9.0} (\texttt{cutlass.cute.nvgpu.tcgen05}, \texttt{TmemAllocator}, \texttt{PipelineTmaUmma}) covering \texttt{tcgen05}, 256 KiB/SM TMEM, 2-CTA clusters, and block-scaled MXFP8, MXFP4, and NVFP4.
+All formulas, quantization rules, and kernel traces match the interactive labs, the CPU Python oracle, and our B300 (\texttt{sm\_103a}) benchmark logs.
+\end{callout}
+
+\begin{callout}{Earlier chapters this one builds on}
+Layouts and TV-layouts come from \xref{ch05:tv}{Chapter 2, section 11}; SMEM swizzles from \xref{ch06}{Chapter 6}; \texttt{make\_tiled\_mma} and \texttt{cute.gemm} from \xref{ch04:step9}{Chapter 7, section 9}; and TMA, \texttt{mbarrier} phases, full/empty ring pipelines (\xref{ch07:ring}{Chapter 8, section 5}), warp specialization, and clusters (\xref{ch07:cluster}{Chapter 8, section 9}) from \xref{ch07}{Chapter 8}.
+Blackwell upgrades Chapter 8’s asynchronous pipeline by moving the accumulator into TMEM; section~\ref{ch08:formats} derives FP8, MXFP8, and NVFP4 from the bit level.
+\end{callout}
+
+\begin{callout}{Words used in this chapter}
+\begin{itemize}
+\item \textbf{Tensor Core} / \textbf{MMA} (matrix multiply-accumulate): hardware unit and single operation adding a matrix-tile product to an \textbf{accumulator} (storage for running partial sums).
+\item \textbf{CTA} (thread block) / \textbf{SMEM}: threads co-scheduled on one SM sharing its on-chip shared memory; a \textbf{warpgroup} combines 4 consecutive warps (128 threads).
+\item \textbf{TMEM} (Tensor Memory): Blackwell’s 128-lane × 512-column on-chip accumulator memory; a \textbf{cluster} groups CTAs across nearby SMs for multicast and DSMEM sharing.
+\end{itemize}
+\end{callout}
+
+\section{Starting point: why the Hopper accumulator crowded out the registers}\label{ch08:why}
+
+One 64×256 FP32 output tile holds 64 × 256 = 16,384 values—16,384 32-bit registers.
+Every Tensor Core generation answers four architectural questions (as framed in Colfax Research’s \emph{Writing GEMM Kernels Using Tensor Memory, Part 1}):
+
+\begin{formula}
+① Who issues the instruction? ② Where do the A and B operands live? ③ Where does the accumulator live? ④ Who waits for completion, and with which synchronization?
+\end{formula}
+
+Start with question ③: where the accumulator lives.
+One element of $C_{i,j} = \sum_{k=0}^{K-1} A_{i,k} B_{k,j}$ sums $K$ products across slices of $K$ (e.g.\ 16 per instruction).
+For \texttt{A = [1 2 3 4]} and \texttt{B = [5 6 7 8]$^{\mathsf{T}}$} (\texttt{1·5 + 2·6 + 3·7 + 4·8 = 70}) at $K = 2$ per MMA, the first MMA overwrites the accumulator with \texttt{1·5 + 2·6 = 17}, and the second accumulates \texttt{3·7 + 4·8 = 53} into that partial sum to produce \texttt{17 + 53 = 70}, controlled by \texttt{enable-input-d} (section~\ref{ch08:tcgen05}).
+Whether that partial-sum state resides in thread registers or in dedicated TMEM determines register pressure and warp-role decoupling.
+
+Splitting 16,384 FP32 values across a 128-thread warpgroup consumes 16,384 ÷ 128 = 128 registers per thread—half of B300’s 255-register per-thread ceiling and 25\% of an SM’s 65,536 32-bit registers (50\% for two warpgroups; \xref{ch01}{Chapter 1}).
+On Hopper, \texttt{wgmma.mma\_async.sync.aligned.m64n256k16.f32.f16.f16} binds 128 FP32 destination registers per thread across the 128-thread warpgroup.
+Whereas Ampere \texttt{mma.sync} kept $A$, $B$, and $C$ in 32-thread warp register fragments, Hopper \texttt{wgmma.mma\_async} moved $A$ and $B$ to 64-bit SMEM descriptors but left the accumulator in warpgroup registers.
+
+Because address math, pipeline state, and HBM epilogue conversion share the same register file, register capacity caps tile dimensions and arithmetic intensity (FLOP/B, \xref{ch04}{Chapter 7}); exceeding it spills to local memory (\xref{ch03}{Chapter 4}).
+Worse, the 128 threads that issue \texttt{wgmma} also own its output registers, preventing them from issuing the next tile’s MMA during the epilogue even under \xref{ch07}{Chapter 8}’s warp specialization and ping-pong scheduling.
+Blackwell (SM100) resolves both limits with the \textbf{tcgen05} family: a single thread issues \texttt{tcgen05.mma} asynchronously while operands stay in SMEM/TMEM and the accumulator lives in TMEM.
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.19\linewidth}l>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Generation / instruction} & \textbf{① Issued by} & \textbf{② A and B location} & \textbf{③ Accumulator location} & \textbf{④ How completion is seen} \\
+\midrule
+Ampere \texttt{mma.sync} & warp (32 threads), a collective (a group of threads that run one instruction together) & register fragments & thread registers & Synchronous: the result is ready when the instruction ends \\
+Hopper \texttt{wgmma.mma\_async} & warpgroup (128 threads), a collective & mainly SMEM descriptors (A can also come from registers) & warpgroup registers & \texttt{wgmma.commit\_group} / \texttt{wgmma.wait\_group} \\
+Blackwell \texttt{tcgen05.mma} & One thread (with \texttt{cta\_group::2}, one thread of the CTA pair, section~\ref{ch08:cta-pair}) & A: SMEM or TMEM, B: SMEM (descriptor) & TMEM & \texttt{tcgen05.commit} → mbarrier arrive → \texttt{tcgen05.ld} after the wait \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Per PTX ISA 9.5 (§9.7.18.10), \texttt{tcgen05.mma} reads $A$ from SMEM or TMEM, $B$ solely from SMEM, and writes $D$ to TMEM, issued by one thread in \texttt{.cta\_group::1} or one thread of the CTA pair in \texttt{.cta\_group::2} (Figure~\ref{ch08-fig01}).
+
+\dualfigure{ch08-fig01}{Hopper \texttt{wgmma} pins a 64×256 FP32 accumulator into 128 registers/thread across all 128 threads of the warpgroup, whereas Blackwell \texttt{tcgen05.mma} accumulates a 128×256 FP32 tile into 256 of the SM’s 512 TMEM columns (256 KiB/SM, 0 thread registers held during MMA) until epilogue warps stage columns out via \texttt{make\_tmem\_copy(Ld32x32bOp)}.}
+
+\begin{callout}{Naming: UMMA, tcgen05, and the fifth-generation Tensor Core}
+PTX names the 5th-generation Tensor Core family \texttt{tcgen05}, CuTe Python calls the unified pipeline \textbf{UMMA} (\texttt{PipelineTmaUmma}, \texttt{OperandMajorMode}), and Colfax calls the 2-CTA mode (\texttt{tcgen05.CtaGroup.TWO}) “Pair-UMMA”—all referring to the same hardware.
+\end{callout}
+
+\begin{workedexample}{Register relief of TMEM vs.\ Hopper WGMMA on a 65,536-register B300 SM}
+Two ping-pong Hopper consumer warpgroups ($2 \times 128 = 256$ threads) accumulating $64 \times 256$ FP32 tiles hold $2 \times 16{,}384 = 32{,}768$ registers—$32{,}768 / 65{,}536 = 50\%$ of a B300 SM’s register file before counting descriptors, loop counters, or producer warps.
+Moving a $128 \times 256$ FP32 accumulator into $128 \times 256 \times 4\text{ B} = 131{,}072\text{ B}$ ($128\text{ KiB}$, 256 columns) of TMEM drops accumulator GPRs per thread to $0$, freeing the register file for epilogue staging and higher warp residency.
+\end{workedexample}
+
+\section{Anatomy of \texttt{tcgen05.mma}: one thread, three descriptors, one accumulator address}\label{ch08:tcgen05}
+
+In CuTe Python, \texttt{cute.nvgpu.tcgen05} ops (\texttt{MmaF16BF16Op}, \texttt{MmaFP8Op}, \texttt{SM103MmaMXF4NVF4Op}, \texttt{tcgen05.CtaGroup}, with \texttt{cute.nvgpu.OperandMajorMode}) and \texttt{cute.make\_tiled\_mma} describe a Blackwell 5th-generation Tensor Core instruction (1-CTA or 2-CTA), and \texttt{cute.gemm(tiled\_mma, acc, A, B, acc)} lowers directly to \texttt{tcgen05.mma} without writing PTX.
+For an FP16/BF16 K-tile of length $B_K = 64$ where each instruction spans $K_{\text{inst}} = 16$, one warp calls \texttt{cute.gemm} $64 / 16 = 4$ times (internally electing 1 lane via \texttt{elect.sync}); the second listing shows the raw PTX instructions side by side because PTX exposes the exact hardware register-vs-TMEM operand encoding in \texttt{CUTE\_DSL\_KEEP=ptx} dumps:
+
+\begin{lstlisting}[language=Python,title={labs/ch08\_tmem\_lifecycle\_cute\_b300.py · CuTe Python tcgen05.MmaF16BF16Op + cute.gemm · sm\_103a}]
+# Host (@cute.jit): bind Blackwell 1-CTA 128x256x16 UMMA op (0 accumulator GPRs!)
+mma_op = tcgen05.MmaF16BF16Op(
+    cutlass.Float16, cutlass.Float32,              # A/B dtype, FP32 TMEM accumulator dtype
+    (128, 256, 16),                                # M in {64, 128} (1-CTA), N in 8..256 step 8, K_inst = 16
+    tcgen05.CtaGroup.ONE,                          # CtaGroup.TWO pairs 2 CTAs for M in {128, 256}, N step 16
+    tcgen05.OperandSource.SMEM,                    # A from SMEM descriptor (or TMEM); B from SMEM descriptor
+    OperandMajorMode.K, OperandMajorMode.K,        # K-major swizzled SMEM tiles
+)
+tiled_mma = cute.make_tiled_mma(mma_op)
+
+# Device (@cute.kernel): 4 UMMA slices per BK=64 tile; cute.gemm elects 1 lane internally
+for kblk in cutlass.range(4, unroll_full=True):
+    tiled_mma.set(tcgen05.Field.ACCUMULATE, (k_tile != 0) or (kblk != 0))
+    cute.gemm(tiled_mma, tCtAcc, tCrA[None, None, kblk, 0], tCrB[None, None, kblk, 0], tCtAcc)
+\end{lstlisting}
+
+\begin{lstlisting}[title={PTX lowering contrast: Hopper wgmma (sm\_90a) vs Blackwell tcgen05.mma (sm\_100a/sm\_103a)}]
+// Hopper SM90: all 128 warpgroup threads issue collectively and hold 128 FP32 regs each (%f0..%f127)
+wgmma.mma_async.sync.aligned.m64n256k16.f32.f16.f16 {%f0, %f1, ..., %f127}, desc_a, desc_b, p, 1, 1, 0, 0;
+
+// Blackwell SM100/SM103: 1 elected lane passes 32-bit TMEM addr [tmem_d], two 64-bit SMEM descriptors, & idesc
+@P_elect tcgen05.mma.cta_group::1.kind::f16 [tmem_d], desc_a, desc_b, idesc, {0, 0, 0, 0}, p_accum;
+\end{lstlisting}
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.28\linewidth}}
+\toprule
+\textbf{Aspect} & \textbf{wgmma (SM90)} & \textbf{tcgen05.mma (SM100 / SM103)} \\
+\midrule
+Accumulator argument & 128 FP32 registers per thread (\texttt{\%f0..\%f127}) & one 32-bit TMEM address (\texttt{tCtAcc}) \\
+Issue & all 128 threads of the warpgroup collectively & 1 elected warp lane (lowered inside \texttt{cute.gemm}) \\
+Tile M & 64 (per warpgroup) & 64 or 128 (\texttt{CtaGroup.ONE}), 128 or 256 (\texttt{CtaGroup.TWO}) \\
+Tile N & 8 to 256 & 8 to 256 in steps of 8 (\texttt{ONE}), 16 to 256 in steps of 16 (\texttt{TWO}) \\
+dtype contract & opcode string (\texttt{.f32.f16.f16}) & 32-bit \texttt{idesc} plus \texttt{.kind::f16} \\
+Completion & \texttt{commit\_group} / \texttt{wait\_group} (the same threads) & \texttt{tcgen05.commit} → mbarrier (any role can wait) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+When \texttt{cute.gemm} lowers \texttt{MmaF16BF16Op}, one elected lane passes six hardware operands instead of 128 accumulator registers: \texttt{[tmem\_d]} is the 32-bit TMEM address of \texttt{tCtAcc}; \texttt{desc\_a} and \texttt{desc\_b} are 64-bit SMEM descriptors for \texttt{tCrA} and \texttt{tCrB}; \texttt{idesc} is the 32-bit instruction descriptor; \texttt{\{0, 0, 0, 0\}} is the 128-bit \texttt{disable-output-lane} mask (all zeros so all 128 TMEM lanes write); and predicate \texttt{p\_accum} (\texttt{tcgen05.Field.ACCUMULATE}) selects overwrite vs.\ accumulate.
+PTX ISA 9.5 (§9.7.18.10) defines the general syntax:
+
+\begin{formula}
+tcgen05.mma.cta\_group.kind [d-tmem], a-desc, b-desc, idesc, \{ disable-output-lane \}, enable-input-d \{, scale-input-d\};\\
+.kind = \{ .kind::f16, .kind::tf32, .kind::f8f6f4 \}\quad (+ .kind::i8; the block-scaled kinds are in section~\ref{ch08:formats})
+\end{formula}
+
+Here \texttt{[d-tmem]} is the accumulator’s TMEM address; \texttt{a-desc} and \texttt{b-desc} are 64-bit SMEM descriptors encoding start address, leading/stride byte offsets, and swizzle mode (e.g.\ 128 B swizzle, \xref{ch06}{Chapter 6}); and \texttt{idesc} encodes $A$/$B$/$D$ dtypes, $M$/$N$ dimensions, and majorness (K-major has contiguous $K$; MN-major has contiguous $M$ or $N$).
+A set bit in \texttt{\{ disable-output-lane \}} suppresses writes to that TMEM lane, optional \texttt{scale-input-d} $\in [0, 15]$ scales $D$ by $2^{-\text{scale-input-d}}$ on \texttt{.kind::f16} and \texttt{.kind::tf32}, and predicate \texttt{enable-input-d} selects overwrite ($D \leftarrow A B$ when false) vs.\ accumulate ($D \leftarrow A B + D$ when true).
+Unlike register-fragment ABIs that partition larger tiles into more registers per thread, hardware-read descriptors let a single thread specify the entire tile.
+
+Instruction $K$-width \texttt{K\_inst} scales with element width to fill a 32 B (256-bit) row: 16 elements for FP16/BF16 (\texttt{.kind::f16}, plus a separate weight-stationary \texttt{.ws} convolution form), 32 elements for 8-bit \texttt{.kind::f8f6f4}, and 64 elements for 4-bit \texttt{.kind::mxf4} / \texttt{.kind::mxf4nvf4} (or 96 on \texttt{sm\_103a}; sections~\ref{ch08:sm103} and~\ref{ch08:formats}).
+Per PTX ISA 9.5 Table 48, dense \texttt{.kind::f16} accepts $64 \times N \times 16$ or $128 \times N \times 16$ ($N \in [8, 256]$ step 8) for 1-CTA, and $128 \times N \times 16$ or $256 \times N \times 16$ ($N \in [16, 256]$ step 16) for 2-CTA, issuing $N_{\text{MMA}} = B_K / K_{\text{inst}}$ MMAs per K-tile:
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Input type} & \textbf{$K_{\text{inst}}$ (elements per instruction)} & \textbf{$B_K = 64$ (MMAs per K tile)} & \textbf{$B_K = 128$ (MMAs per K tile)} & \textbf{$B_K = 256$ (MMAs per K tile)} \\
+\midrule
+FP16/BF16 (\texttt{.kind::f16}) & 16 & 4 & 8 & 16 \\
+FP8 (\texttt{.kind::f8f6f4}) & 32 & 2 & 4 & 8 \\
+FP4 (\texttt{.kind::mxf4} family) & 64 & 1 & 2 & 4 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At $K = 4096$ with FP16 and $B_K = 64$, 64 K-tiles issue 64 × 4 = 256 MMAs; only the very first sets \texttt{enable-input-d} false, so copying section~\ref{ch08:commit}’s single-tile flag into a multi-tile loop corrupts the sum (Practice~\ref{ch08:p03}).
+
+\begin{callout}{Field note: “the result is twice as large” or “the result is garbage”}
+CuTe DSL sets \texttt{tiled\_mma.set(tcgen05.Field.ACCUMULATE, k\_tile\_idx != 0)} so tile 0 overwrites: leaving it always true adds onto stale/uninitialized TMEM, whereas leaving it always false discards every prior K-step—both silently producing wrong values.
+Persistent CTAs that compute multiple output tiles must reset the flag to false at the start of every output tile.
+\end{callout}
+
+\begin{callout}{Deep Dive: the collector buffer, and an opportunity to skip re-reading A}
+PTX ISA 9.5 notes that consecutive MMAs may opportunistically cache $A$ in an internal collector buffer across multiple $B$ tiles; because reuse is not guaranteed, source SMEM must remain untouched until \texttt{tcgen05.commit} and \texttt{mbarrier} confirm completion (section~\ref{ch08:commit}).
+\end{callout}
+
+\section{TMEM: 128 lanes × 512 columns, and a new habit of allocation}\label{ch08:tmem}
+
+In CuTe Python, \texttt{cutlass.memory.TmemAllocator} (wrapping \texttt{cute.arch.alloc\_tmem} and \texttt{cute.arch.retrieve\_tmem\_ptr}) reserves columns of Blackwell’s 256 KiB/SM Tensor Memory (TMEM) for MMA accumulators, \texttt{tcgen05.commit} signals an \texttt{mbarrier} when asynchronous MMA finishes, and \texttt{tcgen05.make\_tmem\_copy} with \texttt{tcgen05.Ld32x32bOp} moves results back to registers for the epilogue.
+A 32-bit TMEM address ($\text{taddr} = \text{base} + (\text{lane} \cdot 2^{16}) + \text{col}$) packs the lane into bits 31:16 and the column into bits 15:0: element \texttt{(70, 5)} of a 128×N accumulator sits at \texttt{base + (70 << 16) + 5 = base + 0x460005} (\texttt{70 << 16 = 4,587,520 = 0x460000}), and lane 64, column 128 sits at \texttt{base + (64 << 16) + 128}.
+Standard \texttt{ld}/\texttt{st} cannot address TMEM; only \texttt{tcgen05.alloc}, \texttt{dealloc}, \texttt{mma}, \texttt{ld}, \texttt{st}, \texttt{cp}, and \texttt{shift} access it.
+
+Per PTX ISA 9.5 (§9.7.18.1), TMEM on \texttt{sm\_100a}/\texttt{sm\_100f} provides 128 rows (lanes) × 512 columns × 4 B (32-bit cells) = 262,144 B = 256 KiB per SM—matching the SM’s 65,536 × 4 B = 256 KiB register file and verified bit-for-bit on B300 (\texttt{sm\_103a}) in \texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu} (section~\ref{ch08:b300-measured}).
+Distinguish \emph{warp lanes} (0..31 within a warp, \xref{ch02}{Chapter 3}) from \emph{TMEM lanes} (storage rows 0..127): in \texttt{tcgen05.ld.32x32b}, warp lane \texttt{t} reads TMEM lane $32 q + t$ in quadrant $q = \texttt{warp\_id} \bmod 4$ (section~\ref{ch08:access-rule-a-warp-sees-only-its-own}), so element \texttt{(70, 5)} ($70 = 2 \cdot 32 + 6$, quadrant 2) goes to warp lane 6 of a warp with $\texttt{warp\_id} \bmod 4 = 2$.
+
+\subsection{How many columns one accumulator uses}\label{ch08:how-many-columns-one-accumulator-use}
+
+A 128×256×16 MMA holds 128 × 256 = 32,768 FP32 values × 4 B = 131,072 B = 128 KiB per CTA: because each row of an $M = 128$ FP32 tile maps to one lane, a 128×N accumulator consumes $N$ columns (256 of 512, half of TMEM).
+CuTe Python’s two-stage accumulator (\texttt{cute.append(acc\_shape, 2)}, “tCtAcc stage 0 | stage 1”) allocates 256 × 2 = 512 columns to double-buffer TMEM (\xref{ch07}{Chapter 8}), overlapping next-tile MMA accumulation in stage 1 with epilogue reads from stage 0.
+
+\begin{workedexample}{Sizing a two-stage $128 \times 112$ FP32 accumulator in TMEM}
+For tile width $N = 112$ and $S = 2$ double-buffered accumulator stages, each $M = 128$ row occupies one TMEM lane, so the accumulator requires $C_{\text{acc}} = N \cdot S = 112 \times 2 = 224$ columns ($128 \times 224 \times 4\text{ B} = 114{,}688\text{ B} = 112\text{ KiB}$).
+That leaves $256 - 224 = 32$ columns inside a half-SM 256-column slice—exact room for NVFP4 block-scale factors at $B_K = 256$ (section~\ref{ch08:allocation-rules-one-warp-a-power-of}).
+\end{workedexample}
+
+\subsection{Allocation rules: one warp, a power of two from 32 to 512, and always free it}\label{ch08:allocation-rules-one-warp-a-power-of}
+
+A 1-stage 128×192 FP32 accumulator needs 192 columns, which rounds up to \texttt{nCols} = 256 and leaves 64 columns unused.
+All CTAs co-resident on an SM dynamically share its 512-column TMEM pool under three PTX ISA 9.5 rules (§9.7.18.1.2, §9.7.18.7.1, enforced by CuTe Python’s \texttt{cutlass.memory.TmemAllocator} with 32-column granularity up to 512 columns/SM):
+(1) one fully active warp performs all allocations for the CTA;
+(2) \texttt{nCols} must be a power of two in $[32, 512]$ ($\texttt{nCols} = \max(32,\, 2^{\lceil \log_2 C_{\text{req}} \rceil})$); and
+(3) the CTA must \texttt{dealloc} all TMEM before exit so subsequent CTAs can claim the columns.
+\texttt{tcgen05.alloc} blocks until columns are free, writes the base TMEM address to SMEM for other warps to read, and pairs with \texttt{tcgen05.relinquish\_alloc\_permit} once a CTA finishes allocating (forbidding further allocs):
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrrrrl}
+\toprule
+\textbf{Columns needed (per CTA)} & \textbf{32} & \textbf{40} & \textbf{100} & \textbf{192} & \textbf{280} & \textbf{408} & \textbf{513} \\
+\midrule
+\texttt{nCols} (columns allocated per CTA) & 32 & 64 & 128 & 256 & 512 & 512 & Not possible (over 512) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Because any $C_{\text{req}} > 256$ (such as 280 or 408, or two 192-column stages = 384) jumps to 512, keeping accumulator plus scale factors $\le 256$ preserves 2 CTAs/SM (Practice~\ref{ch08:p01}); unscaled $N = 128$ fits $512 \div 128 = 4$ stages and $N = 256$ fits 2 stages.
+
+Block-scaled MMAs also stage per-block scale tensors SFA and SFB in TMEM (section~\ref{ch08:formats}).
+At $B_K = 256$, Colfax Part 4 gives 16 SFA + up to 32 SFB = 48 columns/CTA for NVFP4 (block16, \texttt{scale\_vec::4X}), vs.\ 8 + 16 = 24 columns/CTA for block32 (\texttt{2X}).
+Specifically, one \texttt{.kind::mxf4nvf4} MMA ($K = 64$, $M = 128$) consumes $64 \div 16 = 4$ 1-byte scales (4 B = one 32-bit TMEM cell, meeting PTX ISA 9.5 §9.7.18.10.7.2.3 4 B alignment) laid out across 4 TMEM columns (\texttt{tcgen05.make\_s2t\_copy}), so $256 \div 64 = 4$ MMAs require $4 \times 4 = 16$ SFA columns/CTA.
+Rounding SFB width to multiples of 128 lanes gives $C_{\text{SFA}} = B_K / 16$ and $C_{\text{SFB}} = (B_K / 16)\lceil N / 128 \rceil$ columns/CTA: 16 + 16 = 32 at 128×128×256, 4 + 4 = 8 at $B_K = 64, N = 128$ (where a fixed 24-column reserve wastes 16), and 16 + 32 = 48 at $B_K = 256, N = 256$ (where 24 is 24 short).
+
+\begin{callout}{The .exclusive allocation and the SM103 TMEM size}
+\texttt{tcgen05.alloc} also supports \texttt{.exclusive}, requiring only a multiple of 32 columns rather than a power of two (PTX ISA 9.5); both SM100 (B200) and SM103 (B300) cap TMEM at 512 columns/CTA = 128 × 512 × 4 B = 262,144 B = 256 KiB/SM (\texttt{Sm100TmemCapacityColumns = 512}).
+\end{callout}
+
+\subsection{Access rule: a warp sees only its own lane quadrant}\label{ch08:access-rule-a-warp-sees-only-its-own}
+
+In \texttt{tcgen05.ld.32x32b.x8}, \texttt{32x32b} loads 32 lanes × 32 bits (one column) and \texttt{.x8} repeats 8 times, delivering 8 registers per thread (32 × 8 × 4 B = 1,024 B per instruction); draining 256 columns takes 256 / 8 = 32 calls (32 × 256 × 4 B = 32 KiB per warp, 128 KiB across 4 warps), or 4 calls with \texttt{.x64} at 64 registers/thread.
+
+PTX ISA 9.5 restricts each warp to one 32-lane quadrant across all 512 columns—warp 0 to lanes 0..31, warp 1 to 32..63, warp 2 to 64..95, and warp 3 to 96..127—requiring 4 warps to drain a 128-row accumulator, with thread $t$ receiving consecutive columns of its lane.
+Quadrant assignment uses CTA warp ID modulo 4: warps 4..7 map to 0..3 and warps 2..5 map to 2, 3, 0, 1, whereas \texttt{32 * (warp\_id - 4)} underflows on warps 2 and 3; always use $32 (\texttt{warp\_id} \bmod 4)$ (Practice~\ref{ch08:p02}) with \texttt{tmem\_base + (lane << 16) + col}.
+General syntax (§9.7.18.8) is \texttt{tcgen05.ld.sync.aligned.shape.num\{.pack\}.b32 r, [taddr];} with shapes \texttt{.16x64b}, \texttt{.16x128b}, \texttt{.16x256b}, \texttt{.32x32b}, \texttt{.16x32bx2} and \texttt{.num} in \texttt{.x1}..\texttt{.x128}, followed by \texttt{tcgen05.wait::ld.sync.aligned} before reading \texttt{r} (wrapped in CuTe DSL by \texttt{tcgen05.Ld32x32bOp(tcgen05.Repetition.x64)} and \texttt{tcgen05.make\_tmem\_copy}; Figure~\ref{ch08-fig02}).
+
+\dualfigure{ch08-fig02}{TMEM per SM: 128 lanes × 512 columns × 4 B = 256 KiB/SM (shared across co-resident CTAs, max 512 columns/CTA). Each warp accesses only quadrant $q = \texttt{warp\_id} \bmod 4$ (lanes $32q..32q+31$), so four warps cooperate via \texttt{Ld32x32bOp} across two 128×256 FP32 accumulator stages.}
+
+\begin{practice}{3}{Half of the output rows are empty: a bug after moving the epilogue warps to 2, 3, 4, and 5}
+\label{ch08:p02}
+A recent pull request (PR) moved the epilogue warps because of register pressure.
+The epilogue is the step that writes results out of TMEM. Before the change, warp 0 ran TMA, warp 1 ran MMA, and warps 4 to 7 ran the epilogue.
+
+Now warps 2 to 5 run the epilogue, and a test fails after that change.
+Some output rows contain garbage or NaN (not a number), and some rows are never filled.
+
+The epilogue code is below.
+
+\begin{lstlisting}[language=Python,title={epilogue\_t2r.py · CuTe Python · review target · sm\_100a/sm\_103a}]
+# Roles: warp 0 = TMA, warp 1 = MMA, warps 2..5 = epilogue (before: 4..7)
+copy_atom = cute.make_copy_atom(tcgen05.Ld32x32bOp(tcgen05.Repetition.x8), cutlass.Float32)
+if warp_id >= 2 and warp_id <= 5:
+    w = warp_id - 4                                          # ← copied from the old code
+    for col in cutlass.range(0, 256, 8):
+        # Low-level TMEM lane address: upper 16 bits = 32*w (uint32), lower 16 bits = col
+        taddr = tmem_d + (cutlass.Uint32(32 * w) << 16) + col
+        cute.copy(copy_atom, tmem_slice_at(taddr), r_frag)   # lowers to tcgen05.ld.32x32b.x8
+        cute.arch.fence_view_async_tmem_load()               # lowers to tcgen05.wait::ld
+        store_row_chunk(32 * w + lane_id, col, r_frag)       # row number = 32*w + lane
+\end{lstlisting}
+
+(a) Which TMEM lane quadrant can each epilogue warp access?
+(b) In the code, what are w and the first lane for warps 2, 3, 4, and 5?
+Which values are legal, and which rows can no warp read?
+
+(c) Fix the code.
+Choose a form that stays safe if the warp roles change again.
+
+(d) How many times does one warp call \texttt{tcgen05.ld} to empty a 128×256 accumulator, and how many bytes does it read?
+What is the TMEM address of element (70, 5)?
+
+In the fixed code, which warp reads that element?
+Why can no warp read it in the buggy code?
+
+\begin{solution}
+On B300, \texttt{labs/ch08\_tmem\_lifecycle\_cute\_b300.py} (\texttt{BUG(warps2..5 w=warp-4)} mode, section~\ref{ch08:b300-measured}) reproduces this exact symptom:
+Rows 0 to 63 of each tile are correct, and rows 64 to 127 are wrong: 524,288 of 1,048,576 elements at 1024 × 1024 × 1024.
+
+Goal: find why half of the output rows stay empty, then fix the code so that every row is written.
+You need one rule first.
+The 128 TMEM lanes form four lane quadrants of 32 lanes each (section~\ref{ch08:access-rule-a-warp-sees-only-its-own}).
+
+Each warp reads just one quadrant, the one picked by its warp id modulo 4 ($q = \texttt{warp\_id} \bmod 4$).
+The warp id modulo 4 is the remainder after dividing the warp id by 4.
+Quadrant q covers lanes $[32q,\, 32q + 31]$.
+
+(a) Goal: find the quadrant of each epilogue warp.
+Take the warp id modulo 4, then apply the quadrant range above.
+
+Warp 2 gives 2 \% 4 = 2, so it reads quadrant 2, which is lanes 64–95.
+Warp 3 gives 3 \% 4 = 3, so it reads lanes 96–127.
+
+Warp 4 gives 4 \% 4 = 0, so it reads lanes 0–31.
+Warp 5 gives 5 \% 4 = 1, so it reads lanes 32–63.
+
+(b) Goal: see what the buggy code computes.
+It sets \texttt{w} = warp\_id − 4 and the first lane to 32 × \texttt{w}.
+The table shows the values for each warp.
+
+\begin{tablewrap}
+\begin{tabular}{lllrl}
+\toprule
+\textbf{Warp} & \textbf{w = warp\_id − 4} & \textbf{First lane = 32 × w} & \textbf{Lanes the warp can read (from (a))} & \textbf{Legal?} \\
+\midrule
+2 & −2 & −64 & 64–95 & No \\
+3 & −1 & −32 & 96–127 & No \\
+4 & 0 & 0 & 0–31 & Yes \\
+5 & 1 & 32 & 32–63 & Yes \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Warps 4 and 5 keep the old numbers, so their formula gives correct lanes.
+Warps 2 and 3 get negative first lanes, which are not legal.
+
+In the listing, \texttt{cutlass.Uint32(32 * w)} converts \texttt{32 * w} to an unsigned 32-bit integer.
+When \texttt{w = -2}, \texttt{cutlass.Uint32(-64)} wraps to \texttt{0xFFFFFFC0} in unsigned 32-bit arithmetic.
+After the shift by 16, the lane field holds 0xFFC0 = 65,472.
+TMEM has lanes 0 to 127, so this lane does not exist, and the read returns garbage or NaN.
+
+Rows 64–127 cannot be read.
+Those rows sit in quadrants 2 and 3, and only warps 2 and 3 can read those quadrants.
+Both warps compute a wrong address, so the rows stay unread.
+
+The write side is wrong too.
+The output row for a store is 32 × w + lane.
+When w is −2 or −1, the row number falls between −64 and −1, which is outside the output buffer.
+
+Rows 64–127 are never written, so they keep old values or stay empty.
+The symptom matches the report: rows 0–63 are correct, and rows 64–127 are garbage or empty.
+
+(c) Goal: fix the address formula so that it follows the quadrant rule.
+The root cause is that the code takes the quadrant from warp\_id − 4.
+The hardware takes it from warp id modulo 4.
+
+Set q = warp\_id \% 4, and set the first lane to 32 × q.
+Warp 2 gets q = 2 and first lane 64, and warp 3 gets q = 3 and first lane 96.
+
+Warp 4 gets q = 0 and first lane 0, and warp 5 gets q = 1 and first lane 32.
+Each of the four quadrants is covered once.
+
+\begin{lstlisting}[language=Python,title={epilogue\_t2r\_fixed.py · CuTe Python · fixed}]
+copy_atom = cute.make_copy_atom(tcgen05.Ld32x32bOp(tcgen05.Repetition.x8), cutlass.Float32)
+if warp_id >= 2 and warp_id <= 5:
+    q = warp_id % 4                                          # TMEM lane quadrant = warp_id % 4
+    for col in cutlass.range(0, 256, 8):
+        taddr = tmem_d + (cutlass.Uint32(32 * q) << 16) + col
+        cute.copy(copy_atom, tmem_slice_at(taddr), r_frag)   # lowers to tcgen05.ld.32x32b.x8
+        cute.arch.fence_view_async_tmem_load()               # lowers to tcgen05.wait::ld
+        store_row_chunk(32 * q + lane_id, col, r_frag)       # row number = 32*q + lane
+# Idiomatic CuTe Python: tcgen05.make_tmem_copy(copy_atom, tAcc).get_slice(tidx) computes q = warp_id % 4 automatically.
+\end{lstlisting}
+
+This formula also works when the epilogue warps are 4 to 7, because they map to quadrants 0 to 3.
+The formula therefore stays correct when the roles change.
+
+One condition applies: the epilogue warps need four different values of warp id modulo 4 within the CTA. For example, warps 2, 3, 4, and 6 map to quadrants 2, 3, 0, and 2.
+Then quadrant 1 has no reader, and quadrant 2 has two.
+
+(d) Goal: count the work of one warp, then find the address and the reader of element (70, 5).
+Start with the work.
+One warp reads 32 lanes × 256 columns × 4 B per element = 32,768 B, which is 32 KiB.
+
+The instruction \texttt{.32x32b.x8} reads 8 columns per call (section~\ref{ch08:access-rule-a-warp-sees-only-its-own}).
+So one warp needs 256 ÷ 8 = 32 calls, and each thread receives 8 registers per call.
+
+Next, the address of element (70, 5).
+In TMEM, the upper 16 bits of an address hold the lane, and the lower 16 bits hold the column.
+The row is the lane, so element (70, 5) is lane 70, column 5.
+
+Lane 70 is 0x46 in hexadecimal.
+Shifting it left by 16 bits gives 0x460000 (= 4,587,520).
+Adding column 5 gives \texttt{tmem\_d + 0x460005}.
+
+In the fixed code, lane 70 ÷ 32 = 2 with remainder 6.
+So the element sits in quadrant 2.
+The warp with warp id modulo 4 = 2 is warp 2, and its thread 6 receives the value.
+
+The buggy code has no reader for this element.
+Warp 2 is the only epilogue warp that can read quadrant 2, but it builds the address for lane −64 instead.
+Warp 6 is not an epilogue warp in this layout.
+
+Common wrong paths:
+
+\begin{itemize}
+\item Changing w to warp\_id − 2.
+Warp 2 then starts at lane 0, which looks right.
+But warp 2 can read only quadrant 2 (lanes 64–95), so lanes 0–31 stay out of its reach.
+\item Using only 2 epilogue warps to save registers.
+All four lane quadrants must be read, so a 128-row accumulator needs four warps.
+\item Believing that the bug stops the program.
+The code builds and runs, and only some rows come out wrong.
+A small-input test that checks every row against a CPU result exposes it.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{Completion signal: \texttt{tcgen05.commit} + mbarrier, and two fences}\label{ch08:commit}
+
+Because \texttt{tcgen05.mma} returns immediately upon issue, reading TMEM on the next line races an in-flight MMA.
+\texttt{tcgen05.commit} (called in CuTe Python via \texttt{tcgen05.commit(mbar\_ptr, mask, cta\_group)} or managed automatically by \texttt{PipelineTmaUmma}) does not stall the thread; it instructs hardware to arrive once on a shared-memory \texttt{mbarrier} (\xref{ch07}{Chapter 8}) after all prior asynchronous \texttt{tcgen05} operations issued by this thread complete:
+
+\begin{formula}
+tcgen05.commit.cta\_group::1.mbarrier::arrive::one.shared::cluster.b64 [mbar];
+\end{formula}
+
+Commits serve two pipeline handoffs: \textbf{SMEM stage release} (allowing TMA to overwrite $A$/$B$ buffers once the collector buffer finishes, section~\ref{ch08:tcgen05}) and \textbf{accumulator completion} (allowing epilogue warps to read TMEM after the final K-tile), organized across four barriers:
+
+\begin{tablewrap}
+\begin{tabular}{lll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{barrier} & \textbf{Arrives (raises the flag)} & \textbf{Waits for it} & \textbf{Meaning} \\
+\midrule
+\texttt{tma2mma} & TMA (complete\_tx) & MMA issuing thread & The A and B stages are full \\
+\texttt{mma2tma} & \texttt{tcgen05.commit} & TMA producer & The A and B stages are empty \\
+\texttt{mma2ld} & \texttt{tcgen05.commit} & Epilogue warpgroup & Accumulation is done, TMEM can be read \\
+\texttt{ld2mma} & Arrive from the 128 epilogue threads & MMA issuing thread & TMEM is empty, the next tile can accumulate \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+CuTe Python’s \texttt{cutlass.pipeline.PipelineTmaUmma} pairs \texttt{tma2mma} and \texttt{mma2tma}, issuing commits inside \texttt{with cute.arch.elect\_one(): tcgen05.commit(mbar\_ptr, mask, cta\_group)}; 2-CTA mode passes \texttt{tcgen05.CtaGroup.TWO}, and cluster multicast passes the 16-bit \texttt{mask} (\texttt{.multicast::cluster}).
+
+Because \texttt{tcgen05} executes on an asynchronous proxy separate from normal thread order (\xref{ch03}{Chapter 4}), \texttt{mbarrier} or \texttt{cute.arch.sync\_threads()} alone is insufficient; PTX ISA 9.5 requires \texttt{tcgen05.fence::before\_thread\_sync} before entering a barrier that hands off TMEM state, and \texttt{tcgen05.fence::after\_thread\_sync} after a barrier wait before issuing \texttt{tcgen05.ld} or the next \texttt{tcgen05.mma} (needed only around pending \texttt{tcgen05} work, not ordinary SMEM reads).
+In the CuTe Python lifecycle below, \texttt{pipeline.NamedBarrier(barrier\_id, num\_threads)} synchronizes a thread subgroup via hardware \texttt{bar.sync}, \texttt{cutlass.range} drives device-side dynamic or fully unrolled (\texttt{unroll\_full=True}) loops, \texttt{cute.arch.fence\_view\_async\_tmem\_load()} emits \texttt{tcgen05.wait::ld}, and \texttt{cute.autovec\_copy} vectorizes the register-to-GMEM epilogue store:
+
+\begin{lstlisting}[language=Python,title={labs/ch08\_tmem\_lifecycle\_cute\_b300.py · CuTe Python (nvidia-cutlass-dsl 4.9.0) · sm\_103a · B300-verified}]
+# (0) Init mbarriers (1 arrival each) and TMEM allocator (wraps arch.alloc_tmem / retrieve_tmem_ptr)
+if warp_idx == 0:
+    with cute.arch.elect_one():
+        cute.arch.mbarrier_init(tma_mbar, 1)
+        cute.arch.mbarrier_init(mma_mbar, 1)
+cute.arch.mbarrier_init_fence()
+
+tmem_barrier = pipeline.NamedBarrier(barrier_id=1, num_threads=128)
+tmem_holding_buf = smem.allocate_array(cutlass.Int32, 1)
+tmem = cutlass.memory.TmemAllocator(
+    tmem_holding_buf, barrier_for_retrieve=tmem_barrier, allocator_warp_id=0
+)
+
+# (1) Alloc: warp 0 runs tcgen05.alloc(256) (128x256 FP32 accumulator) and publishes ptr via NamedBarrier
+tmem.allocate(256)
+tmem.wait_for_alloc()
+tmem_ptr = tmem.retrieve_ptr(cutlass.Float32)
+tCtAcc = cute.make_tensor(tmem_ptr, tiled_mma.make_fragment_C(acc_shape).layout)
+
+# (2) + (3) Mainloop: TMA load -> 4x tcgen05.mma along K -> tcgen05.commit -> mbarrier_wait
+phase = cutlass.Int32(0)
+for k_tile in cutlass.range(num_k_tiles):
+    # (TMA producer on warp 0 fills sA, sB and arrives on tma_mbar; omitted for brevity)
+    cute.arch.mbarrier_wait(tma_mbar, phase)
+    if warp_idx == 0:
+        for kblk in cutlass.range(num_kblks, unroll_full=True):
+            tiled_mma.set(tcgen05.Field.ACCUMULATE, (k_tile != 0) or (kblk != 0))
+            cute.gemm(tiled_mma, tCtAcc, tCrA[None, None, kblk, 0], tCrB[None, None, kblk, 0], tCtAcc)
+        with cute.arch.elect_one():
+            tcgen05.commit(mma_mbar, None, tcgen05.CtaGroup.ONE)  # arrives on mma_mbar when MMAs finish
+    cute.arch.mbarrier_wait(mma_mbar, phase)
+    phase = phase ^ 1
+
+# (4) Epilogue: relinquish alloc permit, TMEM -> RMEM via tcgen05.Ld32x32bOp(x8), then store to GMEM
+tmem.relinquish_alloc_permit()
+cute.arch.fence_view_async_tmem_load()                            # lowers to tcgen05.fence::after_thread_sync
+copy_atom_t2r = cute.make_copy_atom(tcgen05.Ld32x32bOp(tcgen05.Repetition.x8), cutlass.Float32)
+tiled_copy_t2r = tcgen05.make_tmem_copy(copy_atom_t2r, tCtAcc[((None, None), 0, 0)])
+thr_copy_t2r = tiled_copy_t2r.get_slice(tidx)
+tTR_tAcc = thr_copy_t2r.partition_S(tCtAcc[((None, None), 0, 0)])
+tTR_gC   = thr_copy_t2r.partition_D(tCgC[((None, None), 0, 0)])
+tTR_rAcc = cute.make_rmem_tensor(tTR_gC.shape, cutlass.Float32)
+cute.copy(tiled_copy_t2r, tTR_tAcc, tTR_rAcc)                     # lowers to tcgen05.ld.32x32b.x8
+cute.arch.fence_view_async_tmem_load()                            # lowers to tcgen05.wait::ld
+cute.autovec_copy(tTR_rAcc, tTR_gC)
+
+# (5) Sync all 128 threads before deallocating TMEM (lowers to tcgen05.dealloc)
+cute.arch.sync_threads()
+tmem.free(tmem_ptr)
+\end{lstlisting}
+
+\texttt{labs/ch08\_tmem\_lifecycle\_cute\_b300.py} executes these five steps on B300 (section~\ref{ch08:b300-measured}): (1) \texttt{TmemAllocator.allocate(256)} runs \texttt{tcgen05.alloc} on warp 0 and publishes the TMEM base pointer across \texttt{NamedBarrier} with the required async proxy fences; (2) warp 0 issues 4 MMAs per K-tile via \texttt{cute.gemm} (which lowers \texttt{elect.sync} internally) with \texttt{ACCUMULATE = (k\_tile != 0) or (kblk != 0)}; (3) \texttt{tcgen05.commit} schedules arrival on \texttt{mma\_mbar}; (4) warps 0..3 drain their TMEM quadrants ($q = \texttt{warp\_idx} \bmod 4$) via \texttt{tcgen05.make\_tmem\_copy(Ld32x32bOp(Repetition.x8))} and \texttt{fence\_view\_async\_tmem\_load()}; and (5) \texttt{tmem.free(tmem\_ptr)} deallocates all 256 columns after \texttt{cute.arch.sync\_threads()}.
+
+\dualfigureunnumbered{ch08-tmem-lifecycle}{Order of events in the five-step CuTe Python TMEM lifecycle (\texttt{labs/ch08\_tmem\_lifecycle\_cute\_b300.py}): \texttt{mbarrier\_init(mma\_mbar, 1)} + \texttt{mbarrier\_init\_fence()}, \texttt{TmemAllocator.allocate(256)}, four \texttt{cute.gemm} slices (\texttt{ACCUMULATE = False} then \texttt{True}), \texttt{tcgen05.commit(mma\_mbar)}, warps 0..3 draining quadrants via \texttt{Ld32x32bOp(x8)} + \texttt{autovec\_copy}, and \texttt{tmem.free(tmem\_ptr)}.}
+
+\begin{callout}{Danger: if any step in this order is missing}
+\textbf{(a)} Missing commit wait before \texttt{tcgen05.ld}: reads stale or half-accumulated TMEM, causing intermittent wrong values or NaNs.
+\textbf{(b)} Missing \texttt{tcgen05.wait::ld}: converts or stores unfilled destination registers.
+\textbf{(c)} Early \texttt{dealloc} before epilogue completion: lets a co-resident CTA claim and overwrite active columns.
+\textbf{(d)} Missing \texttt{dealloc} before kernel exit: illegal under PTX ISA.
+\textbf{(e)} Mixing \texttt{CtaGroup.ONE} (\texttt{cta\_group::1}) and \texttt{CtaGroup.TWO} (\texttt{::2}) in one kernel: forbidden by PTX ISA 9.5 (noted also in the FlashAttention-4 blog, \xref{ch09:fa4}{Chapter 11, section 6}).
+\end{callout}
+
+\begin{workedexample}{Counting \texttt{tcgen05.commit} arrivals and stage phases across $K = 512$}
+Suppose a 1-CTA BF16 kernel ($K_{\text{inst}} = 16$, $B_K = 64$) reduces $K = 512$ across a 4-stage SMEM ring ($S = 4$).
+The loop runs $512 / 64 = 8$ K-tiles, issuing $64 / 16 = 4$ \texttt{tcgen05.mma} instructions per tile ($8 \times 4 = 32$ MMAs total, with \texttt{enable-input-d} false once on tile 0, $k = 0$, and true on the remaining 31).
+Each tile ends with 1 \texttt{tcgen05.commit} onto \texttt{mma2tma[tile $\bmod 4$]} (8 stage-release commits cycling stages $0,1,2,3$ through parity phases 0 and 1), followed by 1 final \texttt{tcgen05.commit} onto \texttt{mma\_done\_bar} for the epilogue warpgroup.
+\end{workedexample}
+
+\begin{practice}{3}{Wrong results for long K: trace the accumulate flag with one small example}
+\label{ch08:p03}
+Section~\ref{ch08:commit} showed a teaching skeleton for one K tile.
+K is the inner dimension of the matrix product.
+This kernel runs a K loop over many K tiles, with BF16 inputs, \texttt{BK = 64}, and \texttt{K\_inst = 16} (the K size of one MMA instruction).
+
+With K = 4096, the loop runs 64 K tiles.
+The single-tile test (K = 64) passes, but at K = 4096 the result differs a lot from the CPU reference.
+
+\begin{lstlisting}[language=Python,title={mainloop\_flag.py · CuTe Python · review target}]
+for tile in cutlass.range(k_tiles):                          # k_tiles = 64
+    cute.arch.mbarrier_wait(full_bar[stage], phase)          # the A/B stage is full
+    for k in cutlass.range(4, unroll_full=True):             # BK / K_inst = 4 times
+        tiled_mma.set(tcgen05.Field.ACCUMULATE, k != 0)      # ← (A)
+        cute.gemm(tiled_mma, tCtAcc, tCrA[None, None, k, stage], tCrB[None, None, k, stage], tCtAcc)
+    with cute.arch.elect_one():
+        tcgen05.commit(empty_bar[stage])                     # release the stage
+    stage = (stage + 1) % STAGES
+    if stage == 0:
+        phase ^= 1
+\end{lstlisting}
+
+(a) How many MMAs does this loop issue, and how many of them set the flag to false (overwrite)?
+What is the correct count?
+
+(b) Take a tiny example with A = [1 2 3 4], B = [5 6 7 8]$^{\mathsf{T}}$, BK = 2, and K\_inst = 1.
+Find the final D for four flag settings: the correct flags, the flag in (A), always true, and always false.
+For always true, start from an old TMEM value of 100.
+
+(c) Which part of K does (A) reflect, and what fraction is that when K = 4096?
+(d) Fix the code, and say what must happen when a persistent kernel moves to the next output tile.
+
+\begin{solution}
+On B300, \texttt{labs/ch08\_tmem\_lifecycle\_cute\_b300.py} (\texttt{BUG(accum kblk!=0)} mode, section~\ref{ch08:b300-measured}) reproduces this bug directly: 1,041,829 of 1,048,576 elements wrong at $1024 \times 1024 \times 1024$ (while a single K-tile at $K = 64$ passes).
+
+Goal: find why the result is wrong only for long K, then fix the flag.
+The accumulate flag controls D, which is the output accumulator in TMEM.
+
+When the flag is false, the MMA overwrites D with A·B. When the flag is true, the MMA adds A·B to D (section~\ref{ch08:tcgen05}).
+Only the first MMA of an output tile must overwrite.
+
+A small example tests this rule with numbers.
+A large K is too long to check by hand, so the example keeps the same structure with fewer values.
+
+(a) Goal: count the MMAs, then count the false flags.
+K has 64 tiles.
+Each tile issues BK ÷ K\_inst = 64 ÷ 16 = 4 MMAs, so the total is 64 × 4 = 256 MMAs.
+
+The flag in (A) is k != 0.
+It is false on the first MMA of each tile, so there are 64 false flags.
+Correct code needs one false flag per output tile, on its first MMA.
+
+(b) Goal: compare four flag methods on the tiny example.
+Here A = [1 2 3 4], B = [5 6 7 8]$^{\mathsf{T}}$, BK = 2, and K\_inst = 1.
+Each tile has 2 ÷ 1 = 2 MMAs, so K = 4 gives 2 tiles and 4 MMAs in total.
+
+Each MMA adds one product: 1·5 = 5, 2·6 = 12, 3·7 = 21, and 4·8 = 32.
+Tile 0 handles 5 and 12, and tile 1 handles 21 and 32.
+The correct answer is 5 + 12 + 21 + 32 = 70.
+
+The table uses T for accumulate (add to D) and F for overwrite (replace D).
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.34\linewidth}l}
+\toprule
+\textbf{Method} & \textbf{Flags (4 MMAs)} & \textbf{Change of D} & \textbf{Final D} \\
+\midrule
+Correct & F, T, T, T & 5 → 5 + 12 = 17 → 17 + 21 = 38 → 38 + 32 = 70 & 70 \\
+(A) \texttt{k != 0} & F, T, F, T & 5 → 17 → \emph{21} (overwritten) → 21 + 32 = 53 & 53 \\
+Always true (old D = 100) & T, T, T, T & 100 + 5 = 105 → 117 → 138 → 170 & 170 (= 70 + 100) \\
+Always false & F, F, F, F & 5 → 12 → 21 → 32 (overwritten each time) & 32 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Only the correct flags give 70.
+The flag in (A) gives 53, because the third MMA overwrites D and erases the first tile.
+
+The always-true method starts from the old value 100, so its answer is 70 + 100 = 170.
+The always-false method keeps only the last product, 32.
+
+(c) Goal: say which part of K the (A) flag keeps.
+The first MMA of tile 1, which is the third MMA, overwrites D. So the sum of 17 from tile 0 is lost.
+
+Only the products of tile 1 remain: 21 + 32 = 53.
+So (A) keeps only the last K tile.
+When K = 4096, that tile covers 64 of the 4096 values, which is 64 ÷ 4096 = 1/64 of K.
+
+K = 64 has one tile, so the single-tile test never reaches a second tile.
+That tile covers the whole K range, so the test had no way to show the bug.
+
+(d) Goal: fix the flag so that it is false only on the first MMA of each output tile.
+In a single output tile, the rule is \texttt{accumulate = (tile != 0) or (k != 0)}.
+That is false only when tile = 0 and k = 0.
+
+A persistent kernel runs many output tiles on one CTA. So it uses a variable \texttt{first} that resets for each output tile, as the code below does.
+
+\begin{lstlisting}[language=Python,title={mainloop\_flag\_fixed.py · CuTe Python · fixed}]
+# set first = True at the start of each output tile
+first = True
+for tile in cutlass.range(k_tiles):
+    cute.arch.mbarrier_wait(full_bar[stage], phase)
+    for k in cutlass.range(4, unroll_full=True):
+        tiled_mma.set(tcgen05.Field.ACCUMULATE, not first)   # overwrite only on the first MMA of this output tile
+        cute.gemm(tiled_mma, tCtAcc, tCrA[None, None, k, stage], tCrB[None, None, k, stage], tCtAcc)
+        first = False
+    with cute.arch.elect_one():
+        tcgen05.commit(empty_bar[stage])
+    stage = (stage + 1) % STAGES
+    if stage == 0:
+        phase ^= 1
+\end{lstlisting}
+
+A persistent kernel keeps one CTA working through many output tiles in turn.
+When the CTA moves to the next output tile, it must set \texttt{first} back to true.
+Then the first MMA of that tile is overwrite again.
+
+Without this reset, new partial sums add onto the old value that stays in TMEM. The always-true row of the table (old D = 100) shows this effect.
+With a 2-stage accumulator, track the first MMA separately for each accumulator stage.
+
+Common wrong paths:
+
+\begin{itemize}
+\item “It compiles and does not crash, so it is correct.” This bug raises no error.
+\item Copying the section~\ref{ch08:commit} skeleton, \texttt{accumulate = (k != 0)}, into a K loop.
+That skeleton handles only one K tile.
+\item Blaming numerical precision for the odd result.
+Rounding error is tiny here.
+This bug instead drops or doubles whole partial sums.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{Full pipelined UMMA in CuTe Python: putting TMA, TMEM, and \texttt{tcgen05} together}\label{ch08:cute-dsl}
+
+Combining sections~\ref{ch08:tcgen05}--\ref{ch08:commit} with \xref{ch07}{Chapter 8}’s TMA pipeline yields the production CuTe Python UMMA pattern (\texttt{nvidia-cutlass-dsl 4.9.0}), which powers kernels such as FlashAttention-4 (\xref{ch09:fa4}{Chapter 11, section 6}) while cutting compile times 20 to 30× over C++ template instantiation.
+In the official \emph{tcgen05 programming guide} “Complete Workflow” below (TMA producer and pipeline setup shown next), the \texttt{@cute.jit} host launcher builds the \texttt{MmaF16BF16Op}, swizzled SMEM layouts, and TMA atoms before launching the \texttt{@cute.kernel} mainloop and T2R epilogue:
+
+\begin{lstlisting}[language=Python,title={blackwell\_gemm\_dsl.py · CuTe DSL (CUTLASS DSL 4.x) · sm\_100a/sm\_103a · skeleton based on the official guide}]
+import cutlass
+import cutlass.cute as cute
+from cutlass.cute.nvgpu import cpasync, tcgen05, OperandMajorMode
+import cutlass.utils.blackwell_helpers as sm100_utils
+
+mma_tiler_mnk = (128, 256, 64)   # CTA tile: M=128, N=256, BK=64  → 4 MMAs along K (K_inst=16)
+num_stages    = 4                # A/B SMEM stages (16 KiB + 32 KiB = 48 KiB per stage)
+
+@cute.jit                                            # ── host: runs in Python, builds and launches the kernel
+def host_function(a: cute.Tensor, b: cute.Tensor, c: cute.Tensor):
+    # (1) Describe one hardware instruction: tcgen05.mma.cta_group::1.kind::f16, 128x256x16
+    op = tcgen05.MmaF16BF16Op(
+        cutlass.Float16, cutlass.Float32,            # A/B dtype, accumulator dtype (FP32 in TMEM)
+        (128, 256, 16),                              # instruction shape (M, N, K)
+        tcgen05.CtaGroup.ONE,                        # 1-CTA. TWO means a CTA pair (M = 128/256)
+        tcgen05.OperandSource.SMEM,                  # A from an SMEM descriptor (TMEM also works)
+        OperandMajorMode.K, OperandMajorMode.K)      # A and B are both K-major
+    tiled_mma = cute.make_tiled_mma(op)              # The tcgen05 atom is large, so the tiled MMA is usually "trivial"
+
+    # (2) Staged SMEM layout with a 128B swizzle (Chapter 6)
+    a_smem_layout = sm100_utils.make_smem_layout_a(tiled_mma, mma_tiler_mnk, a.element_type, num_stages)
+    b_smem_layout = sm100_utils.make_smem_layout_b(tiled_mma, mma_tiler_mnk, b.element_type, num_stages)
+
+    # (3) GMEM → SMEM TMA atom (Chapter 8). For 2-CTA, use CtaGroup.TWO
+    copy_op = cpasync.CopyBulkTensorTileG2SOp(tcgen05.CtaGroup.ONE)
+    tma_a = cute.nvgpu.make_tiled_tma_atom_A(copy_op, a, a_smem_layout, mma_tiler_mnk, tiled_mma)
+    tma_b = cute.nvgpu.make_tiled_tma_atom_B(copy_op, b, b_smem_layout, mma_tiler_mnk, tiled_mma)
+
+    grid = cute.ceil_div((*c.layout.shape, 1), mma_tiler_mnk[:2])
+    kernel(tiled_mma, tma_a, tma_b, c).launch(grid=grid, block=(128, 1, 1))
+
+@cute.kernel                                         # ── device: compiled to GPU code
+def kernel(tiled_mma: cute.TiledMma, tma_a: cpasync.TmaInfo, tma_b: cpasync.TmaInfo, mC: cute.Tensor):
+    bidx, bidy, _ = cute.arch.block_idx()
+    mma_coord_mnk = (bidx, bidy, None)
+    mA, mB = tma_a.tma_tensor, tma_b.tma_tensor      # Global tensors live inside the TMA descriptor
+
+    smem = cutlass.memory.SmemAllocator()
+    sA = smem.allocate_tensor(...)                   # Staged SMEM for A and B (+ pipeline barriers)
+    sB = smem.allocate_tensor(...)
+    tmem = cutlass.memory.TmemAllocator(...)
+    tmem.allocate(num_columns=256)                   # tcgen05.alloc: a power of two from 32 to 512; one 128×256 FP32 accumulator = 256 columns
+
+    # CTA tile → MMA partition (local_tile / partition from Chapter 2)
+    gA = cute.local_tile(mA, mma_tiler_mnk, mma_coord_mnk, proj=(1, None, 1))   # (BM, BK, k)
+    gB = cute.local_tile(mB, mma_tiler_mnk, mma_coord_mnk, proj=(None, 1, 1))   # (BN, BK, k)
+    gC = cute.local_tile(mC, mma_tiler_mnk, mma_coord_mnk, proj=(1, 1, None))   # (BM, BN)
+    thr_mma = tiled_mma.get_slice(0)
+    tCgA, tCgB, tCgC = thr_mma.partition_A(gA), thr_mma.partition_B(gB), thr_mma.partition_C(gC)
+
+    tCrA = tiled_mma.make_fragment_A(sA)             # "fragment" here is a view of the SMEM descriptor, not register values
+    tCrB = tiled_mma.make_fragment_B(sB)
+    acc_shape = tiled_mma.partition_shape_C(mma_tiler_mnk[:2])     # (MMA, 1, 1) = 128x256
+    tCtAcc = tiled_mma.make_fragment_C(acc_shape)                  # only the layout is set
+    tmem.wait_for_alloc()
+    tmem_ptr = tmem.retrieve_ptr(cutlass.Float32)                  # Read the TMEM address written to SMEM
+    tCtAcc = cute.make_tensor(tmem_ptr, tCtAcc.layout)             # The accumulator is now a TMEM tensor
+
+    # (The TMA producer warp and the single-thread MMA issue are left out of this skeleton)
+    num_k_tiles = cute.size(gA, mode=[2])
+    for k_tile_idx in cutlass.range(num_k_tiles):
+        # (TMA producer side: tAgA[k] → tAsA[stage], tBgB[k] → tBsB[stage] - omitted)
+        ab_full = ab_consumer.wait_and_advance()     # PipelineTmaUmma: wait until the data arrives
+        tiled_mma.set(tcgen05.Field.ACCUMULATE, k_tile_idx != 0)   # The first tile overwrites!
+        tile_crd = (None, None, None, ab_full.index)
+        cute.gemm(tiled_mma, tCtAcc, tCrA[tile_crd], tCrB[tile_crd], tCtAcc)   # async tcgen05.mma
+        ab_full.release()                            # tcgen05.commit → return the SMEM stage
+
+    # Wait on the accumulation-done barrier (MMA → epilogue; tcgen05.commit arrives on it)
+    # epilogue: TMEM → RMEM (tcgen05.ld.32x32b.x64) → GMEM
+    copy_atom_t2r = cute.make_copy_atom(tcgen05.Ld32x32bOp(tcgen05.Repetition.x64), cutlass.Float32)
+    tiled_copy_t2r = tcgen05.make_tmem_copy(copy_atom_t2r, tCtAcc[(None, None), 0, 0])
+    thr_copy_t2r = tiled_copy_t2r.get_slice(tidx)
+    tTR_tAcc = thr_copy_t2r.partition_S(tCtAcc)      # TMEM slice this thread reads (its own lane)
+    tTR_gC   = thr_copy_t2r.partition_D(tCgC)        # GMEM location for the same slice
+    tTR_rAcc = cute.make_rmem_tensor(tTR_gC[None, None, 0].shape, cutlass.Float32)
+    # for i ...: cute.copy(tiled_copy_t2r, tTR_tAcc[None, None, i], tTR_rAcc) → convert → store
+    # tmem.relinquish_alloc_permit(); tmem.free(...)   # after the epilogue finishes
+\end{lstlisting}
+
+Variable prefixes encode storage tier and partition role: \texttt{tCgX} is a $C$-tile GMEM partition, \texttt{sX} an SMEM tensor, \texttt{tCrA}/\texttt{tCrB} whole-tile SMEM descriptor views (not per-thread register fragments, matching section~\ref{ch08:tcgen05}), \texttt{tCtAcc} the TMEM accumulator, and \texttt{tTR\_*} TMEM-to-RMEM (T2R) epilogue partitions.
+In \texttt{local\_tile}, \texttt{proj} masks \texttt{(BM, BN, BK)}—\texttt{(1, None, 1)} selects $(M, K)$ for $A$ yielding \texttt{(BM, BK, k)} across $k$ K-tiles, \texttt{(None, 1, 1)} selects $(N, K)$ for $B$, and \texttt{(1, 1, None)} selects $(M, N)$ for $C$.
+The omitted \texttt{tidx}, \texttt{ab\_consumer}, and \texttt{allocate\_tensor} arguments appear in the runnable \texttt{DenseGemmKernel} (\texttt{examples/python/CuTeDSL/cute/blackwell/kernel/dense\_gemm/dense\_gemm.py}, CUTLASS v4.6.1 commit \texttt{e05f953}, lines 509, 532, 566, 590, 719–720, 772–773, and 787, executed by \texttt{labs/ch08\_tcgen05\_cute\_dsl\_b300.py}):
+
+\begin{lstlisting}[language=Python,title={dense\_gemm.py · CuTe Python (nvidia-cutlass-dsl 4.9.0) · PipelineTmaUmma and TmemAllocator wiring}]
+tidx, _, _ = cute.arch.thread_idx()
+smem = cutlass.memory.SmemAllocator()
+ab_mbar_buf = smem.allocate_array(cutlass.Int64, self.num_ab_stage * 2)
+tmem_holding_buf = smem.allocate_array(cutlass.Int32, 1)
+tmem_dealloc_mbar = smem.allocate_array(cutlass.Int64, 1)
+...
+ab_producer, ab_consumer = pipeline.PipelineTmaUmma.create(
+    barrier_storage=ab_mbar_buf,
+    num_stages=self.num_ab_stage,
+    producer_group=ab_pipeline_producer_group,
+    consumer_group=ab_pipeline_consumer_group,
+    tx_count=self.num_tma_load_bytes,
+    cta_layout_vmnk=cluster_layout_vmnk,
+    defer_sync=True,
+).make_participants()
+...
+tmem = cutlass.memory.TmemAllocator(
+    tmem_holding_buf,
+    barrier_for_retrieve=tmem_alloc_barrier,
+    is_two_cta=use_2cta_instrs,
+    two_cta_tmem_dealloc_mbar_ptr=tmem_dealloc_mbar,
+)
+...
+sA = smem.allocate_tensor(
+    element_type=self.a_dtype,
+    layout=a_smem_layout_staged.outer,
+    byte_alignment=128,
+    swizzle=a_smem_layout_staged.inner,
+)
+...
+# Conditionally wait for AB buffer empty
+producer_handle = ab_producer.acquire_and_advance()
+...
+# Conditionally wait for AB buffer full
+consumer_handle = ab_consumer.wait_and_advance(peek_ab_full_status)
+...
+consumer_handle.release()
+\end{lstlisting}
+
+\begin{callout}{In the DSL, do not wrap the MMA in elect\_one}
+Per \texttt{cute.nvgpu.tcgen05} docs, \texttt{cute.gemm(...)} is warp-uniform and lowers \texttt{elect.sync} internally—never wrap it in \texttt{elect\_one()}—whereas \texttt{tcgen05.commit} requires \texttt{with cute.arch.elect\_one():}.
+Block-scaled ops use \texttt{tcgen05.MmaMXF4NVF4Op(sf\_dtype, instruction\_shape, cta\_group, a\_src)} on SM100 (Mma-K = 64) and \texttt{tcgen05.SM103MmaMXF4NVF4Op(sf\_dtype, instruction\_shape, cta\_group, a\_src)} on SM103 (Mma-K = 96; \texttt{tcgen05/mma.py}, where \texttt{a\_src} selects SMEM or TMEM for $A$ and $A$/$B$ are K-major only).
+\end{callout}
+
+\begin{workedexample}{Tracing CuTe DSL grid, K-loop, and \texttt{Ld32x32bOp(x64)} counts at $2048 \times 4096 \times 1024$}
+With \texttt{mma\_tiler\_mnk = (128, 256, 64)} on $M = 2048, N = 4096, K = 1024$, \texttt{ceil\_div} launches $(2048/128, 4096/256, 1) = (16, 16, 1) = 256$ CTAs, and \texttt{local\_tile} slices $gA$ to $(128, 64, 16)$ so \texttt{num\_k\_tiles = 16}.
+In the epilogue, \texttt{Ld32x32bOp(Repetition.x64)} loads $64$ columns ($64$ FP32 registers/thread) per warp quadrant per call, draining the $128 \times 256$ TMEM accumulator across $256 / 64 = 4$ T2R copy iterations.
+\end{workedexample}
+
+\section{2-CTA MMA and cluster multicast: two SMs share one MMA}\label{ch08:cta-pair}
+
+In 1-CTA mode, two CTAs computing a combined 256×256 output each load a full copy of $B$.
+Blackwell’s 2-CTA mode (\texttt{cta\_group::2}, $M \in \{128, 256\}$, Colfax Part 2) eliminates that duplicate load on top of Hopper’s thread block cluster (DSMEM and TMA multicast): in a 256×256×16 pair-UMMA, each CTA loads only a 128×16 slice of $A$ and a 128×16 slice of $B$, holding its 128×256 row half of the 256×256 output in its own TMEM.
+CTAs pair by \texttt{\%cluster\_ctarank} bits differing in the LSB—partner $r \oplus 1$, pairing (0, 1), (2, 3), (4, 5) and requiring an even cluster size—and one thread in the even-ranked leader CTA issues \texttt{tcgen05.mma.cta\_group::2}.
+
+\subsection{Why it helps: a hand count of SMEM loads}\label{ch08:why-it-helps-a-hand-count-of-smem-lo}
+
+For a $256 \times 256$ BF16 output at $B_K = 64$, a 2-CTA pair loads 64 KiB per stage across both SMs vs.\ 96 KiB for two 1-CTA tiles:
+
+\textbf{1-CTA (M = 128):} One CTA loads $A$ at 128×64 × 2 B = 16,384 B (16 KiB) plus $B$ at 256×64 × 2 B = 32,768 B (32 KiB) = 48 KiB (49,152 B)/CTA; at 2 FLOP/MAC × 128 × 256 × 64 = 4,194,304 FLOP/CTA, SMEM intensity is 4,194,304 ÷ 49,152 = \textbf{85.3 FLOP/B} (85.33 unrounded).
+
+\textbf{2-CTA (M = 256):} Each CTA loads $A$ at 128×64 (16 KiB) plus half of $B$ at 128×64 (16 KiB) = 32 KiB (32,768 B)/stage (64 KiB across both CTAs), keeping 4,194,304 FLOP/CTA in its 128×256 TMEM accumulator for 4,194,304 ÷ 32,768 = \textbf{128 FLOP/B}—1.5× the 1-CTA intensity (Figure~\ref{ch08-fig03}):
+
+\dualfigure{ch08-fig03}{1-CTA (\texttt{CtaGroup.ONE}, $128 \times 256$, $b_K = 64$: 48 KiB/CTA SMEM, 85.3 FLOP/B) vs.\ 2-CTA Pair-UMMA (\texttt{CtaGroup.TWO}, $256 \times 256$: 32 KiB/CTA SMEM, 128 FLOP/B, 256/512 TMEM columns/SM). On B300 ($8192^{3}$ BF16, \texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py}), switching from $1 \times 1$ \texttt{CtaGroup.ONE} to $2 \times 1$ \texttt{CtaGroup.TWO} lifts CuTe Python GEMM throughput from 1,200.2 to 1,823.2 TFLOP/s ($1.52\times$).}
+
+In general, one CTA executes $2 \cdot 128 \cdot N \cdot B_K$ FLOP ($128 \cdot N \cdot B_K$ MACs $\times 2$ FLOP) while loading $128 \times B_K$ elements of $A$ and $(N / \text{cta\_group}) \times B_K$ elements of $B$ at $\text{bytes}$ B/element, giving $\text{AI}_{\text{stage}} = \frac{2 \cdot 128 \cdot N \cdot B_K}{(128 + N / \text{cta\_group}) \cdot B_K \cdot \text{bytes}}$.
+
+\begin{callout}{The gain is 1.5 times or 2 times, and the baseline decides which}
+Always specify the 1-CTA baseline: against 1-CTA 128×256 (matched $N = 256$), SMEM drops from 48 to 32 KiB/CTA for a \textbf{1.5×} gain (85.3 → 128 FLOP/B, via $\text{AI}_{\text{stage}} = \frac{2 \cdot 128 \cdot N \cdot B_K}{(128 + N / \text{cta\_group}) \cdot B_K \cdot \text{bytes}}$); against 1-CTA 128×128 (32 KiB for 16,384 outputs = 512 outputs/KiB), 2-CTA 256×256 (64 KiB for 65,536 outputs = 1,024 outputs/KiB) yields a \textbf{2×} gain.
+\end{callout}
+
+\begin{workedexample}{1-CTA vs.\ 2-CTA SMEM arithmetic intensity at $N = 192$, $B_K = 64$ (BF16)}
+At $M_{\text{CTA}} = 128$, $N = 192$, $B_K = 64$, and $2\text{ B}$ BF16 elements, each CTA executes $2 \times 128 \times 192 \times 64 = 3{,}145{,}728\text{ FLOP}$ per stage.
+A 1-CTA stage loads $(128 + 192) \times 64 \times 2\text{ B} = 40{,}960\text{ B}$ ($40\text{ KiB}$), giving $\text{AI}_{\text{stage}} = 3{,}145{,}728 / 40{,}960 = 76.80\text{ FLOP/B}$, whereas a 2-CTA stage loads only half of $B$ for $(128 + 96) \times 64 \times 2\text{ B} = 28{,}672\text{ B}$ ($28\text{ KiB}$), lifting $\text{AI}_{\text{stage}}$ to $3{,}145{,}728 / 28{,}672 = 109.71\text{ FLOP/B}$ ($\frac{128+192}{128+96} = \frac{10}{7} \approx 1.43\times$).
+\end{workedexample}
+
+\subsection{What 2-CTA requires}\label{ch08:what-2-cta-requires}
+
+2-CTA mode adds four coordination rules:
+(1) \texttt{TmemAllocator(..., is\_two\_cta=True)} invokes \texttt{tcgen05.alloc.cta\_group::2} across the pair with identical \texttt{dst\_ptr} and identical logical warp IDs;
+(2) the entire kernel must stick to one \texttt{CtaGroup} setting;
+(3) both CTAs’ TMAs complete onto leader CTA 0’s barrier, so CTA 0 alone registers $2 \times \text{bytes}$ via \texttt{expect\_tx} and waits; and
+(4) MMA completion multicasts to both CTAs via \texttt{tcgen05.commit(mbar, 0b11, tcgen05.CtaGroup.TWO)}.
+
+\begin{workedexample}{Leader \texttt{expect\_tx} and pair mask for CTA pair $(4, 5)$ at $M = 256, N = 192, B_K = 64$}
+Cluster rank $r = 4$ pairs with partner $r \oplus 1 = 5$, with even rank 4 acting as the pair leader.
+Each CTA loads $128 \times 64 \times 2\text{ B} = 16{,}384\text{ B}$ of $A$ and $96 \times 64 \times 2\text{ B} = 12{,}288\text{ B}$ of $B$ ($28{,}672\text{ B} = 28\text{ KiB}$/CTA), so leader CTA 4 alone registers $2 \times 28{,}672 = 57{,}344\text{ B}$ ($56\text{ KiB}$) via \texttt{expect\_tx}, and completion multicasts to cluster mask $2^{4} + 2^{5} = \texttt{0x0030}$ (relative pair mask \texttt{0b11}).
+\end{workedexample}
+
+\subsection{Derive the multicast mask by hand (cluster 4×4, 2-CTA)}\label{ch08:derive-the-multicast-mask-by-hand-cl}
+
+For CTA 0 in a <4,4,1> 2-CTA cluster, Colfax Part 2 prints \texttt{tma\_mcast\_mask\_a: 0x1111}, \texttt{tma\_mcast\_mask\_b: 0x0005}, and \texttt{mma\_mcast\_mask\_c: 0x333f}—all directly derivable from column-major cluster ranks $r = x + X \cdot y$ ($X = 4$ in \texttt{make\_layout(cluster\_shape)}) inside a 16-bit mask ($\text{mask} = \sum_{i \in S} 2^{i}$).
+Blackwell supports up to 8 CTAs portably and 16 CTAs with non-portable cluster opt-in; \texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py} (section~\ref{ch08:b300-measured}) runs $1 \times 1$ through $4 \times 4$ clusters on B300 via CuTe Python \texttt{DenseGemmKernel}.
+
+Reading 4-bit hex nibbles: \texttt{0x1111} (\texttt{0001 0001 0001 0001}) sets bits \{0, 4, 8, 12\}, and \texttt{0x333f} sets bits 0..3 (\texttt{f}) plus \{4, 5, 8, 9, 12, 13\} (\texttt{3} per high nibble).
+For the \textbf{MMA (C) mask} (computed automatically inside \texttt{PipelineTmaUmma}), every CTA sharing the MMA column or row ($\lfloor x / A_x \rfloor = \lfloor x_0 / A_x \rfloor \lor \lfloor y / A_y \rfloor = \lfloor y_0 / A_y \rfloor$) must be notified: pair (0, 1) consumes $A$ from $x \in \{0, 1\}$ (ranks 0, 1, 4, 5, 8, 9, 12, 13 = \texttt{0x3333}) and $B$ from $y = 0$ (ranks 0..3 = \texttt{0x000f}), whose union is \texttt{0x3333 | 0x000f} = \textbf{0x333f}.
+For the \textbf{A mask}, CTA $(x, y)$ shares its $M$-slice with all CTAs at matching $x$: ranks \{0, 4, 8, 12\} = \textbf{0x1111} for CTA 0.
+For the \textbf{B mask}, 2-CTA splits $B$ by $x$ parity (even $x$ loads the front half), so CTA 0 multicasts to even-$x$ CTAs in row $y = 0$: ranks \{0, 2\} = \textbf{0x0005}.
+For a 4×4 cluster with atom (2,1), consumer arrival count per warpgroup is $N_{\text{arr}} = \frac{X}{A_x} + \frac{Y}{A_y} - 1 = 4/2 + 4/1 - 1 = \textbf{5}$ (matching the union of $A$ leaders \{0, 4, 8, 12\} and $B$ leaders \{0, 2\}).
+Below is the exact mask and arrival-count calculation from \texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py} paired with the single-line PTX multicast \texttt{tcgen05.commit} opcode that \texttt{PipelineTmaUmma} emits:
+
+\begin{lstlisting}[language=Python,title={labs/ch08\_cluster\_mcast\_cute\_b300.py · 2-CTA multicast masks \& PipelineTmaUmma commit (+ PTX lowering)}]
+def cluster_masks(cx: int, cy: int, use_2cta: bool, rank: int = 0) -> tuple[int, int, int, int]:
+    ax = 2 if use_2cta else 1
+    x0, y0 = rank % cx, rank // cx
+    mask_a = sum(1 << (x0 + cx * y) for y in range(cy))                                  # same x column
+    mask_b = sum(1 << (x + cx * y0) for x in range(cx) if (not use_2cta) or (x % 2 == x0 % 2))
+    mask_c = sum(1 << (x + cx * y) for y in range(cy) for x in range(cx)
+                 if (x // ax == x0 // ax) or (y == y0))                                  # same MMA col or row
+    arrivals = (cx // ax) + cy - 1
+    return mask_a, mask_b, mask_c, arrivals    # (0x1111, 0x0005, 0x333f, 5) for 4x4, use_2cta=True
+
+# Inside @cute.kernel (or PipelineTmaUmma.consumer_release):
+with cute.arch.elect_one():
+    tcgen05.commit(empty_mbar, mask_c, tcgen05.CtaGroup.TWO)
+# Emits PTX: tcgen05.commit.cta_group::2.mbarrier::arrive::one.shared::cluster.multicast::cluster.b64 [mbar], cta_mask;
+\end{lstlisting}
+
+\dualfigureunnumbered{ch08-mcast-masks}{The three multicast masks of CTA 0 in a 4×4 cluster with a 2-CTA MMA (atom (2, 1)); rank r = x + 4y. A: the CTAs with the same x, \texttt{0x1111}. B: same y and same x parity, \texttt{0x0005}. C (MMA completion): same x/2 (integer part) or same y, \texttt{0x333f}. The consumer arrival count is 4/2 + 4/1 − 1 = 5. The HTML edition builds the masks one at a time; the print edition shows all three and the arrival count.}
+
+\begin{practice}{4}{Choose the cluster shape: derive the multicast masks and consumer arrival counts for 4×2 and 2×4 by hand}
+\label{ch08:p04}
+A kernel uses a 2-CTA MMA (\texttt{cta\_group::2}, atom = (2, 1)).
+A cluster is a group of CTAs that share data.
+You must choose the cluster shape: 4×2 (8 CTAs, x = 4 and y = 2), or 2×4 (x = 2 and y = 4).
+
+Section~\ref{ch08:derive-the-multicast-mask-by-hand-cl} gives the rules for the masks.
+The A mask covers all CTAs with the same x.
+The B mask covers CTAs with the same y and the same x parity.
+
+The MMA mask covers CTAs with the same \texttt{x / 2} (integer part) or the same y.
+The consumer arrival count for one consumer warpgroup is $X / 2 + Y - 1$.
+Section~\ref{ch08:derive-the-multicast-mask-by-hand-cl} gives the values for CTA 0 of a 4×4 cluster: 0x1111, 0x0005, 0x333f, and 5.
+
+(a) For cluster 4×2, find the masks and consumer arrival count for CTA 0 and CTA 5.
+For cluster 2×4, do the same for CTA 0 and CTA 3.
+
+(b) Count the leader CTAs and compare the count with the formula.
+(c) Compare how many CTAs one TMA multicast reaches for A and B. Describe the character of each shape.
+
+\begin{solution}
+Goal: find the three masks and the consumer arrival count for four CTAs, then test the shapes.
+A mask is a 16-bit number.
+If bit i is 1, the CTA with rank i is one of the targets (section~\ref{ch08:derive-the-multicast-mask-by-hand-cl}).
+
+A cluster rank is the number of a CTA inside its cluster, from 0 to 7 here.
+The coordinates of a CTA are $x = r \bmod X$ and $y = \lfloor r / X \rfloor$ (with $r$ the cluster rank), where X is the width of the cluster.
+
+Cluster 4×2 has x = 0 to 3 and y = 0 to 1, so rank = x + 4y.
+Cluster 2×4 has x = 0 to 1 and y = 0 to 3, so rank = x + 2y.
+
+To write a mask, list the target ranks, set those bits to 1, and group the bits into hex digits.
+Each hex digit covers 4 bits, with bit 0 on the right.
+
+(a) Goal: fill in the masks and the arrival count for the four CTAs.
+The B rule uses the parity of x, because each CTA of a pair loads half of B.
+
+Cluster 4×2, CTA 0 (x = 0, y = 0).
+A: the CTAs with x = 0 are ranks 0 and 4.
+Bits 0 and 4 give 0001 0001, which is 0x11.
+
+B: y = 0 and x even give x = 0 and x = 2, so ranks 0 and 2.
+Bits 0 and 2 give 0101, which is 0x05.
+
+MMA: the CTAs with x ÷ 2 = 0 have x = 0 or 1, so ranks 0, 1, 4, and 5.
+The CTAs with y = 0 are ranks 0 to 3.
+The union is ranks 0 to 5, which gives bits 0 to 5 = 0011 1111, or 0x3f.
+
+The arrival count is X ÷ 2 + Y − 1 = 4 ÷ 2 + 2 − 1 = 3.
+
+Cluster 4×2, CTA 5 (x = 1, y = 1).
+First find the coordinates: x = 5 \% 4 = 1, and y = ⌊5 / 4⌋ = 1.
+
+A: the CTAs with x = 1 are ranks 1 and 5.
+Bits 1 and 5 give 0010 0010, which is 0x22.
+
+B: y = 1 and x odd give x = 1 and x = 3, so ranks 5 and 7.
+Bits 5 and 7 give 1010 0000, which is 0xa0.
+
+MMA: CTA 5 has x = 1, so ⌊1 / 2⌋ = 0.
+The CTAs with x ÷ 2 = 0 are ranks 0, 1, 4, and 5.
+
+The CTAs with y = 1 are ranks 4 to 7.
+The union is ranks 0, 1, 4, 5, 6, and 7.
+
+The low four bits (0011) give 3, and the high four bits (1111) give f.
+So the MMA mask is 0xf3, and the arrival count is 3.
+
+Cluster 2×4, CTA 0 (x = 0, y = 0).
+A: the CTAs with x = 0 are ranks 0, 2, 4, and 6.
+Bits 0, 2, 4, and 6 give 0101 0101, which is 0x55.
+
+B: y = 0 and x even give x = 0 only, so rank 0.
+The mask is 0x01.
+
+MMA: x ÷ 2 is 0 for both x = 0 and x = 1, so every CTA is a target.
+Bits 0 to 7 give 0xff.
+The arrival count is 2 ÷ 2 + 4 − 1 = 4.
+
+Cluster 2×4, CTA 3 (x = 1, y = 1).
+A: the CTAs with x = 1 are ranks 1, 3, 5, and 7.
+Their bits give 1010 1010, which is 0xaa.
+
+B: y = 1 and x odd give x = 1 only, so rank 3.
+Bit 3 is 1000, which is 0x08.
+MMA: every CTA is a target, so the mask is 0xff, and the arrival count is 4.
+
+(b) Goal: count the leader CTAs by hand, then compare the count with the formula.
+The consumer arrival count is the number of MMA issuers that use data loaded by CTA 0.
+These issuers are the leader CTAs, which are the even-ranked CTAs of each pair.
+
+For cluster 4×2, CTA 0 gets A from ranks 0 and 4, and B from ranks 0 and 2.
+All of these are even, so the leaders are 0, 2, and 4.
+That makes 3, which matches the formula.
+
+For cluster 2×4, the A leaders are ranks 0, 2, 4, and 6, and the B leader is rank 0.
+The union is \{0, 2, 4, 6\}, which makes 4 leaders.
+Both cases match the formula in (a).
+
+(c) Goal: compare how many CTAs one TMA multicast reaches for A and for B. Count the 1-bits in each mask from (a).
+Each 1-bit is one CTA that receives the same tile.
+
+Cluster 4×2: the A mask 0x11 has 2 bits, and the B mask 0x05 has 2 bits.
+Cluster 2×4: the A mask 0x55 has 4 bits, and the B mask 0x01 has 1 bit.
+
+The 4×2 shape shares A and B about equally.
+The 2×4 shape shares one A tile among four CTAs, while B has almost no multicast except for the split inside each pair.
+
+Each shared tile is read from global memory once, not once per CTA. This gives a hypothesis: when sharing A matters most, 2×4 is the better choice.
+When the two sides are similar, 4×2 is the better choice.
+
+The hypothesis needs a measurement.
+The arrival count and the size of the MMA mask also matter, because a larger mask means more CTAs to synchronize with through barriers.
+
+The rule in one line: split each CTA rank into x and y, then set the bits with the three mask rules.
+As a test, the same rules give 0x1111, 0x0005, 0x333f, and 5 for CTA 0 of a 4×4 cluster, which matches section~\ref{ch08:derive-the-multicast-mask-by-hand-cl}.
+
+Common wrong paths:
+
+\begin{itemize}
+\item Using the CTA 0 mask for every CTA. Every mask comes from the CTA’s own rank, so CTA 5 gets different masks than CTA 0.
+\item Making the B mask the whole row with the same y.
+In a 2-CTA pair, each CTA loads half of B, so only the CTAs with the same x parity need the same half.
+\item Matching hex values by eye without expanding them to bits.
+Expand each hex digit to 4 bits, then read bit i as rank i.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{SM100 (B200) vs SM103 (B300): architecture and PTX target differences}\label{ch08:sm103}
+
+A cubin compiled for architecture-locked \texttt{sm\_100a} runs on B200 (compute capability 10.0) but refuses to load on B300 (SM103, 10.3); generation-specific features such as INT8 or $K = 96$ require separate per-GPU images (Practice~\ref{ch08:p06}).
+Under PTX ISA 9.5 target rules, plain \texttt{sm\_100} provides forward compatibility across all newer GPUs, \texttt{a}-suffixed targets (\texttt{sm\_100a}, \texttt{sm\_103a}) lock to one exact compute capability, and family-suffixed targets (\texttt{sm\_100f}, \texttt{sm\_103f}, \texttt{sm\_107f} in the \texttt{sm\_10x} family) run across equal-or-later GPUs in that family—so \texttt{sm\_100f} covers both B200 and B300 for baseline \texttt{tcgen05.mma} kernels, whereas \texttt{sm\_103a}/\texttt{sm\_103f} run only on B300:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}}
+\toprule
+\textbf{Item} & \textbf{SM100 (B200)} & \textbf{SM103 (B300)} & \textbf{Source and notes} \\
+\midrule
+PTX target & \texttt{sm\_100}, \texttt{sm\_100a}, \texttt{sm\_100f} & \texttt{sm\_103}, \texttt{sm\_103a}, \texttt{sm\_103f} (added in PTX ISA 8.8) & PTX ISA 9.5 Target section. Both are in the sm\_10x family. \\
+\texttt{tcgen05.mma} basics (\texttt{.kind::f16/tf32/f8f6f4}, block scale) & sm\_100a, sm\_100f & Usable through the family rule (sm\_100f or later in the same family) & PTX ISA 9.5 §9.7.18.10.10.1, Target ISA Notes \\
+\texttt{.kind::i8} (INT8 MMA) & sm\_100a (and sm\_110a) & \textbf{Not supported}. The sm\_100f family rule excludes \texttt{.kind::i8}. & PTX ISA 9.5 Target ISA Notes: INT8 \texttt{tcgen05.mma} is enabled only on SM100A, SM101A, and SM110, so INT8 \texttt{tcgen05} is unavailable on SM103. \\
+K of block-scaled MMA & mxf4/mxf4nvf4 dense K = 64 & K = 64 \textbf{and K = 96} & PTX ISA 9.5 Table 48, Target ISA Note: K = 96 is supported only on sm\_103a and sm\_107a. For K = 96 the qualifier is still \texttt{.block16} (\texttt{scale\_vec::4X}) or \texttt{.block32} (\texttt{scale\_vec::2X}); the number of scales per row grows to K/16 = 6 and K/32 = 3 (no separate “6X” qualifier). \\
+CuTe Python SM103-only ops & \texttt{tcgen05.MmaMXF4NVF4Op} ($K_{\text{inst}} = 64$) & \texttt{tcgen05.SM103MmaMXF4NVF4Op} ($K_{\text{inst}} = 96$, 1-CTA or \texttt{CtaGroup.TWO}, K-major $A$/$B$): block size 16 (\texttt{FloatUE4M3FN} or \texttt{FloatUE8M0FNU}) or 32 (\texttt{FloatE2M1FN} + \texttt{FloatUE8M0FNU}; section~\ref{ch08:formats}). & \texttt{nvidia-cutlass-dsl 4.9.0} (\texttt{cutlass.cute.nvgpu.tcgen05}). \\
+Scale vector notation & \texttt{.scale\_vec::1X/2X/4X} (sm\_100a only) & \texttt{.block16} / \texttt{.block32} (sm\_100f and sm\_110f support them, added in PTX ISA 8.8) & PTX ISA 9.5. The CUTLASS SM103 atoms also use the \texttt{.block16} and \texttt{.block32} notation with CUDA 12.9 or later. \\
+\texttt{tcgen05.ld.red} (.min/.max) & Not in the list & sm\_103f or later & PTX ISA 9.5 Table 75 (“tcgen05.ld.red: sm\_101f, sm\_103f”) \\
+SMEM descriptor leading-dimension byte address mode (the LBO field from \xref{ch06}{Chapter 6}) & none & Supported on sm\_103a & PTX ISA 9.5 §9.7.18.4.1.1 \\
+TMEM & 128 lanes × 512 columns × 4 B/cell = 256 KiB per SM (up to 512 columns per CTA) & 128 lanes × 512 columns × 4 B/cell = 256 KiB per SM (up to 512 columns per CTA, including \texttt{.exclusive} allocations) & PTX ISA 9.5 §9.7.18.1/7, Blackwell Ultra blog \\
+SM count & Varies by SKU (no official table) & Up to 160 on the full GPU, which has 8 GPCs (Graphics Processing Clusters, hardware groups of several SMs). The active SM count differs by SKU (product grade). This device has 148 SMs, measured. & Blackwell Ultra blog. The 148 is from the device query (\xref{ch01}{Chapter 1}). \\
+Dense NVFP4 / FP8 (per GPU, 1 PFLOP/s = $10^{15}$ FLOP/s) & 10 / 5 PFLOP/s & 13.5 / 4.5 PFLOP/s from the NVIDIA HGX spec page. The blog’s 15 / 5 PFLOP/s is also reported. & B200: Blackwell Ultra blog Table 2 (sparse: 20 / 10 PFLOP/s per GPU). B300: NVIDIA HGX spec page. \\
+SFU EX2 (the exp instruction of the Special Function Unit, SFU, which computes $2^{x}$) & 5 tera-EX2/s per GPU (trillion EX2 operations per second) & 10.7 tera-EX2/s per GPU (blog); 9.59 tera-EX2/s measured & Blackwell Ultra blog Table 2. Measured on this B300 (\texttt{labs/ch09\_sfu\_exp2\_b300.cu}, \xref{ch09:fa4-b300}{Chapter 11, section 6.6}): \texttt{MUFU.EX2} sustains \textbf{32.00 ops/clk/SM} (9.59 tera-EX2/s across 148 SMs at 2.025 GHz), while \texttt{MUFU.LG2} remains \textbf{15.99 ops/clk/SM} (4.80 tera-LG2/s), explaining why CUDA Best Practices Table 5 still lists 16 for general log/exp. \\
+HBM / TGP (total graphics power, the board’s maximum power) & 192 GB per GPU of HBM3E (decimal, about 178.8 GiB per GPU), 8 TB/s per GPU, up to 1,200 W per GPU & 288 GB per GPU of HBM3E (vendor, decimal, about 268.2 GiB per GPU), 8 TB/s per GPU, up to 1,400 W per GPU. This device reports 275,040 MiB (268.6 GiB) per GPU and a measured power limit of 1,100 W per GPU. & Blackwell Ultra blog Table 2. The device values come from the device query on this B300. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+B300 (\texttt{sm\_103a}) adds $K = 96$ FP4 block-scaled MMA (lifting dense NVFP4 peak to 13.5 PFLOP/s on the HGX spec page, 1.35× B200’s 10 PFLOP/s, or 15 PFLOP/s = 1.5× in the Blackwell Ultra blog) and \texttt{tcgen05.ld.red} signed min/max reductions ($\mathrm{amax} = \max(x_{\max},\, -x_{\min})$), while dropping SM100’s \texttt{.kind::i8} INT8 MMA; always verify dispatched kernel names and SASS in Nsight Compute (\xref{ch11}{Chapter 5}).
+
+\begin{callout}{The edge of SM10x (B200 and B300): SM12x and the next target, sm\_107f}
+Beyond B300 (compute capability 10.3, \xref{ch01}{Chapter 1}), PTX ISA 9.5 reserves dense $K = 64$ on \texttt{.kind::f8f6f4}/\texttt{mxf8f6f4}, dense $K = 128$ on \texttt{mxf4}/\texttt{mxf4nvf4}, and unsigned \texttt{.ue5m3} (5-bit exponent, 3-bit mantissa) scales for Rubin (\texttt{sm\_107f}+).
+Consumer Blackwell SM12x (GeForce RTX 50 / RTX PRO Blackwell) lacks \texttt{tcgen05} and TMEM, using warp-level \texttt{mma.sync} instead; always profile instruction throughput and active SMs on the target SKU.
+\end{callout}
+
+\begin{practice}{4}{One binary for B200 and B300: the sm\_100a, sm\_100f, sm\_103a, and sm\_103f build matrix}
+\label{ch08:p06}
+An inference service runs B200 (compute capability 10.0) and B300 (10.3) together.
+Compute capability is the GPU version number that decides which code can run on it.
+Its kernels come in four kinds.
+
+\begin{itemize}
+\item A is a BF16 GEMM that uses only the basic \texttt{tcgen05.mma}.
+\item B is an INT8 GEMM (\texttt{.kind::i8}).
+\item C is the K = 96 version of an NVFP4 GEMM with \texttt{mxf4nvf4} block scales (section~\ref{ch08:sm103}).
+\item D is an epilogue that finds amax with a \texttt{tcgen05.ld.red} reduction.
+\end{itemize}
+
+This problem uses a short form of the table in section~\ref{ch08:sm103}.
+The four build targets are sm\_100a, sm\_100f, sm\_103a, and sm\_103f.
+Kernel A is allowed on all four targets, B only on sm\_100a, C only on sm\_103a, and D only on sm\_103f.
+
+A cubin (a compiled GPU binary) built for an a target runs only on the exact same compute capability.
+A cubin built for an f target runs on the same family, at the same or a higher compute capability.
+The support list follows the PTX ISA 9.5 target notes.
+
+(a) Make a table of the GPUs that each of the four cubin targets runs on.
+(b) For the four kernels and two GPUs, find the usable targets, and write “none” if there are none.
+
+(c) A deployment log shows “no kernel image” on B300.
+Why does that happen if you built only for sm\_100a?
+
+(d) Which images do you put in one wheel (a Python distribution package, .whl), and how does the runtime choose one?
+How do you handle a combination that does not exist?
+
+\begin{solution}
+Goal: pick the build targets for each kernel, so that each GPU gets an image it can run.
+Two rules are enough for this.
+
+Rule 1: a cubin built for an a target runs only on GPUs with the same compute capability.
+Rule 2: a cubin built for an f target runs on GPUs of the same family with an equal or higher compute capability.
+
+B200 has compute capability 10.0 and B300 has 10.3.
+So the allowed targets are A on all four, B on sm\_100a only, C on sm\_103a only, and D on sm\_103f only.
+
+(a) Goal: list the GPUs that each target runs on.
+Apply the rule to each target. sm\_100a is an a target, so it needs exactly 10.0, and it runs on B200 only.
+
+sm\_100f is an f target with compute capability 10.0 or higher, so it runs on B200 (10.0) and B300 (10.3). sm\_103a needs exactly 10.3, so it runs on B300 only.
+
+sm\_103f needs compute capability 10.3 or higher.
+B200 has 10.0, which is below 10.3, so this target fails there.
+It runs on B300 only.
+
+\begin{tablewrap}
+\begin{tabular}{lll}
+\toprule
+\textbf{Target} & \textbf{B200 (10.0)} & \textbf{B300 (10.3)} \\
+\midrule
+\texttt{sm\_100a} & Runs & no kernel image \\
+\texttt{sm\_100f} & Runs & Runs (family) \\
+\texttt{sm\_103a} & no kernel image & Runs \\
+\texttt{sm\_103f} & no kernel image & Runs \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+(b) Goal: find the usable targets for each kernel on each GPU. For each kernel and GPU, do two steps.
+
+Step 1 lists the targets that can compile the feature.
+Step 2 keeps the targets that run on that GPU, using the table in (a).
+If no target runs, write “none”.
+
+A: B200 uses sm\_100a (or sm\_100f), and B300 uses sm\_100f.
+B: B200 uses sm\_100a, and B300 has none, because sm\_100a runs only on compute capability 10.0.
+
+C: B200 has none, and B300 uses sm\_103a.
+D: B200 has none, and B300 uses sm\_103f.
+
+\begin{tablewrap}
+\begin{tabular}{lll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Kernel} & \textbf{Allowed targets} & \textbf{Usable on B200} & \textbf{Usable on B300} \\
+\midrule
+A BF16 GEMM & sm\_100a, sm\_100f, sm\_103a, sm\_103f & sm\_100a (or sm\_100f) & sm\_100f \\
+B INT8 GEMM & sm\_100a & sm\_100a & none (sm\_100a is only for compute capability 10.0) \\
+C NVFP4 K = 96 & sm\_103a & none & sm\_103a \\
+D ld.red epilogue & sm\_103f & none & sm\_103f \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For kernel A on B300, sm\_100f, sm\_103a, and sm\_103f all run.
+The table lists sm\_100f, because one binary can serve both GPUs (see (d)).
+
+(c) Goal: explain the “no kernel image” error on B300.
+The cause is that an sm\_100a cubin runs only on compute capability 10.0.
+B300 has compute capability 10.3, so no image in the binary fits.
+
+Even if PTX is included, the PTX of an \texttt{a} target is JIT compiled (compiled at load time) only for the same compute capability (\xref{ch03}{Chapter 4}, Practice 1).
+
+Treating sm\_10x as one generation is wrong.
+Portability comes only from f targets or from one image per target.
+
+(d) Goal: choose the images for one wheel and the runtime choice.
+Collect the images that part (b) requires.
+Kernel A uses sm\_100f, which covers both GPUs.
+
+Kernels B, C, and D each need their own image for one GPU. The total is four image types: sm\_100f, sm\_100a, sm\_103a, and sm\_103f.
+In CuTe Python, pass \texttt{options="--gpu-architecture=sm\_..."} to \texttt{cute.compile} (or \texttt{-gencode arch=compute\_...,code=sm\_...} when packaging AOT cubins) and dispatch at run time with \texttt{torch.cuda.get\_device\_capability()}:
+
+\begin{lstlisting}[language=Python,title={dispatch\_matrix.py · CuTe Python target compilation \& runtime capability dispatch}]
+major, minor = torch.cuda.get_device_capability()   # (10, 0) on B200, (10, 3) on B300
+compiled_bf16 = cute.compile(launch_bf16, a, b, c, options="--gpu-architecture=sm_100f")   # A: runs on both
+
+if (major, minor) == (10, 0):                       # B200 (SM100)
+    compiled_int8 = cute.compile(launch_int8, a_i8, b_i8, c_i32, options="--gpu-architecture=sm_100a")
+elif (major, minor) == (10, 3):                     # B300 (SM103)
+    compiled_k96  = cute.compile(launch_nvfp4_k96, a_fp4, b_fp4, sfa, sfb, c, options="--gpu-architecture=sm_103a")
+    compiled_amax = cute.compile(launch_ld_red_epilogue, c, amax_out, options="--gpu-architecture=sm_103f")
+\end{lstlisting}
+
+At run time, \texttt{torch.cuda.get\_device\_capability()} reads \texttt{(major, minor)} and selects the compiled path for each GPU. On B200, use \texttt{sm\_100f} (or a tuned \texttt{sm\_100a}) for A, and \texttt{sm\_100a} for B.
+
+C and D do not exist on B200, so provide fallbacks.
+C falls back to the K = 64 version, and D falls back to a normal amax reduction.
+
+On B300, use sm\_100f for A, sm\_103a for C, and sm\_103f for D. B (INT8) needs a fallback on B300.
+
+For the epilogue D, note one more point.
+\texttt{tcgen05.ld.red} returns only the minimum and the maximum, so build the absolute maximum yourself as amax = max(max\_x, −min\_x).
+
+Do not send an unsupported combination to another path without a record.
+The fallback runs, yet it can be slow in a way that is hard to notice.
+
+Log which path each run takes.
+Then read the real kernel name and SASS with Nsight Compute (section~\ref{ch08:pitfalls}).
+
+Common wrong paths:
+
+\begin{itemize}
+\item Thinking that building with the lowest target makes the binary run on every higher GPU. An a target does not move up to newer GPUs.
+\item Believing that an f target enables every feature.
+An f target enables only the features shared by the family, so INT8 (sm\_100a only) and K = 96 (sm\_103a only) stay disabled.
+\item Shipping without looking at the build output, although sm\_100 and sm\_103 support different instructions.
+Use \texttt{cuobjdump}, a CUDA tool that lists the cubin, PTX, and SASS in a binary, to see which images the binary really contains.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{FP8 · MXFP8 · NVFP4: quantize one number at a time}\label{ch08:formats}
+
+Because a 4-bit type provides only 16 codes, \textbf{quantization} maps FP32/BF16 values onto a discrete grid and \textbf{block scaling} multiplies each contiguous K-block (\texttt{SFA\_N} blocks per row of $A$) by a shared scale factor inside the Tensor Core—avoiding a standalone dequantize kernel.
+PTX kinds \texttt{.kind::mxf8f6f4}, \texttt{.kind::mxf4}, and \texttt{.kind::mxf4nvf4} compute $D \leftarrow (A \odot S_A)(B \odot S_B) + D$ (PTX ISA 9.5 §9.7.18.10.7) with \texttt{scale\_A} and \texttt{scale\_B} in TMEM (section~\ref{ch08:tmem}); \textbf{MX (microscaling)} formats (MXFP8, MXFP4) use power-of-2 scales, contrasted with NVFP4 in section~\ref{ch08:the-three-formats-at-a-glance}.
+
+\subsection{Element formats and scale formats}\label{ch08:element-formats-and-scale-formats}
+
+Positive E2M1 codes represent only \{0, 0.5, 1, 1.5, 2, 3, 4, 6\} (NVIDIA, \emph{Introducing NVFP4}), so representing 10 requires multiplying the grid by a scale factor chosen to map the block’s maximum magnitude onto 6 (section~\ref{ch08:rules-for-choosing-a-scale}).
+An $\text{E}x\text{M}y$ floating-point format ($x$ exponent bits, $y$ mantissa bits) encodes $(-1)^{\text{sign}} \times 2^{\text{exponent} - \text{bias}} \times (1.\text{mantissa})_{2}$, switching the leading bit to 0 for \emph{subnormals} when all exponent bits are 0.
+
+\textbf{E2M1 (FP4)} (1 sign, 2 exponent, 1 mantissa bit; magnitude bits \texttt{e e m}, $2^{3} = 8$ positive codes) evaluates to subnormal $m \times 0.5$ for \texttt{e = 0} and $(1 + m/2) \times 2^{e-1}$ otherwise:
+
+\begin{tablewrap}
+\begin{tabular}{lllllllll}
+\toprule
+\textbf{Code} & \textbf{000} & \textbf{001} & \textbf{010} & \textbf{011} & \textbf{100} & \textbf{101} & \textbf{110} & \textbf{111} \\
+\midrule
+(e, m) & (0, 0) & (0, 1) & (1, 0) & (1, 1) & (2, 0) & (2, 1) & (3, 0) & (3, 1) \\
+Value & 0 & 0.5 & 1 & 1.5 & 2 & 3 & 4 & 6 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Code \texttt{101} (\texttt{e = 2}, \texttt{m = 1}) gives $(1 + 1/2) \times 2^{2-1} = 3$, code \texttt{111} gives $(1 + 1/2) \times 2^{3-1} = 6$, and all 16 signed codes are finite.
+
+\textbf{E4M3 (FP8)} (1 sign, 4 exponent, 3 mantissa bits, bias 7) reserves only all-ones mantissa/exponent (\texttt{1111 111}) for NaN and has no infinity: \texttt{0 1111 110} ($15 - 7 = 8$, mantissa $1 + 6/8 = 1.75$) reaches maximum $1.75 \times 2^{8} = \textbf{448}$, minimum subnormal is $2^{-9}$, spacing is $1/8$ on $[1, 2)$ (e.g.\ $1.625 = \texttt{0 0111 101}$, $7 - 7 = 0$, $1 + 5/8$, section~\ref{ch08:hand-calculation-1-the-value-10-in-t}) and 32 on $[256, 512)$, while \textbf{E5M2} (1/5/2, also accepted by \texttt{mxf8}, Colfax Part 4) trades precision for wider range.
+\textbf{UE8M0} (8 exponent bits, unsigned, 0 mantissa) represents exact powers $2^{x}$ for $-127 \le x \le 127$, whereas \textbf{UE4M3} (unsigned E4M3, max 448, max unscaled NVFP4 magnitude $6 \times 448 = 2,688$) provides $1/8$ steps on $[1, 2)$ instead of 2× jumps—reconstructing 10 as 9.75 in NVFP4 vs.\ 8.0 in MXFP4 (section~\ref{ch08:hand-calculation-1-the-value-10-in-t}).
+
+\begin{callout}{Quantizing 5 in E2M1}
+Because 5 lies halfway between 4 (\texttt{110}) and 6 (\texttt{111}), round-to-nearest-even selects 4 (NVIDIA NVFP4 blog).
+\end{callout}
+
+\begin{workedexample}{Decoding E2M1, E4M3, and UE8M0 bit patterns by hand}
+Apply $(-1)^{s} 2^{e - \text{bias}} (1 + m / 2^{y})$ directly to three bit patterns:
+(1) E2M1 ($y = 1$, bias $1$) code \texttt{1\,10\,1} has $s = 1, e = 2, m = 1$, decoding to $-(1 + 1/2) \times 2^{2-1} = -3.0$;
+(2) E4M3 ($y = 3$, bias $7$) code \texttt{0\,1001\,010} has $s = 0, e = 9, m = 2$, decoding to $(1 + 2/8) \times 2^{9-7} = 1.25 \times 4 = 5.0$; and
+(3) UE8M0 byte \texttt{0x7d} ($125$, bias $127$) decodes to $2^{125 - 127} = 2^{-2} = 0.25$.
+\end{workedexample}
+
+\subsection{The three formats at a glance}\label{ch08:the-three-formats-at-a-glance}
+
+Comparing element width, block size along $K$, scale format, and amortized bits per element (PTX ISA 9.5 Table 48, Colfax Part 4, CUTLASS \texttt{blackwell\_functionality.md}, NVIDIA NVFP4 blog; UE4M3 block32 and UE5M3 require \texttt{sm\_107f}+):
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.17\linewidth}ll>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.30\linewidth}}
+\toprule
+\textbf{Format} & \textbf{Element} & \textbf{Block size (elements per block, along K)} & \textbf{Block scale} & \textbf{Two-level scale} & \textbf{Average bits per element} & \textbf{tcgen05 kind (scale vector)} \\
+\midrule
+FP8 (per-tensor or per-channel scale) & E4M3 / E5M2 & none & none (software scale) & none & 8 & \texttt{.kind::f8f6f4} (K = 32 elements per instruction) \\
+MXFP8 & E4M3 / E5M2 & 32 & UE8M0 & none & 8 + 8/32 = \textbf{8.25} & \texttt{.kind::mxf8f6f4} + \texttt{scale\_vec::1X} / \texttt{.block32} \\
+MXFP4 & E2M1 & 32 & UE8M0 & none & 4 + 8/32 = \textbf{4.25} & \texttt{.kind::mxf4} or \texttt{mxf4nvf4} + \texttt{scale\_vec::2X} / \texttt{.block32} \\
+NVFP4 & E2M1 & 16 & UE4M3 & One FP32 per tensor & 4 + 8/16 = \textbf{4.5} (+ 32 bits per tensor) & \texttt{.kind::mxf4nvf4} + \texttt{scale\_vec::4X} / \texttt{.block16} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{workedexample}{Byte footprint of a $4096 \times 4096$ weight matrix across MXFP8, MXFP4, and NVFP4}
+A $4096 \times 4096$ matrix contains $16{,}777{,}216$ elements ($32.0\text{ MiB}$ in BF16 at $2\text{ B}$/element):
+MXFP8 ($8.25\text{ bits}$/elem) stores $16{,}777{,}216\text{ B}$ of E4M3 values plus $16{,}777{,}216 / 32 = 524{,}288\text{ B}$ of UE8M0 scales $= 17{,}301{,}504\text{ B}$ ($16.5\text{ MiB}$);
+MXFP4 ($4.25\text{ bits}$/elem) stores $8{,}388{,}608\text{ B}$ of packed E2M1 nibbles plus $524{,}288\text{ B}$ of UE8M0 scales $= 8{,}912{,}896\text{ B}$ ($8.5\text{ MiB}$); and
+NVFP4 ($4.5\text{ bits}$/elem + FP32 scale) stores $8{,}388{,}608\text{ B}$ of E2M1 nibbles, $16{,}777{,}216 / 16 = 1{,}048{,}576\text{ B}$ of UE4M3 scales, and $4\text{ B}$ of FP32 tensor scale $= 9{,}437{,}188\text{ B}$ ($9.0\text{ MiB} + 4\text{ B}$).
+\end{workedexample}
+
+\subsection{Rules for choosing a scale}\label{ch08:rules-for-choosing-a-scale}
+
+Software computes scales before hardware multiplies them: too small a scale saturates large values, and too large a scale underflows small values to 0.
+\texttt{labs/ch08\_blackwell\_nvfp4\_tcgen05.py}, exercise \texttt{ex08}, and the interactive lab share two rules using block/tensor \texttt{amax}, \texttt{RNEsat} (round-to-nearest-even with LSB = 0 on ties and clamping at the format maximum), reconstructed value $\hat{x}$, E2M1 max 6, and E4M3 max 448 (product \texttt{6 · 448 = 2,688}, giving \texttt{s\_enc = 2688 / 10 = 268.8} at tensor max 10).
+For MX formats (Algorithm 1 of Rouhani et al., arXiv:2310.10537), the power-of-2 exponent floor keeps $2^{\text{max\_elem\_exp}} \le \text{block\_max} / \text{block\_scale} < 2^{\text{max\_elem\_exp}+1}$:
+
+\begin{formula}
+MX (UE8M0): $\text{block\_scale} = 2^{\lfloor \log_{2}(\text{block\_max}) \rfloor - \text{max\_elem\_exp}}$, $\text{quantized} = \operatorname{round\_clamp}(\text{value} / \text{block\_scale})$, $\text{decoded} = \text{quantized} \cdot \text{block\_scale}$\quad ($\text{max\_elem\_exp} =$ exponent of the largest normal element: E4M3 $= 8$ ($448 = 1.75 \cdot 2^{8}$), E2M1 $= 2$ ($6 = 1.5 \cdot 2^{2}$).)
+\end{formula}
+
+NVFP4 instead maps \texttt{block\_max} onto 6, rounds that scale to UE4M3, and divides elements by the rounded stored scale:
+
+\begin{formula}
+NVFP4: $\text{tensor\_scale} = \operatorname{fp32}(6 \cdot 448 / \text{tensor\_max})$, $\text{block\_scale} = \operatorname{UE4M3}(\text{block\_max} / 6 \cdot \text{tensor\_scale})$, $\text{quantized} = \operatorname{round\_clamp}\!\left(\dfrac{\text{value}}{\text{block\_scale} / \text{tensor\_scale}}\right)$, $\text{decoded} = \dfrac{\text{quantized} \cdot \text{block\_scale}}{\text{tensor\_scale}}$
+\end{formula}
+
+Here FP32 \texttt{tensor\_scale} (\texttt{s\_enc} in lab code) normalizes the global \texttt{tensor\_max} into UE4M3’s dynamic range $[2^{-9}, 448]$ so that per-16-element UE4M3 \texttt{block\_scale} values track local \texttt{block\_max} without underflowing or saturating.
+Under MX’s floor rule, binade $[256, 512)$ clamps above E4M3’s max 448, and binade $[4, 8)$ clamps above E2M1’s max 6.
+
+\begin{workedexample}{Comparing MXFP4, MXFP8, and NVFP4 scale formulas at $\text{tensor\_max} = 42, \text{block\_max} = 7.5$}
+Take a 16-element block containing $[7.5, 2.5, 0, \dots]$ inside a tensor with $\text{tensor\_max} = 42.0$:
+MXFP4 sets $\text{block\_scale} = 2^{\lfloor \log_2 7.5 \rfloor - 2} = 2^{2 - 2} = 1.0$, clamping $7.5 / 1.0 \to 6.0$ and tie-rounding $2.5 / 1.0 \to 2.0$ ($\hat{x} = [6.0, 2.0]$);
+MXFP8 sets $\text{block\_scale} = 2^{2 - 8} = 1/64$, mapping $7.5 \times 64 = 480 > 448 \to 448$ ($\hat{x}_0 = 448/64 = 7.0$) while keeping $2.5 \times 64 = 160$ exact ($\hat{x}_1 = 2.5$).
+NVFP4 sets $s_{\text{enc}} = 2688 / 42 = 64.0$ and $\text{block\_scale} = \operatorname{UE4M3}((7.5 / 6) \times 64) = 80.0$ (exact on $[64, 128)$ step $8$), giving effective scale $80 / 64 = 1.25$ and exact reconstructions $7.5 / 1.25 = 6 \Rightarrow 7.5$ and $2.5 / 1.25 = 2 \Rightarrow 2.5$.
+\end{workedexample}
+
+\subsection{Hand calculation 1: the value 10 in three formats}\label{ch08:hand-calculation-1-the-value-10-in-t}
+
+Take a block with maximum 10 and trace how 10 reconstructs:
+
+\textbf{MXFP4:} $\lfloor \log_{2} 10 \rfloor = 3$ gives $3 - 2 = 1$, $X = 2$, and $10 / 2 = 5$, which ties between 4 (\texttt{110}, even) and 6 (\texttt{111}, odd); RNE picks 4, giving $\hat{x} = 4 \times 2 = \textbf{8.0}$ (error 2.0, 20\% low; exercise \texttt{ex08} problem 2).
+
+\textbf{NVFP4, block scale only ($s_{\text{enc}} = 1$):} Ideal scale $10 / 6 = 1.6667$ rounds across UE4M3’s $1/8$ grid $\{1.625, 1.75\}$ to $S = 1.625$; $10 / 1.625 = 6.154$ saturates to 6, giving $\hat{x} = 6 \times 1.625 = \textbf{9.75}$ (error 0.25).
+
+\textbf{NVFP4, two-level scale:} With tensor max 10, $s_{\text{enc}} = 2688 / 10 = 268.8$ places target scale $10 / 6 \times 268.8 = 448$ exactly on UE4M3’s maximum (step 32), yielding effective scale $448 / 268.8 = 1.6667$, $10 / 1.6667 = 6$, and exact $\hat{x} = \textbf{10.0}$.
+
+\textbf{MXFP8:} $\lfloor \log_{2} 10 \rfloor = 3$ gives $3 - 8 = -5$, $X = 2^{-5} = 1/32$, and $10 / X = 320 = 256 \times 1.25$ (exact on E4M3’s step-32 binade), giving $\hat{x} = 320 / 32 = \textbf{10.0}$ (error 0); however, at block max 15, $15 \times 32 = 480 > 448$ clamps to 448 for $\hat{x} = 14.0$ (\textbf{error 1.0}).
+
+\subsection{Hand calculation 2: 32 values, and why block size matters}\label{ch08:hand-calculation-2-32-values-and-why}
+
+Consider 32 elements (\texttt{quantize\_mx} / \texttt{quantize\_nvfp4}, preset “hand calculation 2”): front 16 values \texttt{x = [10, 0.3, −2.2, 1.1, 0.05, −0.7, 4.4, 0.9, −1.6, 0.25, 2.7, −0.4, 0.15, 3.3, −5.1, 0.6]} followed by 16 values equal to $0.05 \times x$ (max 0.5).
+Using $\text{MSE} = \frac{1}{n}\sum_{i=1}^{n} (x_i - \hat{x}_i)^2$ and $\text{SQNR} = 10 \log_{10}\!\left(\frac{\frac{1}{n}\sum_i x_i^2}{\text{MSE}}\right)$ (dB):
+
+\begin{tablewrap}
+\begin{tabular}{llrrllll}
+\toprule
+\textbf{Format} & \textbf{Block scale} & \textbf{10 →} & \textbf{0.3 →} & \textbf{Back block 0.5 →} & \textbf{Back block 0.015 →} & \textbf{MSE} & \textbf{SQNR (dB)} \\
+\midrule
+MXFP8 (b32) & $2^{-5}$ & 10.0 & 0.3125 & 0.5 & 0.014648 & 9.53e−4 & 37.58 dB \\
+MXFP4 (b32) & 2 & 8.0 & 0 & \textbf{0} & \textbf{0} & 0.1998 & 14.36 dB \\
+NVFP4 (b16, two-level) & 448, 22 (÷268.8) & 10.0 & 0 & 0.491071 & 0 & 0.03104 & 22.45 dB \\
+NVFP4 (b16, s\textsubscript{enc} = 1) & 1.625, 0.0859375 & 9.75 & 0 & 0.515625 & 0 & 0.02988 & 22.61 dB \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+On B300 Gaussian tensors (section~\ref{ch08:b300-measured}), SQNR follows the same ranking: 30.650 dB (MXFP8), 18.789 dB (MXFP4), and 20.428 dB (NVFP4).
+In MXFP4, front element 10 forces $X = 2$ across all 32 elements, scaling the back 16 values to $\le 0.5 / 2 = 0.25$ (midpoint between 0 and 0.5, rounding to even \textbf{0} across all 16 back elements); even in NVFP4, 0.3 next to 10 in the front block rounds to 0, but the back 16-element block gets its own stored scale 22 ($22 / 268.8 = 0.0818$), preserving 0.5 as 0.491 (still below MXFP8’s 37.6 dB).
+Whereas mid-range magnitudes show little gap from $s_{\text{enc}} = 1$, preset “tiny tensor (×1e−4)” pushes target block scales below $2^{-9}$, collapsing \texttt{s\_enc = 1}:
+
+\begin{lstlisting}[language=Python,title={labs/ch08\_blackwell\_nvfp4\_tcgen05.py · quantize\_mx and quantize\_nvfp4 (UE4M3 scale path, the default) · the helpers, grids, and constants are in the lab file}]
+def quantize_mx(x, elem, block=32):              # elem: 'e4m3' (MXFP8) | 'e2m1' (MXFP4)
+    if elem == "e4m3":
+        pos, emax = E4M3_POS, E4M3_EMAX
+    else:
+        pos, emax = E2M1_POS, E2M1_EMAX
+    xb = _blocks(x, block)
+    amax = np.abs(xb).max(axis=1)
+    exp = _pow2_scale_exponent(amax, emax)           # OCP MX rule: floor(log2(amax)) - emax
+    scale = 2.0 ** exp.astype(np.float64)            # value on the E8M0 grid (a power of 2)
+    q, _ = round_to_grid(xb / scale[:, None], pos)   # RNE with saturation
+    return (q * scale[:, None]).reshape(np.shape(x))  # dequantize
+
+def quantize_nvfp4(x, block=16, tensor_scale=True):
+    xb = _blocks(x, block)
+    amax_t = float(np.abs(xb).max())
+    s_enc = float(np.float32((6.0 * 448.0) / amax_t)) if (tensor_scale and amax_t > 0) else 1.0
+    amax_b = np.abs(xb).max(axis=1)
+    target = (amax_b / E2M1_MAX) * s_enc             # ideal block scale to store
+    stored, _ = round_to_grid(target, E4M3_POS)      # E4M3 scale, with saturation and subnormals
+    real = stored / s_enc                            # scale that is really multiplied
+    safe = np.where(real > 0, real, 1.0)             # zero-block guard: no division by 0
+    q, _ = round_to_grid(np.where(real[:, None] > 0, xb / safe[:, None], 0.0), E2M1_POS)
+    return (q * real[:, None]).reshape(np.shape(x))
+\end{lstlisting}
+
+In CuTe Python, \texttt{tcgen05.SM103MmaMXF4NVF4Op} binds B300’s $K_{\text{inst}} = 96$ block-scaled NVFP4 Tensor Core instruction (paired below with the 1-line PTX opcode it emits so you can see the TMEM scale-factor operands \texttt{[tsfa]} and \texttt{[tsfb]} directly):
+
+\begin{lstlisting}[language=Python,title={labs/ch08\_evidence/kernels/sm103\_fp4\_blockscaled\_gemm.py · CuTe Python SM103MmaMXF4NVF4Op (+ PTX)}]
+mma_op = tcgen05.SM103MmaMXF4NVF4Op(
+    cutlass.Float4E2M1FN,                          # 4-bit E2M1 operand elements (K-major only)
+    (256, 256, 96),                                # 2-CTA M=256, N=256, SM103 Ultra K_inst=96 (vs SM100 K_inst=64)
+    tcgen05.CtaGroup.TWO,
+    tcgen05.OperandSource.SMEM,
+    cutlass.FloatUE4M3FN,                          # 16-element UE4M3 block scale (.block16)
+)
+tiled_mma = cute.make_tiled_mma(mma_op)
+# cute.gemm(tiled_mma, tCtAcc, tCrA, tCrB, tCtAcc, tCtSFA, tCtSFB) lowers to PTX:
+# tcgen05.mma.cta_group::2.kind::mxf4nvf4.block_scale.block16 [tmem_d], desc_a, desc_b, idesc, [tsfa], [tsfb], p;
+\end{lstlisting}
+
+Because PTX has no tensor-scale operand, the epilogue multiplies the FP32 accumulator by $1/(s_{\text{enc},A} s_{\text{enc},B})$ to form $C = \dfrac{(q_A \odot S_A)(q_B \odot S_B)^{\mathsf{T}}}{s_{\text{enc},A} \, s_{\text{enc},B}}$.
+Operands stream GMEM → TMA → SMEM → MMA descriptor, whereas SFA/SFB stream GMEM → TMA → SMEM → \texttt{tcgen05.cp} (S2T, with SFB replicated across all four 32-lane TMEM quadrants per PTX ISA 9.5) → TMEM; stage skew between the two pipelines silently corrupts numerical output without triggering memory checkers.
+When \texttt{cute.nvgpu.make\_tiled\_tma\_atom\_A/B} builds TMA descriptors for \texttt{cutlass.Float4E2M1FN}, the underlying 64 B hardware descriptor packs 16 4-bit elements per 8 B unit (supporting unswizzled or 128 B swizzled SMEM layouts, with contiguous $K$ aligned to 32 FP4 elements = 16 B).
+
+\section{Interactive lab: Hopper WGMMA vs Blackwell tcgen05/TMEM Comparator \& MXFP8/NVFP4 Microscaling Quantization Explorer}\label{ch08:lab}
+
+Verified against the Python reference across 40 random vectors × 4 formats (matching sections~\ref{ch08:tmem}, \ref{ch08:cta-pair}, and~\ref{ch08:formats}), Part (A) compares Hopper 64×N WGMMA registers against Blackwell 128×N TMEM columns as $N$ varies (e.g.\ $N = 256$), and Part (B) computes TMA/MMA multicast masks and arrival counts from cluster shape and rank:
+
+\duallab{ch08-fig04}{(A) WGMMA vs tcgen05/TMEM Comparator}
+
+Part (C) quantizes vectors into MXFP8, MXFP4, and NVFP4, reporting reconstructed elements, scales, MSE, SQNR (dB), and max error:
+
+\duallab{ch08-fig05}{(C) MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer}
+
+\section{Real-World Pitfalls and Field Cases}\label{ch08:pitfalls}
+
+\textbf{Silent fallback off the B300 fast path.} An \texttt{sm\_100a} cubin fails to load on SM103, and frameworks can silently fall back to PTX JIT or a generic kernel; always verify kernel names and \texttt{tcgen05} SASS in Nsight Compute.
+
+\textbf{Missing INT8 on SM103.} Because \texttt{tcgen05.mma} \texttt{.kind::i8} exists only on \texttt{sm\_100a}/\texttt{sm\_110a} and not SM103 (PTX ISA 9.5), B200 INT8 GEMMs must migrate to FP8 or NVFP4 on B300.
+
+\textbf{Epilogue warp-quadrant mismatch.} Reassigning warp roles without updating TMEM indexing breaks epilogue reads: 4 warps must cover $\texttt{warp\_id} \bmod 4 \in \{0, 1, 2, 3\}$ (not necessarily one warpgroup—warps 2, 3, 4, 5 give 2, 3, 0, 1, verified in mode 2 of section~\ref{ch08:b300-measured}).
+
+\textbf{Block-scale stage skew.} An off-by-one stage between $A$/$B$ SMEM buffers and SFA/SFB TMEM buffers passes \texttt{compute-sanitizer} cleanly while producing wrong values; catch it with bit-exact small-shape checks against the CPU Python oracle.
+
+\textbf{Porting B200 SFU tuning blindly to B300.} On B200 (16 ops/cycle/SM), FA4 emulates \texttt{exp2} ($2^{x}$) in FP32 FMA alongside SFU (\xref{ch09:fa4}{Chapter 11, section 6}); on B300 (10.3, where CUDA tables list 16 ops/cycle/SM and FA4 reports 32), \texttt{labs/ch09\_sfu\_exp2\_b300.cu} (\xref{ch09:fa4-b300}{Chapter 11, section 6.6}) measures \textbf{32.00 ops/clk/SM} for \texttt{MUFU.EX2} (9.59 tera-EX2/s) vs.\ 15.99 for \texttt{MUFU.LG2}, shifting optimal tuning per GPU.
+
+\textbf{TMEM over-allocation and occupancy cliffs.} Because TMEM is shared per SM ($C_{\text{SM}} = \lfloor 512 / \texttt{nCols} \rfloor$: 512 → 1 CTA/SM, 256 → 2, 128 → 4), allocating 512 columns stalls co-resident CTAs in \texttt{tcgen05.alloc} even when SMEM and registers are free; size $N$ and stages to hit the lower power of two, call \texttt{relinquish\_alloc\_permit}, and check TMEM alongside SMEM and registers.
+
+\begin{callout}{What FA4 shows: the Blackwell asymmetry}
+For one forward attention tile ($M = N = D = 128$), the FA4 blog reports 1,024 Tensor Core cycles, 1,024 exponential cycles, and 768 SMEM cycles per B200 SM, compared below with B300:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.22\linewidth}l>{\raggedright\arraybackslash}p{0.28\linewidth}}
+\toprule
+\textbf{Quantity (one forward tile)} & \textbf{B200 (FA4 blog)} & \textbf{B300 (this book)} \\
+\midrule
+BF16 Tensor Core rate per SM & 8,192 FLOP/cycle & 7,482 FLOP/cycle at the maximum clock: 2250 TFLOP/s ÷ 148 SM ÷ 2.032 GHz \\
+Exponential rate per SM & 16 ops/cycle & 32.00 ops/cycle measured for \texttt{MUFU.EX2} (\texttt{MUFU.LG2}: 15.99; CUDA table lists 16) \\
+Tensor Core cycles for two $128^{3}$ GEMMs (8,388,608 FLOP) & 8,388,608 ÷ 8,192 = 1,024 & 8,388,608 ÷ 7,482 = 1,121 \\
+Exponential cycles for 128×128 = 16,384 ops & 16,384 ÷ 16 = 1,024 & 16,384 ÷ 32 = 512 (1,024 at 16 ops/cycle) \\
+SMEM rate per SM & 128 B/cycle (768 SMEM cycles) & 127.70 B/cycle measured (\texttt{ch01\_b300\_hw\_constants\_b300.cu}; 770 SMEM cycles) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+On B300, doubled \texttt{MUFU.EX2} cuts the 16,384 exponentials to 512 cycles against about 1,121 Tensor Core cycles, removing B200’s forward exponential bottleneck without software emulation.
+Because Tensor Core throughput doubled from Hopper to B200 while SMEM (which bottlenecks the backward pass, \xref{ch09:fa1}{Chapter 11, section 3}) did not, FA4 keeps $S = QK^{\mathsf{T}}$ and staged $P = \operatorname{softmax}(S)$ directly in TMEM (\xref{ch09:memory-bound}{Chapter 11, sections 1} and~\xref{ch09:online-softmax}{2}).
+\end{callout}
+
+\section{Self-check}\label{ch08:quiz}
+
+\begin{quiz}{Q1.
+Which statement about Blackwell’s \texttt{tcgen05.mma.cta\_group::1} is correct?}
+\incorrect{All 128 threads of a warpgroup issue it together, and the accumulator builds up in each thread’s registers.}{That describes Hopper WGMMA; on Blackwell, one thread issues \texttt{tcgen05.mma} and accumulates into TMEM.}
+\correct{One thread issues it.
+A is read from SMEM (or TMEM), B is read through an SMEM descriptor, the accumulator builds up in TMEM, and completion is seen through tcgen05.commit → mbarrier.}{Correct (PTX ISA 9.5): one lane elected via \texttt{elect\_one\_sync()} issues the instruction with $A$ in SMEM/TMEM, $B$ in SMEM, $D$ in TMEM, and completion signaled via \texttt{tcgen05.commit} onto an \texttt{mbarrier}.}
+\incorrect{A, B, and the accumulator all arrive as register fragments.}{Register fragments are Ampere’s \texttt{mma.sync} model; here $B$ comes from SMEM and $D$ lives in TMEM.}
+\incorrect{It is synchronous, so you can read TMEM right after you issue it.}{\texttt{tcgen05.mma} is asynchronous: await \texttt{tcgen05.commit} + \texttt{mbarrier}, then execute \texttt{tcgen05.fence::after\_thread\_sync}, \texttt{tcgen05.ld}, and \texttt{tcgen05.wait::ld}.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+You want to use a 1-stage FP32 accumulator with M = 128 and N = 192.
+What is the smallest value to pass as \texttt{nCols} to \texttt{tcgen05.alloc}?}
+\incorrect{192}{192 columns are required, but non-exclusive \texttt{nCols} must be a power of two $\ge 32$.}
+\correct{256}{Correct: a 128×N FP32 accumulator needs $N = 192$ columns, rounding up to 256 (leaving 64 unused).}
+\incorrect{512}{512 is valid but consumes the entire SM’s TMEM, blocking co-resident CTAs.}
+\incorrect{98304}{98,304 B (128×192×4 B = 96 KiB) is the byte footprint; \texttt{nCols} counts 32-bit-per-lane columns.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+In MXFP4 (E2M1, block 32, UE8M0 scale, $X = 2^{\lfloor \log_{2} \mathrm{amax} \rfloor - 2}$), the block maximum is 10.
+What does the element 10 reconstruct to?}
+\incorrect{10}{With $X = 2$, $10 / X = 5$ is not in E2M1’s grid \{0, 0.5, 1, 1.5, 2, 3, 4, 6\}.}
+\correct{8}{Correct: $\lfloor \log_2 10 \rfloor - 2 = 1 \Rightarrow X = 2$, and $10/2 = 5$ ties between 4 (\texttt{110}, even) and 6 (\texttt{111}, odd), so RNE picks $4 \times 2 = 8$ (error 2.0, 20\%).}
+\incorrect{12}{RNE breaks the tie at 5 toward even LSB 0 (code \texttt{110} = 4), not \texttt{111} = 6 ($6 \times 2 = 12$).}
+\incorrect{Saturates to 6}{Max reconstructed value is $6 \times 2 = 12$; clamping to 6 occurs only above 12 (e.g.\ $\mathrm{amax} = 15 \Rightarrow 15/2 = 7.5 \to 6$).}
+\end{quiz}
+
+\begin{quiz}{Q4.
+According to the Target ISA Notes of PTX ISA 9.5, which statement about SM103 (\texttt{sm\_103a}) is correct?}
+\incorrect{A cubin compiled for sm\_100a also runs on SM103 as is.}{Architecture-locked \texttt{sm\_100a} fails on SM103; use \texttt{sm\_100f} or per-GPU \texttt{a}-targets.}
+\correct{\texttt{tcgen05.mma} with \texttt{.kind::i8} is not in the SM103 list.
+The K = 96 block-scaled FP4 MMA is supported only on sm\_103a (and sm\_107a).}{Correct: \texttt{.kind::i8} is restricted to \texttt{sm\_100a}/\texttt{sm\_110a}, whereas $K = 96$ block-scaled FP4 requires \texttt{sm\_103a} (or \texttt{sm\_107a}).}
+\incorrect{SM103 has no TMEM, so it uses warp-level mma.sync.}{Only consumer SM12x uses \texttt{mma.sync} without TMEM; data-center SM103 uses \texttt{tcgen05} and TMEM.}
+\incorrect{The main new feature of SM103 is the \texttt{.ue5m3} scale type.}{\texttt{.ue5m3} debuts on Rubin (\texttt{sm\_107f}), not SM103 (B300).}
+\end{quiz}
+
+\begin{quiz}{Q5.
+In a 256×256×16 pair-UMMA (\texttt{cta\_group::2}), what does each CTA do?
+(Based on Colfax Part 2.)}
+\incorrect{Load the 128×16 slice of A and all of B, and hold the 128×256 accumulator.}{Each CTA loads only half of $B$; loading all of $B$ would forfeit 2-CTA’s SMEM savings.}
+\correct{Load a 128×16 slice each of A and B, and hold the 128×256 accumulator in TMEM. The even CTA issues as the leader.}{Correct (Colfax Part 2): each CTA loads 128×16 of $A$ and 128×16 of $B$ (cutting SMEM width from $128+256$ to $128+128$, lifting BF16 BK = 64 intensity from 85.3 to 128 FLOP/B) and holds a 128×256 TMEM slice while the even leader CTA issues the MMA.}
+\incorrect{Each CTA issues its own tcgen05.mma, and the accumulator splits into 256×128 pieces along N.}{One thread in the even leader CTA issues the MMA, and the accumulator splits along $M$, not $N$.}
+\incorrect{Merge the TMEM of two CTAs into one 1024-column unit, and one CTA holds the 256×256 accumulator.}{TMEM remains 512 columns per SM; the pair operation accesses both SMs’ TMEMs without merging them into 1,024 columns.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+Which TMEM region can warp 2 of a warpgroup read with \texttt{tcgen05.ld.32x32b}?}
+\incorrect{Any lane, any column.}{Each warp is restricted to its own 32-lane quadrant.}
+\incorrect{Only lanes 0–127 at columns 256–383.}{Quadrants partition lanes, not columns; all 512 columns are accessible.}
+\correct{Lanes 64–95, all columns.}{Correct: warps 0..3 read lanes 0–31, 32–63, 64–95, and 96–127 across all columns.}
+\incorrect{Lane 2 only.}{\texttt{32x32b} maps all 32 threads of warp 2 across 32 lanes (64–95), not lane 2 alone.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch08:labs-drills}
+
+\subsection{Run on a CPU}\label{ch08:cpu-run}
+
+\textbf{CPU lab and coding practice (\texttt{ex08}).} \texttt{labs/ch08\_blackwell\_nvfp4\_tcgen05.py} constructs E2M1, E4M3, and UE8M0 grids from raw bit patterns, measures MXFP8/MXFP4/NVFP4 SQNR in NumPy (including unscaled collapse), and verifies block-scaled GEMM equivalence against dequantize-then-GEMM (its trailing \texttt{tcgen05}/TMEM/2-CTA templates are static text; runnable B300 kernels follow in section~\ref{ch08:b300-measured}).
+Workbook \texttt{ex08} (\texttt{ex08\_nvfp4\_tmem.md}, solved in \texttt{exercises.html}) implements the E2M1 grid, RNE rounding, MXFP4 scale at \texttt{amax = 10}, NVFP4 UE4M3 scale, bits per element, and TMEM column/stage sizing:
+
+\begin{lstlisting}[language=bash,title={Run command (from the book root)}]
+# CPU lab: the last line must print ALL CHECKS PASSED
+python3 labs/ch08_blackwell_nvfp4_tcgen05.py
+\end{lstlisting}
+
+Suggested sequence: (1) in lab (C) preset “Hand-worked example 1: one block with amax=10”, reproduce section~\ref{ch08:hand-calculation-1-the-value-10-in-t}’s (10, 8, 9.75, 10); (2) work \texttt{ex08} problems 1–4 by hand before checking the reference module; (3) in lab (A), set $N = 192$ with 2 stages to verify \texttt{nCols} = 512; and (4) run the B300 CuTe DSL runner at \texttt{4096 4096 4096} (\texttt{PASS}), comparing against \texttt{examples/70\_blackwell\_gemm} and \texttt{python/CuTeDSL} in \texttt{NVIDIA/cutlass}.
+
+\subsection{Run on B300 (measured)}\label{ch08:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (SM103, compute capability 10.3, \texttt{sm\_103a}), 148 SMs, 275,040 MiB (268.6 GiB) HBM3e, 2.032 GHz max SM clock, 1,100 W power limit; driver 580.178.04, CUDA 13.4 (\texttt{ptxas} V13.4.92), Python 3.13.5, PyTorch 2.13.0+cu130, \texttt{nvidia-cutlass-dsl 4.9.0}, Nsight Compute 2025.3.1.0.
+\end{callout}
+
+\begin{lstlisting}[language=bash,title={shell · book root on B300 · build and run}]
+# 1. Quantization lab (PyTorch on the GPU, checked against the NumPy oracle)
+python3 -I labs/ch08_quant_gemm_b300.py                       # last line: ALL CHECKS PASSED
+
+# 2. CuTe Python standalone TMEM lifecycle + accumulate & lane-quadrant bug diagnostics
+#    (log: labs/ch08_evidence/raw/ch08_tmem_lifecycle_cute_b300.log)
+python3 labs/ch08_tmem_lifecycle_cute_b300.py                 # last line: ALL CHECKS PASSED
+
+# 3. CuTe Python 1x1..4x4 cluster multicast & 2-CTA DenseGemmKernel sweep on 8192^3 BF16
+#    (log: labs/ch08_evidence/raw/ch08_cluster_mcast_cute_b300.log)
+python3 labs/ch08_cluster_mcast_cute_b300.py                  # last line: ALL CUTE PYTHON CLUSTER MULTICAST CHECKS PASSED
+
+# 4. Full multi-precision & SM100 (K=64) vs SM103 (K=96) CuTe Python NVFP4 sweep
+python3 labs/ch08_lowprec_peak_sweep_b300.py                  # last line: ALL CHECKS PASSED
+\end{lstlisting}
+
+First, \texttt{labs/ch08\_quant\_gemm\_b300.py} checks GPU quantizers against the NumPy oracle before timing Tensor Core block-scaled GEMMs:
+
+\begin{lstlisting}[title={labs/ch08\_quant\_gemm\_b300.py · B300 · excerpt}]
+=== [3a] MXFP8 GEMM on tensor cores: M=2048 N=2048 K=4096, E4M3 elements, E8M0 scale per 32 along K ===
+  [PASS] MXFP8 scaled_mm vs float64 dequant GEMM max|err|/max|ref| = 2.610e-03 (bf16 output)
+  time median 0.0309 ms  min 0.0300  max 0.0513  -> 1112.7 TFLOP/s (2*M*N*K = 34.36 GFLOP per GEMM, whole GPU, 7 trials after warm-up)
+=== [3b] NVFP4 GEMM on tensor cores: M=2048 N=2048 K=4096, E2M1 elements, E4M3 scale per 16 + tensor scale ===
+  [PASS] NVFP4 scaled_mm vs float64 dequant GEMM max|err|/max|ref| = 2.593e-03 (bf16 output)
+  quantisation error ||dequant GEMM - exact GEMM|| / ||exact|| = 0.1345
+  time median 0.0386 ms  min 0.0370  max 0.0609  -> 891.1 TFLOP/s (2*M*N*K = 34.36 GFLOP per GEMM, whole GPU, 7 trials after warm-up)
+ALL CHECKS PASSED
+\end{lstlisting}
+
+At 2048 × 2048 × 4096, MXFP8 runs in 31 μs (median 0.0309 ms, 1,112.7 TFLOP/s = 24.7\% of the 4,500 TFLOP/s vendor FP8 peak) and NVFP4 runs in 39 μs (median 0.0386 ms, 891.1 TFLOP/s = 6.6\% of the 13,500 TFLOP/s vendor NVFP4 peak).
+Second, \texttt{labs/ch08\_tmem\_lifecycle\_cute\_b300.py} runs the five-step CuTe Python TMEM lifecycle and reproduces both Practice~\ref{ch08:p03}’s accumulate-flag bug and Practice~\ref{ch08:p02}’s epilogue lane-quadrant bug (\texttt{w = warp\_id - 4} vs.\ \texttt{q = warp\_id \% 4}) on B300:
+
+\begin{lstlisting}[title={labs/ch08\_evidence/raw/ch08\_tmem\_lifecycle\_cute\_b300.log · B300}]
+[CORRECT] shape 1024x1024x1024: max_abs_err=0.000e+00, wrong=0/1048576 (rows 0-63: 0, rows 64-127: 0)
+  timing 1024x1024x1024 fp16->fp32 (20 trials, 5 warmup): median 27.9 us [min 26.7, max 36.6] -> 76.9 TFLOP/s
+[BUG(accum kblk!=0)] shape 1024x1024x1024: max_abs_err=2.910e+02, wrong=1041829/1048576 (rows 0-63: 520906, rows 64-127: 520923)
+[FIXED(warps2..5 q=warp%4)] shape 1024x1024x1024: max_abs_err=0.000e+00, wrong=0/1048576 (rows 0-63: 0, rows 64-127: 0)
+[BUG(warps2..5 w=warp-4)] shape 1024x1024x1024: max_abs_err=1.264e+04, wrong=524288/1048576 (rows 0-63: 0, rows 64-127: 524288)
+[CORRECT] shape 4096x4096x4096: max_abs_err=0.000e+00, wrong=0/16777216 (rows 0-63: 0, rows 64-127: 0)
+  timing 4096x4096x4096 fp16->fp32 (20 trials, 5 warmup): median 331.8 us [min 330.1, max 335.2] -> 414.2 TFLOP/s
+ALL CHECKS PASSED
+\end{lstlisting}
+
+Because the single-stage teaching kernel launches one output tile per CTA without multi-stage \texttt{PipelineTmaUmma} overlap (occupying 32 of 148 SMs at $1024^{3}$), we compare it alongside the full pipelined CuTe Python \texttt{DenseGemmKernel} (\texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py}) against B300’s 2,250 TFLOP/s dense BF16 peak:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rlrr}
+\toprule
+\textbf{Kernel (B300, FP16/BF16 in, FP32 accumulate)} & \textbf{Shape} & \textbf{Median time} & \textbf{Throughput (TFLOP/s per GPU)} & \textbf{Share of 2,250 TFLOP/s per GPU} \\
+\midrule
+CuTe Python TMEM lifecycle kernel (32 CTAs, \texttt{ch08\_tmem\_lifecycle\_cute\_b300.py}) & 1024 × 1024 × 1024 & 27.9 μs & 76.9 & 3.4 \% \\
+CuTe Python TMEM lifecycle kernel (512 CTAs, \texttt{ch08\_tmem\_lifecycle\_cute\_b300.py}) & 4096 × 4096 × 4096 & 331.8 μs & 414.2 & 18.4 \% \\
+CuTe Python pipelined \texttt{DenseGemmKernel}, 1-CTA (\xref{ch13}{Chapter 12}) & 4096 × 4096 × 4096 & 115.3 μs & 1,191.7 & 53.0 \% \\
+CuTe Python \texttt{DenseGemmKernel}, $1 \times 1$ \texttt{CtaGroup.ONE} (\texttt{ch08\_cluster\_mcast\_cute\_b300.py}) & 8192 × 8192 × 8192 & 916.0 μs & 1,200.2 & 53.3 \% \\
+CuTe Python \texttt{DenseGemmKernel}, $2 \times 1$ \texttt{CtaGroup.TWO} (\texttt{ch08\_cluster\_mcast\_cute\_b300.py}) & 8192 × 8192 × 8192 & 603.0 μs & \textbf{1,823.2} & \textbf{81.0 \%} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+(Preserved inline-PTX C++ reference \texttt{labs/ch08\_tcgen05\_gemm\_b300.cu} measures 35.6 μs / 60.3 TFLOP/s at $1024^{3}$ and 73.2 μs / 469.5 TFLOP/s at $2048 \times 2048 \times 4096$.)
+
+\subsubsection*{Large-shape precision roofline sweep and SM100 ($K=64$) vs SM103 ($K=96$) FP4}
+
+At the small $2048 \times 2048 \times 4096$ shape above, kernel launch and wave-tail overhead keep \texttt{F.scaled\_mm} NVFP4 (891.1 TFLOP/s) below MXFP8 (1,112.7 TFLOP/s).
+To measure steady-state scaling across every B300 precision path, \texttt{labs/ch08\_lowprec\_peak\_sweep\_b300.py} sweeps $M = N \in \{2048, 4096, 8192, 16384\}$ across FP64, FP32 SIMT (\texttt{allow\_tf32=False}), TF32, BF16, FP16, and PyTorch \texttt{F.scaled\_mm} (FP8 \texttt{TensorWise}, MXFP8 \texttt{BlockWise1x32}, MXFP4 \texttt{BlockWise1x32}, and NVFP4 \texttt{BlockWise1x16}).
+It also benchmarks persistent CuTe DSL 4.9.0 block-scaled FP4 kernels comparing \texttt{Sm100} ($K_{\text{inst}} = 64$) against \texttt{Sm103} Ultra ($K_{\text{inst}} = 96$, 2-CTA $256 \times 256$ with $2 \times 2$ cluster multicast; \texttt{labs/ch08\_evidence/raw/ch08\_lowprec\_peak\_sweep\_b300.log}).
+Every cell below reports median TFLOP/s per GPU ($K = M$, except $K_{768} \in \{2304, 3840, 8448, 16128\}$ on the unpadded \texttt{SM103} rows), ridge points divide measured peak compute by 6,720.7 GB/s, and every kernel passes verification at $M = N = 2048$ against exact or dequantized float64 references (\texttt{rel} $\le 3.55 \times 10^{-3}$).
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.27\linewidth}rrrrrr}
+\toprule
+\textbf{Precision / kernel} & \textbf{$M{=}N{=}2048$} & \textbf{$M{=}N{=}4096$} & \textbf{$M{=}N{=}8192$} & \textbf{$M{=}N{=}16384$} & \textbf{Peak (\% vendor)} & \textbf{Ridge (FLOP/B)} \\
+\midrule
+FP64 (\texttt{torch.mm}) & 1.04 & 1.04 & 1.05 & 1.05 & 1.052 (84.2\%) & 0.16 \\
+FP32 SIMT (\texttt{allow\_tf32=False}) & 55.9 & 58.5 & 67.5 & 67.9 & 67.9 (90.6\%) & 10.11 \\
+TF32 (\texttt{allow\_tf32=True}) & 579.8 & 845.7 & 929.3 & 857.4 & 929.3 (82.6\%) & 138.27 \\
+BF16 (\texttt{torch.mm}) & 1,136.0 & 1,668.5 & 1,775.5 & 1,819.1 & 1,819.1 (80.8\%) & 270.67 \\
+FP16 (\texttt{torch.mm}) & 1,118.4 & 1,582.6 & 1,677.4 & 1,709.0 & 1,709.0 (76.0\%) & 254.29 \\
+FP8 \texttt{TensorWise} (\texttt{scaled\_mm}) & 993.1 & 3,066.6 & 3,435.5 & 3,498.9 & 3,498.9 (77.8\%) & 520.61 \\
+MXFP8 \texttt{1x32} (\texttt{scaled\_mm}) & 927.3 & 2,918.8 & 3,315.4 & 3,313.3 & 3,315.4 (73.7\%) & 493.31 \\
+MXFP4 \texttt{1x32} (\texttt{scaled\_mm}) & 719.1 & 3,921.6 & 5,245.4 & 4,386.8 & 5,245.4 (38.9\%) & 780.49 \\
+NVFP4 \texttt{1x16} (\texttt{scaled\_mm}) & 538.1 & 3,644.9 & 6,016.7 & 6,854.9 & 6,854.9 (50.8\%) & 1,019.96 \\
+CuTe \texttt{SM100} MXFP4 2-CTA ($K=64$) & 812.5 & 4,531.7 & 6,443.5 & 6,468.3 & 6,468.3 (47.9\%) & 962.45 \\
+CuTe \texttt{SM100} NVFP4 2-CTA ($K=64$) & 782.2 & 4,291.4 & 6,000.4 & 5,922.9 & 6,000.4 (44.4\%) & 892.82 \\
+CuTe \texttt{SM103} MXFP4 2-CTA ($K=M$, padded) & 1,225.6 & 4,455.9 & 7,475.1 & 7,051.3 & 7,475.1 (55.4\%) & 1,112.24 \\
+CuTe \texttt{SM103} NVFP4 2-CTA ($K=M$, padded) & 1,590.6 & 5,034.0 & 7,140.3 & 6,689.9 & 7,140.3 (52.9\%) & 1,062.43 \\
+CuTe \texttt{SM103} MXFP4 2-CTA ($K_{768}$) & 1,341.0 & 4,523.4 & 7,683.3 & 7,236.1 & 7,683.3 (56.9\%) & 1,143.23 \\
+CuTe \texttt{SM103} NVFP4 2-CTA ($K_{768}$) & 1,797.6 & 5,094.3 & 7,293.7 & 6,877.8 & 7,293.7 (54.0\%) & 1,085.26 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{workedexample}{SM103 $K_{\text{inst}} = 96$ TMA zero-padding vs unpadded $K = 768$ multiples}
+In \texttt{Sm103BlockScaledPersistentDenseGemmKernel}, each Ultra MMA instruction consumes $K_{\text{inst}} = 96$ FP4 elements, and the mainloop tiles $K_{\text{tile}} = 8 \times 96 = 768$ elements across three 256-element SMEM buffers.
+Calling \texttt{can\_implement} shows that the kernel accepts $K = 4096$ ($4096 \bmod 96 \ne 0$) because $4096 \bmod 32 = 0$ satisfies 16 B TMA alignment, while rejecting $K = 4080$ ($4080 \bmod 32 = 16$).
+On $K = 4096$, TMA \texttt{cp.async.bulk.tensor} out-of-bounds zero-fill pads $K$ up to $\lceil 4096 / 768 \rceil \times 768 = 4608$, adding 12.5\% wasted MMA cycles.
+
+Using unpadded $K_{768} \in \{2304, 3840, 8448, 16128\}$ eliminates that padding waste and lifts 2-CTA \texttt{SM103} throughput at $M = N = 8192$ to \textbf{7,683.3 TFLOP/s} (MXFP4) and \textbf{7,293.7 TFLOP/s} (NVFP4).
+Those rates beat the 2-CTA \texttt{SM100} ($K_{\text{inst}} = 64$) kernel on the same B300 GPU by 19.2\% and 21.6\%, while sustained 1,100 W power throttling (\xref{ch01:b300-measured}{Chapter 1, section 10.1}, $\approx 1.17$ GHz vs 2.032 GHz maximum SM clock) accounts for the remaining gap to the 13,500 TFLOP/s nominal peak.
+\end{workedexample}
+
+\subsubsection*{Full 512-column (256.0 KiB) TMEM occupancy cliff and cluster multicast on \texttt{sm\_103a}}
+
+To verify B300’s TMEM residency cliff at the hardware special-register level (kept as a PTX/C++ probe in \texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu}, log \texttt{labs/ch08\_evidence/raw/ch08\_tmem512\_cluster\_mcast\_b300.log}, because probing co-resident CTAs per SM requires raw \texttt{\%smid} barriers alongside runtime \texttt{tcgen05.alloc}), we allocate \texttt{nCols} $\in \{32, 64, 128, 256, 512\}$ on \texttt{sm\_103a} and verify unique bit patterns across all $128 \times 512 = 65,536$ 32-bit cells (256.0 KiB, \texttt{bad = 0 PASS}).
+A hardware \texttt{\%smid} barrier probe then counts actual co-resident CTAs per SM.
+The CUDA runtime occupancy API (\texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor}) conservatively returns \textbf{1 CTA/SM} for every kernel containing \texttt{tcgen05.alloc} (whose column count is a runtime register operand), whereas the SM103 scheduler packs $\lfloor 512 / \texttt{nCols} \rfloor$ CTAs per SM until thread or register limits intervene:
+
+\begin{tablewrap}
+\begin{tabular}{rrrrrr}
+\toprule
+\textbf{\texttt{nCols} (TMEM/CTA)} & \textbf{Runtime API \texttt{max\_cta/SM}} & \textbf{HW CTAs/SM (128 thr)} & \textbf{Active warps (128 thr)} & \textbf{HW CTAs/SM (512 thr)} & \textbf{Active warps (512 thr)} \\
+\midrule
+32 (16.0 KiB) & 1 & 16 & 64 (100.0\%) & 3 & 48 (75.0\%) \\
+64 (32.0 KiB) & 1 & 8 & 32 (50.0\%) & 3 & 48 (75.0\%) \\
+128 (64.0 KiB) & 1 & 4 & 16 (25.0\%) & 4 & 64 (100.0\%) \\
+256 (128.0 KiB) & 1 & 2 & 8 (12.5\%) & 2 & 32 (50.0\%) \\
+512 (256.0 KiB) & 1 & 1 & 4 (6.2\%) & 1 & 16 (25.0\%) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Notice the register-rounding interaction at 512 threads/CTA.
+The $\texttt{nCols} \in \{32, 64\}$ templates compile to 33 registers/thread, which round up in 8-register granularity to 40 regs/thread $\times 512 = 20,480$ regs/CTA and cap residency at $\lfloor 65,536 / 20,480 \rfloor = 3$ CTAs/SM.
+At $\texttt{nCols} = 128$, register use drops to 32 registers/thread ($16,384$ regs/CTA), reaching all 4 TMEM-allowed CTAs/SM (100\% warp occupancy).
+
+Finally, \texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py} (\texttt{labs/ch08\_evidence/raw/ch08\_cluster\_mcast\_cute\_b300.log}) sweeps cluster shapes from $1 \times 1$ to $4 \times 4$ on $8192^{3}$ BF16 via CuTe Python’s persistent \texttt{DenseGemmKernel}—lifting throughput from \textbf{1,200.2 TFLOP/s} ($1 \times 1$ \texttt{CtaGroup.ONE}, 0.916 ms) to \textbf{1,823.2 TFLOP/s} ($2 \times 1$ \texttt{CtaGroup.TWO}, 0.603 ms, 81.0\% of peak; $2 \times 2$ 2-CTA: 1,619.7 TFLOP/s; $4 \times 2$ 2-CTA: 1,454.8 TFLOP/s; $4 \times 4$ 2-CTA: 1,452.8 TFLOP/s, all \texttt{rel = 0.00e+00 PASS})—while clock-locked Nsight Compute counters on the hardware probe (\texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu}, \texttt{labs/ch08\_evidence/ncu/ncu\_mcast\_*.txt}) isolate the exact L2-to-SMEM (\texttt{lts\_\_t\_bytes.sum}) and DRAM (\texttt{dram\_\_bytes\_read.sum}) byte reductions across cluster shapes:
+
+\begin{tablewrap}
+\begin{tabular}{llrrrrr}
+\toprule
+\textbf{Cluster mode} & \textbf{CTA 0 masks (\texttt{A, B, C})} & \textbf{Time (ms)} & \textbf{TFLOP/s} & \textbf{L2 traffic (\texttt{ncu})} & \textbf{DRAM read (\texttt{ncu})} & \textbf{L2 hit rate} \\
+\midrule
+$1 \times 1$ (1-CTA, no mcast) & \texttt{0x0001, 0x0001, 0x0001} & 0.699 & 1,573.9 & 12.01 GiB (12.90 Gbyte) & 1.97 GiB (2.11 Gbyte) & 68.48\% \\
+$2 \times 1$ (2-CTA UMMA) & \texttt{0x0001, 0x0001, 0x0003} & 0.683 & \textbf{1,610.7} & 8.49 GiB (9.12 Gbyte) & 1.34 GiB (1.44 Gbyte) & 68.46\% \\
+$2 \times 2$ (1-CTA mcast, $c=4$) & \texttt{0x0005, 0x0003, 0x0007} & 0.782 & 1,405.4 & 7.70 GiB (8.27 Gbyte) & 1.42 GiB (1.52 Gbyte) & 62.36\% \\
+$2 \times 2$ (2-CTA mcast, $c=4$) & \texttt{0x0005, 0x0001, 0x000f} & 0.783 & 1,403.5 & 6.86 GiB (7.37 Gbyte) & 1.42 GiB (1.52 Gbyte) & 60.19\% \\
+$4 \times 2$ (2-CTA mcast, $c=8$) & \texttt{0x0011, 0x0005, 0x003f} & 0.875 & 1,256.3 & 5.33 GiB (5.72 Gbyte) & 1.03 GiB (1.11 Gbyte) & 60.23\% \\
+$4 \times 4$ (2-CTA mcast, $c=16$) & \texttt{0x1111, 0x0005, 0x333f} & 0.936 & 1,174.3 & \textbf{4.29 GiB (4.61 Gbyte)} & 1.05 GiB (1.13 Gbyte) & 50.19\% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The hardware counters confirm section~\ref{ch08:derive-the-multicast-mask-by-hand-cl}’s mask derivation.
+Moving from $1 \times 1$ to $2 \times 1$ 2-CTA UMMA cuts L2-to-SMEM traffic by 29.3\% (from 12.01 to 8.49 GiB, or 12.90 to 9.12 Gbyte) and lifts speed to 1,610.7 TFLOP/s.
+Expanding to $4 \times 4$ multicast (\texttt{0x1111 / 0x0005 / 0x333f}) slashes L2 traffic by 64.3\% (to 4.29 GiB, or 4.61 Gbyte), trading raw speed against cluster barrier synchronization and GPC occupancy loss (\xref{ch07:cluster}{Chapter 8, section 9}).
+
+\section{Practice problems}\label{ch08:practice}
+
+Work each design review, bug triage, or deployment matrix on paper before opening the step-by-step solution.
+
+\begin{practice}{2}{NVFP4 GEMM tile design review: fit the accumulator stages and scale factors into 512 TMEM columns}
+\label{ch08:p01}
+A senior engineer proposes a 128×256 tile with two accumulator stages, the same plan that the BF16 kernel uses.
+This kernel is an NVFP4 GEMM with block scales.
+A block-scaled MMA also keeps its scale factors in TMEM (the tensor memory for MMA results), so the plan needs more columns than it first seems.
+
+Section~\ref{ch08:allocation-rules-one-warp-a-power-of} gives the scale factor sizes.
+With NVFP4 inputs and \texttt{BK = 256}, SFA needs 16 columns, and SFB needs 16 columns for each 128 of N. The accumulator is 128×N FP32, and the \texttt{nCols} operand of \texttt{tcgen05.alloc} must be a power of two from 32 to 512.
+
+(a) Does the plan fit?
+A plan fits when its total columns are 512 or fewer.
+
+(b) Build a table for four candidates, ① to ④. ① uses N = 256 with 1 stage, ② uses N = 192 with 2 stages, and ③ uses N = 224 with 1 stage.
+
+④ uses N = 112 with 2 stages.
+For each candidate, give the required columns, \texttt{nCols}, the waste, and the CTAs per SM that TMEM alone allows.
+
+(c) With 2 stages, what is the largest N (a multiple of 8) that fits in 256 columns?
+What is it with 1 stage?
+
+(d) Compare candidates ③, ④, and ① with the value $\frac{2 \cdot 128 \cdot N}{128 + N}$.
+This value is proportional to FLOP per byte of SMEM loads.
+Then decide which candidate to measure first.
+
+\begin{solution}
+Goal: find which plans fit in TMEM, and which candidate to measure first.
+Three facts drive the count, so learn them before the arithmetic.
+TMEM has 128 lanes and 512 columns per SM (up to 512 columns per CTA; section~\ref{ch08:tmem}).
+
+Fact 1 covers the accumulator.
+The 128×N FP32 accumulator takes N columns, because each lane holds one row of the tile.
+
+Fact 2 covers the scale factors.
+SFA takes 16 columns.
+SFB takes 16 columns for N up to 128, and 32 columns for N from 129 to 256.
+So the pair takes 16 + 16 = 32 columns for N = 112 or 128, and 16 + 32 = 48 columns for N = 192, 224, or 256.
+These sizes are for BK = 256 and 4-bit inputs, and they match the Colfax Research Part 4 tutorial.
+
+Fact 3 covers \texttt{nCols}, the column count that \texttt{tcgen05.alloc} requests.
+It must be a power of two from 32 to 512.
+
+(a) Goal: check whether the senior engineer’s plan fits.
+Two stages need 256 × 2 = 512 columns for the accumulator.
+The scale factors for N = 256 add 16 + 32 = 48 columns, so the total is 512 + 48 = 560 columns.
+
+560 columns is more than the 512 columns of TMEM, so the plan does not fit.
+A BF16 kernel has no scale factors, so its 2 stages fill TMEM exactly.
+The 48 scale columns push the count over the limit.
+
+(b) Goal: fill in one row per candidate.
+Each row needs four steps, in this order.
+
+\begin{enumerate}
+\item Required columns: $C_{\text{req}} = N \cdot S + C_{\text{SF}}$, with $C_{\text{SF}} = 16 + 16$ for $N \le 128$ and $16 + 32$ for $129 \le N \le 256$.
+\item \texttt{nCols} = the smallest power of two that is at least the required columns ($\texttt{nCols} = \max(32,\, 2^{\lceil \log_2 C_{\text{req}} \rceil})$).
+It must stay between 32 and 512, which is the alloc rule in section~\ref{ch08:allocation-rules-one-warp-a-power-of}.
+\item Waste: $\text{waste} = \texttt{nCols} - C_{\text{req}}$ (allocated minus required columns).
+\item CTAs per SM: $\lfloor 512 / \texttt{nCols} \rfloor$ (512 columns per SM divided by \texttt{nCols} per CTA, rounded down).
+This count uses TMEM only.
+\end{enumerate}
+
+Candidate ① uses N = 256 and 1 stage, so its required columns are 256 × 1 + 48 = 304.
+Since 304 is above 256, the smallest power of two that covers it is 512.
+
+The waste is 512 − 304 = 208 columns, and CTAs per SM = 512 columns per SM ÷ 512 columns per CTA = 1.
+
+Candidate ② uses N = 192 and 2 stages, so its required columns are 192 × 2 + 48 = 432.
+That is above 256, so \texttt{nCols} is 512 columns per CTA. The waste is 512 − 432 = 80 columns, and CTAs per SM = 1.
+
+Candidate ③ uses N = 224 and 1 stage, so its required columns are 224 × 1 + 48 = 272.
+The smallest power of two at or above 272 is 512, so \texttt{nCols} = 512 columns per CTA. The waste is 512 − 272 = 240 columns, and CTAs per SM = 1.
+
+Candidate ④ uses N = 112 and 2 stages, so its required columns are 112 × 2 + 32 = 256.
+That is exactly 256, so \texttt{nCols} = 256 columns per CTA. The waste is 0 columns, and CTAs per SM = 512 columns per SM ÷ 256 columns per CTA = 2.
+
+\begin{tablewrap}
+\begin{tabular}{llrrl}
+\toprule
+\textbf{Candidate} & \textbf{Required columns (per CTA)} & \textbf{nCols (columns per CTA)} & \textbf{Waste (columns per CTA)} & \textbf{CTAs per SM} \\
+\midrule
+Senior engineer’s plan (256, 2 stages) & 560 & – & – & Does not fit \\
+① N = 256, 1 stage & 256 + 48 = 304 & 512 & 208 & 1 \\
+② N = 192, 2 stages & 384 + 48 = 432 & 512 & 80 & 1 \\
+③ N = 224, 1 stage & 224 + 48 = 272 & 512 & 240 & 1 \\
+④ N = 112, 2 stages & 224 + 32 = 256 & 256 & 0 & 2 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The numbers that matter are 304, 432, and 272.
+All three are above 256, so candidates ①, ②, and ③ take all 512 columns for one CTA and waste 80 to 240 of them.
+Candidate ④ needs exactly 256 columns, so two CTAs fit on one SM.
+
+(c) Goal: find the largest N, a multiple of 8, that fits in 256 columns.
+The required columns must be 256 or fewer, so solve the inequality for N.
+
+With 2 stages, 2N + 32 ≤ 256 gives 2N ≤ 224, so N ≤ 112.
+For N from 129 to 256 the scale columns are 48, and 2N + 48 ≤ 256 would need N ≤ 104, which is outside that range.
+So the largest multiple of 8 is 112.
+
+With 1 stage, the range N ≤ 128 gives N + 32 ≤ 256, which is always true there.
+For N from 129 to 256, N + 48 ≤ 256 gives N ≤ 208.
+Since 208 = 8 × 26 is in that range, the largest value is 208.
+
+Candidate ③ uses N = 224, which does not fit in 256 columns with 1 stage, because 224 is above 208.
+For reference, with 512 columns and 2 stages, 2N + 48 ≤ 512 gives N ≤ 232, which is a multiple of 8, so the largest value is 232.
+
+(d) Goal: rank candidates ③, ④, and ① by the measure $\frac{2 \cdot 128 \cdot N}{128 + N}$.
+This measure is proportional to FLOP per byte loaded from SMEM (the on-chip shared memory).
+Per CTA, the work is 2·128·N·BK FLOP, because each output needs BK multiply-adds.
+
+The data loaded into SMEM is (128 + N) · BK · bytes, where bytes is the size of one element in bytes.
+So the FLOP per byte is $\frac{2 \cdot 128 \cdot N \cdot B_K}{(128 + N) B_K \cdot \text{bytes}}$.
+
+BK and the element size are the same for every candidate, so they cancel and do not change the order.
+The measure 2·128·N ÷ (128 + N) therefore ranks the candidates the same way.
+
+For N = 256: 2 × 128 × 256 = 65,536, and 128 + 256 = 384.
+So 65,536 ÷ 384 = 170.67.
+
+For N = 224: 2 × 128 × 224 = 57,344, and 128 + 224 = 352.
+So 57,344 ÷ 352 = 162.91.
+
+For N = 112: 2 × 128 × 112 = 28,672, and 128 + 112 = 240.
+So 28,672 ÷ 240 = 119.47.
+
+Candidate ③ keeps 162.91 ÷ 170.67 = 0.95, or 95\%, of the efficiency of ①. Candidate ④ reaches 119.47 ÷ 170.67 = 0.70, or 70\%.
+Candidate ③ leaves 1 CTA per SM, with \texttt{nCols} = 512.
+
+Decision: measure candidate ④ first.
+It is the only candidate where two CTAs fit in TMEM (256 columns each), so while one CTA runs its epilogue, the other can run its MMA. Its FLOP per byte is 70\% of candidate ①. Keep candidate ③ as the higher-intensity comparison (95\%), and measure both.
+
+The count of CTAs per SM uses the TMEM limit alone.
+SMEM and registers must also allow two CTAs (section~\ref{ch08:pitfalls}).
+The arithmetic does not decide which candidate is faster, so the measurement decides.
+
+Common wrong paths:
+
+\begin{itemize}
+\item Treating scale factors as if they sit in SMEM. Section~\ref{ch08:formats} shows that scale factors are copied up into TMEM.
+\item Using 560 as \texttt{nCols}.
+\texttt{nCols} must be a power of two, with a maximum of 512.
+\item Missing the jump from 304 to 512 columns, which is why candidates ①, ②, and ③ waste so much.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Whole intervals become zero after the switch to FP4: a post-mortem of block-scaled quantization}
+\label{ch08:p05}
+A team tested MXFP4 quantization (block size 32) on KV activations (the key and value tensors of attention).
+The team reported that some intervals come back almost entirely as zeros.
+
+The test tensor has 64 values in four blocks of 16 values each.
+The values are $\text{base}_i = 0.1(i - 7.5)$ for i = 0 to 15, which gives −0.75 to +0.75.
+
+\begin{itemize}
+\item Block 0 (elements 0 to 15): \texttt{base}
+\item Block 1 (elements 16 to 31): \texttt{base}, except element 3 (overall index 19), which is set to \texttt{12.0}.
+This is an outlier.
+\item Block 2 (elements 32 to 47): \texttt{base × 0.01}
+\item Block 3 (elements 48 to 63): \texttt{base × 0.5}
+\end{itemize}
+
+MXFP4 uses blocks of 32 elements with a UE8M0 scale (an 8-bit power-of-two scale), X = $2^{(\lfloor \log_{2} \mathrm{amax} \rfloor - 2)}$.
+Here amax is the largest absolute value in a block.
+
+NVFP4 uses blocks of 16 elements with a UE4M3 scale (an 8-bit float).
+Here the tensor scale is set to 1, so only the block scale acts.
+Apply the quantization rules from section~\ref{ch08:rules-for-choosing-a-scale}.
+
+(a) What are the scales of the two MXFP4 blocks, elements 0 to 31 and elements 32 to 63?
+How many nonzero values decode to zero?
+(b) Answer the same question for the four NVFP4 blocks.
+
+(c) Compare the overall SQNR, computed as $10 \log_{10}(\text{mean } x^{2} \div \text{MSE})$.
+(d) Which format saved which interval, and which interval was still lost?
+What do you try next?
+
+\begin{solution}
+Goal: find the scale of each block, then count the small values that round to zero.
+A block scale divides every value in the block before rounding.
+The E2M1 values (the 4-bit grid used by MXFP4 and NVFP4) are 0, 0.5, 1, 1.5, 2, 3, 4, and 6.
+
+A value rounds to 0 when its scaled magnitude is 0.25 or less.
+The midpoint between 0 and 0.5 is 0.25, and an exact midpoint rounds to the even code, which is 0 (section~\ref{ch08:rules-for-choosing-a-scale}).
+So a value with $|v| \le 0.25 \times \text{scale}$ becomes 0.
+
+The values of block 0 run from −0.75 to 0.75.
+Its magnitudes are 0.05, 0.15, …, 0.75, and each magnitude appears twice.
+Block 1 has the same values, except that element 19 (originally −0.45) is 12.0.
+
+Block 2 is block 0 times 0.01, and block 3 is block 0 times 0.5.
+Block A (elements 0 to 31) covers blocks 0 and 1.
+Block B (elements 32 to 63) covers blocks 2 and 3.
+
+(a) Goal: find the MXFP4 scale of block A and block B, then count the zeros.
+Start with block A. Its amax is 12.0, because the outlier sets it. $\lfloor \log_{2} 12 \rfloor = 3$, since $2^{3} = 8 \le 12 < 16$.
+
+Subtracting 2 gives an exponent of 1, so X = $2^{1}$ = 2.
+Values with |v| ≤ 0.25 × 2 = 0.5 become zero.
+
+In block 0, the magnitudes at or below 0.5 are 0.05, 0.15, 0.25, 0.35, and 0.45.
+Each appears twice, so 5 × 2 = 10 values become zero.
+
+Block 1 has the same values, but element 19 (−0.45) is replaced by 12.0.
+So block 1 has 10 − 1 = 9 zeros.
+Block A has 10 + 9 = 19 zeros in total.
+
+Block B also needs an amax.
+The maximum of block 2 is 0.75 × 0.01 = 0.0075, and the maximum of block 3 is 0.75 × 0.5 = 0.375.
+The larger one, 0.375, sets amax for block B.
+
+$\lfloor \log_{2} 0.375 \rfloor = -2$, since $2^{-2} = 0.25 \le 0.375 < 0.5$.
+The exponent is −2 − 2 = −4, so the scale is X = $2^{-4}$ = 0.0625.
+
+Values with |v| ≤ 0.25 × 0.0625 = 0.015625 become zero.
+The maximum of block 2 is 0.0075, which is below this threshold, so all 16 values of block 2 become zero.
+
+The smallest value in block 3 is 0.05 × 0.5 = 0.025.
+Divided by the scale, it is 0.025 ÷ 0.0625 = 0.4, which is above 0.25.
+
+So it rounds up to 0.5 and survives.
+Block B therefore has 16 + 0 = 16 zeros, and the answer for (a) is [19, 16].
+
+(b) Goal: repeat the count for the four NVFP4 blocks.
+Each block of 16 elements has its own scale, S = UE4M3(amax ÷ 6), with the tensor scale set to 1.
+
+The value 6 is the largest E2M1 value.
+Values with |v| ≤ 0.25 × S become zero.
+
+Block 0 has amax = 0.75, and 0.75 ÷ 6 = 0.125 = $2^{-3}$. UE4M3 stores this value exactly, so S = 0.125.
+
+The threshold is 0.25 × 0.125 = 0.03125.
+The smallest value, 0.05, is above it, so block 0 has no zeros.
+
+Block 1 has amax = 12, and 12 ÷ 6 = 2, which UE4M3 stores exactly.
+So S = 2.0.
+Block 1 uses the same 0.5 threshold as block A, so 9 values become zero.
+
+Block 2 has amax = 0.0075, and 0.0075 ÷ 6 = 0.00125.
+This value is below the normal range of UE4M3, so it uses subnormal values (section~\ref{ch08:element-formats-and-scale-formats}).
+UE4M3 has a bias of 7 and 3 mantissa bits, so the spacing of its subnormal values is $2^{-6}$ × 1/8 = $2^{-9}$ ≈ 0.001953.
+
+Then 0.00125 ÷ 0.001953 = 0.64, which rounds to one step.
+So S = 0.001953.
+The threshold is 0.25 × 0.001953 = 0.000488.
+
+The smallest value, 0.05 × 0.01 = 0.0005, is above the threshold.
+So block 2 has 0 zeros.
+
+Block 3 has amax = 0.375, and 0.375 ÷ 6 = 0.0625 = $2^{-4}$. That is exact, so S = 0.0625.
+
+The smallest value, 0.025, is above the threshold of 0.015625, so block 3 has 0 zeros.
+The answer is [0, 9, 0, 0].
+
+(c) Goal: compare the overall SQNR of the two formats.
+SQNR is $10 \log_{10}(\text{mean } x^{2} \div \text{MSE})$.
+It compares the signal power with the error power.
+
+First find the mean $x^{2}$, the average of the squared values.
+The sum of $x^{2}$ in block 0 is $2 \times (0.05^{2} + 0.15^{2} + \dots + 0.75^{2}) = 2 \times 1.7 = 3.4$.
+Block 1 gives $3.4 - 0.45^{2} + 12^{2} = 3.4 - 0.2025 + 144 = 147.1975$.
+
+Block 2 gives $3.4 \times 0.01^{2} = 0.00034$, and block 3 gives $3.4 \times 0.5^{2} = 0.85$.
+The total is $3.4 + 147.1975 + 0.00034 + 0.85 = 151.44784$.
+
+Dividing by 64 values gives the mean $x^{2}$ of 2.36637.
+Most of that mean comes from $12.0^{2}$, which is 144 and adds 144 ÷ 64 = 2.25.
+
+MSE is the mean of the squared errors over all 64 values.
+Take the value 0.75 in block A of MXFP4, where the scale is 2.
+
+It becomes 0.75 ÷ 2 = 0.375, which rounds to 0.5 in E2M1, so it decodes to 0.5 × 2 = 1.0.
+Its squared error is (1.0 − $0.75)^{2}$ = 0.0625.
+
+Each zeroed value of 0.45 adds $0.45^{2}$ = 0.2025.
+The outlier 12.0 gives 12 ÷ 2 = 6, which is exact, so its error is 0.
+Adding the squared errors of all 64 values gives 3.006 for MXFP4.
+
+So the MSE for MXFP4 is 3.006 ÷ 64 = 0.04697.
+For NVFP4, the sum of squared errors is 1.4385, so the MSE is 1.4385 ÷ 64 = 0.02248.
+
+MXFP4: 2.36637 ÷ 0.04697 = 50.38, and 10 · log$_{10}$ 50.38 = 17.02 dB. NVFP4: 2.36637 ÷ 0.02248 = 105.27, and 10 · log$_{10}$ 105.27 = 20.22 dB. NVFP4 is 3.2 dB better.
+
+The per-block MSE of NVFP4 is [0.00205, 0.08734, 2.2×$10^{-7}$, 0.00051].
+Each block has 16 values, so the overall MSE is the mean of the four block MSEs.
+
+The outlier block 1 contributes 0.08734 ÷ 4 = 0.02184 to the overall MSE of 0.02248.
+That is 97\% of the total.
+The average alone hides this fact.
+
+(d) Goal: say which format saved which interval, and which interval was still lost.
+In MXFP4, 32 elements share one scale.
+The outlier made that scale large, so the normal block 0 lost 10 values.
+
+The large values of block 3 made the scale large for the tiny block 2, so all 16 of its values became zero.
+Because NVFP4 gives each 16-element block its own scale, blocks 0 and 2 lose no values to this effect.
+
+The outlier block itself is still lost.
+The scale of block 1 is 2.0, set by the outlier 12.0, so the 9 smaller values with |v| ≤ 0.5 still become zero.
+The value 12.0 survives exactly, since 12 ÷ 2 = 6 is the largest E2M1 value.
+
+For the next step, try one of two options.
+One option stores the outlier in a separate high-precision buffer.
+The other option mixes the values before quantization, which spreads the outlier across the block.
+
+The second option goes beyond this chapter.
+Measure both on a real model to pick the better one.
+Neighbor contamination and an outlier inside a block are two separate problems.
+
+Common wrong paths:
+
+\begin{itemize}
+\item Reading only the average MSE and deciding that 20 dB is good enough.
+The outlier block dominates the average, so the average hides losses in the other blocks.
+Look at each block.
+\item Believing that NVFP4 fixes the outlier problem.
+NVFP4 cuts neighbor contamination.
+It does not fix an outlier inside a block.
+\item Generalizing from this example, where the tensor scale is 1.
+Section~\ref{ch08:hand-calculation-2-32-values-and-why} explains that the difference is small when the values sit in the middle of the UE4M3 scale range.
+\end{itemize}
+
+Without a tensor scale (s\textsubscript{enc}), a very small tensor suffers underflow.
+Underflow means a nonzero value becomes zero because it is smaller than the smallest positive number that the format stores.
+
+A very large tensor suffers saturation, which means values are clipped at the largest number the format stores.
+With s\textsubscript{enc} = 1, the reconstructed value cannot exceed 6 × 448 = 2688, so an input of ±10000 saturates.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{5}{How many stages fit in the same SMEM: pipeline size and expect\_tx for 1-CTA and 2-CTA}
+\label{ch08:p07}
+You design the pipeline of a Blackwell GEMM, which is a matrix multiply kernel.
+A stage is one buffer slot in the pipeline, and it holds the A and B tiles of one K tile.
+
+The dynamic SMEM budget (shared memory on the SM) for one CTA is 232,448 B (227 KiB).
+That is also the B300 opt-in limit per CTA. Reserve two epilogue buffers of 16,384 B each, which is 32,768 B in total.
+
+The output tile is BF16 with N = 256 and BK = 64.
+In 1-CTA mode, one CTA covers M = 128.
+In 2-CTA mode (\texttt{cta\_group::2}), the pair covers M = 256.
+
+Each CTA loads its A tile (128×BK) and half of B, (N/2)×BK. The accumulator is 128×256 FP32 per CTA in both modes.
+
+(a) How many bytes does one stage load per CTA in 1-CTA mode and in 2-CTA mode?
+(b) With the epilogue buffers reserved, how many stages fit?
+What are the total SMEM and the slack?
+
+(c) What is the FLOP per byte loaded per CTA? (d) In 2-CTA mode, how many bytes must the leader CTA (CTA 0) declare with \texttt{expect\_tx} for one stage?
+What happens if the leader CTA declares only its own share, 32,768 B?
+
+(e) Solve the same questions for FP8 (1 B per element).
+
+\begin{solution}
+Goal: find how many pipeline stages fit in the SMEM budget.
+The stage size comes first, because the stage count divides the budget by it.
+
+The two epilogue buffers total 2 × 16,384 B = 32,768 B. BF16 elements are 2 B each.
+Here M = 128, N = 256, and BK = 64.
+
+(a) Goal: find the bytes that one stage loads per CTA. One stage is the sum of the A piece and the B piece.
+The formula is $B_{\text{stage}} = (128 + N / \text{cta\_group}) \cdot B_K \cdot \text{bytes}$ (section~\ref{ch08:why-it-helps-a-hand-count-of-smem-lo}).
+
+In 1-CTA mode, A is 128 × 64 elements × 2 B = 16,384 B. B is 256 × 64 × 2 B = 32,768 B. The total is 16,384 + 32,768 = 49,152 B (48 KiB).
+
+In 2-CTA mode, A is the same, 16,384 B. B is half of N, which is 128, so B is 128 × 64 × 2 B = 16,384 B. The total is 16,384 + 16,384 = 32,768 B (32 KiB).
+
+(b) Goal: count the stages that fit after the epilogue buffers.
+Subtract the epilogue buffers first, then divide the rest by the stage size.
+The usable SMEM is 232,448 − 32,768 = 199,680 B.
+
+In 1-CTA mode, 199,680 B ÷ 49,152 B/stage = 4.06, so 4 stages fit.
+The total SMEM is 4 × 49,152 + 32,768 = 196,608 + 32,768 = 229,376 B (224 KiB) per CTA. The slack is 232,448 − 229,376 = 3,072 B (3 KiB) per CTA.
+
+In 2-CTA mode, 199,680 B ÷ 32,768 B/stage = 6.09, so 6 stages fit.
+The total SMEM is 6 × 32,768 + 32,768 = 229,376 B (224 KiB) per CTA, with the same slack of 3,072 B (3 KiB).
+
+Seven stages would need 7 × 32,768 + 32,768 = 262,144 B in 2-CTA mode, which is above the 232,448 B limit.
+So the same SMEM holds 4 stages in 1-CTA mode and 6 stages in 2-CTA mode.
+
+(c) Goal: find the FLOP per byte loaded in each mode.
+The work of one stage is 2 × 128 × 256 × 64 = 4,194,304 FLOP, where one multiply and one add make 2 FLOP. Both modes do the same work per CTA, since each CTA accumulates a 128×256 tile.
+
+In 1-CTA mode, 4,194,304 FLOP ÷ 49,152 B = 85.33 FLOP/B. In 2-CTA mode, 4,194,304 FLOP ÷ 32,768 B = 128 FLOP/B. The ratio is 128 ÷ 85.33 = 1.5 times.
+
+(d) Goal: find the expect\_tx bytes for the leader CTA. expect\_tx declares ahead of time how many bytes the barrier must receive before it opens.
+The TMA (the hardware copy unit) of both CTAs reports completion to the leader CTA’s barrier (section~\ref{ch08:what-2-cta-requires}).
+
+So the leader CTA must declare the sum of both shares, which is 2 × 32,768 B = 65,536 B.
+
+If it declares only its own share of 32,768 B, the barrier opens early.
+When the data of CTA 0 arrives, the count reaches 0, so the barrier opens.
+The data of CTA 1 then arrives after the barrier has opened, so the count of the next phase goes negative.
+
+This is the same kind of mistake as the “only A registered” case in \xref{ch03:mbarrier}{Chapter 4, section 7}.
+As a result, the consumer reads half of B before the data arrives.
+
+(e) Goal: repeat the steps for FP8, which uses 1 B per element.
+Every stage is half the size of a BF16 stage.
+
+In 1-CTA mode, one stage loads (128 + 256) × 64 × 1 B/element = 24,576 B per CTA. Then 199,680 B ÷ 24,576 B/stage = 8.125, so 8 stages fit.
+The total SMEM is 8 × 24,576 + 32,768 = 229,376 B (224 KiB) per CTA, with 3,072 B (3 KiB) of slack.
+The arithmetic intensity is 4,194,304 FLOP ÷ 24,576 B = 170.67 FLOP/B.
+
+In 2-CTA mode, one CTA loads (128 + 128) × 64 × 1 B/element = 16,384 B per stage.
+Then 199,680 B ÷ 16,384 B/stage = 12.19, so 12 stages fit.
+The total SMEM is 12 × 16,384 + 32,768 = 229,376 B (224 KiB) per CTA, with 3,072 B (3 KiB) of slack.
+
+The leader CTA’s expect\_tx is 2 × 16,384 B = 32,768 B per stage.
+The arithmetic intensity is 4,194,304 FLOP ÷ 16,384 B = 256 FLOP/B.
+
+The arithmetic intensity rises by 1.5 times, from 170.67 FLOP/B to 256 FLOP/B. The stage count also rises by 1.5 times, from 8 to 12, the same ratio as in BF16.
+
+More stages allow more TMA loads in flight at once, so more latency is hidden.
+How much this helps depends on TMA throughput and compute time, so measure it.
+
+The formulas in one line: stage size in bytes is $B_{\text{stage}} = (128 + N / \text{cta\_group}) B_K \cdot \text{bytes}$.
+The stage count is the whole part of the remaining SMEM divided by stage size, $S = \lfloor (B_{\text{limit}} - B_{\text{epi}}) / B_{\text{stage}} \rfloor$.
+The leader CTA’s \texttt{expect\_tx} is $\text{expect\_tx} = B_{\text{stage}} \cdot \text{cta\_group}$.
+
+Common wrong paths:
+
+\begin{itemize}
+\item Reading the SMEM gain as “all of B disappears.” Each CTA still loads all of A and half of B. A stage therefore shrinks from 48 KiB to 32 KiB, or 2/3 of its old size.
+\item Mixing the two comparisons, so that “2 times” and “1.5 times” get confused.
+Compare with the 1-CTA case at the same N = 256, as section~\ref{ch08:why-it-helps-a-hand-count-of-smem-lo} does.
+That comparison gives 1.5 times.
+\item Having each CTA in 2-CTA mode declare its own share.
+Only the leader CTA declares, and it declares the sum.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{NVFP4 with K = 96 on B300: count the MMAs, TMEM columns, stage bytes, and stages}
+\label{ch08:p08}
+A team ports an NVFP4 GEMM to B300 and uses the K = 96 block-scaled MMA of section~\ref{ch08:sm103}, which runs only on \texttt{sm\_103a}.
+Each CTA computes a 128×224 tile with one accumulator stage.
+The K tile is BK = 192, and each 4-bit input element takes 0.5 B.
+
+Use the scale column rule of section~\ref{ch08:allocation-rules-one-warp-a-power-of} for the scale factors.
+The SMEM budget is 232,448 B per CTA, and two epilogue buffers take 32,768 B of it.
+
+(a) How many \texttt{tcgen05.mma} instructions does one K tile issue?
+(b) How many TMEM columns does one CTA need, and what is \texttt{nCols}?
+(c) How many bytes does one stage load per CTA? (d) How many stages fit in the SMEM budget?
+
+\begin{solution}
+Goal: find the four numbers in order, because each one feeds the next.
+Count the MMAs first, then the columns, then the bytes, and then the stages.
+
+\textbf{(a)} Each MMA covers K\_inst = 96 elements, so one K tile needs 192 ÷ 96 = \textbf{2 MMAs}.
+
+\textbf{(b)} Goal: add the accumulator columns and the scale-factor columns per CTA, then round up to the next valid power of two.
+The accumulator takes N = 224 columns per CTA for one stage.
+
+By the section~\ref{ch08:allocation-rules-one-warp-a-power-of} NVFP4 rule, SFA takes BK ÷ 16 = 192 ÷ 16 = 12 columns per CTA. SFB takes the same 12 columns for each 128-element chunk of N, rounded up: ceil(224 ÷ 128) = 2 chunks, so SFB takes 12 × 2 = 24 columns per CTA. The scale factors therefore take 12 + 24 = 36 columns per CTA.
+
+Adding both gives 224 + 36 = \textbf{260 columns per CTA}.
+The smallest power of two of at least 32 that covers 260 is 512, so \texttt{nCols} = \textbf{512 columns per CTA}, which wastes 512 − 260 = 252 columns per CTA.
+
+\textbf{(c)} Goal: count the input bytes that one CTA loads into SMEM for one K-tile stage.
+In 1-CTA mode, the CTA loads all of its A tile (128 × 192 elements) and all of its B tile (224 × 192 elements).
+At 0.5 B per 4-bit element, one stage loads (128 + 224) × 192 × 0.5 B/element = 352 × 96 B = \textbf{33,792 B} (33 KiB) per CTA.
+
+\textbf{(d)} Goal: divide the remaining SMEM budget by the stage size to count how many stages fit.
+Subtracting the 32,768 B for the two epilogue buffers from the 232,448 B budget leaves 199,680 B per CTA. Dividing gives 199,680 B ÷ 33,792 B/stage = 5.91, so \textbf{5 stages} fit.
+
+Five stages plus the epilogue buffers use 5 × 33,792 B + 32,768 B = 201,728 B (197 KiB) per CTA, which leaves 30,720 B (30 KiB) per CTA of slack.
+
+Common wrong paths:
+
+\begin{itemize}
+\item Using K\_inst = 64 for this MMA. That gives 3 MMAs per K tile, which is wrong for the K = 96 instruction.
+\item Using \texttt{nCols} = 260.
+The count must be a power of two, so it is 512.
+\item Counting each 4-bit element as 1 B. That doubles the stage size and halves the stage count.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch08:summary}
+
+Whereas Hopper’s \texttt{m64n256k16} pinned 128 registers/thread (16,384 warpgroup registers) to the issuing threads, Blackwell moves accumulators into 256 KiB/SM of TMEM so a single thread issues \texttt{tcgen05.mma} while a separate epilogue warpgroup drains TMEM.
+In 2-CTA mode ($N = 256$, $B_K = 64$, BF16), halving per-CTA $B$ loads cuts SMEM traffic from 48 to 32 KiB/stage (85.3 → 128 FLOP/B), with cluster multicast masks derived directly from same-column/same-row rank membership.
+Every TMEM kernel executes six lifecycle steps:
+
+\begin{enumerate}
+\item Allocate a power-of-two \texttt{nCols} $\in [32, 512]$ from one warp.
+\item Publish the base TMEM address via SMEM across fences.
+\item Signal and await completion with \texttt{tcgen05.commit} and \texttt{mbarrier}.
+\item Order async proxy visibility with \texttt{tcgen05.fence}.
+\item Drain each warp’s 32-lane quadrant via \texttt{tcgen05.ld} + \texttt{wait::ld}.
+\item Deallocate all columns before kernel exit.
+\end{enumerate}
+
+For sub-byte quantization, MXFP4’s 32-element UE8M0 blocks can underflow whole runs of small values to zero, whereas NVFP4’s 16-element UE4M3 blocks plus FP32 tensor scale preserve dynamic range at 4.5 bits/element.
+SM103 (B300) retains this model while adding $K = 96$ FP4 block-scaled MMA and \texttt{tcgen05.ld.red} and dropping \texttt{.kind::i8}—requiring explicit target checks and profiler verification—all exposed in Python CuTe DSL (\texttt{MmaF16BF16Op}, \texttt{TmemAllocator}, \texttt{cute.gemm}, \texttt{Ld32x32bOp}) as used by FlashAttention-4.
+
+\begin{callout}{Bridge to the next chapter}
+Part V moves from single-GEMM pipelines to multi-operator fusion: \textbf{\xref{ch10}{Chapter 10}} fuses memory-bound norms and activations in CuTe Python, Triton, and \texttt{torch.compile} (eliminating HBM round-trips and host launch gaps), and \textbf{\xref{ch09:fa4}{Chapter 11}} chains $S = QK^{\mathsf{T}}$ and $PV$ directly through TMEM in FlashAttention-4—combining TMEM-resident $A$, B300’s doubled \texttt{MUFU.EX2} pipe, and 2-CTA SMEM savings.
+\end{callout}
+
+\section{Further reading}\label{ch08:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html}{NVIDIA · PTX ISA}{Parallel Thread Execution ISA, §9.7.18 TensorCore 5th Generation (tcgen05)}{Authoritative spec for TMEM layout, allocation rules, \texttt{tcgen05.mma} shapes, block scaling, and SM100/SM103 Target ISA Notes.}
+\refcard{https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html}{NVIDIA · CUDA Docs}{NVIDIA Blackwell Tuning Guide}{Official Blackwell SMEM, cluster, and occupancy tuning reference.}
+\refcard{https://research.colfax-intl.com/cutlass-tutorial-wgmma-hopper/}{Colfax Research}{CUTLASS Tutorial: WGMMA on Hopper}{Baseline warpgroup-collective and register-accumulator model preceding \texttt{tcgen05}.}
+\refcard{https://research.colfax-intl.com/}{Colfax Research}{Colfax Research publication list (includes the Blackwell CUTLASS tutorial, Parts 1 to 4)}{Covers TMEM GEMM, 2-CTA cluster multicast masks, hardware block scaling, and sub-byte (4-bit/6-bit) GEMM.}
+\refcard{https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html}{NVIDIA · CUTLASS Docs}{CUTLASS Python DSL (CuTe DSL) Overview}{Entry point to the CuTe DSL overview, \texttt{tcgen05} programming guide, and API reference.}
+\refcard{https://github.com/NVIDIA/cutlass/tree/main/examples/70_blackwell_gemm}{NVIDIA · GitHub}{CUTLASS examples/70\_blackwell\_gemm}{Production C++ Blackwell GEMM implementing the full TMEM lifecycle and pipeline.}
+\refcard{https://github.com/NVIDIA/cutlass/tree/main/python/CuTeDSL}{NVIDIA · GitHub}{CUTLASS python/CuTeDSL source directory}{Canonical implementation of CuTe DSL \texttt{tcgen05} ops, \texttt{TmemAllocator}, and pipelines.}
+\refcard{https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/}{NVIDIA Technical Blog}{Introducing NVFP4 for Efficient and Accurate Low-Precision Inference}{Defines the E2M1 grid, 16-element UE4M3 block scale, FP32 tensor scale, and 4.5-bit footprint.}
+\refcard{https://arxiv.org/abs/2310.10537}{arXiv · Rouhani et al.}{Microscaling Data Formats for Deep Learning}{Introduces OCP Microscaling (MXFP8/MXFP4) with 32-element blocks and UE8M0 scales.}
+\refcard{https://tridao.me/blog/2026/flash4/}{Tri Dao}{FlashAttention-4 blog}{Quantifies TMEM-resident $S$/$P$, 2-CTA backward passes, and Tensor Core vs.\ SFU vs.\ SMEM balance.}
+\end{refcards}
+

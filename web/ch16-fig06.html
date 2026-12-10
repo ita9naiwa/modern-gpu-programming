@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive CLC, Stream-K &amp; Transformer Megakernel Schedule Explorer</title>
+<link rel="stylesheet" href="book.css">
+<style>
+  body { padding: 0; margin: 0; background: #ffffff; }
+  #ch16-fig06 .lab-box { margin: 8px; padding: 16px 18px; border-top: 2px solid #111111; }
+  .c16-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; margin-bottom: 14px; }
+  .c16-controls .control-group { min-width: 0; }
+  .c16-controls label { font-size: 11.5px; color: #374151; display: block; margin-bottom: 3px; }
+  .c16-controls .lab-select, .c16-controls .lab-input { width: 100%; padding: 5px 8px; font-size: 12.8px; background: #f8fafc; border: 1px solid #cbd5e1; color: #111111; border-radius: 4px; box-sizing: border-box; }
+  .c16-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0 14px; }
+  .c16-cards .stat-card { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 5px; background: #fafafa; }
+  .c16-cards .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #4b5563; }
+  .c16-cards .stat-value { font-size: 17px; font-weight: 700; line-height: 1.25; color: #111111; margin-top: 2px; }
+  .c16-cards .stat-sub { font-size: 11.5px; color: #4b5563; line-height: 1.35; margin-top: 4px; }
+  .c16-charts { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .c16-panel { border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px; background: #ffffff; }
+  .c16-sec-hdr { font-size: 12.5px; font-weight: 700; color: #111111; margin-bottom: 6px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+  .c16-panel svg { width: 100%; height: auto; display: block; }
+  .c16-banner { font-family: var(--font-mono, monospace); font-size: 12px; padding: 8px 11px; border: 1px solid #cbd5e1; border-left: 3px solid #111111; background: #f8fafc; margin-bottom: 12px; color: #111111; }
+  .c16-banner.warn { border-left-color: #1e3a8a; background: #f1f5f9; }
+  #ch16-fig06 table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; }
+  #ch16-fig06 th, #ch16-fig06 td { padding: 6px 10px; border-bottom: 1px solid #e5e7eb; text-align: left; }
+  #ch16-fig06 th { font-weight: 700; background: #f8fafc; border-bottom: 1.5px solid #111111; }
+  @media (max-width: 820px) {
+    .c16-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .c16-charts { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 480px) {
+    .c16-cards { grid-template-columns: 1fr; }
+    #ch16-fig06 .lab-box { margin: 4px; padding: 10px 12px; }
+  }
+</style>
+</head>
+<body>
+<div id="ch16-fig06"><div class="lab-box">
+  <div class="lab-header" style="margin-bottom:12px;padding-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px solid #e5e7eb">
+    <span class="lab-title" style="font-weight:700;font-size:14px;color:#111111">Interactive CLC, Stream-K &amp; Transformer Megakernel Schedule Explorer (B300 · 148 SMs)</span>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <label for="c16-preset" style="font-size:12px;font-weight:700;color:#374151">Preset:</label>
+      <select class="lab-select" id="c16-preset" style="width:auto;background:#ffffff;border-color:#111111;font-weight:600">
+        <option value="wave160" selected>1. Wave Quantization (T=160, K=128, 0 busy SMs)</option>
+        <option value="busy592">2. Busy-SM Skew (T=592, 28 busy SMs × 2.0 tiles)</option>
+        <option value="llama1b">3. Llama-3.2-1B BF16 Decode (116.0 MiB &lt; 126 MiB L2)</option>
+        <option value="llama8b">4. Llama-3.1-8B BF16 Decode (416.0 MiB &gt; 126 MiB L2)</option>
+        <option value="llama8b_fp4">5. Llama-3.1-8B NVFP4 Decode (117.0 MiB &lt; 126 MiB L2)</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="c16-controls">
+    <div class="control-group"><label for="c16-T">Output Tiles T</label><input class="lab-input" id="c16-T" type="number" min="1" max="2048" step="1" value="160"></div>
+    <div class="control-group"><label for="c16-K">K-Iterations / Tile</label><input class="lab-input" id="c16-K" type="number" min="8" max="512" step="8" value="128"></div>
+    <div class="control-group"><label for="c16-busy">Busy SMs (Preempted)</label><input class="lab-input" id="c16-busy" type="number" min="0" max="120" step="4" value="0"></div>
+    <div class="control-group"><label for="c16-dur">Busy Duration (tiles)</label><input class="lab-input" id="c16-dur" type="number" min="0" max="6" step="0.5" value="2.0"></div>
+    <div class="control-group"><label for="c16-model">Decoder Model</label>
+      <select class="lab-select" id="c16-model">
+        <option value="1b_bf16">Llama-3.2-1B BF16 (116.0 MiB)</option>
+        <option value="8b_bf16" selected>Llama-3.1-8B BF16 (416.0 MiB)</option>
+        <option value="8b_fp4">Llama-3.1-8B NVFP4 (117.0 MiB)</option>
+      </select>
+    </div>
+    <div class="control-group"><label for="c16-B">Decode Batch Size B</label><input class="lab-input" id="c16-B" type="number" min="1" max="2048" step="1" value="4"></div>
+  </div>
+
+  <div id="c16-banner" class="c16-banner"></div>
+
+  <div class="c16-cards">
+    <div class="stat-card">
+      <div class="stat-label">Whole-Tile / CLC Waves</div>
+      <div class="stat-value" id="c16-stat-clc">--</div>
+      <div class="stat-sub" id="c16-sub-clc">--</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Stream-K / CLC+SK Time</div>
+      <div class="stat-value" id="c16-stat-sk">--</div>
+      <div class="stat-sub" id="c16-sub-sk">--</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">L2 Weight Residency</div>
+      <div class="stat-value" id="c16-stat-l2">--</div>
+      <div class="stat-sub" id="c16-sub-l2">--</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Megakernel vs CG Crossover</div>
+      <div class="stat-value" id="c16-stat-xover">--</div>
+      <div class="stat-sub" id="c16-sub-xover">--</div>
+    </div>
+  </div>
+
+  <div class="c16-charts">
+    <div class="c16-panel">
+      <div class="c16-sec-hdr">
+        <span>Scheduler Makespan on 148 B300 SMs (tile units)</span>
+        <span style="font-weight:400;color:#4b5563" id="c16-sched-note"></span>
+      </div>
+      <svg id="c16-svg-sched" viewBox="0 0 540 230" role="img" aria-label="Scheduler makespan comparison"></svg>
+    </div>
+    <div class="c16-panel">
+      <div class="c16-sec-hdr">
+        <span>Megakernel vs CUDA Graph Latency vs Batch B</span>
+        <span style="font-weight:400;color:#4b5563">Analytical B300 model</span>
+      </div>
+      <svg id="c16-svg-xover" viewBox="0 0 460 230" role="img" aria-label="Megakernel vs CUDA Graph crossover"></svg>
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Scheduler</th>
+        <th>Makespan (tile units)</th>
+        <th>SM Utilization</th>
+        <th>Preemption-Safe?</th>
+        <th>Primary Mechanism</th>
+      </tr>
+    </thead>
+    <tbody id="c16-tbody"></tbody>
+  </table>
+</div></div>
+
+<script>
+(function() {
+  const NUM_SMS = 148;
+  const L2_MIB = 126.0;
+  const HBM_GBS = 6720.7;
+
+  const MODELS = {
+    "1b_bf16": { name: "Llama-3.2-1B BF16", w_mib: 116.0, flops_per_tok: 2 * 60817408, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 1770.6 },
+    "8b_bf16": { name: "Llama-3.1-8B BF16", w_mib: 416.0, flops_per_tok: 2 * 218103808, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 1770.6 },
+    "8b_fp4":  { name: "Llama-3.1-8B NVFP4", w_mib: 117.0, flops_per_tok: 2 * 218103808, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 7293.7 }
+  };
+
+  const PRESETS = {
+    wave160:    { T: 160, K: 128, busy: 0,  dur: 0.0, model: "8b_bf16", B: 4 },
+    busy592:    { T: 592, K: 128, busy: 28, dur: 2.0, model: "8b_bf16", B: 8 },
+    llama1b:    { T: 148, K: 128, busy: 0,  dur: 0.0, model: "1b_bf16", B: 1 },
+    llama8b:    { T: 160, K: 128, busy: 0,  dur: 0.0, model: "8b_bf16", B: 4 },
+    llama8b_fp4:{ T: 160, K: 128, busy: 0,  dur: 0.0, model: "8b_fp4",  B: 8 }
+  };
+
+  function el(id) { return document.getElementById(id); }
+
+  function computeSched(T, K, busy, dur) {
+    const free = Math.max(1, NUM_SMS - busy);
+    const fullWaves = Math.floor(T / NUM_SMS);
+    const rem = T % NUM_SMS;
+    const wholeWaves = Math.ceil(T / NUM_SMS);
+
+    const staticTiles = busy > 0 ? dur + Math.ceil(T / NUM_SMS) : wholeWaves;
+
+    let clcTiles;
+    if (busy === 0 || dur <= 0) {
+      clcTiles = wholeWaves;
+    } else {
+      const doneDuringBusy = Math.min(T, Math.floor(dur) * free);
+      const left = Math.max(0, T - doneDuringBusy);
+      clcTiles = left === 0 ? Math.ceil(T / free) : dur + Math.ceil(left / NUM_SMS);
+    }
+
+    const skItersMax = fullWaves * K + (rem > 0 ? Math.ceil((rem * K) / NUM_SMS) : 0);
+    const skIdleTiles = skItersMax / K;
+    const skBusyTiles = busy > 0 ? dur + skIdleTiles : skIdleTiles;
+
+    let clcSkTiles;
+    if (busy === 0 || dur <= 0) {
+      clcSkTiles = skIdleTiles;
+    } else {
+      const doneDuringBusy = Math.min(T, Math.floor(dur) * free);
+      const left = Math.max(0, T - doneDuringBusy);
+      if (left === 0) {
+        clcSkTiles = Math.ceil((T * K) / free) / K;
+      } else {
+        clcSkTiles = dur + Math.ceil((left * K) / NUM_SMS) / K;
+      }
+    }
+
+    const idealWork = (T * K) / (NUM_SMS * K);
+    return {
+      wholeWaves, staticTiles, clcTiles, skTiles: skBusyTiles, clcSkTiles, idealWork,
+      wholeUtil: (100 * T) / (NUM_SMS * clcTiles),
+      skUtil: (100 * T) / (NUM_SMS * clcSkTiles)
+    };
+  }
+
+  function renderSchedSvg(s, busy, dur) {
+    const svg = el("c16-svg-sched");
+    const rows = [
+      { label: "Static Persistent", val: s.staticTiles, color: "#94a3b8" },
+      { label: "Whole-Tile CLC",    val: s.clcTiles,    color: "#475569" },
+      { label: "Stream-K (2-Ph)",   val: s.skTiles,     color: "#1e3a8a" },
+      { label: "CLC + Stream-K",    val: s.clcSkTiles,  color: "#111111" },
+      { label: "Ideal Lower Bound", val: s.idealWork,   color: "#cbd5e1" }
+    ];
+    const maxV = Math.max(...rows.map(r => r.val), 1.0) * 1.15;
+    const x0 = 135, w = 365, y0 = 18, rowH = 38;
+    let out = `<rect x="0" y="0" width="540" height="230" fill="#ffffff"/>`;
+    for (let g = 0; g <= 4; g++) {
+      const xv = x0 + (w * g) / 4;
+      const tv = ((maxV * g) / 4).toFixed(1);
+      out += `<line x1="${xv}" y1="${y0 - 4}" x2="${xv}" y2="${y0 + rows.length * rowH - 8}" stroke="#e5e7eb" stroke-width="1"/>`;
+      out += `<text x="${xv}" y="${y0 + rows.length * rowH + 8}" font-size="10" text-anchor="middle" fill="#6b7280">${tv}x</text>`;
+    }
+    rows.forEach((r, i) => {
+      const y = y0 + i * rowH;
+      const bw = Math.max(2, (r.val / maxV) * w);
+      out += `<text x="${x0 - 8}" y="${y + 18}" font-size="11.5" text-anchor="end" fill="#111111" font-weight="${i === 3 ? '700' : '400'}">${r.label}</text>`;
+      out += `<rect x="${x0}" y="${y + 5}" width="${bw.toFixed(1)}" height="20" rx="2" fill="${r.color}" stroke="#111111" stroke-width="${i === 4 ? '0.8' : '0'}"/>`;
+      out += `<text x="${(x0 + bw + 6).toFixed(1)}" y="${y + 19}" font-size="11" font-weight="600" fill="#111111">${r.val.toFixed(2)}x</text>`;
+    });
+    svg.innerHTML = out;
+    el("c16-sched-note").textContent = busy > 0 ? `${busy} SMs preempted for ${dur.toFixed(1)}x tile` : `Idle GPU (148 SMs free)`;
+  }
+
+  function renderXoverSvg(m, curB) {
+    const svg = el("c16-svg-xover");
+    const hbmFloorUs = (m.w_mib * 1024 * 1024) / (0.85 * HBM_GBS * 1e3);
+    const cgOverhead = m.b_graph_nodes * m.t_graph_node;
+    const mkOverhead = m.b_mk_bars * m.t_mk_bar;
+    const peakTflops = m.peak_tflops;
+    function latCG(B) {
+      const compUs = (B * m.flops_per_tok) / (0.95 * peakTflops * 1e6);
+      return Math.max(hbmFloorUs, compUs) + cgOverhead;
+    }
+    function latMK(B) {
+      const compUs = (B * m.flops_per_tok) / (0.85 * peakTflops * 1e6);
+      return Math.max(hbmFloorUs, compUs) + mkOverhead;
+    }
+    const bs = [1, 4, 16, 64, 128, 256, 512, 1024, 2048];
+    const maxY = Math.max(...bs.map(b => Math.max(latCG(b), latMK(b)))) * 1.12;
+    const x0 = 50, y0 = 18, w = 386, h = 165;
+    let out = `<rect x="0" y="0" width="460" height="230" fill="#ffffff"/>`;
+    out += `<line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y0 + h}" stroke="#111111" stroke-width="1"/>`;
+    out += `<line x1="${x0}" y1="${y0 + h}" x2="${x0 + w}" y2="${y0 + h}" stroke="#111111" stroke-width="1"/>`;
+    for (let g = 0; g <= 3; g++) {
+      const yv = y0 + h - (h * g) / 3;
+      const lv = ((maxY * g) / 3).toFixed(0);
+      out += `<line x1="${x0}" y1="${yv}" x2="${x0 + w}" y2="${yv}" stroke="#e5e7eb" stroke-width="1"/>`;
+      out += `<text x="${x0 - 6}" y="${yv + 4}" font-size="10" text-anchor="end" fill="#6b7280">${lv}</text>`;
+    }
+    let ptsCG = [], ptsMK = [];
+    bs.forEach((b, i) => {
+      const xv = x0 + (w * i) / (bs.length - 1);
+      const ycg = y0 + h - (latCG(b) / maxY) * h;
+      const ymk = y0 + h - (latMK(b) / maxY) * h;
+      ptsCG.push(`${xv.toFixed(1)},${ycg.toFixed(1)}`);
+      ptsMK.push(`${xv.toFixed(1)},${ymk.toFixed(1)}`);
+      out += `<text x="${xv.toFixed(1)}" y="${y0 + h + 14}" font-size="10" text-anchor="middle" fill="#4b5563">${b}</text>`;
+    });
+    out += `<polyline fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="5,3" points="${ptsCG.join(' ')}"/>`;
+    out += `<polyline fill="none" stroke="#111111" stroke-width="2.4" points="${ptsMK.join(' ')}"/>`;
+    out += `<text x="${x0 + w/2}" y="${y0 + h + 30}" font-size="10.5" text-anchor="middle" fill="#374151">Decode Batch Size B (tokens)</text>`;
+    out += `<text x="13" y="${y0 + h/2}" font-size="10" text-anchor="middle" fill="#374151" transform="rotate(-90 13 ${y0 + h/2})">Latency (µs)</text>`;
+    out += `<line x1="${x0 + 12}" y1="${y0 + 10}" x2="${x0 + 32}" y2="${y0 + 10}" stroke="#111111" stroke-width="2.4"/>`;
+    out += `<text x="${x0 + 37}" y="${y0 + 14}" font-size="10.5" fill="#111111">Megakernel</text>`;
+    out += `<line x1="${x0 + 115}" y1="${y0 + 10}" x2="${x0 + 135}" y2="${y0 + 10}" stroke="#64748b" stroke-width="2" stroke-dasharray="5,3"/>`;
+    out += `<text x="${x0 + 140}" y="${y0 + 14}" font-size="10.5" fill="#475569">CUDA Graph</text>`;
+    svg.innerHTML = out;
+
+    let bStar = ">2048";
+    for (let b = 1; b <= 2048; b++) {
+      if (latCG(b) <= latMK(b)) { bStar = `B* ≈ ${b}`; break; }
+    }
+    return { hbmFloorUs, curCG: latCG(curB), curMK: latMK(curB), bStar };
+  }
+
+  function update() {
+    const T = Math.max(1, parseInt(el("c16-T").value || "160", 10));
+    const K = Math.max(8, parseInt(el("c16-K").value || "128", 10));
+    const busy = Math.max(0, Math.min(120, parseInt(el("c16-busy").value || "0", 10)));
+    const dur = Math.max(0, parseFloat(el("c16-dur").value || "0"));
+    const modelKey = el("c16-model").value;
+    const B = Math.max(1, parseInt(el("c16-B").value || "4", 10));
+    const m = MODELS[modelKey];
+
+    const s = computeSched(T, K, busy, dur);
+    const x = renderXoverSvg(m, B);
+    renderSchedSvg(s, busy, dur);
+
+    el("c16-stat-clc").textContent = `${s.clcTiles.toFixed(2)}x tile`;
+    el("c16-sub-clc").textContent = `SM util ${s.wholeUtil.toFixed(1)}% (Static: ${s.staticTiles.toFixed(2)}x)`;
+    el("c16-stat-sk").textContent = `${s.clcSkTiles.toFixed(2)}x tile`;
+    el("c16-sub-sk").textContent = `SM util ${s.skUtil.toFixed(1)}% (${(s.clcTiles / s.clcSkTiles).toFixed(2)}x vs CLC)`;
+
+    const l2Pct = (100 * m.w_mib) / L2_MIB;
+    el("c16-stat-l2").textContent = `${m.w_mib.toFixed(1)} MiB`;
+    el("c16-sub-l2").textContent = `${l2Pct.toFixed(1)}% of 126 MiB L2 (${l2Pct <= 100 ? "FITS L2" : "Streams HBM"})`;
+
+    el("c16-stat-xover").textContent = x.bStar;
+    el("c16-sub-xover").textContent = `At B=${B}: MK ${x.curMK.toFixed(1)} us vs CG ${x.curCG.toFixed(1)} us`;
+
+    const banner = el("c16-banner");
+    if (l2Pct > 100) {
+      banner.className = "c16-banner warn";
+      banner.textContent = `${m.name} (${m.w_mib.toFixed(1)} MiB) exceeds B300's 126 MiB L2 (${l2Pct.toFixed(0)}%): apply TMA EVICT_FIRST on weights + persisting L2 window on live activations (85% HBM floor = ${x.hbmFloorUs.toFixed(2)} µs).`;
+    } else {
+      banner.className = "c16-banner";
+      banner.textContent = `${m.name} (${m.w_mib.toFixed(1)} MiB) fits inside B300's 126 MiB L2 (${l2Pct.toFixed(1)}%); 85% cold HBM floor = ${x.hbmFloorUs.toFixed(2)} µs at 6,720.7 GB/s.`;
+    }
+
+    el("c16-tbody").innerHTML = [
+      ["Static Persistent", s.staticTiles.toFixed(2) + "x", ((100*T)/(NUM_SMS*s.staticTiles)).toFixed(1) + "%", "No", "grid=148 stride loop"],
+      ["Whole-Tile CLC", s.clcTiles.toFixed(2) + "x", s.wholeUtil.toFixed(1) + "%", "Yes", "UGETNEXTWORKID.BROADCAST"],
+      ["Stream-K (2-Phase)", s.skTiles.toFixed(2) + "x", ((100*T)/(NUM_SMS*s.skTiles)).toFixed(1) + "%", "No", "K-slice split + deterministic fixup"],
+      ["CLC + Stream-K", s.clcSkTiles.toFixed(2) + "x", s.skUtil.toFixed(1) + "%", "Yes", "Hardware work-stealing + K-split"]
+    ].map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join("");
+  }
+
+  el("c16-preset").addEventListener("change", function() {
+    const p = PRESETS[this.value];
+    if (!p) return;
+    el("c16-T").value = p.T;
+    el("c16-K").value = p.K;
+    el("c16-busy").value = p.busy;
+    el("c16-dur").value = p.dur;
+    el("c16-model").value = p.model;
+    el("c16-B").value = p.B;
+    update();
+  });
+
+  ["c16-T", "c16-K", "c16-busy", "c16-dur", "c16-model", "c16-B"].forEach(id => {
+    el(id).addEventListener("input", update);
+    el(id).addEventListener("change", update);
+  });
+
+  update();
+})();
+</script>
+</body>
+</html>

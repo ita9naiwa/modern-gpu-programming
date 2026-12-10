@@ -1,0 +1,176 @@
+$ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section WarpStateStats --section MemoryWorkloadAnalysis --section ComputeWorkloadAnalysis -k regex:BlackwellFused -c 1 ~/scratch/gpu-bible-t114.eXY8AP/venv/bin/python ~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/attention/fmha/fmha.py --qk_acc_dtype Float32 --pv_acc_dtype Float32 --mma_tiler_mn 128,128 --q_shape 4,1024,8,64 --k_shape 4,1024,8,64 --is_persistent --skip_ref_check
+==PROF== Connected to process 3638388 (/opt/conda/bin/python3.13)
+Running Blackwell SM100 FMHA test with:
+  q_shape: (4, 1024, 8, 64)
+  k_shape: (4, 1024, 8, 64)
+  qk_dtype: Float16
+  pv_dtype: Float16
+  out_dtype: Float16
+  qk_acc_dtype: Float32
+  pv_acc_dtype: Float32
+  mma_tiler_mn: (128, 128)
+  enable_ex2_emulation: False
+  enable_skip_correction: False
+  is_persistent: True
+  is_causal: False
+  bottom_right_align: False
+  lse_calculation: False
+  enable_sink: False
+  window_size: (-1, -1)
+  scale_q: 1.0
+  scale_k: 1.0
+  scale_v: 1.0
+  inv_scale_o: 1.0
+  scale_softmax: 0.0
+  skip_softmax_threshold: None
+  tolerance: 0.1
+  warmup_iterations: 0
+  iterations: 1
+  skip_ref_check: True
+  use_cold_l2: False
+  stats_skip_softmax_ratio: False
+  merge_softmax_warp_groups: None
+  use_paged_kv: False
+Compiling kernel with cute.compile ...
+Compilation time: 3.8016 seconds
+==PROF== Profiling "kernel_cutlass_kernel___main__BlackwellFusedMultiHeadAttentionForward_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_T_0": 0%....50%....100% - 20 passes
+Execution time: 285.1520 us
+PASS
+==PROF== Disconnected from process 3638388
+[3638388] python3.13@127.0.0.1
+  kernel_cutlass_kernel___main__BlackwellFusedMultiHeadAttentionForward_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_T_0 (128, 1, 1)x(512, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    DRAM Frequency                  Ghz         3.99
+    SM Frequency                    Ghz         1.01
+    Elapsed Cycles                cycle        27417
+    Memory Throughput                 %         9.92
+    DRAM Throughput                   %         6.16
+    Duration                         us        26.78
+    L1/TEX Cache Throughput           %        27.54
+    L2 Cache Throughput               %         5.39
+    SM Active Cycles              cycle     19296.69
+    Compute (SM) Throughput           %        29.34
+    ----------------------- ----------- ------------
+
+    OPT   This kernel grid is too small to fill the available resources on this device, resulting in only 0.9 full      
+          waves across all SMs. Look at Launch Statistics for more details.                                             
+
+    Section: Compute Workload Analysis
+    -------------------- ----------- ------------
+    Metric Name          Metric Unit Metric Value
+    -------------------- ----------- ------------
+    Executed Ipc Active   inst/cycle         1.55
+    Executed Ipc Elapsed  inst/cycle         1.07
+    Issue Slots Busy               %        26.70
+    Issued Ipc Active     inst/cycle         1.55
+    SM Busy                        %        29.02
+    -------------------- ----------- ------------
+
+    INF   Tensor is the highest-utilized pipeline (25.4%) based on elapsed cycles in the workload, taking into account  
+          the rates of its different instructions. It is the logical aggregation of individual tensor pipelines. It's   
+          dominated by its Tensor (FP) sub-pipeline. It is well-utilized, but should not be a bottleneck.               
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Memory Throughput                          Gbyte/s       471.44
+    Mem Busy                                         %         9.92
+    Max Bandwidth                                    %         7.14
+    L1/TEX Hit Rate                                  %        73.30
+    L2 Persisting Size                           Mbyte        24.87
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                             %            0
+    L2 Compression Input Sectors                sector       131112
+    L2 Hit Rate                                      %        20.96
+    Mem Pipes Busy                                   %        29.34
+    -------------------------------------- ----------- ------------
+
+    Section: Warp State Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Warp Cycles Per Issued Instruction             cycle         8.23
+    Warp Cycles Per Executed Instruction           cycle         8.23
+    Avg. Active Threads Per Warp                                31.97
+    Avg. Not Predicated Off Threads Per Warp                    31.58
+    ---------------------------------------- ----------- ------------
+
+    WRN   The optional metric smsp__pcsamp_sample_count could not be found. Collecting it as an additional metric could 
+          enable the rule to provide more guidance.                                                                     
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Local Speedup: 38.47%                                                                                    
+          On average, each warp of this workload spends 3.2 cycles being stalled waiting for a scoreboard dependency on 
+          a L1TEX (local, global, surface, texture) operation. Find the instruction producing the data being waited     
+          upon to identify the culprit. To reduce the number of cycles waiting on L1TEX data accesses verify the        
+          memory access patterns are optimal for the target architecture, attempt to increase cache hit rates by        
+          increasing data locality (coalescing), or by changing the cache configuration. Consider moving frequently     
+          used data to shared memory. This stall type represents about 38.5% of the total average of 8.2 cycles         
+          between issuing two instructions.                                                                             
+    ----- --------------------------------------------------------------------------------------------------------------
+    INF   Check the Warp Stall Sampling (All Samples) table for the top stall locations in your source based on         
+          sampling data. The Profiling Guide                                                                            
+          (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-reference) provides more details    
+          on each stall reason.                                                                                         
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                   512
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                    128
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread             128
+    Shared Memory Configuration Size           Kbyte          102.40
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block      Kbyte/block          100.35
+    Static Shared Memory Per Block        byte/block               0
+    # SMs                                         SM             148
+    Stack Size                                                  1024
+    Threads                                   thread           65536
+    # TPCs                                                        74
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                                0.86
+    -------------------------------- --------------- ---------------
+
+    OPT   Est. Speedup: 13.51%                                                                                          
+          The grid for this launch is configured to execute only 128 blocks, which is less than the GPU's 148           
+          multiprocessors. This can underutilize some multiprocessors. If you do not intend to execute this kernel      
+          concurrently with other workloads, consider reducing the block size to have at least one block per            
+          multiprocessor or increase the size of the grid to fully utilize the available hardware resources. See the    
+          Hardware Model (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-hw-model)            
+          description for more details on launch configurations.                                                        
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block           16
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block            8
+    Block Limit SM                        block           32
+    Block Limit Registers                 block            1
+    Block Limit Shared Mem                block            1
+    Block Limit Warps                     block            4
+    Theoretical Active Warps per SM        warp           16
+    Theoretical Occupancy                     %           25
+    Achieved Occupancy                        %        20.07
+    Achieved Active Warps Per SM           warp        12.85
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 75%                                                                                       
+          The 4.00 theoretical warps per scheduler this kernel can issue according to its occupancy are below the       
+          hardware maximum of 16. This kernel's theoretical occupancy (25.0%) is limited by the number of required      
+          registers, and the required amount of shared memory.                                                          
+

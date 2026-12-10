@@ -1,0 +1,25 @@
+# build output
+dist/
+standalone-*.tex
+# caches and temporary files
+__pycache__/
+*.pyc
+.pytest_cache/
+*.aux
+*.log
+*.tmp
+*.swp
+.DS_Store
+# secrets / env / job output
+.env
+.env.*
+*.pem
+*.key
+slurm-*.out
+*.out
+# large binaries
+*.zip
+*.whl
+*.nsys-rep
+*.ncu-rep
+!labs/**/*.log

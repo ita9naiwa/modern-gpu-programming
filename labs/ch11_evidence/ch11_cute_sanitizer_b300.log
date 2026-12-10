@@ -1,0 +1,203 @@
+$ PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --target-processes all --tool memcheck --report-api-errors no --error-exitcode 99 python labs/ch11_cute_python_b300.py --mode scale_bug
+========= COMPUTE-SANITIZER
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (232,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fa0 is out of bounds
+=========     and is 1 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (233,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fa4 is out of bounds
+=========     and is 5 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (234,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fa8 is out of bounds
+=========     and is 9 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (235,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fac is out of bounds
+=========     and is 13 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (236,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fb0 is out of bounds
+=========     and is 17 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (237,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fb4 is out of bounds
+=========     and is 21 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (238,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fb8 is out of bounds
+=========     and is 25 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (239,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fbc is out of bounds
+=========     and is 29 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (240,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fc0 is out of bounds
+=========     and is 33 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (241,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fc4 is out of bounds
+=========     and is 37 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (242,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fc8 is out of bounds
+=========     and is 41 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (243,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fcc is out of bounds
+=========     and is 45 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (244,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fd0 is out of bounds
+=========     and is 49 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (245,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fd4 is out of bounds
+=========     and is 53 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (246,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fd8 is out of bounds
+=========     and is 57 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (247,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fdc is out of bounds
+=========     and is 61 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (248,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fe0 is out of bounds
+=========     and is 65 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (249,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fe4 is out of bounds
+=========     and is 69 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (250,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fe8 is out of bounds
+=========     and is 73 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (251,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fec is out of bounds
+=========     and is 77 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (252,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600ff0 is out of bounds
+=========     and is 81 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (253,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600ff4 is out of bounds
+=========     and is 85 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (254,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600ff8 is out of bounds
+=========     and is 89 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (255,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600ffc is out of bounds
+=========     and is 93 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+========= 
+Traceback (most recent call last):
+  File "/mnt/home/hyunsungl/space/fleets/gpu-bible/tasks/260/artifacts/b300_src/labs/ch11_cute_python_b300.py", line 332, in <module>
+    main()
+    ~~~~^^
+  File "/mnt/home/hyunsungl/space/fleets/gpu-bible/tasks/260/artifacts/b300_src/labs/ch11_cute_python_b300.py", line 196, in main
+    torch.cuda.synchronize()
+    ~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1219, in synchronize
+    return torch._C._cuda_synchronize()
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+torch.AcceleratorError: CUDA error: unspecified launch failure
+Search for `cudaErrorLaunchFailure' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+
+terminate called after throwing an instance of 'c10::AcceleratorError'
+  what():  CUDA error: unspecified launch failure
+Search for `cudaErrorLaunchFailure' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+
+Exception raised from uncached_delete at /__w/pytorch/pytorch/c10/cuda/CUDACachingAllocator.cpp:4520 (most recent call first):
+frame #0: c10::Error::Error(c10::SourceLocation, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >) + 0x9d (0x7817ad763bfd in /mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/lib/libc10.so)
+frame #1: <unknown function> + 0xc4e9 (0x7817adb2b4e9 in /mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/lib/libc10_cuda.so)
+frame #2: <unknown function> + 0x86ae4 (0x7817ad740ae4 in /mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/lib/libc10.so)
+frame #3: c10::TensorImpl::~TensorImpl() + 0x9 (0x7817ad73b219 in /mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/lib/libc10.so)
+frame #4: <unknown function> + 0x874e15 (0x78172b6c6e15 in /mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/lib/libtorch_python.so)
+frame #5: <unknown function> + 0x874ea1 (0x78172b6c6ea1 in /mnt/home/hyunsungl/.local/envs/carbon-b300/lib/python3.13/site-packages/torch/lib/libtorch_python.so)
+frame #6: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x5f3306]
+frame #7: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x5b6ee2]
+frame #8: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x5b4f1a]
+frame #9: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x5b4f7a]
+frame #10: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x548755]
+frame #11: PyDict_SetItemString + 0xfa (0x54cf7a in /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3)
+frame #12: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x6c9261]
+frame #13: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x62981c]
+frame #14: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x5fed4e]
+frame #15: Py_RunMain + 0x23f (0x6bfe0f in /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3)
+frame #16: Py_BytesMain + 0x39 (0x67fa99 in /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3)
+frame #17: <unknown function> + 0x29d90 (0x7817b4ee3d90 in /lib/x86_64-linux-gnu/libc.so.6)
+frame #18: __libc_start_main + 0x80 (0x7817b4ee3e40 in /lib/x86_64-linux-gnu/libc.so.6)
+frame #19: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python3() [0x67ecd2]
+
+========= Error: process didn't terminate successfully
+========= Target application returned an error
+========= ERROR SUMMARY: 24 errors
+scale_bug exit_code=99
+$ compute-sanitizer --target-processes all --tool memcheck --report-api-errors no --error-exitcode 99 python labs/ch11_cute_python_b300.py --mode scale_bug   # WITHOUT PYTORCH_NO_CUDA_MEMORY_CACHING=1 (2 MiB pool hides OOB!)
+========= COMPUTE-SANITIZER
+scale_bug n=1000: 0 of 1000 elements != 2.0 -> PASS
+========= ERROR SUMMARY: 0 errors
+scale_bug_cached_pool exit_code=0
+$ PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --target-processes all --tool memcheck --report-api-errors no --error-exitcode 99 python labs/ch11_cute_python_b300.py --mode scale_fixed
+========= COMPUTE-SANITIZER
+scale_fixed n=1000: 0 of 1000 elements != 2.0 -> PASS
+========= ERROR SUMMARY: 0 errors
+scale_fixed exit_code=0

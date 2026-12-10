@@ -1,0 +1,1870 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch02_cuda_core_patterns.html; hand-edited afterwards.
+\chapter{Memory Coalescing, 128-Bit TiledCopy, Warp Collectives, Scan \& Atomics}\label{ch02}
+
+\begin{chapterlead}
+Chapters 1 and 2 established the Roofline bandwidth ceiling and CuTe Python's layout algebra; this chapter puts both to work on SIMT hardware—deriving 32 B sector coalescing, 128-bit vectorized \texttt{TiledCopy} transfers, warp shuffles, reductions, prefix scans, and warp-aggregated atomics, and showing by hand-counting memory transactions why two kernels reading identical data can differ in effective bandwidth by $8\times$.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Derive global element indices from \texttt{arch.grid\_dim()}, \texttt{block\_idx()}, \texttt{block\_dim()}, and \texttt{thread\_idx()}, and count active threads in the trailing CTA.
+\item Count the 32 B sectors and 128 B cache lines touched by a 32-lane warp request across strides, alignments, and array-of-structures (AoS) vs.\ structure-of-arrays (SoA) layouts.
+\item Enforce the 16 B alignment and predicated tail-handling contracts for 128-bit vectorized I/O (\texttt{make\_tiled\_copy\_tv} + \texttt{CopyUniversalOp}), and verify vectorization separately from coalescing.
+\item Trace \texttt{arch.shuffle\_sync\_down}, \texttt{shuffle\_sync\_bfly}, and \texttt{shuffle\_sync\_up} per lane, and implement two-level CTA reductions and Hillis-Steele / Blelloch scans.
+\item Diagnose L2 atomic serialization, FP32 non-associativity, sync-mask hangs, misaligned casts, and partial sector writes.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Reading the numbers in this chapter}
+Derive sector (32 B) and cache-line (128 B) request counts from address arithmetic first, then cross-check against B300 hardware measurements in Section~\ref{ch02:labs-ex02}, the \href{https://docs.nvidia.com/cuda/cuda-programming-guide/index.html}{CUDA Programming Guide}, and Nsight Compute.
+\end{callout}
+
+\section{Starting point: how a thread finds its data}\label{ch02:indexing}
+
+Tens of thousands of threads execute one kernel concurrently, deriving their global 1D coordinate from \texttt{arch.thread\_idx()}, \texttt{block\_idx()}, \texttt{block\_dim()}, and \texttt{grid\_dim()} (introduced in \xref{ch01:sm-warp-simt}{Chapter 1, section 2}):
+
+\begin{formula}
+$i = \texttt{bidx} \cdot \texttt{bdim} + \texttt{tidx}$ \quad where \quad $\texttt{tidx}, \_, \_ = \texttt{arch.thread\_idx()}$, \; $\texttt{bidx}, \_, \_ = \texttt{arch.block\_idx()}$, \; $\texttt{bdim}, \_, \_ = \texttt{arch.block\_dim()}$
+\end{formula}
+
+At CTA size \texttt{bdim = 256}, CTAs 0 to 2 cover $3 \cdot 256 = 768$ threads, so thread 5 of CTA 3 owns \texttt{i = 3 · 256 + 5 = 773}, while CTA 0 thread 255 (\texttt{i = 255}) hands off seamlessly to CTA 1 thread 0 (\texttt{i = 256})—unlike bare \texttt{tidx}, which resets to $0\dots 255$ in every CTA.
+When \texttt{N = 1,000,000} does not divide evenly by 256, launching $\lceil N / B \rceil = \lceil 1{,}000{,}000 / 256 \rceil = 3907$ blocks leaves block 3906 (\texttt{3906 × 256 = 999,936}) with \texttt{1,000,000 − 999,936 = 64} valid threads and 192 \emph{tail} threads.
+Omitting \texttt{if i < n:} reads out of bounds, whereas placing a warp shuffle or CTA barrier (\texttt{arch.sync\_threads()}, section~\ref{ch02:shuffle}) inside a divergent \texttt{if i < n:} branch causes hangs or undefined behavior (UB).
+All CuTe Python listings in this chapter import \texttt{cutlass.cute.arch as arch} and \texttt{cutlass.memory as cmem} (\texttt{labs/ch02\_cute\_dsl\_b300.py}):
+
+\begin{lstlisting}[language=Python,title={indexing.py · three indexing idioms (CuTe Python, verified on B300)}]
+# (1) 1 thread = 1 element.  The tail is handled by a guard.
+@cute.kernel
+def scale_kernel(gX: cute.Tensor, gY: cute.Tensor, alpha: cutlass.Float32, n: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:                                     # guard: the 192 tail threads of the last block skip this line
+        gY[i] = alpha * gX[i]
+
+# (2) grid-stride loop.  The block count no longer depends on the data size (SM count * k blocks is enough).
+@cute.kernel
+def scale_gs_kernel(gX: cute.Tensor, gY: cute.Tensor, alpha: cutlass.Float32, n: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    gdim, _, _ = arch.grid_dim()
+    stride = gdim * bdim                          # total number of threads
+    i = bidx * bdim + tidx
+    while i < n:
+        gY[i] = alpha * gX[i]                     # each iteration: one warp reads 128 contiguous B -> coalesced
+        i = i + stride
+
+# (3) host launcher: ceiling division sets the grid size (n = 1,000,000 -> 3907 blocks)
+@cute.jit
+def launch_scale(mX: cute.Tensor, mY: cute.Tensor, alpha: cutlass.Float32, n: cutlass.Int32):
+    block = 256
+    grid = (n + block - 1) // block
+    scale_kernel(mX, mY, alpha, n).launch(grid=(grid, 1, 1), block=(block, 1, 1))
+\end{lstlisting}
+
+A \textbf{warp} executes 32 threads in lockstep (Chapter 1), indexed by \textbf{lane} $0\dots 31$: in 1D CTAs, $\text{lane} = \texttt{tidx} \bmod 32$ (\texttt{arch.lane\_idx()}) and warp index $w = \lfloor \texttt{tidx} / 32 \rfloor$ (\texttt{arch.warp\_idx()}, so $\texttt{tidx} = 70 = 2 \cdot 32 + 6$ is lane 6 of warp 2).
+In 2D or 3D CTAs (\texttt{tx, ty, tz = arch.thread\_idx()} and \texttt{bx, by, bz = arch.block\_dim()}), hardware flattens coordinates in colexicographic \texttt{LayoutLeft} order (\xref{ch05:colex}{Chapter 2, section 3}) before grouping 32 consecutive \texttt{tid} values into warps:
+\[
+\texttt{tid} = \texttt{tx} + \texttt{ty} \cdot \texttt{bx} + \texttt{tz} \cdot \texttt{bx} \cdot \texttt{by}.
+\]
+When \texttt{bx} is a multiple of 32, every warp shares one \texttt{ty} while \texttt{tx} steps $0\dots 31$ (for \texttt{block = (32, 32, 1)}, \texttt{tid} 64 to 95 is \texttt{ty = 2}, \texttt{tx = 0..31}, so \texttt{tid = 70} sits at \texttt{(tx = 6, ty = 2)}, lane 6 of warp 2); when \texttt{bx < 32} (such as \texttt{block = (16, 4, 1)}), each 32-lane warp straddles two rows.
+
+\dualfigureunnumbered{ch02-thread-index}{A 2D CTA is flattened row by row into \texttt{tid = tx + ty * bx}, and each warp slices 32 consecutive \texttt{tid} values. Top panel (a): for \texttt{block = (32, 32)}, each row \texttt{ty} is one aligned warp and \texttt{tid = 70} is \texttt{(tx = 6, ty = 2)}, lane 6 of warp 2. Bottom panel (b): for \texttt{block = (16, 4)}, \texttt{bx = 16 < 32} forces each warp to straddle two rows.}
+
+In a grid-stride loop, each thread advances by total grid width $\texttt{stride} = \texttt{gdim} \cdot \texttt{bdim}$: for \texttt{n = 10} across 2 CTAs of 4 threads (\texttt{stride = 2 · 4 = 8}), thread 0 processes \texttt{i = 0} and \texttt{i = 8} (stopping at \texttt{16 ≥ 10}), thread 1 processes 1 and 9, and threads 2 to 7 process one element each—decoupling grid size from array length while keeping each warp on contiguous \texttt{gX[base + l]} addresses.
+
+\dualfigureunnumbered{ch02-grid-stride}{Grid-stride loop (\texttt{stride = gdim * bdim = 8}, \texttt{i = bidx * bdim + tidx}) for \texttt{n = 10} across 2 CTAs of 4 threads: thread \texttt{t0} writes \texttt{gY[0]} and \texttt{gY[8]}, \texttt{t1} writes \texttt{gY[1]} and \texttt{gY[9]}, and \texttt{t2..t7} write one element each.}
+
+\textbf{Coalescing} requires only that a warp’s 32 addresses fall into the minimum number of 32 B sectors (even reversed \texttt{gX[31 - t]} touches the same 4 sectors, whereas binding \texttt{tx} to a row-major matrix's row index scatters lanes across rows).
+Finally, 32-bit signed \texttt{cutlass.Int32} overflows past $2^{31} - 1 = 2{,}147{,}483{,}647$: at 3 billion elements \texttt{i} wraps negative, so large arrays require widening to 64-bit \texttt{cutlass.Int64(bidx) * bdim + tidx} before multiplying (Practice~\ref{ch02:p04}).
+
+\begin{itemize}
+\item \textbf{1D multiple of 32 (\texttt{bdim = 256}, \texttt{bidx = 4}, \texttt{tidx = 70}):} $i = 4 \cdot 256 + 70 = 1{,}094$, warp $\lfloor 70 / 32 \rfloor = 2$, lane $70 \bmod 32 = 6$.
+\item \textbf{2D non-multiple width (\texttt{block = (16, 16)}, \texttt{(tx, ty) = (3, 1)}):} $\texttt{tid} = 3 + 1 \cdot 16 = 19 \to$ warp $0$, lane $19$ (warp 0 straddles row 0 on lanes $0\dots 15$ and row 1 on lanes $16\dots 31$).
+\item \textbf{32-bit \texttt{Int32} overflow (\texttt{bidx = 8,388,608}, \texttt{bdim = 256}, \texttt{tidx = 0}):} $8{,}388{,}608 \times 256 = 2{,}147{,}483{,}648 = 2^{31}$ wraps in signed \texttt{Int32} to $-2{,}147{,}483{,}648$; widen \texttt{cutlass.Int64(bidx)} before multiplying.
+\end{itemize}
+
+\section{Memory transactions: 128 B, 32 B, and wasted bytes}\label{ch02:transactions}
+
+\subsection{A model of the memory path: the sector and the line}\label{ch02:a-model-of-the-memory-path-the-secto}
+
+Device global memory (off-chip HBM DRAM, Chapter 1 \xref{ch01:memory-hierarchy}{Section 3}) never transfers isolated 4 B words: the smallest DRAM-to-cache transfer unit is a \textbf{32 B sector}, and four consecutive sectors form one \textbf{128 B cache line}.
+When a warp issues a load, the L1/TEX coalescer gathers all 32 lane addresses and fetches every distinct 32 B sector they touch—even a single 4 B read transfers a full 32 B sector and discards the unused 28 B.
+
+\begin{callout}{Memory units at a glance}
+Global memory transfers 32 B sectors (4 sectors per 128 B cache line): a contiguous 32-lane 4 B load touches exactly 4 sectors (128 B, 100\% efficiency), whereas scattered reads fetch up to 32 sectors (1,024 B, 12.5\% efficiency; \href{https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html}{CUDA Programming Guide}).
+\end{callout}
+
+Let \emph{stride} be the element gap between adjacent lanes: at unit stride (stride 1), lane 5 reads $4 \times 5 = 20\text{ B}$ ($\lfloor 20 / 32 \rfloor = 0$), lane 8 reads $4 \times 8 = 32\text{ B}$ ($\lfloor 32 / 32 \rfloor = 1$), and lane 31 reads $124\text{ B}$ ($\lfloor 124 / 32 \rfloor = 3$).
+Lanes $0\dots 7$, $8\dots 15$, $16\dots 23$, and $24\dots 31$ pack cleanly into sectors 0, 1, 2, and 3, delivering $32 \times 4\text{ B} = 128\text{ B}$ useful bytes across $4 \times 32\text{ B} = 128\text{ B}$ moved (100\% efficiency; Figure~\ref{ch02-fig02}):
+
+\begin{formula}
+$\text{sector}(a) = \lfloor a / 32 \rfloor \qquad \text{line}(a) = \lfloor a / 128 \rfloor \qquad \eta_{\text{sector}} = \dfrac{\text{useful bytes}}{N_{\text{sectors}} \times 32\text{ B}}$
+\end{formula}
+
+\dualfigure{ch02-fig02}{Anatomy of one 128 B L1/L2 cache line split into four 32 B sectors (top), contrasted across two warp access patterns: (a) unit-stride \texttt{gX[tidx]} packs 32 \texttt{Float32} lanes into 4 sectors (128 B moved, 100\% sector efficiency), whereas (b) stride-8 \texttt{gX[8 * tidx]} places every lane in a distinct 32 B sector (32 sectors = 1,024 B moved for 128 B useful, 12.5\% efficiency).}
+
+When a wider access straddles a boundary (e.g., a 16 B read at byte 24 spanning bytes 24 to 39 across sectors 0 and 1), both the interactive simulator and \texttt{sectors\_touched} in \texttt{ex02} take the union over all lanes, $S_{\text{warp}} = \mathop{\cup}_{\ell=0}^{31} \{ \lfloor a_\ell / 32 \rfloor, \dots, \lfloor (a_\ell + \text{size} - 1) / 32 \rfloor \}$.
+Contiguous aligned warp loads set the ideal sector floor for Nsight Compute’s \texttt{sectors/request} metric (\xref{ch11:ncu}{Chapter 5}):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}r}
+\toprule
+\textbf{Access size (B/lane)} & \textbf{Useful bytes of the whole warp (B/warp request)} & \textbf{Ideal sectors (sectors/warp request)} \\
+\midrule
+4 B (32-bit, \texttt{Float32}) & 32 × 4 = 128 & 4 \\
+8 B (64-bit, \texttt{Float64}) & 32 × 8 = 256 & 8 \\
+16 B (128-bit, $4 \times \text{Float32}$) & 32 × 16 = 512 & 16 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{itemize}
+\item \textbf{Aligned contiguous \texttt{Float32} ($a_\ell = 4\ell$, 4 B):} bytes $0\dots 127 \to$ sectors $0\dots 3$ (4 sectors, 1 line), $\eta_{\text{sector}} = 128 / 128 = 100\%$.
+\item \textbf{Uniform broadcast \texttt{Float32} ($a_\ell = 64$, all 32 lanes read one scalar):} bytes $64\dots 67 \to$ sector $\lfloor 64/32 \rfloor = 2$ only (1 sector, 1 line, 4 distinct useful B $\div 32\text{ B} = 12.5\%$, served in 1 wavefront).
+\item \textbf{Misaligned 8 B \texttt{Float64} ($a_\ell = 4 + 8\ell$, 8 B):} bytes $4\dots 259 \to$ sectors $\lfloor 4/32 \rfloor = 0$ through $\lfloor 259/32 \rfloor = 8$ (9 sectors, 3 lines), $\eta_{\text{sector}} = 256 / (9 \times 32) = 88.9\%$.
+\end{itemize}
+
+\subsection{Counting the stride effect by hand}\label{ch02:counting-the-stride-effect-by-hand}
+
+On a 128 B-aligned \texttt{Float32} tensor where lane $t$ reads \texttt{gX[5 * t]}, byte address $a_t = 4 t s = 20 t$ runs up to lane 31 at $20 \times 31 = 620\text{ B}$ (last byte 623), touching 20 sectors ($20 \times 32\text{ B} = 640\text{ B}$, $\eta_{\text{sector}} = 128 / 640 = 20\%$) and $\lfloor 620 / 128 \rfloor + 1 = 5$ lines.
+For power-of-two strides $s$, sector efficiency follows $\eta_{\text{sector}}(s) = \max(1/s,\, 1/8)$:
+
+\begin{tablewrap}
+\begin{tabular}{llrrrr}
+\toprule
+\textbf{stride (elements)} & \textbf{Address range (B)} & \textbf{Sectors (sectors/warp request)} & \textbf{128 B lines (lines/warp request)} & \textbf{Moved bytes (B/warp request)} & \textbf{Efficiency (128 B ÷ moved B, \%)} \\
+\midrule
+1 & 0 … 127 & 4 & 1 & 128 & 100\% \\
+2 & 0 … 251 & 8 & 2 & 256 & 50\% \\
+4 & 0 … 499 & 16 & 4 & 512 & 25\% \\
+8 & 0 … 995 & 32 & 8 & 1024 & 12.5\% \\
+16 & 0 … 1987 (64 B apart) & 32 & 16 & 1024 & 12.5\% \\
+32 & 0, 128, 256, … 3968 & 32 & 32 & 1024 & 12.5\% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At stride 4 (16 B spacing: $0, 16, 32, 48, \dots, 496\text{ B}$, last byte 499), pairs of lanes share sectors $(0,1) \to 0$ through $(30,31)$ at 480 and 496 B in sector 15, opening $32 \div 2 = 16$ sectors ($512\text{ B}$, $\eta_{\text{sector}} = 128 / 512 = 25\%$) across $\lfloor 496 / 128 \rfloor + 1 = 4$ cache lines.
+Doubling stride does not halve efficiency indefinitely: once stride reaches 8 (32 B spacing), every lane already occupies its own sector, clamping the warp at $32 \times 32\text{ B} = 1{,}024\text{ B}$ moved for 128 B used—a \textbf{12.5\% floor} (8x waste) for all strides $\ge 8$ (Figure~\ref{ch02-fig01}).
+
+\dualfigure{ch02-fig01}{32-lane sector efficiency across Strides 1 (\texttt{gX[tidx]}, 4 sectors, 1 line, 100\%), 2 (\texttt{gX[2 * tidx]}, 8 sectors, 2 lines, 50\%), and 32 (\texttt{gX[32 * tidx]}, 32 sectors, 32 lines, 12.5\%) for 4 B \texttt{Float32} loads. Lanes sharing the same highlight color land in the same 32 B sector.}
+
+\begin{practice}{2}{Why is a kernel that extracts one channel from an NHWC tensor so slow?}
+\label{ch02:p01}
+A vision team builds a mask map from a float tensor \texttt{x} in NHWC layout.
+In NHWC, the 64 channels of one pixel sit next to each other in memory.
+The image has 4096 × 4096 pixels and \texttt{C = 64} channels.
+
+The kernel copies channel 0 only, and it has one line of work.
+The profiler summary is below.
+
+\begin{lstlisting}[language=Python,title={extract\_ch0.py · CuTe Python (verified on B300)}]
+@cute.kernel
+def extract_ch0_kernel(gX: cute.Tensor, gOut: cute.Tensor, npix: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    p = bidx * bdim + tidx                        # pixel index
+    if p < npix:
+        gOut[p] = gX[p * 64]                      # channel 0 of pixel p (stride 64 floats = 256 B)
+\end{lstlisting}
+
+\begin{lstlisting}[title={ncu summary}]
+Kernel extract_ch0   Grid 65536 x 256   Duration 97 us
+L1/TEX Global Load : requests 524,288   sectors 16,777,216   sectors/request 32.0
+L1/TEX Global Store: requests 524,288   sectors  2,097,152   sectors/request  4.0
+DRAM Throughput    : 77.8 % of peak (8 TB/s)
+\end{lstlisting}
+
+Questions.
+(a) Explain, using addresses, why the load shows \texttt{sectors/request = 32}.
+(b) How many bytes does the kernel move, and how many bytes does it need?
+
+(c) If the read ran at 100 \% efficiency, what is the ideal time and the speedup?
+(d) What do you do if you cannot change the layout?
+
+\begin{solution}
+\textbf{(a)} First fix the units.
+A sector is the smallest piece of memory that the GPU moves, and it is 32 B. A warp is a group of 32 threads, and a lane is one thread position inside a warp (0 to 31).
+
+To count the sectors that one load touches, find the address that each lane reads.
+One pixel has 64 channels, and each float is 4 B. So one pixel takes 64 channels/pixel × 4 B/channel = 256 B/pixel.
+
+Lane t works on pixel p0 + t, so neighbor lanes read addresses 256 B apart.
+A gap of 256 B is far larger than one 32 B sector.
+So no two lanes share a sector, and each of the 32 lanes needs its own sector, which gives sectors/request = 32.
+
+Now check this against the log.
+The image has 4096 × 4096 = 16,777,216 pixels.
+One warp requests 32 pixels at once, so the load requests are 16,777,216 pixels ÷ 32 pixels/request = 524,288 requests.
+
+The log shows 16,777,216 sectors for these requests.
+Dividing gives 16,777,216 sectors ÷ 524,288 requests = 32 sectors/request, which matches the log.
+
+The B300 measurement of this access pattern agrees.
+For a run of 262,144 pixels (1024 blocks of 256 threads), ncu reports 8,192 load requests and 262,144 load sectors, which is 32.0 sectors/request.
+It also reports 8,192 store requests and 32,768 store sectors, which is 4.0 sectors/request.
+
+Efficiency follows from the same numbers.
+One request moves 32 sectors/request × 32 B/sector = 1,024 B/request.
+It uses only 32 lanes/request × 4 B/lane = 128 B/request, so efficiency is 128 B ÷ 1,024 B = 12.5 \%.
+
+\textbf{Result: one load touches 32 sectors because each lane needs its own sector.
+Efficiency is 12.5 \%.}
+
+\textbf{(b)} Multiply requests, sectors, and 32 B to get the bytes moved.
+Count reads and writes separately, and then add them.
+
+Reads: 524,288 requests × 32 sectors/request × 32 B/sector = 536,870,912 B (512 MiB).
+
+Writes: a store writes consecutive elements.
+So one warp writes 32 lanes × 4 B = 128 B, which is 4 sectors.
+That gives 524,288 requests × 4 sectors/request × 32 B/sector = 67,108,864 B (64 MiB).
+
+Total moved: 536,870,912 B + 67,108,864 B = 603,979,776 B.
+
+Now count the bytes the kernel needs.
+Each pixel needs one float of channel 0, which is 4 B. Reads need 16,777,216 pixels × 4 B/pixel = 67,108,864 B (64 MiB), and writes are the same 64 MiB.
+
+Needed total: 67,108,864 B + 67,108,864 B = 134,217,728 B.
+
+Of the 536,870,912 B read, only 67,108,864 B are used.
+Each 32 B sector gives 1 useful float (4 B) and wastes 28 B. So 7/8 of the read bytes are waste, which is 1 − 4 B/32 B.
+
+Time is bytes divided by bandwidth.
+DRAM is the off-chip memory of the GPU, which is HBM here.
+
+The vendor peak of the B300 is 8 TB/s = 8 × $10^{12}$ B/s.
+So the time at peak is 603,979,776 B ÷ (8 × $10^{12}$ B/s) = 75.5 µs.
+
+This assumes that every L1/TEX sector reaches DRAM with no reuse.
+To see the real DRAM bytes, read the DRAM metrics in ncu.
+
+The log shows Duration 97 µs.
+The ratio is 75.5 µs ÷ 97 µs = 0.778, which is 77.8 \%, and this matches the DRAM line of the log.
+
+The same 77.8 \% is the share of the peak that the measured copy kernel reached: 6221.7 GB/s ÷ 8000 GB/s (8 TB/s).
+So the kernel does not lack bandwidth.
+It moves many bytes that nobody uses.
+
+\textbf{Result: the kernel moves 603,979,776 B and needs 134,217,728 B. The time at peak bandwidth is 75.5 µs.
+The logged 97 µs runs at 77.8 \% of that peak rate.}
+
+\textbf{(c)} At 100 \% read efficiency the kernel moves only the needed 134,217,728 B. At the same peak bandwidth, the time is 134,217,728 B ÷ (8 × $10^{12}$ B/s) = 16.78 µs.
+
+For a memory-bound kernel at fixed bandwidth, time is proportional to the bytes moved.
+So the speedup is the old bytes divided by the ideal bytes: 603,979,776 B ÷ 134,217,728 B = 4.5.
+
+The same ratio comes from 75.5 µs ÷ 16.78 µs.
+Reads alone give 536,870,912 B ÷ 67,108,864 B = 8.
+The writes are already contiguous, so the total gain falls to 4.5.
+
+At the measured copy rate of 6221.7 GB/s, the two times are 97.1 µs and 21.6 µs.
+Their ratio stays 4.5.
+
+\textbf{Result: the ideal time is 16.78 µs at peak bandwidth (21.6 µs at the measured copy rate).
+The speedup is 4.5.}
+
+\textbf{(d)} Even with a fixed layout, you can cut the waste.
+First see why a different thread arrangement does not help.
+The operation uses one channel per pixel, so the sectors of the other 63 channels are useless to it.
+
+All values in one sector belong to the same pixel and differ only in channel.
+Values of neighbor pixels are not in that sector.
+So loading a tile into SMEM (on-chip memory that one CTA shares) adds no useful values.
+
+The fix lies in the data.
+You have three options.
+
+(1) If the mask is used many times, convert the tensor once to NCHW. In NCHW (channel-major layout), the pixels of one channel sit next to each other.
+
+(2) Fuse the extraction into the kernel that creates the channels (fusion, \xref{ch10}{Chapter 10}).
+Fusion means one kernel does the work of 2 kernels.
+That kernel can also write channel 0 into its own contiguous array.
+
+(3) If another kernel needs all channels, share one read between them.
+One read then serves all 64 channels, and nothing is wasted.
+
+\textbf{Result: change the layout, or fuse the extraction with another kernel.}
+
+\textbf{Common wrong turn.} Some readers say, “Issue a 16 B 128-bit vector load and the problem goes away.” A 16 B load at \texttt{p * 64} reads channels 0 to 3 of pixel \texttt{p}, while the lane gap stays 256 B, so the sector count does not drop.
+The 16 B load simply pulls 12 B of unused channels 1..3 into registers while DRAM still transfers 32 sectors per warp; vectorizing (per-thread wide loads) and coalescing (packing a warp’s addresses into few sectors) are independent checks (section~\ref{ch02:vector}).
+
+Another wrong idea is that L2 will merge the requests.
+Channel 0 of neighbor pixels is 256 B apart, so no sector holds two of them, and the cache has nothing to reuse.
+
+\end{solution}
+
+\end{practice}
+
+\subsection{A misaligned start: even a contiguous read wastes bandwidth}\label{ch02:a-misaligned-start-even-a-contiguous}
+
+Even a unit-stride warp read loses efficiency when its \textbf{base address is misaligned}: shifting start address 0 by 4 B (bytes 4 to 131) spans sectors $0\dots 4$ (5 sectors, 2 cache lines, $128 / (5 \times 32) = 80\%$ efficiency), whereas \texttt{base = 32 B} hits 4 sectors (100\% sector efficiency) split across 2 cache lines.
+In a 2D array of 33 floats/row, \texttt{cudaMalloc}’s 256 B alignment applies only to row 0: row $r$ starts at $a_r = 33 \times 4 r = 132 r\text{ B}$ with $132 r \bmod 32 = (4 r) \bmod 32$, so only $r \equiv 0 \pmod 8$ (e.g., row 8 at $1056 = 33 \cdot 32\text{ B}$) lands on a sector boundary.
+Row 1 spans $[132, 259]\text{ B}$ (sectors $\lfloor 132/32 \rfloor = 4$ to $\lfloor 259/32 \rfloor = 8$, 5 sectors) and row 2 spans $[264, 391]\text{ B}$ (sectors 8 to 12, 5 sectors), yielding sector counts $4, 5, 5, 5, 5, 5, 5, 5, 4$ across rows $0\dots 8$—dropping \textbf{7 of 8 rows} to 80\% efficiency.
+
+\begin{callout}{Trap: pointers with an offset}
+Standard GPU allocations (PyTorch's caching allocator and the underlying CUDA Runtime \texttt{cudaMalloc}) align base addresses to at least 256 B (\href{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{CUDA Best Practices Guide}), but slicing at \texttt{x[1:]} shifts the base by +4 B and inflates a 4-sector warp read to 5 sectors.
+For 2D arrays whose row width is not a multiple of 32 B, pad the row stride onto a 128 B boundary via \texttt{torch.empty((H, pitch\_elems))} + \texttt{as\_strided} (or via the CUDA Runtime C API \texttt{cudaMallocPitch}, which has no direct PyTorch/CuTe wrapper).
+\end{callout}
+
+\begin{practice}{2}{Why 7 of 8 rows are slow on a 1001-pixel-wide image, and how much padding fixes it}
+\label{ch02:p02}
+An image service runs a filter on a grayscale float image of width \texttt{W = 1001} and 1001 rows.
+For each row, one warp reads 32 pixels at a time.
+
+The device memory is one \texttt{cudaMalloc} block, and its start address is aligned to 256 B. The rows follow each other with no gap. ncu reports the values below.
+
+\begin{lstlisting}[title={ncu summary}]
+L1/TEX Global Load: sectors/request  avg 4.78   (W = 1001, tail requests included; the same filter on a W = 1000 image measured 3.906 on B300, 97,125 sectors / 24,864 requests)
+\end{lstlisting}
+
+Questions.
+(a) Show, row by row, how the average of 4.78 sectors/request comes out.
+(b) What is the efficiency?
+
+(c) If you round the row pitch up to a multiple of 128 B, what is the pitch in B? By how many \% does memory grow?
+(d) Write the indexing code that does the same with \texttt{cudaMallocPitch}.
+
+\begin{solution}
+\textbf{(a)} One warp reads 32 pixels from one row.
+That is 32 pixels/request × 4 B/pixel = 128 B. How many 32 B sectors these 128 B cover depends on where the row starts, so we start from the row start address.
+
+The pitch is the distance in B from the start of one row to the start of the next.
+Here it is 1,001 pixels/row × 4 B/pixel = 4,004 B/row.
+So row r starts at 4,004 B/row × r, and chunk k of that row starts at 4004 r + 128 k B.
+
+128 k is a multiple of 32, so only the row start decides whether a chunk fits the sector grid.
+We have $4004 = 125 \times 32 + 4$, so the remainder of $4004 r$ divided by 32 is $4004 r \bmod 32 = (4 r) \bmod 32\text{ B}$.
+
+Now go row by row.
+The offset inside the sector decides how many sectors the 128 B span touches.
+
+r = 0: the offset is 0 B. The 128 B fill exactly 4 sectors, so the count is 4 sectors.
+
+r = 1: the offset is 4 B, and the span is [4004, 4131] B. The first sector is ⌊4,004 B ÷ 32 B/sector⌋ = 125, and the last is ⌊4131 ÷ 32⌋ = 129.
+So 129 − 125 + 1 = 5 sectors.
+
+r = 2 to 7: the offsets are 8, 12, …, 28 B. The 128 B span is as long as 4 sectors, so any shift off the sector grid touches the end of one extra sector.
+Each of these rows needs 4 + 1 = 5 sectors, so any non-zero offset gives 5.
+
+r = 8: the offset is 4 × 8 = 32 B, which is 0 B on the grid.
+So this row needs 4 sectors again.
+The pattern 4, 5, 5, 5, 5, 5, 5, 5 repeats every 8 rows.
+
+The average over one period is (4 + 7 × 5) / 8 = 4.875 sectors/request.
+This average counts only the full 32-pixel requests, and the tail request comes next.
+
+The tail request at the end of a row has 9 lanes and 2 sectors.
+With it, the period average is (31 × 4.875 + 2) sectors ÷ 32 requests ≈ 4.785 sectors/request.
+Over all 1001 rows the exact total is 31 × 4,879 + 2 × 1001 = 153,251 sectors for 32 × 1001 = 32,032 requests, which is 4.784 sectors/request.
+The log uses 4.78.
+
+Check the tail.
+A row of 1001 pixels splits into 31 full requests (31 × 32 = 992 pixels) and one tail request of 9 pixels.
+The tail starts 31 × 128 B = 3,968 B after the row start, which is on the same sector grid.
+
+The 9 pixels are 9 × 4 B = 36 B. With the smallest row offset (0 B) the span is [0, 35] B, which touches sectors 0 and 1.
+
+With the largest offset (28 B) the span is [28, 63] B, which still ends before the 64 B mark.
+So the 9-pixel tail request always takes 2 sectors.
+
+The W = 1000 image has rows of 1000 × 4 B = 4000 B = 125 × 32 B. So every row starts on a 32 B boundary.
+Its tail has 8 pixels (1000 − 992), which is 32 B and 1 sector.
+
+So one row costs (31 × 4 + 1) sectors ÷ 32 requests = 125 sectors ÷ 32 requests ≈ 3.906 sectors/request.
+
+\textbf{Result: in each group of 8 rows, row 0 uses 4 sectors and the other 7 rows use 5 sectors.
+The average is 4.875 sectors/request.
+Including the tail requests, the average is 4.78 sectors/request.}
+
+\textbf{(b)} Efficiency is the used bytes divided by the moved bytes.
+One request uses 32 pixels/request × 4 B/pixel = 128 B/request.
+
+On average, a request moves 4.784 sectors/request × 32 B/sector = 153.1 B/request.
+So efficiency = 128 B ÷ 153.1 B = 0.836, which is 83.6 \%.
+
+Per row, row 0 has 100 \% (128 B ÷ 128 B), and the other 7 rows have 80 \% (128 B ÷ 160 B).
+Each group of 8 rows therefore has 2 efficiency values.
+
+\textbf{Result: efficiency is 83.6 \%.}
+
+\textbf{(c)} A cache line is a 128 B unit that caches move, and it holds four 32 B sectors.
+To start every row on a line boundary, round the pitch up to a multiple of 128 B.
+
+We have 4004 B ÷ 128 B = 31.28, and rounding up gives 32.
+So the pitch is 32 × 128 B = 4096 B.
+
+After padding, every row starts on a 128 B boundary.
+Each chunk then covers exactly 4 sectors, and efficiency is 128 B ÷ (4 × 32 B) = 100 \%.
+
+Memory grows by 4096 B ÷ 4004 B − 1 = 0.02298, which is 2.30 \%.
+Each row gets 4096 − 4004 = 92 extra B, so 1001 rows need 92 B/row × 1001 rows = 92,092 B, about 89.9 KiB.
+
+The same method gives 3.906 for W = 1000.
+A row is 4000 B = 125 × 32 B, so every row starts on a 32 B boundary.
+Each of the 31 full requests covers 4 sectors, and the 8-pixel tail covers 1 sector, so the average is (31 × 4 + 1) ÷ 32 = 3.906.
+The B300 measurement gives 97,125 sectors ÷ 24,864 requests = 3.906.
+
+\textbf{Result: the pitch is 4096 B, memory grows 2.30 \%, and efficiency after padding is 100 \%.}
+
+\textbf{(d)} \texttt{cudaMallocPitch} rounds the pitch up to the alignment unit of the device, so you do not compute the pitch yourself.
+On the host, \texttt{cudaMallocPitch(\&d\_img, \&pitch, W * 4, H)} returns \texttt{pitch} in \emph{bytes}, so row $r$, column $c$ starts $r \times \text{pitch}$ bytes after the base—which equals \texttt{pitch\_elems = pitch\_bytes // 4} FP32 elements per row when wrapped as a 2D strided tensor for CuTe Python (verified on B300 in \texttt{labs/ch02\_cute\_dsl\_b300.py}):
+
+\begin{lstlisting}[language=Python,title={filt\_pitched.py · CuTe Python on a pitched 2D buffer (labs/ch02\_cute\_dsl\_b300.py)}]
+@cute.kernel
+def filt_pitched_kernel(
+    gImg: cute.Tensor, gOut: cute.Tensor, W: cutlass.Int32, H: cutlass.Int32
+):
+    tx, _, _ = arch.thread_idx()
+    bx, by, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    r = by                  # row
+    c = bx * bdim + tx      # column: thread_idx.x runs along the unit-stride axis
+    if c < W and r < H:
+        gOut[r, c] = cutlass.Float32(0.5) * gImg[r, c]
+
+@cute.jit
+def launch_filt_pitched(
+    mImg: cute.Tensor, mOut: cute.Tensor, W: cutlass.Int32, H: cutlass.Int32
+):
+    block = 256
+    filt_pitched_kernel(mImg, mOut, W, H).launch(
+        grid=((W + block - 1) // block, H, 1), block=(block, 1, 1)
+    )
+
+# Host setup: pitch_bytes = 4096 B -> divide by sizeof(float)=4 B for element row stride 1024
+pitch_elems = pitch_bytes // 4
+img_pitched = torch.as_strided(backing, size=(H, W), stride=(pitch_elems, 1))
+\end{lstlisting}
+
+\textbf{Result: convert \texttt{pitch\_bytes} to element stride \texttt{pitch\_bytes // sizeof(dtype)} (or skip \texttt{pitch} bytes via \texttt{char*} in C++) so row $r$ lands on its aligned 4,096 B boundary.}
+
+\textbf{Common wrong turn.} Passing \texttt{pitch\_bytes} directly as an FP32 element stride (or writing \texttt{(float*)img + r * pitch} in C++) moves $4\times$ too far and reads out of bounds.
+
+Another wrong idea is that cudaMalloc aligns to 256 B, so there is no problem.
+Only the start of the whole array is aligned.
+The start of each row depends on the row length (section~\ref{ch02:a-misaligned-start-even-a-contiguous}).
+
+\end{solution}
+
+\end{practice}
+
+\subsection{AoS and SoA: the stride that a struct creates}\label{ch02:aos-and-soa-the-stride-that-a-struct}
+
+An array of structures (AoS, or a row-major \texttt{[N, C]} tensor of interleaved records) strides single-field reads across lanes: reading only \texttt{p[t].x} from an 8 B record (\texttt{struct \{ float x, y; \}}, layout \texttt{(N, 2):(2, 1)}) spaces lanes 8 B apart ($8 \times 31 = 248\text{ B}$, last byte 251), opening 8 sectors ($256\text{ B}$, 50\% efficiency); a 12 B record (\texttt{struct P \{ float x, y, z; \}}, layout \texttt{(N, 3):(3, 1)}) reaches $12 \times 31 = 372\text{ B}$ across sectors $0\dots 11$ (12 sectors, $128 / 384 = 33.3\%$); and a 16 B 4-field record opens 16 sectors ($512\text{ B}$, 25\%).
+Splitting fields into a structure of arrays (SoA, separate \texttt{[N]} tensors \texttt{gX, gY, gZ} or column-major \texttt{(N, 3):(1, N)}) restores 4-sector, 100\%-efficient reads whenever passes touch a subset of fields—whereas a kernel consuming every field of \texttt{P} uses all 384 B under AoS too (test struct strides in Section~\ref{ch02:lab}).
+
+Global stores obey the same sector rule: a naive $N = 1024$ matrix transpose reads rows contiguously while lane \texttt{tx} writes \texttt{gOut[tx * N + ty]} ($\text{offset} = \texttt{tx} \cdot N + \texttt{ty}$, lane stride $1024 \times 4\text{ B} = 4096\text{ B}$), touching 32 sectors ($1{,}024\text{ B}$) for 128 B written unless staged through a shared-memory tile into 4 contiguous sectors (Section~\ref{ch02:pitfalls}).
+
+\begin{callout}{Key point: check vectorization and coalescing separately}
+Vectorization (per-thread 128-bit \texttt{LDG.E.128} instructions) and coalescing (warp-wide 32 B sector packing) are independent: verify pointer alignment, cross-lane stride, tail handling, and emitted SASS separately.
+\end{callout}
+
+\begin{practice}{4}{A 28 B particle struct: decide between AoS and SoA with data}
+\label{ch02:p05}
+A particle simulator stores one particle as \texttt{struct P \{ float x, y, z, vx, vy, vz, m; \};}.
+Each particle is 7 floats, which is 28 B. There are \texttt{$2^{24}$ = 16,777,216} particles in total.
+
+Each step runs 2 kernels.
+\texttt{integrate} reads 6 fields: \texttt{x, y, z, vx, vy, vz}.
+
+\texttt{mass\_hist} reads only \texttt{m}.
+In both kernels, lane t handles \texttt{p[t]}.
+
+A senior engineer says that AoS (array of structures, all fields of one particle together) is good for caches.
+A junior engineer says to switch to SoA. Decide with numbers.
+
+Assume that when a kernel requests the same sector again, L1 serves it, so only distinct sectors go to DRAM.
+
+Questions.
+(a) For AoS, how many sectors per warp does each kernel touch, and what is the efficiency?
+(b) The same question applies to SoA.
+
+(c) For one pass over $2^{24}$ particles, what is the traffic in MiB and the time at the B300 peak of 8 TB/s?
+(d) What happens if you pad the struct to 32 B? (e) Which layout do you recommend?
+
+\begin{solution}
+\textbf{(a) With AoS, both kernels read 28 sectors per warp.
+The efficiency is 85.7 \% (= 6/7) for integrate and 14.3 \% (= 1/7) for mass\_hist.}
+
+First look at the struct size and the lane addresses.
+Struct P has 7 floats, so it is \texttt{7 fields/particle × 4 B/field = 28 B/particle}.
+
+A warp has 32 threads, and each thread position in a warp is a lane.
+Lane t handles \texttt{p[t]}, so particle t starts at \texttt{28 B/particle × t}.
+
+Next count the sectors that one field read touches.
+A sector is the 32 B unit that the GPU reads from memory, so the sector count sets the data movement.
+
+Field x sits at offset 0 of the struct.
+For the last lane (t = 31), x spans \texttt{28 × 31 = 868 B} to 871 B.
+
+Its last byte lies in sector \texttt{⌊871 B ÷ 32 B/sector⌋ = 27}, so sectors 0 to 27 are \texttt{28 sectors}.
+
+Are all 28 sectors used?
+The lane gap of 28 B is smaller than the 32 B sector size.
+So every sector overlaps at least one lane, and no sector is skipped.
+
+The other fields (y, z, vx, vy, vz, m) only change the offset inside the struct, from 4 B to 24 B. Check the last one, m, at offset 24 B. Lane 0 reads bytes 24 to 27, in sector \texttt{⌊24 B ÷ 32 B/sector⌋ = 0}.
+
+Lane 31 reads \texttt{868 + 24 = 892 B} to 895 B, in sector \texttt{⌊895 B ÷ 32 B/sector⌋ = 27}.
+So m also touches sectors 0 to 27, which are 28 sectors.
+
+This matches the size of all 32 structs: \texttt{32 structs/warp × 28 B/struct = 896 B/warp}, which spans \texttt{896 B/warp ÷ 32 B/sector = 28 sectors/warp}.
+
+The integrate kernel reads 6 fields (x, y, z, vx, vy, vz).
+Each of the six loads touches the same 28 sectors.
+
+If the L1 cache serves the repeated requests, DRAM moves only 28 sectors.
+L1 is the cache close to the compute units of each SM.
+
+Efficiency is the used bytes divided by the moved bytes.
+Used: \texttt{32 lanes/warp × 6 fields/lane × 4 B/field = 768 B/warp}.
+Moved: \texttt{28 sectors/warp × 32 B/sector = 896 B/warp}.
+
+So \texttt{768 B ÷ 896 B = 0.857}, which is 85.7 \%.
+The wasted 128 B are the 4 B of m that each of the 32 lanes skips.
+
+The mass\_hist kernel reads only m, at offset 24 B. It still opens the same 28 sectors.
+
+Used bytes are 32 lanes × 4 B = 128 B, and moved bytes are 896 B. So efficiency is \texttt{128 B ÷ 896 B = 14.3 \% (= 1/7)}.
+
+\textbf{(b) With SoA, integrate reads 24 sectors and mass\_hist reads 4.
+The efficiency is 100 \% in both cases.}
+
+In an SoA (structure of arrays, one separate array per field), the values of one field sit next to each other.
+Assume the array start is on a 32 B boundary, so the offset is 0 B. When the 32 lanes of a warp read one field, they read \texttt{32 × 4 B = 128 B} in a row.
+
+128 B is \texttt{128 B ÷ 32 B/sector = 4 sectors}.
+Reading one field uses all 4 sectors fully, so nothing is wasted.
+
+Integrate reads 6 fields, so \texttt{6 × 4 sectors = 24 sectors}.
+Its used bytes are 768 B, and its moved bytes are \texttt{24 × 32 B = 768 B}, so the efficiency is 100 \%.
+
+mass\_hist reads 1 field, m, so it needs 4 sectors.
+Its used bytes are 128 B, and its moved bytes are \texttt{4 × 32 B = 128 B}, so the efficiency is 100 \%.
+
+\textbf{(c) For one pass over $2^{24}$ particles, AoS moves 448 MiB per kernel (469,762,048 B, 58.7 µs), so the two kernels together move 896 MiB. SoA moves 384 MiB (402,653,184 B, 50.3 µs) for integrate and 64 MiB (67,108,864 B, 8.4 µs) for mass\_hist.}
+
+A pass is one sweep over all particles.
+First count the warps.
+The particle count \texttt{$2^{24}$ = 16,777,216} divided by 32 lanes per warp gives \texttt{524,288 warps}.
+
+Next take the bytes of one warp and multiply by the warp count to get the bytes of the pass.
+In this book, 1 KiB = $2^{10}$ B and 1 MiB = $2^{20}$ B.
+
+AoS touches 28 sectors per warp in both kernels, which is \texttt{28 × 32 B = 896 B} per warp.
+The total is \texttt{524,288 warps × 896 B/warp = 469,762,048 B = 448 MiB} for each kernel.
+
+The time at the B300 peak is \texttt{469,762,048 B ÷ (8 × $10^{12}$ B/s) = 5.872 × $10^{-5}$ s = 58.7 µs}.
+
+SoA integrate moves \texttt{24 × 32 B = 768 B} per warp.
+The total is \texttt{524,288 warps × 768 B/warp = 402,653,184 B = 384 MiB}, and the time is \texttt{402,653,184 B ÷ (8 × $10^{12}$ B/s) = 50.3 µs}.
+
+SoA mass\_hist moves \texttt{4 × 32 B = 128 B} per warp.
+The total is \texttt{524,288 warps × 128 B/warp = 67,108,864 B = 64 MiB}, and the time is \texttt{67,108,864 B ÷ (8 × $10^{12}$ B/s) = 8.4 µs}.
+
+The traffic ratio is \texttt{28 ÷ 24 = 1.17} for integrate and \texttt{28 ÷ 4 = 7} for mass\_hist.
+The times above are lower bounds from the vendor peak HBM bandwidth of the B300 (8 TB/s).
+
+At the measured copy rate of 6221.7 GB/s, the AoS time per kernel and the two SoA times become 75.5 µs, 64.7 µs and 10.8 µs.
+
+\textbf{(d) Padding to 32 B gives good alignment.
+But reading only m then touches 32 sectors per warp, at 12.5 \% efficiency.}
+
+The benefit of padding comes first. 32 B is a multiple of 16, so each struct starts on a 16 B boundary.
+The compiler can then use a 128-bit load that reads 16 B at once.
+
+But the lane gap becomes 32 B. This equals the size of one sector, so each lane opens a different sector.
+The m values of 32 particles spread over 32 sectors, and coalescing (packing a warp’s addresses into few sectors) is broken.
+
+Used: \texttt{32 lanes/warp × 4 B/lane = 128 B/warp}.
+Moved: \texttt{32 sectors/warp × 32 B/sector = 1,024 B/warp}.
+Efficiency: \texttt{128 B ÷ 1024 B = 12.5 \%}.
+
+The padding meant to help alignment adds memory traffic instead.
+Padding this 7-float struct from 28 B to 32 B adds 4 B per particle.
+
+\textbf{(e) Both kernels sweep all particles every step, so choose SoA. Choose AoS if each lane picks all fields of random particles.}
+
+First look at the main access pattern.
+Both kernels read all particles in order, so the layout that moves fewer bytes is faster.
+
+AoS moves \texttt{1.17} times more bytes than SoA in integrate, and \texttt{7} times more in mass\_hist.
+So SoA wins.
+
+AoS wins with gather access, which means collecting values from scattered addresses.
+Say one lane picks the 7 fields of one random particle.
+
+In AoS the 28 B of that particle lie in 1 or 2 sectors.
+In SoA the lane reads 4 B from each field array, which is 1 sector per field and 7 sectors in total.
+
+If both patterns appear, AoSoA is a compromise.
+AoSoA groups 32 particles and stores the fields one after another inside each group.
+A warp then reads one field as 128 B in a row (4 sectors), and the fields of one particle still lie close together.
+
+Make the final decision after you measure the L1 hit rate with Nsight Compute (ncu).
+The sector math above assumes that L1 serves every repeated sector request.
+
+\textbf{Common wrong turn.} Some readers say, “AoS is always better for caches because the fields of one particle are close.” This holds only for kernels that use many fields of the same particle.
+
+A pass that reads a few fields still drags the unused fields in, sector by sector.
+The opposite claim, “SoA always wins”, fails in the gather example above.
+
+\end{solution}
+
+\end{practice}
+
+\section{128-Bit Vectorized I/O: \texttt{TiledCopy} and the Alignment Contract}\label{ch02:vector}
+
+\subsection{Why the instruction count matters}\label{ch02:why-the-instruction-count-matters}
+
+Although scalar 4 B (\texttt{Float32}) and 128-bit vector ($4 \times \text{Float32}$, 16 B) copies transfer identical DRAM bytes, scalar loads often bottleneck on warp issue slots, address arithmetic, or load/store unit (LSU) queue depth before saturating HBM.
+Reading 512 B across a warp takes four 4 B load instructions but only one 16 B 128-bit load (addresses \texttt{16 · t} for $t = 0\dots 31$ spanning bytes $0\dots 511$: two 16 B lanes per 32 B sector, 16 sectors and 4 cache lines at 100\% efficiency), quadrupling in-flight bytes per instruction.
+
+By Little’s law ($B_{\text{in-flight}} = B_{\text{peak}} \times T_{\text{lat}}$, Chapter 1), a 600-cycle DRAM latency at B300’s 2.032 GHz max SM clock is $600 \div 2.032 = 295.3\text{ ns}$, requiring $8 \times 10^{12}\text{ B/s} \times 295.3 \times 10^{-9}\text{ s}$ = 2,362,205 B ($\approx 2.25\text{ MiB}$) in flight per GPU, or 2,362,205 B $\div 148$ = 15,961 B/SM.
+Because one scalar 4 B warp load keeps 128 B in flight versus 512 B for a 128-bit vector warp load, saturating HBM requires $\lceil 15{,}961 / 128 \rceil = \lceil 124.7 \rceil = 125$ concurrent scalar warp loads per SM, compared with just $\lceil 15{,}961 / 512 \rceil = \lceil 31.2 \rceil = 32$ 128-bit vector warp loads.
+
+In CuTe Python, vectorized 128-bit copies build directly on Chapter 2’s layout algebra (\xref{ch05:tv}{Chapter 2, section 11}) without manual pointer casts (where indexing 16 B chunks by element count $n$ instead of $n_4 = \lfloor n / 4 \rfloor$ overruns the buffer $4\times$): \texttt{make\_ordered\_layout} and \texttt{make\_layout\_tv} pair a 256-thread CTA with a 4-element (16 B) per-thread vector shape, and \texttt{zipped\_divide(mIn, tiler)} splits the global tensor into \texttt{((tile\_elements), (tile\_coords))} so each CTA grabs its 1,024-element tile by \texttt{bidx}.
+A \texttt{CopyAtom} (\texttt{make\_copy\_atom(CopyUniversalOp(), dtype, num\_bits\_per\_copy=128)}) describes one 128-bit hardware load/store, and \texttt{make\_tiled\_copy\_tv} replicates it across the CTA so \texttt{tc.get\_slice(tidx)} plus \texttt{.partition\_S} (source) / \texttt{.partition\_D} (destination) slice each thread's 4-float view.
+\texttt{make\_fragment\_like} and \texttt{make\_rmem\_tensor(..., cutlass.Boolean)} allocate thread-private value and predicate registers, pairing \texttt{make\_identity\_tensor} with \texttt{cute.elem\_less} so \texttt{cute.copy(..., pred=pred)} guards tail elements while \texttt{from\_dlpack(x, assumed\_align=16).mark\_layout\_dynamic()} certifies 16 B base alignment and marks the runtime tensor length dynamic so one compiled binary handles uneven tails without recompiling (\xref{ch13:torch-dynamic}{Chapter 12, section 7.2}):
+
+\begin{lstlisting}[language=Python,title={copy\_vec128.py · scalar vs.\ 128-bit vectorized copy (CuTe Python, verified on B300)}]
+@cute.kernel
+def copy_scalar_kernel(gIn: cute.Tensor, gOut: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    gdim, _, _ = arch.grid_dim()
+    stride = gdim * bdim
+    i = bidx * bdim + tidx
+    while i < n:
+        gOut[i] = gIn[i]                          # 4 B per lane, 128 B per warp per iteration
+        i = i + stride
+
+@cute.kernel
+def copy_vec128_kernel(gIn: cute.Tensor, gOut: cute.Tensor, cOut: cute.Tensor,
+                       shape: cute.Shape, thr_layout: cute.Layout, val_layout: cute.Layout):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    blk_coord = (None, bidx)
+    copy_load  = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), gIn.element_type)
+    copy_store = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), gOut.element_type)
+    tcIn  = cute.make_tiled_copy_tv(copy_load,  thr_layout, val_layout).get_slice(tidx)
+    tcOut = cute.make_tiled_copy_tv(copy_store, thr_layout, val_layout).get_slice(tidx)
+    tIn, tOut = tcIn.partition_S(gIn[blk_coord]), tcOut.partition_D(gOut[blk_coord])
+    tCrd = tcOut.partition_S(cOut[blk_coord])
+    rVal = cute.make_fragment_like(tIn)           # 4 float32s (16 B) per thread -> LDG.E.128 / STG.E.128
+    pred = cute.make_rmem_tensor(tCrd.shape, cutlass.Boolean)
+    for i in cutlass.range_constexpr(cute.size(pred)):
+        pred[i] = cute.elem_less(tCrd[i], shape)
+    cute.copy(copy_load,  tIn,  rVal, pred=pred)
+    cute.copy(copy_store, rVal, tOut, pred=pred)
+
+@cute.jit
+def launch_copy_vec128(mIn: cute.Tensor, mOut: cute.Tensor):
+    thr_layout = cute.make_ordered_layout((256,), order=(0,))
+    val_layout = cute.make_ordered_layout((4,),   order=(0,))  # 4 floats = 16 B per lane
+    tiler, tv_layout = cute.make_layout_tv(thr_layout, val_layout)
+    gIn, gOut = cute.zipped_divide(mIn, tiler), cute.zipped_divide(mOut, tiler)
+    cOut = cute.zipped_divide(cute.make_identity_tensor(mOut.shape), tiler=tiler)
+    copy_vec128_kernel(gIn, gOut, cOut, mOut.shape, thr_layout, val_layout).launch(
+        grid=(cute.size(gOut, mode=[1]), 1, 1), block=(cute.size(tv_layout, mode=[0]), 1, 1)
+    )
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={vector\_tail.py · 16 B alignment check + CuTe predicated tail}]
+def launch_copy(x: torch.Tensor, y: torch.Tensor):
+    aligned = ((x.data_ptr() | y.data_ptr()) & 15) == 0
+    if aligned:
+        # assumed_align=16 certifies 16 B alignment to the MLIR vectorizer; pred handles uneven tails
+        mx = from_dlpack(x, assumed_align=16).mark_layout_dynamic()
+        my = from_dlpack(y, assumed_align=16).mark_layout_dynamic()
+        cute.compile(launch_copy_vec128, mx, my)(mx, my)
+    else:
+        # Misaligned slice (e.g., x[1:] is off by 4 B): fall back to scalar copy
+        mx, my = from_dlpack(x), from_dlpack(y)
+        cute.compile(launch_copy_scalar, mx, my, cutlass.Int32(x.numel()), cutlass.Int32(grid_for(x.numel())))(
+            mx, my, cutlass.Int32(x.numel()), cutlass.Int32(grid_for(x.numel()))
+        )
+\end{lstlisting}
+
+\textbf{Calculation note.} Copying $N = 2^{26}$ floats (268,435,456 B = 256 MiB, $1\text{ MiB} = 2^{20}\text{ B}$) moves $512\text{ MiB} = 536{,}870{,}912\text{ B}$ total (read + write), setting a B300 8 TB/s time floor $t_{\min} = \text{Bytes} / B_{\text{peak}}$ of $536{,}870{,}912 \div (8 \times 10^{12}) \approx 67.1\text{ µs}$ (83.9 µs at 80\% = 6.4 TB/s, 86.3 µs at Chapter 1’s 6,221.7 GB/s BF16 copy); on B300, predicated CuTe Python \texttt{copy\_vec128} reaches \textbf{5,128.8--5,132.5 GB/s} vs.\ \textbf{3,949.8--3,957.8 GB/s} scalar ($1.30\times$ speedup, alongside 5,842.3 GB/s in the unpredicated C++ reference; Section~\ref{ch02:labs-ex02}, \texttt{labs/ch02\_cute\_part1\_b300.log}).
+Helper \texttt{grid\_for(m)} computes $\lceil m / 256 \rceil = \lfloor (m + 255) / 256 \rfloor$ CTAs of 256 threads:
+
+\begin{lstlisting}[language=Python,title={grid\_for.py · ceiling-division helper (CuTe Python)}]
+def grid_for(m: int) -> int:
+    return (m + 255) // 256
+\end{lstlisting}
+
+\begin{callout}{Limits of vector loads}
+Scalar 4 B copies emit \texttt{LDG.E}/\texttt{STG.E}, 8 B (64-bit) copies emit \texttt{LDG.E.64} (1/2 instructions), and 16 B (128-bit) \texttt{TiledCopy} transfers emit \texttt{LDG.E.128}/\texttt{STG.E.128} (1/4 instructions), but wide instructions require natural byte alignment (e.g., passing \texttt{assumed\_align=8} or \texttt{16} on a +4 B slice \texttt{x[1:]} is invalid) and increase per-thread \textbf{register pressure}, potentially lowering occupancy (\href{https://developer.nvidia.com/blog/cuda-pro-tip-increase-performance-with-vectorized-memory-access/}{CUDA Pro Tip}).
+On B300, 128-bit vectorization speeds up global copy by $1.30\times$ in predicated CuTe Python and $1.49\times$ in unpredicated C++ (Section~\ref{ch02:labs-ex02}), whereas when another bottleneck dominates—such as Lei Mao’s RTX 5080 shared-memory benchmark across 1 MiB, 64 MiB, and 256 MiB—vectorization measured 1.00x, 0.98x, and 1.00x.
+\end{callout}
+
+\subsection{The alignment contract and the tail}\label{ch02:the-alignment-contract-and-the-tail}
+
+A 128-bit (\texttt{LDG.E.128} / \texttt{STG.E.128}) access requires a \textbf{16 B-aligned} address ($\text{addr} \bmod 16 = \text{addr} \mathbin{\&} 15 = 0$, low 4 bits \texttt{0000}); certifying \texttt{assumed\_align=16} on an unaligned slice such as \texttt{x[1:]} (\texttt{0x1000} $\to$ \texttt{0x1004}, \texttt{0x1004 \& 15 = 4}, straddling byte 16 across bytes $4\dots 19$) triggers a runtime misaligned-address trap or silent corruption.
+Testing \texttt{((x.data\_ptr() | y.data\_ptr()) \& 15) == 0} checks both base pointers in one bitwise OR (for \texttt{0x1000} and \texttt{0x2004}, \texttt{0x3004 \& 15 = 4} falls back to scalar), while $n_4 = \lfloor n / 4 \rfloor$ splits \texttt{N = 1,000,003} into \texttt{n4 = 250,000} full 16 B vectors (1,000,000 floats) plus a 3-element predicated tail (\texttt{pred} in \texttt{copy\_vec128\_kernel}).
+Always verify \texttt{(x.data\_ptr() \& 15) == 0} on the host before passing \texttt{from\_dlpack(x, assumed\_align=16)}, and confirm \texttt{LDG.E.128} in SASS (\xref{ch03:sass}{Chapter 4}) or Nsight Compute (\xref{ch11:ncu}{Chapter 5}).
+
+\begin{itemize}
+\item \textbf{Aligned pointers, uneven tail (\texttt{in = 0x1000}, \texttt{out = 0x2000}, $n = 1{,}003$):} \texttt{(in | out) \& 15 = 0} $\to$ $n_4 = \lfloor 1{,}003/4 \rfloor = 250$ full 16 B vectors + $3$ predicated tail floats.
+\item \textbf{Co-misaligned pointers (\texttt{in = 0x1004}, \texttt{out = 0x2004}, $n = 1{,}003$):} $((a - b) \mathbin{\&} 15) = 0$ $\to$ peel $(((16 - 4) \mathbin{\&} 15) // 4) = 3$ scalar head floats to reach \texttt{0x1010}/\texttt{0x2010}, then $250$ full 16 B vectors + $0$ tail.
+\item \textbf{Mismatched offsets (\texttt{in = 0x1000}, \texttt{out = 0x2004}, $n = 1{,}003$):} $((a - b) \mathbin{\&} 15) = 12 \ne 0$ $\to$ no peel aligns both; copy all $1{,}003$ floats on the scalar path.
+\end{itemize}
+
+\section{Warp shuffle: lanes read each other’s registers}\label{ch02:shuffle}
+
+\subsection{What a shuffle does}\label{ch02:what-a-shuffle-does}
+
+Coalesced and 128-bit vectorized loads bring values from HBM into per-thread registers; once values sit in registers, passing a scalar across lanes via shared memory (SMEM) would still cost an SMEM store, a CTA barrier (\texttt{arch.sync\_threads()}), and an SMEM load.
+A \textbf{warp shuffle} bypasses SMEM and barriers altogether, exchanging registers directly across the 32 lanes of one warp in a single instruction:
+
+\begin{itemize}
+\item \texttt{arch.shuffle\_sync\_down(v, off)}: lane $\ell$ reads \texttt{v} from lane $\ell + \delta$; if $\ell + \delta \ge 32$, lane $\ell$ receives \textbf{its own value} back.
+\item \texttt{arch.shuffle\_sync\_bfly(v, m)}: lane $\ell$ swaps registers pairwise with butterfly partner $\ell \oplus m$ (and \texttt{arch.shuffle\_sync\_up(v, off)} reads from $\ell - \delta$, clamping to lane $\ell$ when $\ell < \delta$, for scans).
+\end{itemize}
+
+Every \texttt{shuffle\_sync\_*} operation takes an optional 32-bit participation \texttt{mask} (defaulting to full-warp \texttt{0xffffffff} in CuTe Python; bit $\ell = 1$ includes lane $\ell$, so \texttt{0x0000ffff} selects lanes $0\dots 15$).
+Under independent thread scheduling (Volta+), named lanes synchronize at the shuffle (just as at \texttt{arch.sync\_warp()}): if a live named lane diverges and never arrives, the warp deadlocks; if a named lane has already exited, reading its register is undefined behavior (UB, section~\ref{ch02:implementation-where-the-warp-ends-a}).
+
+\begin{itemize}
+\item \textbf{In-range down-shuffle ($v[\ell] = \ell$, \texttt{arch.shuffle\_sync\_down(v, 8)} at lane $\ell = 5$):} $5 + 8 = 13 < 32 \to$ receives $v[13] = 13$.
+\item \textbf{Out-of-range clamp ($v[\ell] = \ell$, \texttt{arch.shuffle\_sync\_down(v, 8)} at lane $\ell = 27$):} $27 + 8 = 35 \ge 32 \to$ returns own register $v[27] = 27$ (adding it doubles 27 to 54).
+\item \textbf{XOR butterfly partner ($v[\ell] = \ell$, \texttt{arch.shuffle\_sync\_bfly(v, 16)} at lane $\ell = 19$):} $19 \oplus 16 = 3 \to$ lanes 19 and 3 exchange $v[3] = 3$ and $v[19] = 19$.
+\end{itemize}
+
+\subsection{Follow one sum through 8 lanes}\label{ch02:follow-one-sum-through-8-lanes}
+
+On a 4-lane vector \texttt{[6, 2, 7, 3]} (sum 18), \texttt{v += arch.shuffle\_sync\_down(v, off)} at \texttt{off = 2} adds partners for lanes 0 and 1 ($6+7=13$, $2+3=5$) while out-of-range lanes 2 and 3 double themselves to 14 and 6 (\texttt{[13, 5, 14, 6]}); \texttt{off = 1} then puts $13 + 5 = 18$ in lane 0 while lane 3 doubles 6 to 12 (\texttt{[18, 19, 20, 12]}).
+A 32-lane warp halves offsets across 5 steps ($16, 8, 4, 2, 1$), doubling lane 0’s coverage ($1 \to 2 \to 4 \to 8 \to 16 \to 32$).
+
+On 8 lanes holding \texttt{[3, 1, 4, 1, 5, 9, 2, 6]} (sum 31) across offsets 4, 2, and 1, every lane reads pre-step values simultaneously via $v_{\text{new}}[\ell] = v_{\text{old}}[\ell] + v_{\text{old}}[\ell + \delta]$ if $\ell + \delta < W$, else $2 v_{\text{old}}[\ell]$:
+
+\begin{tablewrap}
+\begin{tabular}{llrrrrrrr}
+\toprule
+\textbf{Step} & \textbf{lane 0} & \textbf{lane 1} & \textbf{lane 2} & \textbf{lane 3} & \textbf{lane 4} & \textbf{lane 5} & \textbf{lane 6} & \textbf{lane 7} \\
+\midrule
+Start & 3 & 1 & 4 & 1 & 5 & 9 & 2 & 6 \\
+off = 4 & \textbf{8} & 10 & 6 & 7 & 10 & 18 & 4 & 12 \\
+off = 2 & \textbf{14} & 17 & 16 & 25 & 14 & 30 & 8 & 24 \\
+off = 1 & \textbf{31} & 33 & 41 & 39 & 44 & 38 & 32 & 48 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At \texttt{off = 4}, lanes $0\dots 3$ add lanes $4\dots 7$ ($3+5=8$, $1+9=10$, $4+2=6$, $1+6=7$) while out-of-range lanes $4\dots 7$ double ($10, 18, 4, 12$); at \texttt{off = 2}, lane 0 adds lane 2’s $4+2=6$ to its $3+5=8$ for 14 (while lanes 6–7 double to 8 and 24); and at \texttt{off = 1}, lane 0 adds lane 1’s 17 to reach $14 + 17 = 31$ in $\log_2(8) = 3$ steps ($3 \to 8 \to 14 \to 31$).
+Only \textbf{lane 0} holds the exact sum: higher lanes double out-of-range partial sums (e.g., 33 and 41 above; on inputs $1\dots 32$, lane 31 reaches $32 \times 2^{5} = 1024$ instead of 528).
+
+\dualfigureunnumbered{ch02-shfl-reduce}{Register-to-register \texttt{arch.shuffle\_sync\_down(v, off)} reduction of 8 lanes \texttt{[3, 1, 4, 1, 5, 9, 2, 6]} across offsets 4, 2, and 1: diagonal arrows show partner reads at each step as lane 0 accumulates \texttt{3 -> 8 -> 14 -> 31}, while lanes 1..7 hold overlapping partial sums.}
+
+\subsection{Implementation: where the warp ends and the block begins}\label{ch02:implementation-where-the-warp-ends-a}
+
+In CuTe Python, \texttt{cute.arch.lane\_idx()} returns a thread’s \texttt{0..31} slot within its warp (with \texttt{warp\_idx()} returning the warp number), and \texttt{shuffle\_sync\_down} / \texttt{warp\_reduction\_sum} exchange register values directly across lanes in one warp without touching shared memory.
+\texttt{cutlass.memory.SmemAllocator().allocate\_tensor(dtype, layout, byte\_alignment)} reserves a typed shared-memory buffer inside the CTA, and \texttt{cute.arch.sync\_threads()} is the CTA-wide barrier (\texttt{bar.sync}) ensuring all warps finish writing before warp 0 reads.
+Because shuffles stay within one warp, a block reduction combines three levels (extendable to Hopper/Blackwell thread-block clusters in \xref{ch07:cluster}{Chapter 8}): (1) per-thread register accumulation on load, (2) intra-warp shuffle reduction, and (3) one SMEM slot per warp reduced by warp 0:
+
+\begin{lstlisting}[language=Python,title={reduce\_shfl.py · warp sum + block sum (CuTe Python, verified on B300)}]
+@cute.kernel
+def block_reduce_kernel(gIn: cute.Tensor, gPartial: cute.Tensor, n: cutlass.Int32):
+    BLOCK = 256                                       # 8 warps per CTA
+    smem = cmem.SmemAllocator()
+    warp_part = smem.allocate_tensor(cutlass.Float32, cute.make_layout((BLOCK // 32,)), byte_alignment=16)
+
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    i = bidx * (BLOCK * 2) + tidx                     # each thread loads 2 values: first add happens on load
+    v = cutlass.Float32(0.0)
+    if i < n:         v = v + gIn[i]                  # tail lanes add 0.0; never exit early with return!
+    if i + BLOCK < n: v = v + gIn[i + BLOCK]
+
+    # (2) Inside the warp: 5 shuffle_sync_down steps (16, 8, 4, 2, 1) -> sum lands in lane 0
+    v = v + arch.shuffle_sync_down(v, 16)
+    v = v + arch.shuffle_sync_down(v, 8)
+    v = v + arch.shuffle_sync_down(v, 4)
+    v = v + arch.shuffle_sync_down(v, 2)
+    v = v + arch.shuffle_sync_down(v, 1)
+
+    lane, wid = arch.lane_idx(), arch.warp_idx()
+    if lane == 0: warp_part[wid] = v                  # 1 SMEM write per warp
+    arch.sync_threads()                               # (3) the only CTA-wide barrier
+
+    if wid == 0:                                      # warp 0 sums the 8 warp partials via warp_reduction_sum
+        v = warp_part[lane] if lane < (BLOCK // 32) else cutlass.Float32(0.0)
+        v = arch.warp_reduction_sum(v)
+        if lane == 0: gPartial[bidx] = v              # CTA sum; total comes from a 2nd launch or atomic_add
+\end{lstlisting}
+
+Launching \texttt{block\_reduce\_kernel} requires \texttt{BLOCK} to be a multiple of 32 (so \texttt{BLOCK // 32} covers every warp without truncation) and the CTA block dimension to equal \texttt{BLOCK}.
+In hardware, \texttt{arch.lane\_idx()} and \texttt{arch.warp\_idx()} compute $\texttt{tidx} \bmod 32 = \texttt{tidx \& 31}$ and $\lfloor \texttt{tidx} / 32 \rfloor = \texttt{tidx >> 5}$ (since $32 = 2^{5}$, splitting \texttt{tidx = 70} into lane 6 and warp 2).
+At \texttt{BLOCK = 256}, each CTA spans $2 \times 256 = 512$ elements (CTA 3 starts at $3 \cdot 512 = 1536$), issuing two coalesced loads \texttt{gIn[i]} and \texttt{gIn[i + BLOCK]} (256 elements apart) and summing them immediately in registers; in the final warp-0 reduction over 8 SMEM slots, lanes $8\dots 31$ supply additive identity \texttt{Float32(0.0)} so all 32 lanes participate.
+
+Whereas a 256-thread SMEM tree (\texttt{s[tidx] += s[tidx + off]} for \texttt{off = 128, 64, …, 1}) executes \textbf{8 steps} with 8 \texttt{arch.sync\_threads()} barriers—optimized pre-Kepler by eliminating warp divergence, avoiding bank conflicts, summing on load, and unrolling the last warp (\href{https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf}{Harris 2007})—shuffle reduction writes SMEM once per warp across a single barrier (\href{https://developer.nvidia.com/blog/faster-parallel-reductions-kepler/}{Luitjens 2014}), running $1.33\times$--$1.35\times$ faster on B300 (Section~\ref{ch02:labs-ex02}) at identical DRAM traffic.
+Note also that because FP32 addition is non-associative ($(a \oplus_{\text{fl}} b) \oplus_{\text{fl}} c \ne a \oplus_{\text{fl}} (b \oplus_{\text{fl}} c)$), accumulating CTA partials via arrival-ordered \texttt{arch.atomic\_add} (section~\ref{ch02:atomics}) varies in the low bits across runs.
+
+\begin{callout}{Sync mask and tail: a common cause of hangs and UB}
+Never place a warp shuffle or \texttt{arch.sync\_threads()} inside a divergent \texttt{if i < n:} guard (or exit tail lanes early): diverged live lanes under a full \texttt{0xffffffff} mask deadlock the warp, reading exited lanes is UB, and computing an opportunistic active-lane mask inside a branch silently reduces only a subset of lanes (NVIDIA blog \emph{Using CUDA Warp-Level Primitives}).
+Guard only the load and feed \texttt{cutlass.Float32(0.0)} from tail lanes so all 32 lanes execute every shuffle and barrier together.
+\end{callout}
+
+\subsection{When to use the xor butterfly}\label{ch02:when-to-use-the-xor-butterfly}
+
+Applying \texttt{arch.shuffle\_sync\_bfly(v, m)} ($v_{\text{new}}[\ell] = v_{\text{old}}[\ell] + v_{\text{old}}[\ell \oplus m]$) to \texttt{[3, 1, 4, 1, 5, 9, 2, 6]} swaps symmetric pairs at $m = 4$ ($(0,4), (1,5), (2,6), (3,7) \to \texttt{[8, 10, 6, 7, 8, 10, 6, 7]}$), $m = 2$ ($(0,2), (1,3), (4,6), (5,7) \to \texttt{[14, 17, 14, 17, 14, 17, 14, 17]}$), and $m = 1$ ($14 + 17 = 31$ in every lane).
+Across 32 lanes ($m = 16, 8, 4, 2, 1$, pairing $(0,16), (1,17), \dots$ at $m=16$), \texttt{shuffle\_sync\_bfly} executes the same 5 additions as \texttt{shuffle\_sync\_down} while leaving the full reduction in \textbf{every lane} without a follow-up broadcast—ideal for row-wise softmax max and denominator reductions (\xref{ch09:online-softmax}{Chapter 11}).
+
+\section{Scan: parallel work with an order}\label{ch02:scan}
+
+\subsection{How a scan differs from a reduction}\label{ch02:how-a-scan-differs-from-a-reduction}
+
+When a filter mask \texttt{[0, 1, 1, 0, 1, 0, 0, 1]} marks selected threads, each active thread $i$ needs the count of preceding 1s to scatter into a dense output array without serialization: the \textbf{exclusive scan} \texttt{[0, 0, 1, 2, 2, 3, 3, 3]} assigns threads 1, 2, 4, and 7 directly to output indices 0, 1, 2, and 3.
+An \textbf{inclusive scan} includes element $i$, $y_i^{\text{inc}} = \sum_{k=0}^{i} x_k$ (giving \texttt{[0, 1, 2, 2, 3, 3, 3, 4]} on the mask and \texttt{[2, 7, 8, 12]} on \texttt{[2, 5, 1, 4]}), whereas an \textbf{exclusive scan} omits $i$, $y_i^{\text{exc}} = \sum_{k=0}^{i-1} x_k$ with $y_0^{\text{exc}} = 0$ (shifting right with leading 0 to \texttt{[0, 2, 7, 8]}).
+
+Parallel scans underpin stream compaction, digit-by-digit radix sort, and variable-length output offsets: although prefix sums look sequential, associativity (\texttt{(a+b)+(c+d)}, exact on integers and subject to IEEE 754 rounding on floats, section~\ref{ch02:atomics}) lets logarithmic trees evaluate prefix ranges in parallel.
+
+\subsection{Inside a warp: Hillis-Steele (short and fast, but it does more work)}\label{ch02:inside-a-warp-hillis-steele-short-an}
+
+Inside one warp, the $\log_2(W)$-step \textbf{Hillis-Steele} scan calls \texttt{prev = arch.shuffle\_sync\_up(v, off)} across all 32 lanes unconditionally and adds \texttt{v = v + prev} only when \texttt{lane >= off} (\texttt{labs/ch02\_cute\_dsl\_b300.py}):
+
+\begin{lstlisting}[language=Python,title={hillis\_steele\_scan.py · warp inclusive \& exclusive scan (CuTe Python, verified on B300)}]
+@cute.kernel
+def hillis_steele_warp_scan_kernel(
+    gIn: cute.Tensor, gInc: cute.Tensor, gExc: cute.Tensor, n: cutlass.Int32
+):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    i = bidx * bdim + tidx
+    lane = arch.lane_idx()
+    orig = gIn[i] if i < n else cutlass.Float32(0.0)
+    v = orig
+    for k in cutlass.range_constexpr(5):
+        off = 1 << k                                  # off = 1, 2, 4, 8, 16
+        prev = arch.shuffle_sync_up(v, off)           # all 32 lanes participate in shuffle_sync_up
+        if lane >= off:
+            v = v + prev                              # lanes < off keep v unchanged
+    if i < n:
+        gInc[i] = v                                   # inclusive prefix sum
+        gExc[i] = v - orig                            # exclusive prefix sum (0 in lane 0)
+\end{lstlisting}
+
+\begin{itemize}
+\item \texttt{off = 1} on \texttt{[2, 5, 1, 4, 3, 6, 0, 2]}: \texttt{5+2, 1+5, 4+1, 3+4, 6+3, 0+6, 2+0} $\to$ \texttt{[2, 7, 6, 5, 7, 9, 6, 2]}.
+\item \texttt{off = 2}: \texttt{6+2, 5+7, 7+6, 9+5, 6+7, 2+9} $\to$ \texttt{[2, 7, 8, 12, 13, 14, 13, 11]} (lane 3 finishes at $5 + 7 = 12$).
+\item \texttt{off = 4}: \texttt{13+2, 14+7, 13+8, 11+12} $\to$ \texttt{[2, 7, 8, 12, 15, 21, 21, 23]} (lane 7 steps $2 \to 11 \to 23$).
+\end{itemize}
+
+Eight lanes finish in 3 steps ($7 + 6 + 4 = 17$ additions), and 32 lanes finish in 5 steps (offsets $1, 2, 4, 8, 16$) using $\sum_{k=0}^{\log_2 W - 1} (W - 2^{k}) = 31 + 30 + 28 + 24 + 16 = 129$ additions ($W \log_2 W - (W - 1)$ vs.\ 31 sequential adds)—work-inefficient asymptotically, yet fastest inside a single 32-lane warp because all 5 steps stay in registers without SMEM or barriers.
+
+\dualfigureunnumbered{ch02-scan-hillis-steele}{Hillis-Steele inclusive warp scan of 8 lanes \texttt{[2, 5, 1, 4, 3, 6, 0, 2]} via \texttt{arch.shuffle\_sync\_up(v, off)} across \texttt{off = 1, 2, 4}: the bottom row reaches \texttt{[2, 7, 8, 12, 15, 21, 21, 23]} in $7 + 6 + 4 = 17$ additions (129 additions across 32 lanes).}
+
+\subsection{Inside a block: the work-efficient two-sweep scan (Blelloch)}\label{ch02:inside-a-block-the-work-efficient-tw}
+
+\begin{mininote}
+The Blelloch scan follows the design in \href{https://developer.nvidia.com/gpugems/gpugems3/part-vi-gpu-computing/chapter-39-parallel-prefix-sum-scan-cuda}{GPU Gems 3, chapter 39}.
+It uses $2(N - 1)$ additions and $N - 1$ swaps, where a swap exchanges the values of two cells.
+It is work-efficient, so its additions grow in proportion to $N$, as in the sequential scan.
+\end{mininote}
+
+At block scale, Hillis-Steele’s $O(N \log_2 N)$ work becomes costly, whereas Blelloch executes $2(N - 1)$ additions: 14 vs.\ 17 at $N = 8$, and 62 vs.\ 129 at $N = 32$.
+The table below traces Blelloch’s exclusive scan on \texttt{[3, 1, 7, 0, 4, 1, 6, 3]}:
+
+\begin{tablewrap}
+\begin{tabular}{lllllllll}
+\toprule
+\textbf{Step (\texttt{offset}, active \texttt{d})} & \textbf{s[0]} & \textbf{s[1]} & \textbf{s[2]} & \textbf{s[3]} & \textbf{s[4]} & \textbf{s[5]} & \textbf{s[6]} & \textbf{s[7]} \\
+\midrule
+\texttt{s[0..7]} input & 3 & 1 & 7 & 0 & 4 & 1 & 6 & 3 \\
+up-sweep \texttt{offset=1} (\texttt{d=4} pairs) & 3 & 4 & 7 & 7 & 4 & 5 & 6 & 9 \\
+up-sweep \texttt{offset=2} (\texttt{d=2}) & 3 & 4 & 7 & 11 & 4 & 5 & 6 & 14 \\
+up-sweep \texttt{offset=4} (\texttt{d=1}, root = 25) & 3 & 4 & 7 & 11 & 4 & 5 & 6 & \textbf{25} \\
+Set root \texttt{s[7] = 0} & 3 & 4 & 7 & 11 & 4 & 5 & 6 & \textbf{0} \\
+down-sweep \texttt{offset=4} (\texttt{d=1}) & 3 & 4 & 7 & 0 & 4 & 5 & 6 & 11 \\
+down-sweep \texttt{offset=2} (\texttt{d=2}) & 3 & 0 & 7 & 4 & 4 & 11 & 6 & 16 \\
+down-sweep \texttt{offset=1} (\texttt{d=4}, result) & \textbf{0} & \textbf{3} & \textbf{4} & \textbf{11} & \textbf{11} & \textbf{15} & \textbf{16} & \textbf{22} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+(Hillis-Steele on the same input takes 17 additions through \texttt{[3, 4, 8, 7, 4, 5, 7, 9]}, \texttt{[3, 4, 11, 11, 12, 12, 11, 14]}, and \texttt{[3, 4, 11, 11, 15, 16, 22, 25]}.)
+In Blelloch’s up-sweep ($N = 8$, where half-span \texttt{offset = 1, 2, 4} doubles as active-thread count \texttt{d = 4, 2, 1} halves), step 1 (\texttt{offset = 1}, \texttt{d = 4}) maps \texttt{tid = 0..3} to $(a_i, b_i) = (2\cdot\texttt{tid},\, 2\cdot\texttt{tid}+1) = (0,1), (2,3), (4,5), (6,7)$ for \texttt{s[bi] = s[bi] + s[ai]} ($4, 7, 5, 9$); step 2 (\texttt{offset = 2}, \texttt{d = 2}) pairs $(1,3)$ and $(5,7)$ into half-sums $7 + 4 = 11$ and $9 + 5 = 14$; and step 3 (\texttt{offset = 4}, \texttt{d = 1}) writes root $11 + 14 = 25$ at \texttt{s[7]} before zeroing \texttt{s[7] = 0.0}.
+The down-sweep (\texttt{offset = 4, 2, 1}, \texttt{d = 1, 2, 4}) executes \texttt{t = s[ai]; s[ai] = s[bi]; s[bi] = s[bi] + t}, passing each parent’s prefix sum to left child \texttt{ai} and parent prefix plus left sum \texttt{t} to right child \texttt{bi}: at \texttt{offset = 4} ($(a_i, b_i) = (3, 7)$, \texttt{t = 11}), \texttt{s[3]} receives 0 and \texttt{s[7]} receives $0 + 11 = 11$, finishing at exclusive scan \texttt{[0, 3, 4, 11, 11, 15, 16, 22]} (with \texttt{s[7] = 22} summing elements $0\dots 6$).
+
+\dualfigureunnumbered{ch02-scan-blelloch}{Blelloch two-sweep exclusive scan of \texttt{[3, 1, 7, 0, 4, 1, 6, 3]} in \texttt{s[0..7]}: the up-sweep (\texttt{offset = 1, 2, 4}; \texttt{d = 4, 2, 1}) builds total 25 at \texttt{s[7]}, \texttt{s[7]} is cleared to 0, and the down-sweep (\texttt{offset = 4, 2, 1}; \texttt{d = 1, 2, 4}) propagates prefixes to \texttt{[0, 3, 4, 11, 11, 15, 16, 22]}.}
+
+\begin{lstlisting}[language=Python,title={blelloch\_scan.py · one CTA scans 2*BLOCK elements (CuTe Python, verified on B300)}]
+@cute.kernel
+def scan_blelloch_kernel(gIn: cute.Tensor, gOut: cute.Tensor, gBlockSum: cute.Tensor):
+    # Precondition: n is a multiple of 2*BLOCK and BLOCK is a power of 2 (pad shorter inputs with 0).
+    BLOCK, N = 256, 512
+    smem = cmem.SmemAllocator()
+    s = smem.allocate_tensor(cutlass.Float32, cute.make_layout((N,)), byte_alignment=16)  # bank conflicts fixed in ch06
+    tid, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    base = bidx * N
+    s[2 * tid], s[2 * tid + 1] = gIn[base + 2 * tid], gIn[base + 2 * tid + 1]
+
+    offset, d = cutlass.Int32(1), cutlass.Int32(N >> 1)
+    while d > 0:                                   # up-sweep: build the tree
+        arch.sync_threads()
+        if tid < d:
+            ai, bi = offset * (2 * tid + 1) - 1, offset * (2 * tid + 2) - 1
+            s[bi] = s[bi] + s[ai]
+        offset, d = offset << 1, d >> 1
+    if tid == 0:                                   # root = block sum, replace with 0.0
+        gBlockSum[bidx], s[N - 1] = s[N - 1], cutlass.Float32(0.0)
+    d = cutlass.Int32(1)
+    while d < N:                                   # down-sweep: propagate running prefixes
+        offset = offset >> 1
+        arch.sync_threads()
+        if tid < d:
+            ai, bi = offset * (2 * tid + 1) - 1, offset * (2 * tid + 2) - 1
+            t = s[ai]; s[ai] = s[bi]; s[bi] = s[bi] + t
+        d = d << 1
+    arch.sync_threads()
+    gOut[base + 2 * tid], gOut[base + 2 * tid + 1] = s[2 * tid], s[2 * tid + 1]  # exclusive scan
+\end{lstlisting}
+
+One SMEM pitfall remains: for \texttt{BLOCK = 256} ($N = 512$) at \texttt{offset = 16}, active lanes \texttt{tid = 0 … 15} write $b_i = 16(2 \cdot \texttt{tid} + 2) - 1 = 32 \cdot \texttt{tid} + 31$ (\texttt{s[31]}, \texttt{s[63]}, \texttt{s[95]}, \texttt{s[127]}), all landing in bank $b_i \bmod 32 = 31$—a serialized 16-way bank conflict removed via SMEM padding or XOR swizzling in \xref{ch06:intuition}{Chapter 6}.
+Scanning multi-CTA arrays chains three passes (or single-pass decoupled look-back in NVIDIA CUB): on 2 CTAs of 4 elements \texttt{[3, 1, 7, 0]} and \texttt{[4, 1, 6, 3]}, Stage 1 scans each CTA to \texttt{[0, 3, 4, 11]} and \texttt{[0, 4, 5, 11]} with block sums \texttt{[11, 14]}, Stage 2 exclusive-scans \texttt{block\_sum} to \texttt{[0, 11]}, and Stage 3 adds 0 and 11 to yield \texttt{[0, 3, 4, 11, 11, 15, 16, 22]}.
+
+\section{Atomics: simple, but updates to one address queue up}\label{ch02:atomics}
+
+Concurrent non-atomic increments suffer lost updates (threads A and B both read 0, add 5 and 7, and each writes back its own sum, so the counter ends at 7 or 5 instead of 12).
+\texttt{cute.arch.atomic\_add(ptr, val)} (alongside \texttt{atomic\_max} and \texttt{atomic\_cas}) performs a hardware read-modify-write at a memory pointer (\texttt{tensor.iterator}) so concurrent CTAs can safely accumulate into one address, returning the previous value: if threads A (+5), B (+7), and C (+2) update 0 in order A–B–C, returned old values are $0, 5, 12$ (total 14), whereas order C–A–B returns $0, 2, 7$ (same integer total 14; \href{https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html}{CUDA Programming Guide}).
+
+Because L2’s atomic units serialize concurrent updates targeting the \emph{same memory address} (per address rather than per 32 B sector), issuing $N = 10^{6}$ per-thread atomics onto one counter creates a $10^{6}$-deep L2 serialization queue.
+Reducing 512 elements per 256-thread CTA first leaves $\lceil 10^{6} / 512 \rceil = 1954$ per-CTA atomics—cutting L2 contention by $10^{6} / 1954 \approx 512\times$:
+
+\textbf{Measured on B300.} Both \texttt{labs/ch02\_cute\_dsl\_b300.py} (CuTe Python, \texttt{labs/ch02\_cute\_part1\_b300.log}) and the preserved C++ harness \texttt{labs/ch02\_atomics\_b300.cu} increment one \texttt{Int32} counter across $N = 2^{26} = 67{,}108{,}864$ elements, comparing naive per-element \texttt{arch.atomic\_add} against CTA-pre-aggregated reduction (256 threads/CTA, 8 values/thread = 2,048 values/CTA, exact total 67,108,864 on every run):
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.27\linewidth}l>{\raggedright\arraybackslash}p{0.24\linewidth}l}
+\toprule
+\textbf{Version ($N = 2^{26}$)} & \textbf{Global atomics / call} & \textbf{Median time per call (µs) [min, max]} & \textbf{Time per atomic (ps)} \\
+\midrule
+CuTe Python naive (\texttt{arch.atomic\_add}) & 67,108,864 & 1,432.7 [1,432.0, 1,435.3] & 21.3 (1,432.7 µs ÷ 67,108,864) \\
+CuTe Python CTA-reduced (1 atomic/CTA) & 32,768 (2,048 values/CTA) & 33.0 [31.9, 33.8] & n/a (\textbf{43.4$\times$ faster}) \\
+Preserved C++ naive / CTA-reduced & 67,108,864 / 32,768 & 1,365.2 / 27.3 & 20.3 ps (\textbf{50.0$\times$ faster}) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Naive per-element atomics run $1{,}432.7 \div 33.0 = 43.4\times$ slower in CuTe Python (and $1{,}365.2 \div 27.3 = 50.0\times$ slower in C++): cutting counter atomics $2{,}048\times$ ($67{,}108{,}864 \div 32{,}768$) hits the 27--33 µs floor of HBM reads, CTA reduction, and launch dispatch.
+Histograms apply the same hierarchy: if CTA 0 tallies 6 pixels into 4 SMEM bins \texttt{[3, 0, 2, 1]} and CTA 1 tallies 7 pixels into \texttt{[1, 4, 0, 2]}, flushing SMEM bins to global memory \texttt{[4, 4, 2, 3]} issues 8 global atomics (4 bins $\times$ 2 CTAs) instead of $6 + 7 = 13$ per-pixel atomics.
+
+For unordered stream compaction (preserving intra-warp lane order while inter-warp order follows atomic arrival; use Section~\ref{ch02:how-a-scan-differs-from-a-reduction}’s scan for global order), a \textbf{warp-aggregated atomic} calls \texttt{arch.vote\_ballot\_sync(pred)} to build a 32-bit pass mask $m$, masks strictly lower lanes via \texttt{arch.lanemask\_lt()} ($2^{\ell} - 1$) to count each lane’s intra-warp rank $\text{rank}(\ell) = \operatorname{popc}(m \mathbin{\&} (2^{\ell} - 1))$ via \texttt{arch.popc}, isolates the lowest set bit via \texttt{lowest\_bit = um \& (Uint32(0) - um)} so $\text{leader} = \operatorname{popc}(\text{lowest\_bit} - 1)$, reserves $\operatorname{popc}(m)$ slots in one \texttt{arch.atomic\_add}, and broadcasts \texttt{base} via \texttt{arch.shuffle\_sync}:
+
+\begin{lstlisting}[language=Python,title={atomics.py · global sum and warp-aggregated reservation (CuTe Python, verified on B300)}]
+# (a) Sum the block sums into one value: 1 atomic per CTA (1954 in total)
+if lane == 0 and wid == 0:
+    arch.atomic_add(gTotal.iterator, v)                   # Float32 hardware atomic RMW at gTotal[0]
+
+# (b) Conditional packing: 1 atomic per warp reserves the output range (all 32 lanes must enter).
+m = arch.vote_ballot_sync(pred)                           # 32-bit mask of passing lanes
+if m != 0:                                                # warp-uniform branch
+    lane = arch.lane_idx()
+    um = cutlass.Uint32(m)
+    rank = cutlass.Int32(arch.popc(um & arch.lanemask_lt()))          # passing lanes strictly below me
+    lowest_bit = um & (cutlass.Uint32(0) - um)
+    leader = cutlass.Int32(arch.popc(lowest_bit - cutlass.Uint32(1))) # lowest passing lane (0..31)
+    base = cutlass.Int32(0)
+    if lane == leader:
+        base = arch.atomic_add(gCounter.iterator, cutlass.Int32(arch.popc(um)))  # reserve popc(m) slots once
+    base = arch.shuffle_sync(base, leader)                # broadcast leader's base to all lanes
+    if i < n and val > thr:                               # passing lanes write their packed slot
+        gOut[base + rank] = val
+\end{lstlisting}
+
+When lanes 3, 6, 10, and 15 pass, \texttt{m = $2^{3}$ + $2^{6}$ + $2^{10}$ + $2^{15}$ = 33864}: lane 10 masks lower lanes via \texttt{arch.lanemask\_lt() = (1 << 10) - 1 = 1023}, leaving bits 3 and 6 for rank 2; leader lane 3 (\texttt{lowest\_bit = 8}, \texttt{popc(7) = 3}) executes \texttt{arch.atomic\_add(gCounter.iterator, Int32(4))} (old value 64), broadcasts 64 via \texttt{arch.shuffle\_sync(base, leader)}, and lanes 3, 6, 10, 15 write \texttt{gOut[64..67]}.
+Similarly, passing lanes 1, 4, 5, and 9 yield \texttt{m = $2^{1}$ + $2^{4}$ + $2^{5}$ + $2^{9}$ = 562}, where lane 5 masks \texttt{arch.lanemask\_lt() = 31} (bits 1 and 4, rank 2), leader lane 1 reserves 4 slots at base 100, and the four lanes write \texttt{gOut[100..103]} (warp-uniform \texttt{if m != 0:} skips empty warps safely across all 32 lanes together, unlike divergent lane guards in section~\ref{ch02:implementation-where-the-warp-ends-a}).
+
+\begin{callout}{The compiler can already merge them}
+LLVM/NVPTX and \texttt{ptxas} can automatically warp-aggregate simple predicated counter increments (NVIDIA Pro Tip, Warp-Aggregated Atomics); verify in Nsight Compute (\texttt{ncu}, \xref{ch11:ncu}{Chapter 5}) and SASS (\xref{ch03:sass}{Chapter 4}) before keeping manual ballot code.
+\end{callout}
+
+\begin{callout}{Atomics and run-to-run differences: float addition is not associative}
+FP32 carries a 24-bit significand (23 fraction bits), spacing adjacent representable values near $s$ by one unit in the last place, $\mathrm{ulp}(s) = 2^{\lfloor \log_2 s\rfloor - 23}$: at $10^{8} \in [2^{26}, 2^{27})$ ($\approx 6.7 \times 10^{7}$ to $1.3 \times 10^{8}$, $\mathrm{ulp} = 8$), \texttt{(a + b) + c = 1} for $a = 10^{8}, b = -10^{8}, c = 1$, whereas $b + c$ = −99,999,999 rounds to $-10^{8}$ so \texttt{a + (b + c) = 0}.
+Likewise at $a = 2^{24} = 16{,}777{,}216$ ($\mathrm{ulp} = 2$) with $b = c = 1$, \texttt{(a + b) + c} rounds the tie 16,777,217 to even 16,777,216 twice, whereas \texttt{a + (b + c)} yields exact 16,777,218; because \texttt{arch.atomic\_add} commits in dynamic thread arrival order, bitwise-reproducible reductions require a fixed two-stage tree (\xref{ch11:determinism}{Chapter 5, section 7}).
+\end{callout}
+
+\begin{practice}{4}{Compact the elements that pass a test: build a warp-aggregated atomic yourself}
+\label{ch02:p06}
+A recommender post-processing step must copy the elements with \texttt{gX[i] > thr} into a contiguous array \texttt{gOut}.
+There are \texttt{N = $2^{20}$} elements, and about 25 \% of them pass.
+
+The current CuTe Python kernel runs one global atomic per passing thread, \texttt{if gX[i] > thr: pos = arch.atomic\_add(gCounter.iterator, Int32(1)); gOut[pos] = gX[i]}, and people call it slow.
+
+Questions.
+(a) Compare the number of global atomics of this code with the expected number when each warp uses one atomic.
+
+(b) For a warp where only lanes 1, 4, 5 and 9 pass, give the \texttt{ballot} result, the rank of each lane, the leader and the reserved range.
+The counter is 100.
+
+(c) Write the complete kernel (with the tail).
+(d) What does this method guarantee about the output order?
+
+\begin{solution}
+\textbf{(a)} To compare, count how many atomics each method uses.
+An atomic is an operation that lets many threads change one memory cell without conflict.
+A warp is a group of 32 threads that move together, and a lane is one slot of a warp, numbered 0 to 31.
+
+The current code uses one atomic for each element that passes.
+The element count N = $2^{20}$ = 1,048,576 and the pass rate 0.25 come from the problem text.
+So the atomic count equals the number of passing elements.
+
+\textbf{$2^{20}$ elements × 0.25 × 1 atomic/element = 262,144 atomics}
+
+The warp method uses at most one atomic per warp.
+A warp uses its atomic only when it has at least one passing lane.
+So we need the warp count and the chance that a warp uses an atomic.
+
+Each element belongs to one thread.
+Warp count = $2^{20}$ threads ÷ 32 threads/warp = 32,768 warps.
+
+A warp skips its atomic only if all 32 lanes fail.
+One lane fails with probability 1 − 0.25 = 0.75.
+All 32 lanes fail with probability 0.75 multiplied 32 times, which is $0.75^{32}$ ≈ 1.0 × $10^{-4}$.
+
+We assume each lane passes independently with probability 25 \%.
+If the passing lanes cluster in a few warps, the atomic count changes.
+
+So a warp has at least one passing lane with probability 1 − $0.75^{32}$ = 1 − 1.0 × $10^{-4}$ = 0.99990.
+This is the chance that a warp issues its one atomic.
+
+Each of the 32,768 warps issues an atomic with probability 0.99990.
+The expected count is 32,768 warps × 0.99990 × 1 atomic/warp = \textbf{32,764.7 atomics}.
+
+Now the ratio.
+It shows how many times more atomics the current code uses. 262,144 atomics ÷ 32,764.7 atomics = \textbf{about 8.0}.
+
+A lower pass rate lowers the ratio.
+If a warp has only one passing lane, both methods use the same number of atomics.
+A higher pass rate pushes the ratio toward its maximum of 32.
+
+\textbf{(b)} First define ballot.
+In a ballot, each of the 32 lanes gives true or false.
+
+The result is a 32-bit mask with a 1 at the position of each lane that said true (\texttt{arch.vote\_ballot\_sync(pred)}).
+Bit k of the mask is the vote of lane k.
+The passing lanes are 1, 4, 5 and 9, so the mask m is:
+
+m = $2^{1}$ + $2^{4}$ + $2^{5}$ + $2^{9}$ = 2 + 16 + 32 + 512 = \textbf{562}
+
+Next count the passing lanes. \texttt{arch.popc} (population count) counts the bits that are 1.
+In 562 the set bits have the values 2, 16, 32 and 512, which are four bits.
+
+\texttt{arch.popc(562)} = \textbf{4 lanes}
+
+The leader is the lowest passing lane.
+It makes the one atomic call for the warp.
+Isolating the lowest 1 bit with \texttt{lowest\_bit = um \& (Uint32(0) - um)} gives $2^{1} = 2$, and counting bits strictly below it via \texttt{arch.popc(lowest\_bit - 1)} returns the 0-based leader lane index directly.
+
+The lowest 1 bit of 562 has the value $2^{1}$, which is bit 1 (lane 1).
+Then \texttt{arch.popc(2 - 1) = arch.popc(1) = 1 (lane 1 is the leader)}.
+
+The rank is the position of a lane in the output order, and it equals the number of passing lanes below its own lane number.
+So keep only the mask bits below the lane number, and count the 1 bits.
+
+For lane k the keep mask is \texttt{arch.lanemask\_lt()} $= 2^{k} - 1$, which sets bits 0 to k − 1.
+For k = 4, $2^{4}$ = $10000_{2}$ and $2^{4}$ − 1 = $01111_{2}$ = 15.
+A bitwise AND of this mask with m keeps only the lower lanes.
+
+Lane 1: m \& ($2^{1}$ − 1) = m \& 1 = 0 (zero set bits) → rank \textbf{0}
+
+Lane 4: m \& ($2^{4}$ − 1) = m \& 15 = 2 (one set bit) → rank \textbf{1}
+
+Lane 5: m \& ($2^{5}$ − 1) = m \& 31 = $2^{1}$ + $2^{4}$ = 18 (two set bits) → rank \textbf{2}
+
+Lane 9: m \& ($2^{9}$ − 1) = m \& 511 = $2^{1}$ + $2^{4}$ + $2^{5}$ = 50 (three set bits) → rank \textbf{3}
+
+The reserved range comes from one counter update, made only by the leader.
+It adds the number of passing lanes, 4, to the counter with \texttt{arch.atomic\_add(gCounter.iterator, Int32(4))}.
+
+\texttt{arch.atomic\_add} returns the value from before the add, so with the counter at 100 the leader gets 100.
+
+The warp owns 4 slots starting at 100, and each lane writes to slot 100 + rank.
+
+Lane 1 writes \texttt{gOut[100]}, lane 4 writes \texttt{gOut[101]}, lane 5 writes \texttt{gOut[102]}, and lane 9 writes \texttt{gOut[103]}.
+At the end the counter is 100 + 4 = 104.
+
+\textbf{Result: mask 562, 4 passing lanes, leader lane 1, ranks 0, 1, 2, 3, reserved range gOut[100] to gOut[103], counter 104.}
+
+\textbf{(c)} In the kernel, one thread handles one element.
+The last CTA has tail threads outside the input range.
+A shuffle passes values between the lanes of a warp (\texttt{arch.shuffle\_sync(base, leader)}).
+
+Tail threads must also join the ballot and the shuffle, so they must not leave early (Practice~\ref{ch02:p03}, section~\ref{ch02:implementation-where-the-warp-ends-a}’s 3-rule mask contract).
+The full mask assumes that all 32 lanes of the warp exist, so \texttt{bdim} must be a multiple of 32.
+
+Out-of-range lanes must not skip the ballot or shuffle.
+They join with \texttt{pred = False}.
+
+\textbf{Result: out-of-range lanes join the ballot and the shuffle with \texttt{pred = False}, and \texttt{bdim} is a multiple of 32.}
+
+\begin{lstlisting}[language=Python,title={filter\_gt.py · CuTe Python (verified on B300)}]
+@cute.kernel
+def filter_gt_kernel(gX: cute.Tensor, gOut: cute.Tensor, gCounter: cute.Tensor,
+                     thr: cutlass.Float32, n: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    i = bidx * bdim + tidx
+    pred, val = cutlass.Boolean(False), cutlass.Float32(0.0)
+    if i < n:                                          # tail: no OOB read, join ballot with False (no return)
+        val = gX[i]
+        pred = val > thr
+    m = arch.vote_ballot_sync(pred)                    # bit mask of passing lanes
+    if m != 0:                                         # warp-uniform branch
+        lane = arch.lane_idx()
+        um = cutlass.Uint32(m)
+        rank = cutlass.Int32(arch.popc(um & arch.lanemask_lt()))
+        lowest_bit = um & (cutlass.Uint32(0) - um)
+        leader = cutlass.Int32(arch.popc(lowest_bit - cutlass.Uint32(1)))
+        base = cutlass.Int32(0)
+        if lane == leader:
+            base = arch.atomic_add(gCounter.iterator, cutlass.Int32(arch.popc(um)))
+        base = arch.shuffle_sync(base, leader)
+        if i < n and val > thr:
+            gOut[base + rank] = val
+\end{lstlisting}
+
+The compiler sometimes already groups a plain counter increment by warp (NVIDIA Pro Tip, Warp-Aggregated Atomics).
+Check in ncu and in SASS (the GPU machine code) whether your hand-written ballot and popc version gains anything.
+
+\textbf{(d)} This kernel keeps only the order of the lane numbers inside one warp.
+The ranks follow the lane numbers.
+
+The order between warps depends on the order in which the atomics arrive, so it changes from run to run.
+
+\textbf{Result: only the order inside a warp is guaranteed.
+The order between warps changes from run to run.}
+
+If you must keep the input order, for example for sorted results, compute positions with a scan inside the CTA. A scan computes running sums from the front.
+
+Then scan the per-CTA totals to get the start position of each CTA. This is the three-level design of section~\ref{ch02:inside-a-block-the-work-efficient-tw}.
+
+Check the result like this: the output set equals the CPU filter result, and its length equals the counter.
+Compare the order only after you sort both results.
+
+\textbf{Common wrong turn.} Calling the ballot inside a divergent condition, as in \texttt{if pred: m = arch.vote\_ballot\_sync(pred)}, is wrong.
+Lanes that fail never reach the instruction, so the mask is wrong (the same reason as in section~\ref{ch02:implementation-where-the-warp-ends-a}).
+
+Call the ballot outside the condition in all lanes.
+Use the condition only to read the result mask.
+
+\end{solution}
+
+\end{practice}
+
+\section{Interactive lab: 128 B cache-line coalescing and sector transaction simulator}\label{ch02:lab}
+
+Mapping lane $\ell$ to \texttt{[base + l · strideBytes, … + size)} (with \texttt{strideBytes = stride × size} or the AoS struct size), the simulator evaluates touched sectors $\mathop{\cup}_{\ell} [\lfloor a_\ell/32 \rfloor,\, \lfloor (a_\ell + \text{size} - 1)/32 \rfloor]$, 128 B cache lines (4 sectors/column), and $\eta_{\text{sector}} = B_{\text{useful}} / (N_{\text{sectors}} \cdot 32)$:
+
+\duallab{ch02-fig04}{Warp memory access and 32 B sector / 128 B cache-line simulator}
+
+\section{Pitfall checklist}\label{ch02:pitfalls}
+
+Code review finds these mistakes most often, so check your kernels against this list.
+Each row names the symptom first, then the cause and the fix.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Pitfall} & \textbf{Symptom} & \textbf{Why it happens / how to avoid it} \\
+\midrule
+Shuffle or \texttt{sync\_threads} inside \texttt{if i < n:} & A hang, or undefined behavior (UB), at a shuffle or barrier & A live lane named in the mask skips the instruction (hang), or a shuffle reads an exited lane (UB). Keep every thread in the collective with \texttt{Float32(0.0)} and guard only the load and store. \\
+\texttt{assumed\_align=16} on an offset slice \texttt{x[1:]} & A misaligned address error or a wrong value & The 16 B alignment contract is broken. Test \texttt{((x.data\_ptr() | y.data\_ptr()) \& 15) == 0} on the host and fall back or head-peel. \\
+\texttt{tx} mapped to the non-contiguous row & 1/8 of the expected bandwidth & Neighboring lanes read addresses that are far apart. Map \texttt{tx} (\texttt{arch.thread\_idx()[0]}) to the unit-stride axis in memory. \\
+Row length 33 with an unaligned pitch & 7 of 8 rows touch one extra sector (80\%) & The row start moves off the 32 B boundary. Pad row pitch to 128 B (\texttt{as\_strided} or C runtime \texttt{cudaMallocPitch}). \\
+Reading the shuffle result from lane 31 & An odd value, not the sum & The result of \texttt{arch.shuffle\_sync\_down} sits in lane 0. Let only lane 0 write it (or use \texttt{shuffle\_sync\_bfly}). \\
+Partial sector writes & Wasted bandwidth (low write efficiency) & Scattered 4 B writes fill only \emph{part} of a sector. Collect the data in an SMEM tile, write it to contiguous addresses, and check the write sectors per request in Nsight Compute. \\
+Every thread runs an atomic on the same address & Serialization makes the kernel much slower (the slowdown depends on the contention and on the GPU generation) & Add up inside the warp and the block first. Send one value to the level above. \\
+Comparing a float atomic sum bit-exact (every bit equal) & A different result on every run & The order of the additions changes. Use a fixed-tree reduction and compare with a tolerance. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{The term false sharing on a GPU}
+Unlike CPU cache-coherence ping-ponging across cores (“false sharing”), GPU L1 caches are non-coherent across SMs by default; scattered partial writes suffer \textbf{sector amplification} (wasted bandwidth) because each 4 B store still moves a 32 B sector transaction.
+\end{callout}
+
+\section{Self-check}\label{ch02:quiz}
+
+Solve each question by hand using section~\ref{ch02:transactions}’s formulas before checking the distractor rationales:
+
+\begin{quiz}{Q1.
+In a float array, lane t reads \texttt{a[4·t]}.
+The stride is 4 elements, and the array starts on a 128 B boundary.
+How many 32 B sectors does one warp touch, and what is the efficiency?}
+\incorrect{4 sectors, 100\%}{The value 4 sectors is for stride 1, where 32 lanes read 128 contiguous bytes.
+At stride 4 the lanes sit 16 B apart, so the range grows to 0…499 B.}
+\correct{16 sectors, 25\%}{The lane address is $16 t$, so the range is $0\dots 499\text{ B}$. The sector number $\lfloor 16t/32 \rfloor = \lfloor t/2 \rfloor$ runs from 0 to 15, which gives 16 sectors.
+They move 512 B and use 128 B, so the efficiency is 25 \%.
+The 16 sectors fall in 4 lines.}
+\incorrect{32 sectors, 12.5\%}{32 sectors is the upper limit.
+The warp reaches it at stride 8 or more, where lanes sit at least 32 B apart.
+At stride 4, two lanes share one sector.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+You run \texttt{v = v + arch.shuffle\_sync\_down(v, off)} with \texttt{off = 16, 8, 4, 2, 1}.
+Which lane holds the exact total at the end?}
+\correct{Lane 0 only}{At each step, lane 0 collects twice as many values: 1, 2, 4, 8, 16, 32.
+The other lanes do not hold the full sum, because a lane whose source is out of range doubles its own value.}
+\incorrect{Lane 31 only}{Lane 31 is out of range at every step, so it only doubles its own value.
+For the input 1…32 it ends at 32 × $2^{5}$ = 1024.
+Use \texttt{arch.shuffle\_sync\_bfly} if every lane must get the sum.}
+\incorrect{Every lane}{Only the \texttt{arch.shuffle\_sync\_bfly} butterfly gives every lane the sum; \texttt{shuffle\_sync\_down} leaves duplicated partial sums in the lanes that go out of range.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+The element count n is not a multiple of the block size.
+How must a reduction kernel treat the tail threads?}
+\incorrect{Wrap the shuffles and \texttt{arch.sync\_threads()} inside \texttt{if i < n:}}{Tail lanes that skip \texttt{arch.shuffle\_sync\_down} and \texttt{arch.sync\_threads()} break the full-warp mask and CTA barrier contract, causing a deadlock or undefined behavior.}
+\correct{Guard only the load and keep the thread in with the value 0}{Guard only the load, so the element is added only if i < n.
+The thread keeps the value 0 and joins the shuffle and the barrier.
+Zero is the identity of addition, so the sum does not change.}
+\incorrect{Compute a dynamic active-lane mask inside the branch}{An opportunistic active-lane mask reflects only whichever lanes happen to be converged at that point.
+The result depends on the compiler and on the branches.
+A reduction needs a fixed, full mask that you set by design.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+With a 256 B-aligned \texttt{Float32} GPU tensor \texttt{x}, is passing \texttt{from\_dlpack(x[1:], assumed\_align=16)} to a 128-bit \texttt{TiledCopy} kernel safe?}
+\incorrect{Safe, because the parent allocation \texttt{x} is 256 B aligned}{The parent buffer \texttt{x} is aligned, but slicing \texttt{x[1:]} advances \texttt{data\_ptr()} by +4 B, moving it off the 16 B boundary.}
+\correct{Unsafe, \texttt{x[1:].data\_ptr()} is shifted by +4 B and violates 16 B alignment}{\texttt{x[1:]} has \texttt{(x[1:].data\_ptr() \& 15) == 4}, so emitting \texttt{LDG.E.128} fails with a misaligned-address trap or corrupts data. Check \texttt{(ptr \& 15) == 0} first and head-peel or fall back to scalar copy.}
+\incorrect{Safe once you append \texttt{.mark\_layout\_dynamic()}}{\texttt{.mark\_layout\_dynamic()} marks the tensor's shape/stride dynamic to avoid recompilation; it never aligns an unaligned base pointer.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+How many additions does a scan of length 32 need?
+Compare the Hillis-Steele method with the work-efficient Blelloch method.}
+\incorrect{Blelloch 31}{31 is the addition count of a sequential scan (or of one reduction).
+Blelloch needs an up-sweep of 31 plus a down-sweep of 31.}
+\correct{Hillis-Steele 129, Blelloch 62}{Hillis-Steele = 31+30+28+24+16 = 129, and Blelloch = 2(N−1) = 62.
+At warp size, Hillis-Steele still wins in practice, because it finishes in 5 steps with registers only.}
+\incorrect{Both need 160}{N $\log_2 N$ = 160 is only a rough value from the order of the Hillis-Steele work, O(n log n) (GPU Gems 3, chapter 39).
+The exact count is $\Sigma$(N − off) = 129, not 160.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+In an AoS array of \texttt{struct P \{ float x, y, z; \}}, lane t reads only \texttt{p[t].x}.
+What is the efficiency?}
+\correct{About 33.3\% (12 sectors)}{The addresses are 12·t, so the warp touches 12 sectors (0…11), and the last lane is at 372 B. It moves 384 B and uses 128 B, so the efficiency is 128/384 = 33.3 \%.
+With SoA the warp touches 4 sectors and reaches 100 \%.}
+\incorrect{100\%}{100 \% is the value for SoA, or for a kernel that uses all three fields.
+If you read only x, the sectors also carry y and z.
+That waste is the cost of AoS.}
+\incorrect{12.5\%}{12.5 \% is the floor for a stride of 8 elements (32 B) or more, where each lane has its own sector.
+At a 12 B spacing, 2 or 3 lanes share one sector.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch02:labs-ex02}
+
+\textbf{Exercise \texttt{ex02}} (\texttt{exercises/problems/ex02\_coalescing\_reduction.md}, \texttt{exercises/solutions/ex02\_coalescing\_reduction.py}): eight CPU-tested drills covering sector counts, AoS efficiency, matrix-transpose stores, shuffle traces, block reduction, scan, and reduction time floors.
+
+\textbf{Lab: \texttt{labs/ch02\_cute\_dsl\_b300.py}} (primary CuTe Python suite, paired with preserved C++ reference \texttt{labs/ch02\_cuda\_core\_patterns.cu}): benchmarks scalar vs.\ 128-bit \texttt{TiledCopy}, L2-resident and out-of-L2 strided reads, SMEM tree vs.\ shuffle reduction, Hillis-Steele and Blelloch scans, and naive vs.\ CTA-reduced \texttt{arch.atomic\_add} against CPU references on B300:
+
+\begin{lstlisting}[language=bash,title={Commands · run from the book root}]
+# CPU only: run the ex02 tests (they check the hand-computed answers)
+python3 -m pytest -q exercises/test_part1.py -k ex02
+
+# With a B300 GPU: run the primary CuTe Python lab (all patterns + benchmarks)
+python3 labs/ch02_cute_dsl_b300.py
+\end{lstlisting}
+
+Compare the address-model predictions for \texttt{stride = 1, 2, 4, 8, 32} (100, 50, 25, 12.5, and 12.5\%) against measured \texttt{[read]} effective bandwidth while accounting for whether each working-set footprint fits inside L2.
+
+\subsection*{Measured: this lab on NVIDIA B300}\label{ch02:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 PC (compute capability 10.3, \texttt{sm\_103a}), 148 SMs, 275040 MiB (268.6 GiB) HBM3e; Driver 580.178.04, CUDA 13.4 (V13.4.92), PyTorch 2.13.0+cu130, CuTe Python (\texttt{nvidia-cutlass-dsl}) 4.9.0, Triton 3.7.1, Python 3.13.5, Nsight Compute 2025.3.1.
+\end{callout}
+
+\begin{lstlisting}[language=bash,title={Run CuTe Python lab on B300 (from the book root)}]
+python3 labs/ch02_cute_dsl_b300.py
+\end{lstlisting}
+
+\begin{lstlisting}[title={labs/ch02\_cute\_part1\_b300.log · CuTe Python on B300 (measured)}]
+GPU          : NVIDIA B300 SXM6 PC (cc (10, 3)), cutlass.cute 4.9.0
+[PASS] scale_kernel          n=1000000 max|err|=0.0
+[PASS] scale_gs_kernel       n=1000000 max|err|=0.0
+[PASS] extract_ch0_kernel    npix=16384 max|err|=0.0
+[PASS] copy_vec128_kernel    tails (1, 31, 33, 1000, 1000003) bit-exact
+[PASS] peel_copy (+1 offset) n=1000003 head=3 bit-exact
+[BENCH] copy_scalar (CuTe Py): 0.136 ms   3949.8 GB/s  ok
+[BENCH] copy_vec128 (CuTe Py): 0.105 ms   5128.8 GB/s  ok
+[PASS] block_reduce          n=4206649 sum=1051662.25 ref=1051662.25 err=0.0
+[BENCH] smem_tree_reduce(CuTe): 0.142 ms   1894.0 GB/s  rel.err=1.69e-07
+[BENCH] block_reduce (CuTe Py): 0.106 ms   2524.5 GB/s  rel.err=1.54e-07
+[BENCH] read_stride s= 1 (CuTe): 0.0093 ms    901.0 GB/s (footprint   8.0 MiB, x1.00 vs s=1)
+[BENCH] read_stride s= 2 (CuTe): 0.0094 ms    896.2 GB/s (footprint  16.0 MiB, x1.01 vs s=1)
+[BENCH] read_stride s= 4 (CuTe): 0.0091 ms    926.6 GB/s (footprint  32.0 MiB, x0.97 vs s=1)
+[BENCH] read_stride s= 8 (CuTe): 0.0090 ms    933.0 GB/s (footprint  64.0 MiB, x0.97 vs s=1)
+[BENCH] read_stride s=32 (CuTe): 0.0418 ms    200.7 GB/s (footprint 256.0 MiB, x4.49 vs s=1)
+[BENCH] stride_pair s=1 (CuTe): footprint=256.0 MiB  median=0.0631 ms [0.0617, 0.0694]  useful=4251.7 GB/s
+[BENCH] stride_pair s=8 (CuTe): footprint=2048.0 MiB  median=0.3108 ms [0.3074, 0.3144]  useful=863.8 GB/s
+[PASS] hillis_steele_warp    8-lane inc=[2, 7, 8, 12, 15, 21, 21, 23] exc=[0, 2, 7, 8, 12, 15, 21, 21]
+[BENCH] block_scan_hs (CuTe Py): 0.221 ms  max|err|=3.81e-06
+[PASS] scan_blelloch         blocks=64 max|err|=0.0 bsum_err=0.0
+[PASS] atomic_block_reduce   n=4206649 sum=1051662.25 ref=1051662.25
+[BENCH] atomic_naive (CuTe Py): median 1432.7 us [1432.0, 1435.3] total=67108864 (exact)
+[BENCH] atomic_reduce(CuTe Py): median 33.0 us [31.9, 33.8] total=67108864 (exact)
+[BENCH] atomic ratio naive/reduce (CuTe Py) = 43.4x
+[PASS] filter_gt             n=1000003 count=308130 want=308130 multiset-equal=1
+[PASS] sum_bug (aligned)     n=65536 sum=65536
+[PASS] filt_pitched          shape=(512,1000) pitch=4096B (1024 floats) max|err|=0.0
+ALL CH02 CUTE PYTHON CHECKS PASSED
+\end{lstlisting}
+
+The table below compares useful-byte throughput (useful bytes read, or read + written, divided by kernel time—not raw HBM sector traffic) on $N = 67{,}108{,}864$ \texttt{Float32} elements (256 MiB) between CuTe Python (\texttt{labs/ch02\_cute\_part1\_b300.log} and \texttt{labs/ch02\_cute\_dsl\_b300.log}) and the 5-run preserved C++ baseline (\texttt{labs/ch02\_cuda\_core\_patterns.cu}):
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Pattern ($N = 2^{26}$)} & \textbf{CuTe Python (GB/s)} & \textbf{C++ median (GB/s)} & \textbf{C++ min (GB/s)} & \textbf{C++ max (GB/s)} \\
+\midrule
+copy scalar (4 B/lane) & 3,949.8 & 3929.8 & 3929.0 & 3942.9 \\
+copy 128-bit vector (16 B/lane) & 5,128.8 & 5842.3 & 5827.4 & 5850.9 \\
+read stride=1 (8 MiB, L2-resident) & 901.0 & 1946.9 & 525.9 & 1978.4 \\
+read stride=2 (16 MiB, L2-resident) & 896.2 & 1979.9 & 1885.9 & 1998.8 \\
+read stride=4 (32 MiB, L2-resident) & 926.6 & 1590.7 & 1552.1 & 1598.4 \\
+read stride=8 (64 MiB, L2-resident) & 933.0 & 1314.7 & 1308.1 & 1319.6 \\
+read stride=32 (256 MiB, spills L2) & 200.7 & 194.6 & 194.1 & 197.3 \\
+reduce SMEM tree (8 barriers) & 1,894.0 & 1902.3 & 1899.6 & 1906.6 \\
+reduce warp shuffle (1 barrier) & 2,524.5 & 2563.8 & 2561.3 & 2567.6 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{What the numbers show.} Predicated 128-bit \texttt{copy\_vec128} beats \texttt{copy\_scalar} by $5{,}128.8 / 3{,}949.8 = 1.30\times$ in CuTe Python (and $5{,}842.3 / 3{,}929.8 \approx 1.49\times$ in unpredicated C++, emitting \texttt{LDG.E.128} and \texttt{STG.E.128}; under \texttt{ncu} at locked 1.09 GHz SM clock, \texttt{copy\_scalar} grid $1184 \times 256$ takes 160--163 µs/call at 39.5--40.3\% DRAM peak, \texttt{55\_ncu\_ch02\_copy.txt}).
+Similarly, \texttt{block\_reduce} beats the 8-barrier SMEM tree by $2{,}524.5 / 1{,}894.0 = 1.33\times$ in CuTe Python ($2{,}563.8 / 1{,}902.3 \approx 1.35\times$ in C++) via \texttt{SHFL.DOWN} (offsets \texttt{0x10}, 8, 4, 2, 1), while \texttt{block\_scan\_hs} completes $2^{26}$ elements in 0.221 ms (CuTe Python) vs.\ 0.225 ms (C++, emitting \texttt{SHFL.UP}, \texttt{53\_ch02\_sass.txt}).
+In the short strided benchmark ($N/256 = 262{,}144$ threads, 8 reads/thread), strides 1--8 fit inside B300’s 126 MiB L2 (8--64 MiB footprints), cushioning stride 8 in L2, whereas stride 32 spills to 256 MiB HBM and drops to 200.7 GB/s ($4.49\times$ slower in CuTe Python; 194.6 GB/s in C++).
+
+\textbf{Out-of-L2 paired DRAM stride test (\texttt{labs/ch02\_cute\_dsl\_b300.py} and \texttt{labs/ch02\_stride\_pair\_b300.cu}).} To exceed the 126 MiB L2 on both runs, both rows read $2^{26}$ useful floats ($268{,}435{,}456\text{ B} = 256\text{ MiB}$) from a dense 256 MiB tensor (stride 1) versus every 8th float of a 2 GiB tensor (stride 8).
+In CuTe Python (4-way unrolled per thread, \texttt{labs/ch02\_cute\_part1\_b300.log}), stride 1 reaches \textbf{4,251.7 GB/s} (\texttt{0.0631 ms}) while stride 8 drops $4.92\times$ to \textbf{863.8 GB/s} (\texttt{0.3108 ms}); single-load C++ hardware counters (\texttt{labs/ch02\_stride\_pair\_b300.cu}) confirm the exact $8.0\times$ DRAM byte amplification:
+
+\begin{tablewrap}
+\begin{tabular}{llrrlll}
+\toprule
+\textbf{Stride (floats)} & \textbf{Footprint} & \textbf{Median time (ms/call)} & \textbf{Useful GB/s per GPU} & \textbf{L1/TEX bytes (ncu, per call)} & \textbf{L2 bytes (ncu, per call)} & \textbf{DRAM bytes read (ncu, per call)} \\
+\midrule
+1 & 256 MiB & 0.1260 & 2130.7 & 268.44 MB (256.0 MiB) & 404.19 MB (385.5 MiB) & 268.44 MB (256.0 MiB) \\
+8 & 2048 MiB & 0.3014 & 890.7 & 2.15 GB (2.00 GiB) & 3.24 GB (3.02 GiB) & 2.15 GB (2.00 GiB) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Out-of-L2 stride 8 moves exactly $2.15\text{ GB} \div 268.44\text{ MB} = 2{,}048\text{ MiB} \div 256.0\text{ MiB} = 8.0\times$ as many DRAM bytes (one 32 B sector per 4 B float), running $0.3014 \div 0.1260 = 2.39\times$ slower in single-load C++ and $4.92\times$ slower once 4-way unrolling lifts stride 1 to 4,251.7 GB/s in CuTe Python.
+Preserved standalone C++ logs (\texttt{ch02\_h1\_run.log}, \texttt{ch02\_h2\_run.log}) likewise pass every tail/alignment/compaction check and reproduce Practice~\ref{ch02:p03}’s intentional \texttt{sum\_bug} error at $n = 65{,}436$ (returning 65,532 instead of 65,436).
+
+\section{Practice problems}\label{ch02:practice}
+
+Work each integrative problem by hand before opening its solution; all problems target NVIDIA B300 (SM103: 148 SMs, 8 TB/s vendor HBM peak, 6221.7 GB/s = 77.8\% measured BF16 copy), with B300 measurements cited in Quick Drill~\ref{ch02:p01} and Quick Drill~\ref{ch02:p02}.
+
+\begin{callout}{Run the checks}
+Run the CPU-only verification suite from the repository root:
+
+\begin{lstlisting}[language=bash,title={Check command · run from the book root}]
+python -m pytest -q exercises/test_practice_ch02.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{3}{A reduction that hangs only at n = 1000: hunt the tail-warp bug}
+\label{ch02:p03}
+A colleague ships a sum kernel.
+The report says that n = 1,000,000 runs fine 100 times, while the unit test with n = 1000 fails from time to time.
+
+The kernel below uses 256 threads per CTA, with one thread per element.
+
+\begin{lstlisting}[language=Python,title={sum\_bug.py · CuTe Python (early-return bug)}]
+@cute.kernel
+def sum_bug_kernel(gX: cute.Tensor, gPartial: cute.Tensor, n: cutlass.Int32):
+    smem = cmem.SmemAllocator()
+    warp_part = smem.allocate_tensor(cutlass.Float32, cute.make_layout((8,)), byte_alignment=16)
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    bdim, _, _ = arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:                                             # (A) out-of-range threads skip shuffle & sync_threads!
+        v = gX[i]
+        v = v + arch.shuffle_sync_down(v, 16)             # (B)
+        v = v + arch.shuffle_sync_down(v, 8)
+        v = v + arch.shuffle_sync_down(v, 4)
+        v = v + arch.shuffle_sync_down(v, 2)
+        v = v + arch.shuffle_sync_down(v, 1)
+        lane, wid = arch.lane_idx(), arch.warp_idx()
+        if lane == 0: warp_part[wid] = v
+        arch.sync_threads()                               # (C)
+        if wid == 0:
+            v = warp_part[lane] if lane < 8 else cutlass.Float32(0.0)
+            v = arch.warp_reduction_sum(v)
+            if lane == 0: gPartial[bidx] = v
+\end{lstlisting}
+
+Questions.
+(a1) The shuffle mask is full-warp \texttt{0xffffffff}, but lanes 8 to 31 of some warp skipped the \texttt{if i < n:} body at (A).
+Which warp is that, and what does the last CTA look like for n = 1000 and for n = 1,000,000?
+
+(a2) How many entries of \texttt{warp\_part[]} does nobody write, and how does the kernel fail for n = 1,000,000 and for n = 1000?
+(b) Why does n = 1,000,000 look fine, and is it really fine?
+
+(c) Write the fixed code.
+(d) What must each CTA sum be after the fix (all inputs equal 1)?
+
+\begin{solution}
+\textbf{(a1)} A CTA has 256 threads, and they form 8 warps of 32 threads each.
+Each thread owns one element, and the number of CTAs is $\lceil n / 256 \rceil$.
+
+The trouble starts in the last CTA, where some threads hold no valid element.
+A valid thread is one whose element lies inside the array, so we draw the warp layout of the last CTA.
+
+For n = 1000 the CTA count is $\lceil 1000 / 256 \rceil = 4$.
+The first 3 CTAs cover 3 × 256 = 768 elements, so the last CTA (number 3) has 1000 − 768 = 232 valid threads.
+
+Now 232 = 7 × 32 + 8, so warps 0 to 6 (7 warps) are full.
+Warp 7 enters the \texttt{if i < n:} body on only lanes 0 to 7, while lanes 8 to 31 (24 lanes) diverge past the \texttt{if} block at (A).
+A warp where only some lanes hold valid elements is a tail warp.
+
+Here is what breaks.
+Lanes 0 to 7 of warp 7 arrive at \texttt{arch.shuffle\_sync\_down(v, 16)} at (B), whose full mask \texttt{0xffffffff} requires all 32 lanes to participate.
+Because lanes 8 to 31 of warp 7 are still live in the kernel but diverged around the \texttt{if i < n:} body, the warp deadlocks waiting for them to arrive (and in CUDA C++, if those 24 lanes had exited via \texttt{return} under mask \texttt{0xffffffff}, lanes 0 to 7 reading lanes 16 to 23 at offset 16 is undefined behavior; section~\ref{ch02:implementation-where-the-warp-ends-a}).
+Likewise, \texttt{arch.sync\_threads()} at (C) requires every thread of the CTA to arrive, so placing it inside \texttt{if i < n:} hangs or corrupts synchronization whenever any warp skips the body.
+
+For n = 1,000,000 the CTA count is $\lceil 1,000,000 / 256 \rceil = 3907$.
+The last CTA is number 3906, and its valid threads are 1,000,000 − 3906 × 256 = 1,000,000 − 999,936 = 64.
+
+Now 64 = 2 × 32, so 2 warps (warps 0 and 1) are full.
+Warps 2 to 7 (6 warps) are completely empty: all 32 lanes of each warp skip the \texttt{if i < n:} body together.
+So there is no tail warp.
+
+\textbf{Result: for n = 1000, warp 7 of the last CTA (number 3) is the problem, because only 8 lanes reach the shuffle.
+For n = 1,000,000 the last CTA (number 3906) has no tail warp.
+It has 6 empty warps, which cause a different bug (see a2 and b).}
+
+\textbf{(a2)} Count the entries of the SMEM array \texttt{warp\_part[8]} (one entry per warp) that nobody writes.
+An entry is written only if lane 0 of that warp enters \texttt{if i < n:}.
+
+For n = 1000, all warps 0 to 7 have a live lane 0, including warp 7 of the last CTA. So all 8 entries are written, and 0 entries are empty.
+
+The failure here is the divergent shuffle and barrier from (a1).
+Lanes 0 to 7 wait on \texttt{shfl.sync} with mask \texttt{0xffffffff} while lanes 8 to 31 skipped the branch (deadlocking or reading invalid lanes, PTX ISA \texttt{shfl.sync}).
+
+For n = 1,000,000, warps 2 to 7 of the last CTA skipped the \texttt{if i < n:} block completely.
+So \texttt{warp\_part[2]} to \texttt{warp\_part[7]}, which are 6 entries, are never written, and warps 2 to 7 also skip \texttt{arch.sync\_threads()} at (C).
+
+Warp 0 reads those unwritten SMEM slots (and executes a divergent CTA barrier), so garbage values enter the sum or the CTA hangs.
+
+\textbf{Result: no entries stay unwritten for n = 1000 (the failure is the divergent tail-warp shuffle), and 6 entries stay unwritten for n = 1,000,000 (the failure is unwritten SMEM garbage and a divergent CTA barrier).}
+
+\textbf{(b)} Without a tail warp the shuffle is safe, because warps 0 and 1 are full.
+They hold 2 × 32 = 64 valid threads, so you see no error from the shuffle.
+
+But the conclusion that this case is fine is wrong.
+Empty warps 2 to 7 skipped the \texttt{if i < n:} body at (A), so they never write \texttt{warp\_part[2]} to \texttt{warp\_part[7]} or arrive at \texttt{arch.sync\_threads()} at (C).
+
+Yet warp 0 reads \texttt{warp\_part[lane]} for lane < 8, which includes 6 SMEM entries that nobody wrote.
+Shared memory (SMEM, on-chip memory that all threads of a CTA share) is not cleared.
+
+So these 6 entries can hold values from an earlier CTA, and they enter the sum.
+So \texttt{partial[3906]} is garbage.
+
+The kernel does not hang in this case.
+It only looks fine when the garbage is close to 0 by chance.
+The last CTA holds only 64 of 1,000,000 elements, so a small error can hide inside a test tolerance.
+
+The bug is not hidden when n is a multiple of 32.
+Take n = 1,000,032.
+The last CTA has 96 = 3 × 32 valid threads.
+
+There is no tail warp, but 5 empty warps leave 5 entries unwritten.
+Both bugs stay hidden only when n is a multiple of 256, because only then is the last CTA full.
+
+The test missed the bug because it used only n = 1,000,000.
+
+\textbf{Result: \texttt{partial[3906]} for n = 1,000,000 contains garbage from 6 unwritten entries.
+Both bugs hide only when n is a multiple of 256.}
+
+\textbf{(c)} Un-indent the reduction out of \texttt{if i < n:}, so out-of-range threads join every shuffle and barrier with additive identity \texttt{cutlass.Float32(0.0)}.
+Replace (A) and \texttt{v = gX[i]} with \texttt{v = gX[i] if i < n else cutlass.Float32(0.0)} and keep the rest of the kernel un-indented at the top level so empty warps also write \texttt{0.0} into \texttt{warp\_part[wid]}.
+
+This one line removes both bugs.
+Every lane reaches the shuffle at (B), so the undefined behavior for n = 1000 is gone.
+Empty warps now write 0 into \texttt{warp\_part[wid]}, so the garbage read for n = 1,000,000 is gone.
+
+Every thread also reaches \texttt{arch.sync\_threads()} now, satisfying the CTA-wide barrier contract (\texttt{bar.sync}).
+
+\textbf{Result: one changed line removes both bugs.
+All threads stay until the end, and unused entries hold 0.}
+
+\textbf{(d)} If all inputs are 1, the sum of one CTA equals its number of valid elements.
+For n = 1000, the first 3 CTAs have 256 elements each, and the last has 232.
+
+So the CTA sums are [256, 256, 256, 232], and the total is 256 × 3 + 232 = 1000.
+
+If the inputs are 0, 1, …, 999, the total is 999 × 1000 ÷ 2 = 499,500.
+The sum of all CTA sums must give this value.
+
+Next, run \texttt{compute-sanitizer --tool synccheck} (\xref{ch11:sanitizer}{Chapter 5, section 5}) on the GPU to catch mask and barrier misuse automatically.
+
+In your unit tests, always include sizes that are not a multiple of the CTA size 256.
+Also include sizes that are a multiple of 32 but not of 256, for example n = 1, 31, 33, 1000, 1,000,032.
+Add 1024 (a multiple of 256) as a control.
+
+On B300, the bug reproduced with 65,436 ones: the kernel returned 65,532 with no CUDA error, where 65,436 was expected.
+The behavior is undefined, so another GPU or driver can also hang.
+
+\textbf{Result: after the fix the CTA sums are [256, 256, 256, 232], and the total for all-one input is 1000.}
+
+\textbf{Common wrong turn.} Some people keep the shuffle inside the \texttt{if} and pass an opportunistic active-lane mask instead of keeping all 32 lanes converged.
+
+That mask is just the set of lanes that happen to be alive at that moment.
+The sum can split into pieces and give a wrong value (section~\ref{ch02:implementation-where-the-warp-ends-a}).
+
+Another wrong idea is that skipping the reduction for out-of-range threads is more efficient.
+The saving is one warp adding zeros, which is negligible, so correctness matters far more.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{Copy 3 billion floats: 16 B alignment, tail, grid size and Int32 overflow}
+\label{ch02:p04}
+A training data pipeline copies \texttt{N = 3,000,000,003} \texttt{Float32} values inside the GPU (12,000,000,012 B $\approx$ 11.2 GiB). Both input and output come from standard GPU tensor allocations aligned to 256 B.
+
+The review proposes a grid-stride loop on the B300 (148 SMs) with 256 threads per CTA and 8 CTAs per SM. Is that right?
+
+Questions.
+(a) Show with numbers why the element index must use \texttt{cutlass.Int64} rather than \texttt{cutlass.Int32}.
+(b) How many floats does the 128-bit ($4 \times \text{Float32}$) vector body handle, and how many does the scalar tail handle?
+
+(c) If the CTA count is fixed at 1184, how many 128-bit vector iterations does each thread run?
+Compare with the CTA count needed when each thread handles one 16 B vector only.
+
+(d) What is the lower bound on the time, and the time at an assumed efficiency of 0.8?
+(e) How do you design the copy if the output slice arrives as \texttt{out[1:]} (+4 B off)?
+
+\begin{solution}
+\textbf{(a) A 32-bit \texttt{cutlass.Int32} cannot hold the last index 3,000,000,002.
+Use 64-bit \texttt{cutlass.Int64} for the index.}
+
+First find the largest value a signed 32-bit \texttt{Int32} holds: \texttt{$2^{31}$ − 1 = 2,147,483,647}.
+
+Next find the last element index.
+We count from 0, so the last index is \texttt{N − 1 = 3,000,000,002}.
+This exceeds $2^{31} - 1$, so it overflows \texttt{Int32}.
+
+An index that grows with \texttt{i += stride} and passes the maximum turns negative.
+Then the test \texttt{i < n} stays true, and the kernel reads addresses before the start of the array.
+
+The fix is to hold the index in 64-bit \texttt{cutlass.Int64}, widening \texttt{cutlass.Int64(bidx)} before multiplying by \texttt{bdim} (section~\ref{ch02:indexing}).
+
+The 16 B vector count \texttt{n4 = 750,000,000} fits in 32 bits, whereas the byte offset \texttt{16 · i} reaches \texttt{16 B × 750,000,000 = 12,000,000,000 B} $> 2{,}147{,}483{,}647$ B, so underlying address arithmetic must stay 64-bit as well.
+
+\textbf{(b) The 128-bit vector body has 750,000,000 16 B vectors, covering 3,000,000,000 floats.
+The scalar tail has 3 floats.}
+
+A 128-bit vector copy moves 4 \texttt{Float32} values at a time (4 × 4 B = 16 B).
+This is safe only when the address sits on a 16 B boundary.
+
+Both input and output tensors sit on 256 B boundaries, which are multiples of 16 B.
+
+Dividing $N$ by 4 gives \texttt{3,000,000,003 ÷ 4 = 750,000,000.75}, or \texttt{750,000,000} full 16 B vectors (\texttt{4 × 750,000,000 = 3,000,000,000} floats) plus a \texttt{3}-float tail (\texttt{3,000,000,003 − 3,000,000,000 = 3}).
+
+\textbf{(c) With 1184 CTAs, each thread runs up to 2475 16 B vector iterations.
+One 16 B vector per thread needs 2,929,688 CTAs.}
+
+In the 1-vector-per-thread design, each 256-thread CTA handles 256 16 B vectors:
+\texttt{750,000,000 vectors ÷ 256 vectors/CTA = 2,929,687.5 CTAs}, rounding up to \texttt{2,929,688 CTAs} (the first 2,929,687 CTAs cover \texttt{749,999,872} threads and the last CTA uses \texttt{128} threads, well below the $2^{31} - 1 = 2{,}147{,}483{,}647$ grid x-limit).
+
+The problem is that the CTA count grows with the data.
+A grid-stride loop fixes the CTA count.
+In it, each thread jumps ahead by the total thread count and handles elements one after another.
+
+The fixed CTA count is \texttt{148 SMs × 8 CTAs/SM = 1184 CTAs}.
+The total thread count is \texttt{1184 CTAs × 256 threads/CTA = 303,104 threads}.
+
+Each iteration handles one 16 B vector per thread, so the whole grid handles \texttt{303,104} vectors/iteration:
+\texttt{750,000,000 ÷ 303,104 = 2474.4 iterations/thread}, rounding up to \texttt{2475 iterations/thread} for the busiest threads (\texttt{2474 × 303,104 = 749,879,296} vectors, leaving \texttt{120,704} vectors for threads \texttt{0..120,703}).
+
+\textbf{(d) The lower bound is 3.000 ms.
+With efficiency 0.8 the time is 3.750 ms.}
+
+First count the bytes to move.
+A copy reads once and writes once.
+Reads are \texttt{3,000,000,003 floats × 4 B/float = 12,000,000,012 B}, and writes are the same.
+
+The total is \texttt{12,000,000,012 B + 12,000,000,012 B = 24,000,000,024 B}.
+
+The lower bound is the time when memory runs at its top speed.
+The B300 HBM peak is 8 TB/s, a vendor value.
+So \texttt{24,000,000,024 B ÷ (8 × $10^{12}$ B/s) = 3.000 × $10^{-3}$ s = 3.000 ms}.
+
+Last, apply the efficiency.
+An efficiency of 0.8 means the kernel reaches 80 \% of the peak bandwidth.
+So \texttt{3.000 ms ÷ 0.8 = 3.750 ms}.
+
+The measured copy on the B300 reached 6221.7 GB/s, which is 0.778 of the peak.
+At that rate the time is \texttt{24,000,000,024 B ÷ (6221.7 × $10^{9}$ B/s) = 3.857 ms}.
+
+Copying the 3 tail floats takes almost no time.
+It costs one more kernel launch (the call that asks the GPU to run a kernel).
+Check on the Nsight Systems timeline that this cost is small next to 3 ms.
+
+\textbf{(e) If both pointers are off by the same amount, peel the head with scalar code and copy the rest with 128-bit \texttt{TiledCopy}.
+If they are off by different amounts, copy everything with scalar code.}
+
+First check whether the vector path is possible. 16 B alignment means the address divided by 16 leaves remainder 0, so the low 4 bits of the address are all 0.
+The expression \texttt{(in | out) \& 15} is not 0 if either address has a 1 in its low 4 bits.
+
+If \texttt{out} is 4 B off, then \texttt{(in | out) \& 15 ≠ 0}, so the vector path is not allowed directly.
+Here the offset is the distance in B from the 16 B boundary.
+
+If both pointers have the same offset, the vector path is possible, and the condition is \texttt{(in − out) \% 16 == 0}.
+Then copy a few head elements with scalar code, so both pointers land on a 16 B boundary together.
+This step is called head peeling.
+
+The head count is the number of B to the next 16 B boundary, divided by the 4 B float size.
+If the address is already a multiple of 16, the value 16 − 0 = 16 must become 0, so we apply \texttt{\& 15} once more.
+
+The formula is $h = (((16 - (a \bmod 16)) \mathbin{\&} 15) / 4)$ floats.
+For an address with remainder 4 B, \texttt{(16 − 4) \& 15 = 12 B} remain, and \texttt{12 B ÷ 4 B/float = 3 floats}.
+
+Example: \texttt{n = 1,000,003 floats}, and both \texttt{x} and \texttt{y} have remainder 4 B. The head is 3 floats.
+The rest is \texttt{1,000,003 − 3 = 1,000,000 floats}, which is \texttt{1,000,000 ÷ 4 = 250,000} 16 B vectors with a tail of 0 floats.
+
+With different offsets, head peeling cannot fix the alignment.
+Say \texttt{in} is on a 16 B boundary, and \texttt{out} is 4 B off.
+
+After you peel k elements, \texttt{in} has moved \texttt{4k B} and \texttt{out} has moved \texttt{4k + 4 B}.
+No k makes both a multiple of 16, so copy everything with scalar code.
+
+\begin{lstlisting}[language=Python,title={peel\_copy.py · CuTe Python host head-peel + 128-bit vector body}]
+def launch_copy(x: torch.Tensor, y: torch.Tensor):
+    a, b, n = x.data_ptr(), y.data_ptr(), x.numel()
+    vec_ok = ((a - b) & 15) == 0 and (a & 3) == 0          # both pointers share the same 16 B offset
+    head = (((16 - (a & 15)) & 15) // 4) if vec_ok else 0  # floats to the next 16 B boundary (0..3)
+    head = min(head, n)
+    if head:
+        y[:head].copy_(x[:head])                           # tiny scalar head (<= 3 floats)
+    if vec_ok and head < n:
+        mx = from_dlpack(x[head:], assumed_align=16).mark_layout_dynamic()
+        my = from_dlpack(y[head:], assumed_align=16).mark_layout_dynamic()
+        cute.compile(launch_copy_vec128, mx, my)(mx, my)   # 128-bit body + predicated tail
+    elif not vec_ok:
+        mx, my = from_dlpack(x), from_dlpack(y)
+        cute.compile(launch_copy_scalar, mx, my, cutlass.Int32(n), cutlass.Int32(grid_for(n)))(
+            mx, my, cutlass.Int32(n), cutlass.Int32(grid_for(n))
+        )
+\end{lstlisting}
+
+\textbf{Common wrong turn.} There are two errors.
+The first keeps a 32-bit \texttt{Int32} index \texttt{i = bidx * bdim + tidx} past $2^{31} - 1$.
+
+The second widens \emph{after} multiplying, as in \texttt{cutlass.Int64(bidx * bdim)}: the multiplication overflows in 32-bit \texttt{Int32} first, so widening afterward cannot repair the wrapped value.
+
+Widen before you multiply—\texttt{cutlass.Int64(bidx) * bdim + tidx} (section~\ref{ch02:indexing}).
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{“The sums differ by 15 \%”: an honest comparison of three float summation orders}
+\label{ch02:p07}
+A CI job turned red.
+It compares the sum of \texttt{$2^{24}$ = 16,777,216} \texttt{Float32} values, all equal to \texttt{Float32(0.1)}, from three implementations.
+
+The \texttt{Float32} representation of \texttt{0.1} is exactly \texttt{0.10000000149011612}, the closest binary32 value to $0.1$.
+
+\begin{lstlisting}[title={CI log}]
+A  single-thread sequential loop (float32 accumulator) : 1935089.0
+B  arch.atomic_add per thread (float32)                 : 1935089.0 (same as A)
+C  fixed binary tree (float32)                          : 1677721.625
+R  float64 reference                                    : 1677721.625
+\end{lstlisting}
+
+Questions.
+(a) What is the exact sum, and by how many \% is A wrong?
+(b) Explain with the float32 spacing (ulp) why A is wrong by \emph{more}, not less.
+
+(c) Why is C exactly right?
+(d) How do you fix the comparison rule of the CI?
+
+\begin{solution}
+\textbf{(a)} To get the exact sum, first learn which number \texttt{Float32(0.1)} really is in binary32.
+A float32 stores a significand (the digits of the number) with 24 binary digits, at most $2^{24}$ − 1 = 16,777,215.
+
+The number 0.1 lies between $2^{-4}$ (= 0.0625) and $2^{-3}$ (= 0.125), so the leading 1 sits at the $2^{-4}$ place.
+To turn the 24 digits (from $2^{-4}$ down to $2^{-27}$) into an integer, multiply by $2^{27}$.
+
+0.1 × $2^{27}$ = 13,421,772.8, and the nearest integer is 13,421,773.
+So \texttt{Float32(0.1)} is exactly 13,421,773 × $2^{-27}$.
+
+The sum of $2^{24}$ copies is 13,421,773 × $2^{-27}$ × $2^{24}$ = 13,421,773 × $2^{-3}$ = 13,421,773 ÷ 8 = \textbf{1,677,721.625}.
+This value has no unit, because it is a plain real number.
+
+Now the error of A. The difference is A minus the exact sum: 1,935,089.0 − 1,677,721.625 = 257,367.375.
+
+The relative error is this difference divided by the exact sum: 257,367.375 ÷ 1,677,721.625 = 0.15340, which is 15.34 \%.
+
+\textbf{A is 15.34 \% larger than the exact sum (+15.34 \%).}
+
+\textbf{(b)} A float32 can store values only on a grid with a fixed gap.
+The gap between two neighboring grid points is the ulp (unit in the last place).
+When the accumulator grows, the gap grows.
+
+The result of adding 0.1 rounds to a multiple of the gap.
+So a large gap changes the amount that each add contributes.
+
+A float32 stores a number as 1.xxxx… × $2^{e}$. Its fraction has 23 binary digits after the point, where e = $\lfloor \log_2 s\rfloor$.
+
+So near a value s the gap is ulp(s) = $2^{\lfloor \log_2 s\rfloor - 23}$.
+If the accumulator lies in [$2^{19}$, $2^{20}$) = [524,288, 1,048,576), then $\lfloor \log_2 s\rfloor$ = 19 and ulp = $2^{-4}$ = 0.0625.
+
+In this range, adding 0.1 means 0.1 ÷ 0.0625 = 1.6.
+The value 1.6 rounds to the nearest integer 2, so each add contributes 2 × 0.0625 = 0.125.
+That is (0.125 − 0.1) ÷ 0.1 = 25 \% more than 0.1.
+
+In [$2^{20}$, $2^{21}$) = [1,048,576, 2,097,152) the ulp is $2^{-3}$ = 0.125.
+Then 0.1 ÷ 0.125 = 0.8 rounds to 1, so 0.125 is added.
+
+From $2^{21}$ on, the ulp is $2^{-2}$ = 0.25.
+Then 0.1 ÷ 0.25 = 0.4 rounds to 0, so nothing is added, and the accumulator stops.
+
+In lower ranges the contribution is a little too small instead.
+For example, in [$2^{18}$, $2^{19}$) the ulp is $2^{-5}$ = 0.03125, and 0.1 ÷ 0.03125 = 3.2 rounds to 3, so 0.09375 is added.
+
+After 5,490,807 additions the accumulator is still below $2^{19}$ (= 524,288).
+The next addition crosses $2^{19}$. Adding exactly 0.1 would take about 5.24 million additions, so rounding in each range makes the sum take a different path.
+
+So the last 11,286,409 of the $2^{24}$ = 16,777,216 additions (about 67 \%) run at or above that level.
+Each of them adds 0.125 or less, so the final sum leans too high.
+
+You can see the same effect if you start at 1 and double the value.
+The first value where adding 0.1 changes nothing is 2,097,152 = $2^{21}$.
+
+In short, when you add a small number to a big one, the small number is cut or inflated to fit the gap.
+The error grows as the accumulator grows.
+
+\textbf{A is wrong by so much because the gap (ulp) grows with the accumulator. 0.1 is inflated to 0.125, and after $2^{21}$ nothing is added.}
+
+\textbf{(c)} C is a binary tree that adds only partial sums of equal size.
+The tree adds 2 elements, then adds 2 of those results, and so on.
+Each level halves the count.
+
+A partial sum at level k is the sum of $2^{k}$ elements.
+All elements equal \texttt{Float32(0.1)}, so its value is $2^{k} \times 13{,}421{,}773 \times 2^{-27}$.
+
+The integer 13,421,773 fits in 24 digits.
+Multiplying by $2^{k}$ changes only the exponent, so the 24-digit significand stays exact.
+So no level rounds anything.
+
+The last level (k = 24) gives 13,421,773 × $2^{24}$ × $2^{-27}$ = 1,677,721.625.
+This equals the exact sum, so the error is 0.
+
+For general input, the error of a tree grows with the number of levels.
+In a tree sum, each element passes through at most $\log_2 N$ roundings, which is the height of the tree.
+
+So for general input the bound on the absolute error is $|v - R| \le u \log_2 N \sum_{i} |x_i|$, where $N$ is the element count and $\sum_{i} |x_i|$ is the sum of the absolute values.
+The relative error is this bound divided by $|\sum_i x_i|$, so it grows when the terms cancel.
+A float32 has 23 binary digits after the point, so the relative size of one ulp in the form 1.xxxx… is $2^{-23}$.
+
+Rounding to the nearest value errs by at most half of that.
+So one rounding has a maximum relative error of u = (1/2) × $2^{-23}$ = $2^{-24}$ ≈ 5.96 × $10^{-8}$ (no unit).
+
+For N = $2^{24}$, $\log_2 N$ = 24, and the bound is 24 × 5.96 × $10^{-8}$ ≈ 1.4 × $10^{-6}$. The sequential bound is N · u · $\Sigma|x_{i}|$ with N · u = $2^{24}$ × $2^{-24}$ = 1.
+That bound needs N · u < 1 to be meaningful, so here it only says that the error can reach the full size of $\Sigma|x_{i}|$. The tree bound for this input, about 1.4 × $10^{-6}$, is far smaller.
+
+\textbf{C has no rounding at all, so it is exact.
+For general input the tree bound is about 1.4 × $10^{-6}$ times $\Sigma|x_{i}|$.}
+
+The tree bound fails for cancelling inputs.
+In float32, the pairwise sum of [1e20, 1, −1e20, 1] is 0, but the exact sum of the stored inputs is 2, so the relative error is 1 (100 \%).
+
+\textbf{(d)} Look at B first.
+B adds each element with \texttt{arch.atomic\_add}.
+All elements have the same value \texttt{Float32(0.1)}, so whatever order the atomics run in, the accumulator passes through the same sequence of values.
+
+So B gives the same 1,935,089.0 as A, which is +15.34 \%.
+B changes from run to run only when the added values differ in size.
+
+Float addition is not associative, so a different add order gives a different result.
+For example, in float32, ($10^{8}$ + (−$10^{8}$)) + 1 = 1, but $10^{8}$ + (−$10^{8}$ + 1) = 0 (section~\ref{ch02:atomics}).
+
+Fix the CI comparison rule as follows.
+Below, v is the sum from the implementation, and R is the float64 reference sum.
+
+(i) Use the sum computed in float64 as the reference.
+If the values have mixed signs, use an exact summation method.
+
+(ii) Compare only tree implementations with the bound $|v - R| \le 2\text{e-}6 \sum_i |x_i|$.
+The factor 2e-6 is the tree bound of about 1.4 × $10^{-6}$ plus some margin.
+For inputs that do not cancel, $\Sigma|x_{i}|$ ≈ |R|, so this is a relative tolerance.
+
+The scale in the bound is $\Sigma|x_{i}|$, not the sum itself.
+So for inputs with mixed signs, where the sum almost cancels, $\Sigma|x_{i}|$ is much larger than |R|, and the tolerance must follow it.
+Write the reason for the tolerance down as the bound formula.
+
+Do not apply this 2e-6 rule to the per-element \texttt{arch.atomic\_add} version (B).
+B behaves like the sequential sum and gives +15.34 \%.
+
+For such an implementation, first build CTA or tree partial sums and then call \texttt{arch.atomic\_add}, or accumulate in \texttt{Float64}.
+Give it its own contract.
+
+(iii) Check bit-exact equality only when you run the fixed tree kernel twice on the same input with the same configuration.
+
+(iv) Remove the sequential single-thread sum (A) from the CI reference, because it is an example of a bad order and not a reference.
+Determinism is covered in depth in \xref{ch11:determinism}{Chapter 5, section 7}.
+
+\textbf{Result: the CI reference is the float64 sum.
+Compare only tree implementations with the bound 2e-6 · $\Sigma|x_{i}|$. Compare per-element atomic implementations under a different contract.}
+
+\textbf{Common wrong turn.} Comparing A with C and asking “which one is right” is a mistake.
+The reference is the float64 sum, not another implementation.
+
+Another wrong idea is that the sequential sum is simple, so it must be right.
+The simplest order can be the order with the largest error.
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch02:summary}
+
+Every pattern in this chapter starts with one question: \textbf{how many 32 B sectors and 128 B cache lines do the 32 lane addresses of one warp instruction touch?}
+Unit-stride aligned accesses pack into 4 sectors (1 line), whereas strides $\ge 8$, unaligned row pitches, and single-field AoS reads inflate traffic up to $8\times$; 128-bit \texttt{TiledCopy} transfers quarter instruction issue and per-SM request queues provided base pointers satisfy 16 B alignment and out-of-range tails are predicated via \texttt{make\_identity\_tensor} + \texttt{cute.elem\_less}.
+Inside an SM, \texttt{arch.shuffle\_sync\_*} collectives replace SMEM barriers for intra-warp reductions and 5-step Hillis-Steele warp scans (129 adds at $W=32$ vs.\ 62 adds in work-efficient two-sweep Blelloch CTA scans) provided all 32 lanes converge, while warp/CTA pre-aggregation eliminates L2 \texttt{arch.atomic\_add} serialization and bounds non-associative FP32 drift.
+
+\label{ch02:bridge}
+\begin{callout}{Bridge to the next chapter}
+Part II opens in \xref{ch03:pipeline}{Chapter 4} by dropping beneath \texttt{@cute.kernel} to the multi-stage compilation pipeline (\texttt{Python -> MLIR -> NVVM -> PTX -> SM103 SASS})—inspecting emitted \texttt{LDG.E.128}, \texttt{SHFL}, \texttt{cp.async}, \texttt{mbarrier} byte-parity signals, and generic vs.\ asynchronous memory proxies (\xref{ch03:proxy}{Chapter 4, section 8})—followed by systematic \texttt{nsys}, \texttt{ncu}, \texttt{compute-sanitizer}, and bitwise-determinism triage in \xref{ch11:measure}{Chapter 5}.
+\end{callout}
+
+\section{Further reading}\label{ch02:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html}{NVIDIA}{CUDA Programming Guide: Writing CUDA Kernels}{The original text on the 32 B transaction, the 12.5 \% worst case, and the advice on atomics.
+Compare the callout in section~\ref{ch02:transactions} and section~\ref{ch02:atomics} with this page.}
+\refcard{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{NVIDIA}{CUDA C++ Best Practices Guide}{The source for 4 segments when aligned and 5 when misaligned, the 256 B alignment of cudaMalloc, and the efficiency table by stride.}
+\refcard{https://developer.nvidia.com/blog/cuda-pro-tip-increase-performance-with-vectorized-memory-access/}{NVIDIA}{CUDA Pro Tip: Increase Performance with Vectorized Memory Access}{LDG.E.128, 4 times fewer instructions, the alignment rule, and the register pressure warning in one post (section~\ref{ch02:vector}).}
+\refcard{https://developer.nvidia.com/blog/using-cuda-warp-level-primitives/}{NVIDIA (Yuan Lin, Vinod Grover)}{Using CUDA Warp-Level Primitives}{The main source for section~\ref{ch02:shuffle}: the shuffle mask rules, the \_\_activemask trap, and independent thread scheduling.}
+\refcard{https://developer.nvidia.com/blog/faster-parallel-reductions-kepler/}{NVIDIA (Justin Luitjens)}{Faster Parallel Reductions on Kepler}{Shuffle-based warp and CTA reduction code, and the warning that the atomic variants are not deterministic (section~\ref{ch02:shuffle}).}
+\refcard{https://developer.nvidia.com/gpugems/gpugems3/part-vi-gpu-computing/chapter-39-parallel-prefix-sum-scan-cuda}{Harris, Sengupta, Owens (NVIDIA)}{GPU Gems 3 Ch.39: Parallel Prefix Sum (Scan) with CUDA}{The original text on Hillis-Steele, the Blelloch up-sweep and down-sweep, the 2(n−1) additions, and bank conflicts (section~\ref{ch02:scan}).}
+\refcard{https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf}{NVIDIA}{Optimizing Parallel Reduction in CUDA (Mark Harris)}{A classic slide deck (2007) that optimizes an SMEM tree reduction step by step.
+It has no shuffle step.}
+\refcard{https://siboehm.com/articles/22/CUDA-MMM}{Simon Boehm}{How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance}{Measurements that show how much coalescing alone changes the speed of a matrix multiply kernel.}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/index.html}{NVIDIA}{CUDA Programming Guide}{The official definitions of warp, the memory hierarchy, synchronization, and the shuffle and atomic functions.
+It is the dictionary for this whole chapter.}
+\refcard{https://github.com/NVIDIA/cuda-samples}{NVIDIA}{NVIDIA cuda-samples}{Runnable reference code for shuffle and reduction.
+Compare it with the lab of this chapter.}
+\end{refcards}
+

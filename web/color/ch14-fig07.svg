@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 810 374" role="img" aria-label="Decision tree for selecting among torch.matmul/SDPA, CuTe DSL, Triton, Helion, cuTile/TileLang, and cuda.core" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <defs>
+    <marker id="ar14" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0 L7,3.5 L0,7 z" fill="#4b5563"/>
+    </marker>
+  </defs>
+  <rect x="18" y="18" width="336" height="40" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="186" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Standard GEMM or SDPA op?</text>
+  <line x1="356" y1="38" x2="422" y2="38" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="389" y="32" text-anchor="middle" font-size="11" fill="#4b5563">yes</text>
+  <rect x="426" y="18" width="366" height="40" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="609" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">torch.matmul (cuBLAS) / PyTorch SDPA</text>
+  <line x1="186" y1="58" x2="186" y2="76" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="196" y="71" font-size="11" fill="#4b5563">no</text>
+  <rect x="18" y="78" width="336" height="40" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="186" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Need explicit tcgen05, TMA &amp; TMEM control?</text>
+  <line x1="356" y1="98" x2="422" y2="98" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="389" y="92" text-anchor="middle" font-size="11" fill="#4b5563">yes</text>
+  <rect x="426" y="78" width="366" height="40" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+  <text x="609" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">CuTe DSL (cutlass.cute)</text>
+  <line x1="186" y1="118" x2="186" y2="136" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="196" y="131" font-size="11" fill="#4b5563">no</text>
+  <rect x="18" y="138" width="336" height="40" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="186" y="162" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Must run on both NVIDIA and AMD GPUs?</text>
+  <line x1="356" y1="158" x2="422" y2="158" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="389" y="152" text-anchor="middle" font-size="11" fill="#4b5563">yes</text>
+  <rect x="426" y="138" width="366" height="40" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="609" y="162" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Triton (@triton.jit)</text>
+  <line x1="186" y1="178" x2="186" y2="196" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="196" y="191" font-size="11" fill="#4b5563">no</text>
+  <rect x="18" y="198" width="336" height="40" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="186" y="222" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Large tile/stage config space to autotune?</text>
+  <line x1="356" y1="218" x2="422" y2="218" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="389" y="212" text-anchor="middle" font-size="11" fill="#4b5563">yes</text>
+  <rect x="426" y="198" width="366" height="40" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="609" y="222" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Helion (@helion.kernel autotune)</text>
+  <line x1="186" y1="238" x2="186" y2="256" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="196" y="251" font-size="11" fill="#4b5563">no</text>
+  <rect x="18" y="258" width="336" height="40" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="186" y="282" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Calling an existing .cu kernel unchanged?</text>
+  <line x1="356" y1="278" x2="422" y2="278" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="389" y="272" text-anchor="middle" font-size="11" fill="#4b5563">yes</text>
+  <rect x="426" y="258" width="366" height="40" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="609" y="282" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">cuda.core: launch the .cu from Python</text>
+  <line x1="186" y1="298" x2="186" y2="316" stroke="#4b5563" stroke-width="1.5" marker-end="url(#ar14)"/>
+  <text x="196" y="311" font-size="11" fill="#4b5563">no</text>
+  <rect x="18" y="318" width="444" height="42" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="240" y="343" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Prototype in Triton, then time cuTile / TileLang on your shape</text>
+</svg>

@@ -1,0 +1,297 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 694 392" role="img" aria-label="TV layout of the C accumulator of the SM80 16x8x16 MMA. It shows which lane and which value number own each cell of the 16x8 tile" style="color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<defs><rect id="c5t" width="76" height="19" rx="3"/></defs>
+<g font-size="12" fill="currentColor">
+<text x="50" y="18" font-family="'JetBrains Mono',Menlo,Consolas,monospace">LayoutC_TV = ((4,8),(2,2)):((32,1),(16,8))  →  16×8 tile, offset = m + 16·n (column-major)</text>
+<text x="50" y="34" font-size="11" fill="#4b5563">cell = T(lane)·V(value).  Same color = same lane%4</text>
+</g><g text-anchor="middle" fill="#4b5563" font-size="10">
+<text x="89" y="44">n=0</text>
+<text x="167" y="44">n=1</text>
+<text x="245" y="44">n=2</text>
+<text x="323" y="44">n=3</text>
+<text x="401" y="44">n=4</text>
+<text x="479" y="44">n=5</text>
+<text x="557" y="44">n=6</text>
+<text x="635" y="44">n=7</text>
+<text x="32" y="61">m=0</text>
+<text x="32" y="82">m=1</text>
+<text x="32" y="103">m=2</text>
+<text x="32" y="124">m=3</text>
+<text x="32" y="145">m=4</text>
+<text x="32" y="166">m=5</text>
+<text x="32" y="187">m=6</text>
+<text x="32" y="208">m=7</text>
+<text x="32" y="229">m=8</text>
+<text x="32" y="250">m=9</text>
+<text x="32" y="271">m=10</text>
+<text x="32" y="292">m=11</text>
+<text x="32" y="313">m=12</text>
+<text x="32" y="334">m=13</text>
+<text x="32" y="355">m=14</text>
+<text x="32" y="376">m=15</text>
+</g>
+<g fill="#1e40af" stroke="#1e40af" fill-opacity="0.15">
+<use href="#c5t" x="51" y="47" fill-opacity="0.4"/>
+<use href="#c5t" x="129" y="47" fill-opacity="0.4"/>
+<use href="#c5t" x="51" y="68"/>
+<use href="#c5t" x="129" y="68"/>
+<use href="#c5t" x="51" y="89"/>
+<use href="#c5t" x="129" y="89"/>
+<use href="#c5t" x="51" y="110"/>
+<use href="#c5t" x="129" y="110"/>
+<use href="#c5t" x="51" y="131"/>
+<use href="#c5t" x="129" y="131"/>
+<use href="#c5t" x="51" y="152"/>
+<use href="#c5t" x="129" y="152"/>
+<use href="#c5t" x="51" y="173"/>
+<use href="#c5t" x="129" y="173"/>
+<use href="#c5t" x="51" y="194"/>
+<use href="#c5t" x="129" y="194"/>
+<use href="#c5t" x="51" y="215" fill-opacity="0.4"/>
+<use href="#c5t" x="129" y="215" fill-opacity="0.4"/>
+<use href="#c5t" x="51" y="236"/>
+<use href="#c5t" x="129" y="236"/>
+<use href="#c5t" x="51" y="257"/>
+<use href="#c5t" x="129" y="257"/>
+<use href="#c5t" x="51" y="278"/>
+<use href="#c5t" x="129" y="278"/>
+<use href="#c5t" x="51" y="299"/>
+<use href="#c5t" x="129" y="299"/>
+<use href="#c5t" x="51" y="320"/>
+<use href="#c5t" x="129" y="320"/>
+<use href="#c5t" x="51" y="341"/>
+<use href="#c5t" x="129" y="341"/>
+<use href="#c5t" x="51" y="362"/>
+<use href="#c5t" x="129" y="362"/>
+</g>
+<g fill="#15803d" stroke="#15803d" fill-opacity="0.15">
+<use href="#c5t" x="207" y="47"/>
+<use href="#c5t" x="285" y="47"/>
+<use href="#c5t" x="207" y="68"/>
+<use href="#c5t" x="285" y="68"/>
+<use href="#c5t" x="207" y="89"/>
+<use href="#c5t" x="285" y="89"/>
+<use href="#c5t" x="207" y="110"/>
+<use href="#c5t" x="285" y="110"/>
+<use href="#c5t" x="207" y="131"/>
+<use href="#c5t" x="285" y="131"/>
+<use href="#c5t" x="207" y="152"/>
+<use href="#c5t" x="285" y="152"/>
+<use href="#c5t" x="207" y="173"/>
+<use href="#c5t" x="285" y="173"/>
+<use href="#c5t" x="207" y="194"/>
+<use href="#c5t" x="285" y="194"/>
+<use href="#c5t" x="207" y="215"/>
+<use href="#c5t" x="285" y="215"/>
+<use href="#c5t" x="207" y="236"/>
+<use href="#c5t" x="285" y="236"/>
+<use href="#c5t" x="207" y="257"/>
+<use href="#c5t" x="285" y="257"/>
+<use href="#c5t" x="207" y="278"/>
+<use href="#c5t" x="285" y="278"/>
+<use href="#c5t" x="207" y="299"/>
+<use href="#c5t" x="285" y="299"/>
+<use href="#c5t" x="207" y="320"/>
+<use href="#c5t" x="285" y="320"/>
+<use href="#c5t" x="207" y="341"/>
+<use href="#c5t" x="285" y="341"/>
+<use href="#c5t" x="207" y="362"/>
+<use href="#c5t" x="285" y="362"/>
+</g>
+<g fill="#b45309" stroke="#b45309" fill-opacity="0.15">
+<use href="#c5t" x="363" y="47"/>
+<use href="#c5t" x="441" y="47"/>
+<use href="#c5t" x="363" y="68"/>
+<use href="#c5t" x="441" y="68"/>
+<use href="#c5t" x="363" y="89"/>
+<use href="#c5t" x="441" y="89"/>
+<use href="#c5t" x="363" y="110"/>
+<use href="#c5t" x="441" y="110"/>
+<use href="#c5t" x="363" y="131"/>
+<use href="#c5t" x="441" y="131"/>
+<use href="#c5t" x="363" y="152"/>
+<use href="#c5t" x="441" y="152"/>
+<use href="#c5t" x="363" y="173"/>
+<use href="#c5t" x="441" y="173"/>
+<use href="#c5t" x="363" y="194"/>
+<use href="#c5t" x="441" y="194"/>
+<use href="#c5t" x="363" y="215"/>
+<use href="#c5t" x="441" y="215"/>
+<use href="#c5t" x="363" y="236"/>
+<use href="#c5t" x="441" y="236"/>
+<use href="#c5t" x="363" y="257"/>
+<use href="#c5t" x="441" y="257"/>
+<use href="#c5t" x="363" y="278"/>
+<use href="#c5t" x="441" y="278"/>
+<use href="#c5t" x="363" y="299"/>
+<use href="#c5t" x="441" y="299"/>
+<use href="#c5t" x="363" y="320"/>
+<use href="#c5t" x="441" y="320"/>
+<use href="#c5t" x="363" y="341"/>
+<use href="#c5t" x="441" y="341"/>
+<use href="#c5t" x="363" y="362"/>
+<use href="#c5t" x="441" y="362"/>
+</g>
+<g fill="#5b21b6" stroke="#5b21b6" fill-opacity="0.15">
+<use href="#c5t" x="519" y="47"/>
+<use href="#c5t" x="597" y="47"/>
+<use href="#c5t" x="519" y="68"/>
+<use href="#c5t" x="597" y="68"/>
+<use href="#c5t" x="519" y="89"/>
+<use href="#c5t" x="597" y="89"/>
+<use href="#c5t" x="519" y="110"/>
+<use href="#c5t" x="597" y="110"/>
+<use href="#c5t" x="519" y="131"/>
+<use href="#c5t" x="597" y="131"/>
+<use href="#c5t" x="519" y="152"/>
+<use href="#c5t" x="597" y="152"/>
+<use href="#c5t" x="519" y="173"/>
+<use href="#c5t" x="597" y="173"/>
+<use href="#c5t" x="519" y="194"/>
+<use href="#c5t" x="597" y="194"/>
+<use href="#c5t" x="519" y="215"/>
+<use href="#c5t" x="597" y="215"/>
+<use href="#c5t" x="519" y="236"/>
+<use href="#c5t" x="597" y="236"/>
+<use href="#c5t" x="519" y="257"/>
+<use href="#c5t" x="597" y="257"/>
+<use href="#c5t" x="519" y="278"/>
+<use href="#c5t" x="597" y="278"/>
+<use href="#c5t" x="519" y="299"/>
+<use href="#c5t" x="597" y="299"/>
+<use href="#c5t" x="519" y="320"/>
+<use href="#c5t" x="597" y="320"/>
+<use href="#c5t" x="519" y="341"/>
+<use href="#c5t" x="597" y="341"/>
+<use href="#c5t" x="519" y="362"/>
+<use href="#c5t" x="597" y="362"/>
+</g>
+<g text-anchor="middle" fill="currentColor" font-size="10" font-family="'JetBrains Mono',Menlo,Consolas,monospace">
+<text x="89" y="61">T0·V0</text>
+<text x="167" y="61">T0·V1</text>
+<text x="245" y="61">T1·V0</text>
+<text x="323" y="61">T1·V1</text>
+<text x="401" y="61">T2·V0</text>
+<text x="479" y="61">T2·V1</text>
+<text x="557" y="61">T3·V0</text>
+<text x="635" y="61">T3·V1</text>
+<text x="89" y="82">T4·V0</text>
+<text x="167" y="82">T4·V1</text>
+<text x="245" y="82">T5·V0</text>
+<text x="323" y="82">T5·V1</text>
+<text x="401" y="82">T6·V0</text>
+<text x="479" y="82">T6·V1</text>
+<text x="557" y="82">T7·V0</text>
+<text x="635" y="82">T7·V1</text>
+<text x="89" y="103">T8·V0</text>
+<text x="167" y="103">T8·V1</text>
+<text x="245" y="103">T9·V0</text>
+<text x="323" y="103">T9·V1</text>
+<text x="401" y="103">T10·V0</text>
+<text x="479" y="103">T10·V1</text>
+<text x="557" y="103">T11·V0</text>
+<text x="635" y="103">T11·V1</text>
+<text x="89" y="124">T12·V0</text>
+<text x="167" y="124">T12·V1</text>
+<text x="245" y="124">T13·V0</text>
+<text x="323" y="124">T13·V1</text>
+<text x="401" y="124">T14·V0</text>
+<text x="479" y="124">T14·V1</text>
+<text x="557" y="124">T15·V0</text>
+<text x="635" y="124">T15·V1</text>
+<text x="89" y="145">T16·V0</text>
+<text x="167" y="145">T16·V1</text>
+<text x="245" y="145">T17·V0</text>
+<text x="323" y="145">T17·V1</text>
+<text x="401" y="145">T18·V0</text>
+<text x="479" y="145">T18·V1</text>
+<text x="557" y="145">T19·V0</text>
+<text x="635" y="145">T19·V1</text>
+<text x="89" y="166">T20·V0</text>
+<text x="167" y="166">T20·V1</text>
+<text x="245" y="166">T21·V0</text>
+<text x="323" y="166">T21·V1</text>
+<text x="401" y="166">T22·V0</text>
+<text x="479" y="166">T22·V1</text>
+<text x="557" y="166">T23·V0</text>
+<text x="635" y="166">T23·V1</text>
+<text x="89" y="187">T24·V0</text>
+<text x="167" y="187">T24·V1</text>
+<text x="245" y="187">T25·V0</text>
+<text x="323" y="187">T25·V1</text>
+<text x="401" y="187">T26·V0</text>
+<text x="479" y="187">T26·V1</text>
+<text x="557" y="187">T27·V0</text>
+<text x="635" y="187">T27·V1</text>
+<text x="89" y="208">T28·V0</text>
+<text x="167" y="208">T28·V1</text>
+<text x="245" y="208">T29·V0</text>
+<text x="323" y="208">T29·V1</text>
+<text x="401" y="208">T30·V0</text>
+<text x="479" y="208">T30·V1</text>
+<text x="557" y="208">T31·V0</text>
+<text x="635" y="208">T31·V1</text>
+<text x="89" y="229">T0·V2</text>
+<text x="167" y="229">T0·V3</text>
+<text x="245" y="229">T1·V2</text>
+<text x="323" y="229">T1·V3</text>
+<text x="401" y="229">T2·V2</text>
+<text x="479" y="229">T2·V3</text>
+<text x="557" y="229">T3·V2</text>
+<text x="635" y="229">T3·V3</text>
+<text x="89" y="250">T4·V2</text>
+<text x="167" y="250">T4·V3</text>
+<text x="245" y="250">T5·V2</text>
+<text x="323" y="250">T5·V3</text>
+<text x="401" y="250">T6·V2</text>
+<text x="479" y="250">T6·V3</text>
+<text x="557" y="250">T7·V2</text>
+<text x="635" y="250">T7·V3</text>
+<text x="89" y="271">T8·V2</text>
+<text x="167" y="271">T8·V3</text>
+<text x="245" y="271">T9·V2</text>
+<text x="323" y="271">T9·V3</text>
+<text x="401" y="271">T10·V2</text>
+<text x="479" y="271">T10·V3</text>
+<text x="557" y="271">T11·V2</text>
+<text x="635" y="271">T11·V3</text>
+<text x="89" y="292">T12·V2</text>
+<text x="167" y="292">T12·V3</text>
+<text x="245" y="292">T13·V2</text>
+<text x="323" y="292">T13·V3</text>
+<text x="401" y="292">T14·V2</text>
+<text x="479" y="292">T14·V3</text>
+<text x="557" y="292">T15·V2</text>
+<text x="635" y="292">T15·V3</text>
+<text x="89" y="313">T16·V2</text>
+<text x="167" y="313">T16·V3</text>
+<text x="245" y="313">T17·V2</text>
+<text x="323" y="313">T17·V3</text>
+<text x="401" y="313">T18·V2</text>
+<text x="479" y="313">T18·V3</text>
+<text x="557" y="313">T19·V2</text>
+<text x="635" y="313">T19·V3</text>
+<text x="89" y="334">T20·V2</text>
+<text x="167" y="334">T20·V3</text>
+<text x="245" y="334">T21·V2</text>
+<text x="323" y="334">T21·V3</text>
+<text x="401" y="334">T22·V2</text>
+<text x="479" y="334">T22·V3</text>
+<text x="557" y="334">T23·V2</text>
+<text x="635" y="334">T23·V3</text>
+<text x="89" y="355">T24·V2</text>
+<text x="167" y="355">T24·V3</text>
+<text x="245" y="355">T25·V2</text>
+<text x="323" y="355">T25·V3</text>
+<text x="401" y="355">T26·V2</text>
+<text x="479" y="355">T26·V3</text>
+<text x="557" y="355">T27·V2</text>
+<text x="635" y="355">T27·V3</text>
+<text x="89" y="376">T28·V2</text>
+<text x="167" y="376">T28·V3</text>
+<text x="245" y="376">T29·V2</text>
+<text x="323" y="376">T29·V3</text>
+<text x="401" y="376">T30·V2</text>
+<text x="479" y="376">T30·V3</text>
+<text x="557" y="376">T31·V2</text>
+<text x="635" y="376">T31·V3</text>
+</g></svg>

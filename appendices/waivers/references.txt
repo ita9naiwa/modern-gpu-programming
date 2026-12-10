@@ -1,0 +1,5 @@
+# kind | key | reason (UI-only differences, max 10 lines)
+text | This page uses JavaScript to show the source list | noscript notice of the web page
+text | Difficulty | filter-bar label of the web page
+text | Tags (most used first) | filter-bar label of the web page
+text | No sources match these filters | empty-filter message of the web page

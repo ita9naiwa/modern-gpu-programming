@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 336" role="img" aria-label="Evidence-driven framework selection ladder on Blackwell" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="820" height="336" fill="#ffffff"/>
+  <defs>
+    <marker id="ar10d" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#111827"/></marker>
+    <marker id="ar10dm" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#64748b"/></marker>
+  </defs>
+  <!-- Top row: Rungs 0 -> 1 -> 2 -->
+  <g font-size="11.5" fill="#111827">
+    <rect x="16" y="14" width="204" height="50" rx="8" fill="#dbeafe" stroke="#1e40af"/>
+    <text x="118" y="35" text-anchor="middle" font-weight="700">0 Profile + Roofline</text>
+    <text x="118" y="51" text-anchor="middle" fill="#4b5563" font-size="10.5">memory vs compute vs launch</text>
+
+    <rect x="260" y="14" width="204" height="50" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="362" y="35" text-anchor="middle" font-weight="700">1 PyTorch + libraries</text>
+    <text x="362" y="51" text-anchor="middle" fill="#4b5563" font-size="10.5">cuBLASLt, SDPA, F.rms_norm</text>
+
+    <rect x="504" y="14" width="208" height="50" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="608" y="35" text-anchor="middle" font-weight="700">2 torch.compile</text>
+    <text x="608" y="51" text-anchor="middle" fill="#4b5563" font-size="10.5">Inductor fusion + CUDAGraph</text>
+
+    <!-- Bottom row: Rung 3 -> Rung 4 (Primary Top Blackwell Rung) + side escape hatch -->
+    <rect x="110" y="116" width="220" height="52" rx="8" fill="#fef3c7" stroke="#b45309"/>
+    <text x="220" y="137" text-anchor="middle" font-weight="700">3 Triton (tile Python)</text>
+    <text x="220" y="154" text-anchor="middle" fill="#4b5563" font-size="10.5">block fusion + custom_op</text>
+
+    <rect x="372" y="116" width="252" height="52" rx="8" fill="#dcfce7" stroke="#15803d" stroke-width="1.8"/>
+    <text x="498" y="137" text-anchor="middle" font-weight="700" fill="#15803d">4 CuTe Python (CuTe DSL)</text>
+    <text x="498" y="154" text-anchor="middle" fill="#111827" font-size="10.5">Layouts, TiledCopy, TMA, tcgen05</text>
+
+    <rect x="664" y="116" width="140" height="52" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="4 3"/>
+    <text x="734" y="137" text-anchor="middle" font-weight="600" fill="#4b5563" font-size="11">C++ / inline PTX</text>
+    <text x="734" y="154" text-anchor="middle" fill="#64748b" font-size="10">unwrapped ABI only</text>
+  </g>
+
+  <!-- Arrows -->
+  <g stroke="#111827" stroke-width="1.4" fill="none">
+    <line x1="222" y1="39" x2="258" y2="39" marker-end="url(#ar10d)"/>
+    <line x1="466" y1="39" x2="502" y2="39" marker-end="url(#ar10d)"/>
+    <path d="M608,66 L608,90 L220,90 L220,114" marker-end="url(#ar10d)"/>
+    <line x1="332" y1="142" x2="370" y2="142" marker-end="url(#ar10d)"/>
+  </g>
+  <line x1="626" y1="142" x2="662" y2="142" stroke="#64748b" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#ar10dm)"/>
+
+  <g font-size="10.5" fill="#4b5563">
+    <text x="594" y="83" text-anchor="end">Inductor misses cross-boundary fusion or hits unavoidable graph breaks</text>
+    <text x="220" y="185" text-anchor="middle">portable tile kernels</text>
+    <text x="498" y="185" text-anchor="middle" fill="#15803d" font-weight="600">primary full-control rung on Blackwell</text>
+    <text x="734" y="185" text-anchor="middle" fill="#64748b">escape hatch</text>
+  </g>
+
+  <rect x="16" y="204" width="788" height="118" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <g font-size="11" fill="#111827">
+    <text x="30" y="227" font-size="11.5" font-weight="700">Conditions to climb a rung (advance only on measured B300 evidence)</text>
+    <text x="30" y="249">• 1 → 2: profiling shows unfused HBM round trips or small-batch launch overhead that Inductor / CUDAGraph fuses.</text>
+    <text x="30" y="270">• 2 → 3 / 4: <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">TORCH_LOGS=output_code</tspan> misses the fusion; write a custom Triton or CuTe Python kernel + <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">custom_op</tspan>.</text>
+    <text x="30" y="291">• 3 → 4: kernel needs explicit 128-bit <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">TiledCopy</tspan>, SMEM swizzling, warp-specialized TMA, <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">tcgen05</tspan>, TMEM, or 2-CTA clusters.</text>
+    <text x="30" y="311" fill="#4b5563">At Rungs 3–4 you own <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">register_fake</tspan>, <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">autograd.Function</tspan> backward, ragged tail predicates, and float64 tests.</text>
+  </g>
+</svg>

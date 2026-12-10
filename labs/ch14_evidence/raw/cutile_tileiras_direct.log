@@ -1,0 +1,7 @@
+$ tileiras raw/cutile_failed_1.bytecode -o /tmp/x.cubin --gpu-name sm_103 -O3 -v
+tileiras: Unknown command line argument '-v'.  Try: 'tileiras --help'
+tileiras: Did you mean '-g'?
+[exit=1]
+$ tileiras raw/cutile_failed_1.bytecode --gpu-name sm_100
+error: failed to compile Tile IR program
+[exit=5]

@@ -1,0 +1,8 @@
+$ $T/v/bin/python tools/runwithdump.py k2_rmsnorm_cutile kernels/k2_rmsnorm_cutile.py
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+k2_rmsnorm_cutile: M=4096 D=4096 bf16, eps 1e-6
+check y vs reference (float32 math, bf16 h): max abs 3.125e-02, rel(max|ref|) 2.110e-03; h: max abs 0.000e+00
+time: median 70.603 us [min 70.480, max 71.434] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+traffic model 134.2 MB (x,r read + y,h written, bf16) -> effective 1901 GB/s; ~101 MFLOP (6 FLOP/element, counted by hand) -> arithmetic intensity 0.75 FLOP/B
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k2_rmsnorm_cutile.cubin']
+[exit=0]

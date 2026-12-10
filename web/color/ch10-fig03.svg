@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 294" role="img" aria-label="The torch.compile stack: TorchDynamo, AOTAutograd, TorchInductor, and guard/graph-break paths" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="820" height="294" fill="#ffffff"/>
+  <defs>
+    <marker id="ar10c" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#111827"/></marker>
+    <marker id="ar10cr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#be123c"/></marker>
+  </defs>
+  <!-- Main horizontal compile pipeline -->
+  <rect x="16" y="18" width="124" height="66" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="78" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Python model</text>
+  <text x="78" y="63" text-anchor="middle" font-size="10.5" fill="#4b5563">torch op calls</text>
+
+  <line x1="142" y1="51" x2="168" y2="51" stroke="#111827" stroke-width="1.5" marker-end="url(#ar10c)"/>
+
+  <rect x="170" y="18" width="176" height="66" rx="8" fill="#dbeafe" stroke="#1e40af"/>
+  <text x="258" y="40" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">TorchDynamo</text>
+  <text x="258" y="56" text-anchor="middle" font-size="10.5" fill="#4b5563">bytecode → FX graph</text>
+  <text x="258" y="72" text-anchor="middle" font-size="10.5" font-weight="600" fill="#b45309">checks &amp; records guards</text>
+
+  <line x1="348" y1="51" x2="374" y2="51" stroke="#111827" stroke-width="1.5" marker-end="url(#ar10c)"/>
+
+  <rect x="376" y="18" width="144" height="66" rx="8" fill="#ede9fe" stroke="#5b21b6"/>
+  <text x="448" y="40" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">AOTAutograd</text>
+  <text x="448" y="56" text-anchor="middle" font-size="10.5" fill="#4b5563">joint trace →</text>
+  <text x="448" y="72" text-anchor="middle" font-size="10.5" fill="#4b5563">fwd / bwd graphs</text>
+
+  <line x1="522" y1="51" x2="548" y2="51" stroke="#111827" stroke-width="1.5" marker-end="url(#ar10c)"/>
+
+  <rect x="550" y="18" width="136" height="66" rx="8" fill="#dcfce7" stroke="#15803d"/>
+  <text x="618" y="40" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">TorchInductor</text>
+  <text x="618" y="56" text-anchor="middle" font-size="10.5" fill="#4b5563">scheduler fusion</text>
+  <text x="618" y="72" text-anchor="middle" font-size="10.5" fill="#4b5563">+ kernel codegen</text>
+
+  <line x1="688" y1="51" x2="714" y2="51" stroke="#111827" stroke-width="1.5" marker-end="url(#ar10c)"/>
+
+  <rect x="716" y="18" width="88" height="66" rx="8" fill="#fef3c7" stroke="#b45309"/>
+  <text x="760" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Triton</text>
+  <text x="760" y="63" text-anchor="middle" font-size="10.5" fill="#4b5563">→ PTX/SASS</text>
+
+  <!-- Both failure paths originate from TorchDynamo (bytecode capture & pre-call C++ guard check) -->
+  <path d="M224,86 L224,104 L166,104 L166,122" fill="none" stroke="#be123c" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar10cr)"/>
+  <rect x="76" y="124" width="180" height="56" rx="8" fill="#fee2e2" stroke="#be123c"/>
+  <text x="166" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="#be123c">graph break</text>
+  <text x="166" y="160" text-anchor="middle" font-size="10.5" fill="#111827">unsupported Python op</text>
+  <text x="166" y="173" text-anchor="middle" font-size="10" fill="#4b5563">splits graph → fusion boundary</text>
+
+  <path d="M292,86 L292,104 L376,104 L376,122" fill="none" stroke="#be123c" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#ar10cr)"/>
+  <rect x="282" y="124" width="188" height="56" rx="8" fill="#fee2e2" stroke="#be123c"/>
+  <text x="376" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="#be123c">guard fails → recompile</text>
+  <text x="376" y="160" text-anchor="middle" font-size="10.5" fill="#111827">shape / dtype / grad changes</text>
+  <text x="376" y="173" text-anchor="middle" font-size="10" fill="#4b5563">recaptures FX or hits limit (8)</text>
+
+  <!-- Integration contract notes -->
+  <rect x="16" y="198" width="788" height="82" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="30" y="220" font-size="11" fill="#111827">① A <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">torch.library.custom_op</tspan> (wrapping a CuTe Python or Triton kernel) appears as an opaque FX node to Inductor.</text>
+  <text x="30" y="242" font-size="11" fill="#111827">② TorchDynamo traces inside <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">torch.autograd.Function</tspan>, so raw kernel launchers inside it require <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">custom_op</tspan> + <tspan font-family="ui-monospace,SFMono-Regular,Menlo,monospace">register_fake</tspan>.</text>
+  <text x="30" y="264" font-size="11" fill="#4b5563">③ Backward passes for custom CuTe Python or Triton kernels are never synthesized automatically—write and test them explicitly.</text>
+</svg>

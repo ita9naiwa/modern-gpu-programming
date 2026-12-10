@@ -1,0 +1,1 @@
+census host_prefix_cutlass_elementwise_add_Tensorgmem_o_4096409640961_Tensorgmem_o_4096409640961_Tensorgmem_o_4096409640961_128.sm_103a.ptx: ld.global.v2.b64=8 st.global.v2.b64=4 ld.global.v4=0 ld.global.b32=0

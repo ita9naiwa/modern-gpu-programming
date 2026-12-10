@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 280" role="img" aria-label="Ring algorithm diagram for all-reduce: four GPUs in a ring, each sending one S/N piece to its right neighbor" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <!-- Ring NVLink arrows -->
+  <g stroke="#2563eb" stroke-width="2.2" fill="none">
+    <path d="M188 58 L484 58"/>
+    <path d="M578 92 L578 180"/>
+    <path d="M492 222 L196 222"/>
+    <path d="M102 188 L102 100"/>
+  </g>
+  <g fill="#2563eb">
+    <polygon points="492,58 479,52 479,64"/>
+    <polygon points="578,188 572,175 584,175"/>
+    <polygon points="188,222 201,216 201,228"/>
+    <polygon points="102,92 96,105 108,105"/>
+  </g>
+  <!-- Link labels clear of arrows -->
+  <g font-size="11.5" fill="#64748b" text-anchor="middle">
+    <text x="340" y="44">link 0 → 1  (S/4 per step)</text>
+    <text x="626" y="144">link 1 → 2</text>
+    <text x="340" y="246">link 2 → 3  (S/4 per step)</text>
+    <text x="54" y="144">link 3 → 0</text>
+  </g>
+  <!-- Four GPU cards -->
+  <g text-anchor="middle">
+    <rect x="16" y="24" width="172" height="68" rx="8" fill="#f8fafc" stroke="#059669" stroke-width="1.8"/>
+    <text x="102" y="50" font-size="14" font-weight="700" fill="#111827">GPU 0</text>
+    <text x="102" y="73" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#475569">[1, 2, 3, 4]</text>
+
+    <rect x="492" y="24" width="172" height="68" rx="8" fill="#f8fafc" stroke="#059669" stroke-width="1.8"/>
+    <text x="578" y="50" font-size="14" font-weight="700" fill="#111827">GPU 1</text>
+    <text x="578" y="73" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#475569">[10, 20, 30, 40]</text>
+
+    <rect x="492" y="188" width="172" height="68" rx="8" fill="#f8fafc" stroke="#059669" stroke-width="1.8"/>
+    <text x="578" y="214" font-size="14" font-weight="700" fill="#111827">GPU 2</text>
+    <text x="578" y="237" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#475569">[100, 200, 300, 400]</text>
+
+    <rect x="16" y="188" width="172" height="68" rx="8" fill="#f8fafc" stroke="#059669" stroke-width="1.8"/>
+    <text x="102" y="214" font-size="14" font-weight="700" fill="#111827">GPU 3</text>
+    <text x="102" y="237" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#475569">[1000, 2000, 3000, 4000]</text>
+  </g>
+  <!-- Center summary panel (well inside vertical arrows x=102 and x=578) -->
+  <rect x="136" y="106" width="408" height="68" rx="6" fill="#f8fafc" stroke="#dfe1e6" stroke-width="1"/>
+  <text x="340" y="132" text-anchor="middle" fill="#111827" font-size="12.5">Parallel step: every GPU sends S / N right</text>
+  <text x="340" y="155" text-anchor="middle" fill="#d97706" font-weight="700" font-size="12.5">3 reduce-scatter + 3 all-gather = 6 steps (1.5 S / GPU)</text>
+</svg>

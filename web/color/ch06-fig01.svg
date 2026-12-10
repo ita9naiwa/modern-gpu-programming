@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 250" role="img" aria-label="Diagram of 32 banks in 128-byte lines, comparing row access and column access" style="color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+          <text x="10" y="18" font-size="12" font-weight="700" fill="currentColor">smem = a wall of 128 B lines (one cell = one 4 B word, one column = one bank)</text>
+          <g font-size="9" fill="#4b5563">
+            <text x="70" y="38">bank 0</text><text x="186" y="38">bank 8</text><text x="302" y="38">bank 16</text><text x="418" y="38">bank 24</text><text x="520" y="38">bank 31</text>
+          </g>
+          <g stroke="#cbd5e1" stroke-width="0.6" fill="none">
+            <rect x="70" y="44" width="464" height="168"/>
+          </g>
+          <g id="ch06-svg-grid" stroke="#cbd5e1" stroke-width="0.4">
+            <line x1="70" y1="72" x2="534" y2="72"/><line x1="70" y1="100" x2="534" y2="100"/><line x1="70" y1="128" x2="534" y2="128"/><line x1="70" y1="156" x2="534" y2="156"/><line x1="70" y1="184" x2="534" y2="184"/>
+          </g>
+          <rect x="70" y="72" width="464" height="28" fill="color-mix(in srgb, #15803d 30%, transparent)" stroke="#15803d"/>
+          <text x="302" y="90" text-anchor="middle" font-size="11" fill="currentColor">Row access: lane t → word 32·1 + t → bank t (all 32 banks differ → 1 wavefront)</text>
+          <g fill="color-mix(in srgb, #be123c 45%, transparent)" stroke="#be123c">
+            <rect x="70" y="44" width="14.5" height="28"/><rect x="70" y="72" width="14.5" height="28"/><rect x="70" y="100" width="14.5" height="28"/><rect x="70" y="128" width="14.5" height="28"/><rect x="70" y="156" width="14.5" height="28"/><rect x="70" y="184" width="14.5" height="28"/>
+          </g>
+          <g font-size="10" fill="#4b5563">
+            <text x="10" y="62">line 0 (0 B)</text><text x="6" y="90">line 1 (128B)</text><text x="10" y="118">line 2</text><text x="10" y="146">line 3</text><text x="10" y="174">line 4</text><text x="10" y="202">line 5 …</text>
+          </g>
+          <text x="545" y="120" font-size="10" fill="#be123c">Col: lane t → word 32·t</text>
+          <text x="545" y="136" font-size="11" fill="#be123c">→ all bank 0</text>
+          <text x="545" y="152" font-size="11" fill="#be123c">→ 32-way, 32 wavefronts</text>
+          <text x="70" y="235" font-size="11" fill="#4b5563">Byte address bits: [ … line number (bit 7 and up) | bank (bits 6 to 2) | byte inside word (bits 1 and 0) ]</text>
+        </svg>

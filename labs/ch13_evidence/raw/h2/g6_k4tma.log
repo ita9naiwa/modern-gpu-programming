@@ -1,0 +1,446 @@
+job 7209436 on slurm-b300-130-173 work dir /mnt/home/hyunsungl/tmp/gpu-bible-t151/g6/run.HK75Kt
+name, compute_cap, driver_version, utilization.gpu [%], memory.used [MiB]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 0 %, 0 MiB
+torch 2.14.1+cu130 cuda 13.0
+=== g6_k4 use_tma_store=off run 1
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: False
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: False
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=7 c=0
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: False
+Use cold L2: False
+[DSL INFO] Execution time: 210.18783569335938 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=off run 2
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: False
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: False
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=7 c=0
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 211.34368896484375 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=off run 3
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: False
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: False
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=7 c=0
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 211.46783828735352 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=off run 4
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: False
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: False
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=7 c=0
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 211.29119873046875 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=off run 5
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: False
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: False
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=7 c=0
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 211.36224746704102 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=on run 1
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: True
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: True
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=6 c=4
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: False
+Use cold L2: False
+[DSL INFO] Execution time: 90.63615798950195 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=on run 2
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: True
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: True
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=6 c=4
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 90.58176040649414 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=on run 3
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: True
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: True
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=6 c=4
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 90.56415557861328 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=on run 4
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: True
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: True
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=6 c=4
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 90.51327705383301 microseconds per iteration
+PASS
+[exit=0]
+=== g6_k4 use_tma_store=on run 5
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: True
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: True
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=6 c=4
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+[DSL INFO] Execution time: 90.36031723022461 microseconds per iteration
+PASS
+[exit=0]
+ncu path: /opt/nvidia/nsight-compute/2025.3.1/ncu
+=== g6_k4 ncu use_tma_store=off
+==PROF== Connected to process 436666 (/mnt/home/hyunsungl/.local/share/uv/python/cpython-3.13.13-linux-x86_64-gnu/bin/python3.13)
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: False
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: False
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=7 c=0
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+==PROF== Profiling "kernel_cutlass_kernel_g6modPersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816128_0": 0%....50%....100% - 16 passes
+[DSL INFO] Execution time: 208.9798355102539 microseconds per iteration
+PASS
+==PROF== Disconnected from process 436666
+[436666] python3.13@127.0.0.1
+  kernel_cutlass_kernel_g6modPersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816128_0 (1, 1, 148)x(192, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    DRAM Frequency                  Ghz         4.00
+    SM Frequency                    Ghz         1.07
+    Elapsed Cycles                cycle       400577
+    Memory Throughput                 %        85.37
+    DRAM Throughput                   %         2.93
+    Duration                         us       371.07
+    L1/TEX Cache Throughput           %        89.30
+    L2 Cache Throughput               %        46.54
+    SM Active Cycles              cycle    380843.41
+    Compute (SM) Throughput           %        34.46
+    ----------------------- ----------- ------------
+
+    INF   This workload is utilizing greater than 80.0% of the available compute or memory performance of the device.   
+          To further improve performance, work will likely need to be shifted from the most utilized to another unit.   
+          Start by analyzing L1 in the Memory Workload Analysis section.                                                
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Memory Throughput                          Gbyte/s       224.55
+    Mem Busy                                         %        52.41
+    Max Bandwidth                                    %        85.37
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte        24.87
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                             %            0
+    L2 Compression Input Sectors                sector     16780131
+    L2 Hit Rate                                      %        83.07
+    Mem Pipes Busy                                   %        29.42
+    -------------------------------------- ----------- ------------
+
+    Section: Warp State Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Warp Cycles Per Issued Instruction             cycle        54.73
+    Warp Cycles Per Executed Instruction           cycle        54.74
+    Avg. Active Threads Per Warp                                31.98
+    Avg. Not Predicated Off Threads Per Warp                    31.49
+    ---------------------------------------- ----------- ------------
+
+    WRN   The optional metric smsp__pcsamp_sample_count could not be found. Collecting it as an additional metric could 
+          enable the rule to provide more guidance.                                                                     
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Local Speedup: 80.54%                                                                                    
+          On average, each warp of this workload spends 44.1 cycles being stalled waiting for a scoreboard dependency   
+          on a L1TEX (local, global, surface, texture) operation. Find the instruction producing the data being waited  
+          upon to identify the culprit. To reduce the number of cycles waiting on L1TEX data accesses verify the        
+          memory access patterns are optimal for the target architecture, attempt to increase cache hit rates by        
+          increasing data locality (coalescing), or by changing the cache configuration. Consider moving frequently     
+          used data to shared memory. This stall type represents about 80.5% of the total average of 54.7 cycles        
+          between issuing two instructions.                                                                             
+    ----- --------------------------------------------------------------------------------------------------------------
+    INF   Check the Warp Stall Sampling (All Samples) table for the top stall locations in your source based on         
+          sampling data. The Profiling Guide                                                                            
+          (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-reference) provides more details    
+          on each stall reason.                                                                                         
+
+[exit=0]
+=== g6_k4 ncu use_tma_store=on
+==PROF== Connected to process 436733 (/mnt/home/hyunsungl/.local/share/uv/python/cpython-3.13.13-linux-x86_64-gnu/bin/python3.13)
+[DSL INFO] Compiling Blackwell Persistent Dense GEMM with:
+[DSL INFO] A dtype: Float16, B dtype: Float16, C dtype: Float32, Acc dtype: Float32
+[DSL INFO] Matrix majors - A: k, B: k, C: n
+[DSL INFO] Mma Tiler (M, N): (128, 128)
+[DSL INFO] Cluster Shape (M, N): (1, 1)
+[DSL INFO] 2CTA MMA instructions: False
+[DSL INFO] Use TMA Store: True
+Compile Blackwell Persistent Dense GEMM with:
+ab_dtype: Float16, c_dtype: Float16, acc_dtype: Float32
+a_major: k, b_major: k, c_major: n
+mma_tiler_mn: (128, 128), cluster_shape_mn: (1, 1)
+use_2cta_instrs: False, use_tma_store: True
+swizzle_size: 1, raster_along: m
+[g6] _compute_stages -> acc=2 ab=6 c=4
+Running Blackwell Persistent Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 100
+Skip reference checking: True
+Use cold L2: False
+==PROF== Profiling "kernel_cutlass_kernel_g6modPersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816128_0": 0%....50%....100% - 16 passes
+[DSL INFO] Execution time: 90.66656112670898 microseconds per iteration
+PASS
+==PROF== Disconnected from process 436733
+[436733] python3.13@127.0.0.1
+  kernel_cutlass_kernel_g6modPersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816128_0 (1, 1, 148)x(192, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    DRAM Frequency                  Ghz         3.99
+    SM Frequency                    Ghz         1.02
+    Elapsed Cycles                cycle       148491
+    Memory Throughput                 %        85.89
+    DRAM Throughput                   %         8.11
+    Duration                         us       140.51
+    L1/TEX Cache Throughput           %        91.51
+    L2 Cache Throughput               %        67.66
+    SM Active Cycles              cycle    131626.95
+    Compute (SM) Throughput           %        84.79
+    ----------------------- ----------- ------------
+
+    INF   This workload is utilizing greater than 80.0% of the available compute or memory performance of the device.   
+          To further improve performance, work will likely need to be shifted from the most utilized to another unit.   
+          Start by analyzing L1 in the Memory Workload Analysis section.                                                
+
+    Section: Memory Workload Analysis
+    -------------------------------------- ----------- ------------
+    Metric Name                            Metric Unit Metric Value
+    -------------------------------------- ----------- ------------
+    Local Memory Spilling Requests                                0
+    Local Memory Spilling Request Overhead           %      no data
+    Memory Throughput                          Gbyte/s       621.75
+    Mem Busy                                         %        48.40
+    Max Bandwidth                                    %        85.89
+    L1/TEX Hit Rate                                  %            0
+    L2 Persisting Size                           Mbyte        24.87
+    L2 Compression Success Rate                      %            0
+    L2 Compression Ratio                             %            0
+    L2 Compression Input Sectors                sector      1050480
+    L2 Hit Rate                                      %        86.18
+    Mem Pipes Busy                                   %        81.45
+    -------------------------------------- ----------- ------------
+
+    Section: Warp State Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Warp Cycles Per Issued Instruction             cycle        21.90
+    Warp Cycles Per Executed Instruction           cycle        21.92
+    Avg. Active Threads Per Warp                                31.98
+    Avg. Not Predicated Off Threads Per Warp                    31.38
+    ---------------------------------------- ----------- ------------
+
+    WRN   The optional metric smsp__pcsamp_sample_count could not be found. Collecting it as an additional metric could 
+          enable the rule to provide more guidance.                                                                     
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Local Speedup: 86.72%                                                                                    
+          On average, each warp of this workload spends 19.0 cycles being stalled waiting for a scoreboard dependency   
+          on a L1TEX (local, global, surface, texture) operation. Find the instruction producing the data being waited  
+          upon to identify the culprit. To reduce the number of cycles waiting on L1TEX data accesses verify the        
+          memory access patterns are optimal for the target architecture, attempt to increase cache hit rates by        
+          increasing data locality (coalescing), or by changing the cache configuration. Consider moving frequently     
+          used data to shared memory. This stall type represents about 86.7% of the total average of 21.9 cycles        
+          between issuing two instructions.                                                                             
+    ----- --------------------------------------------------------------------------------------------------------------
+    INF   Check the Warp Stall Sampling (All Samples) table for the top stall locations in your source based on         
+          sampling data. The Profiling Guide                                                                            
+          (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-reference) provides more details    
+          on each stall reason.                                                                                         
+
+[exit=0]
+JOB DONE

@@ -1,0 +1,2367 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch04_gemm_optimization_ladder.html; hand-edited afterwards.
+\chapter{The GEMM Optimization Ladder in CuTe Python: From Naive to B300 Tensor Cores (SMEM Tiling, 1D/2D Register Tiling, 128-Bit \texttt{TiledCopy}, \texttt{cp.async}, \texttt{tcgen05})}\label{ch04}
+
+\begin{chapterlead}
+Chapters 1 to 6 built the Roofline model, CuTe \texttt{Layout} algebra, 128-bit \texttt{TiledCopy}, PTX/SASS/\texttt{cp.async} lowering, \texttt{nsys}/\texttt{ncu} profiling, and bank-conflict-free \texttt{make\_swizzle(B, M, S)}.
+Matrix multiplication (GEMM) drives deep learning compute and puts every one of those building blocks to work inside a single kernel.
+This chapter climbs from a three-line naive CuTe Python loop to Blackwell B300 Tensor Cores, counting memory accesses per multiply-add and verifying every rung on B300.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Identify the bottleneck removed at each rung—coalescing, SMEM tiling, 1D/2D register tiling, vectorization, warp tiling, double buffering, and Tensor Cores—and count GMEM and SMEM loads per result via $K(B_M + B_N)/(B_M B_N)$ and $K(T_M + T_N)/(T_M T_N)$.
+\item From tile parameters (BM, BN, BK, TM, TN), compute CTA thread count, register pressure, SMEM footprint, occupancy, and tile arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) against the roofline.
+\item Analyze 128-bit vectorized loads (\texttt{CopyUniversalOp} + \texttt{make\_tiled\_copy\_tv}), transposed SMEM stores, and 2-stage \texttt{cpasync.CopyG2SOp} double buffering, including 16 B alignment (\texttt{assumed\_align=16}), two CTA barriers (\texttt{cute.arch.sync\_threads()}), and $2\times$ SMEM cost.
+\item Contrast warp-synchronous \texttt{mma.sync.m16n8k16} (32 threads, 16×8×16; section~\ref{ch04:mma-sync-m16n8k16-one-warp-computes-}) with Hopper warpgroup-asynchronous \texttt{wgmma} (4 warps = 128 threads; section~\ref{ch04:hopper-wgmma-a-warpgroup-that-runs-a}).
+\item Trace the final Blackwell B300 rung—asynchronous TMA, \texttt{tcgen05.mma}, and 256 KiB/SM TMEM—across its five-stage dataflow (section~\ref{ch04:step10-tcgen05}).
+\item Map each of a warp’s 32 lanes to its fragment elements, and explain how L2 reuse lifts a 128×256 BF16 tile (85.3 FLOP/B) past B300’s 281.3 FLOP/B vendor ridge point.
+\item Interpret and reproduce GEMM benchmarks with matched GPU model, matrix dimensions, precision, and timing protocol.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Words used in this chapter}
+An \textbf{SM} (streaming multiprocessor) is one GPU compute core; B300 has 148 SMs.
+A \textbf{warp} executes 32 threads in lockstep, a \textbf{CTA} (thread block) runs on one SM sharing its on-chip \textbf{SMEM} (shared memory), and a \textbf{warpgroup} combines 4 warps = 128 threads (section~\ref{ch04:hopper-wgmma-a-warpgroup-that-runs-a}).
+Off-chip \textbf{GMEM} (HBM on B300) is shared across all SMs at highest latency, whereas \textbf{registers} are fastest and private to each thread.
+
+One \textbf{FMA} (\texttt{acc += a * b}, $\text{acc} \leftarrow \text{acc} + a \cdot b$) counts as 2 FLOP.
+\textbf{Arithmetic intensity} ($\text{AI} = \text{FLOP} / \text{Bytes}$) is FLOP executed per byte transferred; below the \textbf{ridge point} ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$) a kernel is memory-bound, and \textbf{occupancy} ($W_{\text{active}} / W_{\max}$) is the active fraction of SM warp slots.
+\textbf{BM, BN, BK} denote the CTA tile dimensions along $M, N, K$, and \textbf{TM, TN} denote the per-thread register sub-tile dimensions.
+\end{callout}
+
+\begin{callout}{Earlier chapters this chapter uses}
+Roofline, arithmetic intensity, and occupancy come from \xref{ch01:roofline}{Chapter 1, section 6}; CuTe \texttt{Layout}, \texttt{zipped\_divide}, \texttt{SmemAllocator}, and \texttt{make\_rmem\_tensor} from \xref{ch05:why}{Chapter 2}; coalescing and 128-bit \texttt{TiledCopy} from \xref{ch02:transactions}{Chapter 3, sections 2--3}; \texttt{CUTE\_DSL\_KEEP=ptx,sass} (\texttt{LDG.128}, spills) and \texttt{cp\_async\_*} from \xref{ch03:cp-async}{Chapter 4, section 6}; \texttt{nsys}/\texttt{ncu} triage from \xref{ch11:tools}{Chapter 5}; and bank-conflict-free \texttt{make\_swizzle(B, M, S)} + \texttt{ldmatrix} from \xref{ch06:ldmatrix}{Chapter 6}.
+Steps 1 to 8 combine Chapters 1--6 in CuTe Python, Step 9 introduces \texttt{make\_tiled\_mma} + \texttt{cute.gemm}, and Step 10 caps the ladder on B300 with TMA + \texttt{tcgen05} + TMEM (detailed in \xref{ch07}{Chapter 8} and \xref{ch08}{Chapter 9}).
+\end{callout}
+
+Recall three core mechanisms: \textbf{coalescing} (\xref{ch02}{Chapter 3}) merges consecutive 32-lane warp accesses into minimum 32 B sectors, \textbf{LDG.128} (\xref{ch03}{Chapter 4}) loads 16 B from GMEM in one SASS instruction, and \textbf{register spill} (\xref{ch03}{Chapter 4}) evicts excess per-thread state to DRAM-backed local memory.
+
+\section{Intuition: why GEMM, and why a ladder}\label{ch04:intuition}
+
+On B300, a naive $N=4096$ FP32 GEMM in CuTe Python reaches 574.5 GFLOP/s (0.57 TFLOP/s; C++ reference 576.0 GFLOP/s), taking about 0.24 s for one 4096×4096 multiply.
+Each output element $C_{i,j}$ sums the row-by-column products across $k = 0 \dots K-1$:
+\[
+C_{i,j} = \sum_{k=0}^{K-1} A_{i,k} B_{k,j}.
+\]
+Each inner step reads $A$ and $B$ once ($2K$ reads per output), so computing all of $C$ without reuse issues $2 K M N$ reads of 4 bytes: $2 K M N \cdot 4\text{ B} = 512\text{ GiB}$ ($549.8 \times 10^{9}\text{ B}$), or 68.7 ms at 8 TB/s.
+
+Compulsory traffic for $C \leftarrow \alpha A B + \beta C$ reads $A, B, C$ and writes $C$ once ($(M K + K N + 2 M N) \times 4\text{ B}$), totaling $4 \cdot 4096^{2} \cdot 4\text{ B} = 256\text{ MiB}$ ($268.4 \times 10^{6}\text{ B}$).
+At 8 TB/s ($8 \times 10^{12}\text{ B/s}$), $268.4 \times 10^{6}\text{ B} \div (8 \times 10^{12}\text{ B/s}) = 0.0336\text{ ms}$ (0.0399 ms at the 6720.7 GB/s measured peak)—making naive traffic $2,048\times$ above the 0.0336 ms compulsory floor; for $\beta = 0$, compulsory traffic ($(M K + K N + M N) \times 4\text{ B}$) is $3 \cdot 4096^{2} \cdot 4\text{ B} = 192\text{ MiB}$ ($201.3 \times 10^{6}\text{ B}$).
+
+Across $M N = 4096^{2}$ elements at $2K$ FLOP each (1 multiply + 1 add), total work is $\text{FLOP} = 2 M N K = 2 \cdot 4096^{3} = 137.4\text{ GFLOP}$.
+At B300’s 75 TFLOP/s (75,000 GFLOP/s) vendor FP32 peak, compute alone takes 137.4 GFLOP ÷ 75,000 GFLOP/s = 1.83 ms—about 55× longer than the 0.0336 ms compulsory transfer (1.83 ÷ 0.0336 ≈ 55).
+Because FLOP count is fixed, optimization cuts bytes moved per FLOP and overlaps remaining transfers with compute; even with L1/L2 caching, uncoalesced sectors slow B300’s naive kernel to 0.24 s above the 68.7 ms bound (0.45 s and 309 GFLOP/s on Boehm’s A6000; section~\ref{ch04:step1-2}).
+
+\begin{callout}{Memory hierarchy map: where each thing lives}
+Storage tiers trade capacity against latency and bandwidth from the SM outward: per-thread \textbf{registers} have single-cycle access, per-SM \textbf{SMEM} and hardware-managed \textbf{L1 cache} serve one CTA on chip, GPU-wide \textbf{L2 cache} serves all SMs, and off-chip \textbf{GMEM} (HBM3e) holds full tensors at multi-hundred-cycle latency.
+\textbf{CUDA cores} execute scalar FP32 instructions from registers, whereas \textbf{Tensor Cores} execute matrix-multiply tiles (section~\ref{ch04:step9}).
+Every rung stages tiles from GMEM into SMEM and from SMEM into registers (or TMEM) once, maximizing arithmetic reuse before eviction.
+\end{callout}
+
+\begin{callout}{Term: arithmetic intensity}
+Off-chip DRAM bytes, L2 bytes, and GMEM-to-SMEM bytes differ for the same kernel, so arithmetic intensity (FLOP/B, Chapter 1) always requires an explicit memory boundary; Boehm counts FLOP per byte transferred (loads plus stores) between GMEM and SMEM.
+\end{callout}
+
+Removing one bottleneck exposes the next: uncoalesced GMEM sectors yield to repeated GMEM fetches, then SMEM-to-register instruction pressure, register capacity, and finally the FP32 CUDA core ceiling—which only Tensor Cores surpass.
+
+\subsection*{Reading the ladder on a roofline}
+
+On Chapter 1’s roofline chart (throughput vs.\ AI), low-AI kernels sit under the sloped bandwidth roof; steps 2 to 5 increase tile reuse to push AI rightward, steps 6 to 8 approach the flat compute ceiling, and steps 9 to 10 raise the compute ceiling itself via Tensor Cores.
+
+\begin{callout}{How to read the graph: the x-axis, the y-axis, and two roofs}
+Plotting throughput (FLOP/s) against arithmetic intensity (FLOP/B) yields two bounds whose ceiling is $P(\text{AI}) = \min(P_{\text{peak}},\, B_{\text{peak}} \times \text{AI})$.
+With B300 vendor peaks of 8 TB/s and 75 TFLOP/s FP32, a 32×32 FP32 SMEM tile (AI = 8 FLOP/B) is capped at 8 TB/s × 8 FLOP/B = 64 TFLOP/s < 75 TFLOP/s (memory-bound), whereas a 128×128 FP32 tile (AI = 32 FLOP/B, bandwidth ceiling 8 TB/s × 32 FLOP/B = 256 TFLOP/s) hits the flat 75 TFLOP/s compute ceiling above the 75 TFLOP/s ÷ 8 TB/s = 9.4 FLOP/B FP32 ridge point.
+\end{callout}
+
+\dualfigure{ch04-fig01}{Measured NVIDIA B300 (\texttt{sm\_103a}) GEMM optimization trajectory at $4096^{3}$ plotted on the B300 FP32 SIMT (75 TFLOP/s, ridge 9.38 FLOP/B) and BF16 Tensor Core (2,250 TFLOP/s, ridge 281.25 FLOP/B) Rooflines: CuTe Python FP32 rungs 1--6 climb from 0.57 to 38.71 TFLOP/s (cuBLAS FP32 65.43 TFLOP/s), and BF16 Tensor Core rungs 9--10 leap to 207.2 and 1,520.8 TFLOP/s (cuBLASLt 1,953.4 TFLOP/s; 2,243.1 TFLOP/s at $8192^{3}$).}
+
+\section{The ladder at a glance, and how to read the numbers}\label{ch04:ladder}
+
+Figure~\ref{ch04-fig02} plots our measured NVIDIA B300 (\texttt{sm\_103a}) CuTe Python GEMM ladder at $M = N = K = 4096$ (\texttt{labs/ch04\_gemm\_ladder\_dsl\_b300.py} + \texttt{labs/ch04\_tensor\_core\_ladder\_b300.cu}, section~\ref{ch04:b300-measured}): in FP32 SIMT (panel a), coalescing ($12.5\times$), SMEM tiling ($1.42\times$), 1D/2D register tiling ($1.23\times$ and $2.17\times$), and 128-bit \texttt{TiledCopy} + transposed \texttt{sA} ($1.42\times$, reaching 38.71 TFLOP/s = 59.2\% of cuBLAS FP32’s 65.43 TFLOP/s) deliver the primary SIMT gains; in BF16 Tensor Cores (panel b), warp \texttt{MmaF16BF16Op} + \texttt{make\_swizzle(3, 3, 3)} reaches 207.2 TFLOP/s and B300 TMA + \texttt{tcgen05} + TMEM leaps to 1,520.8 TFLOP/s in 2-CTA CuTe Python (1,081.0 TFLOP/s 1-CTA CuTe Python, 1,453.2 TFLOP/s 1-CTA C++; cuBLASLt 1,953.4 TFLOP/s).
+
+\dualfigure{ch04-fig02}{Measured NVIDIA B300 (\texttt{sm\_103a}) GEMM optimization ladder at $M = N = K = 4096$: (a) CuTe Python FP32 SIMT rungs 1--6 \& 8 against cuBLAS FP32 (65.43 TFLOP/s = 100\%); (b) BF16 Tensor Core rungs 9 (warp MMA + \texttt{make\_swizzle(3, 3, 3)}, 207.2 TFLOP/s) and 10 (2-CTA TMA + \texttt{tcgen05} + TMEM, 1,520.8 TFLOP/s) against autotuned cuBLASLt (1,953.4 TFLOP/s).}
+
+\begin{mininote}
+\textbf{Literature baseline (\texttt{siboehm/SGEMM\_CUDA} on Ampere A6000, FP32 $4096^{2}$):} Simon Boehm’s classic C++ FP32 ladder climbs from 309.0 GFLOP/s (naive) through coalescing (1,986.5 GFLOP/s, $6.4\times$), SMEM tiling (2,980.3 GFLOP/s), 1D/2D register tiling (8,474.7 and 15,971.7 GFLOP/s), 128-bit vectorization (18,237.3 GFLOP/s, $+14.2\%$), autotuning (19,721.0 GFLOP/s, $+8.1\%$), and warptiling (K10: 21,779.3 GFLOP/s = 93.7\% of A6000 cuBLAS’s 23,249.6 GFLOP/s), before B300’s 2,250 TFLOP/s dense BF16 Tensor Core ceiling raises the 75 TFLOP/s FP32 roof $30\times$ (sections~\ref{ch04:step9}--\ref{ch04:b300-measured}).
+\end{mininote}
+
+In the table below, “GMEM loads per result” counts global loads per output element of $C$, while “SMEM loads per FMA” divides per-output SMEM reads by $K$ (for step 3, $2K$ SMEM reads across $K$ FMAs = 2 per FMA):
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.20\linewidth}>{\raggedright\arraybackslash}p{0.30\linewidth}l}
+\toprule
+\textbf{\#} & \textbf{Step} & \textbf{Bottleneck removed} & \textbf{GMEM loads per result} & \textbf{SMEM loads per FMA} \\
+\midrule
+1 & Naive & none (baseline) & 2K (depends on cache) & n/a \\
+2 & GMEM coalescing & warp reads scattered addresses & 2K (same count, but sectors/warp drop from 32 to 4 when aligned, or 33 to 5 unaligned) & n/a \\
+3 & SMEM tiling (32×32) & the same data fetched K times & K/16 & 2 \\
+4 & 1D register tiling (TM=8) & 2 SMEM loads per FMA & K/32 & 9/8 \\
+5 & 2D register tiling (8×8) & SMEM bandwidth and instruction count & K/64 & 1/4 \\
+6 & Vectorization (128-bit \texttt{TiledCopy}) & number of load instructions & K/64 & 1/4 (instructions also 1/4) \\
+7 & Autotune / warp tiling & mismatch between hardware levels and the tile & depends on tuning & depends on tuning \\
+8 & Double buffering & loads and compute run one after another & same & same (hides latency) \\
+9 & Tensor Core & CUDA core FMA throughput limit & depends on the tile & per fragment \\
+10 & B300 TMA + \texttt{tcgen05} + TMEM (BF16) & register accumulator wall and sync address math & L2-swizzled / 2-CTA multicast (700.9 FLOP/B DRAM AI) & 0 thread SMEM loads (async TMA $\to$ SMEM $\to$ UMMA [\texttt{tcgen05}] $\to$ TMEM) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Dividing Boehm’s per-output SMEM counts (2K, 9K/8, and K/4 for kernels 3, 4, and 5) by K gives 2, 9/8, and 1/4 loads per FMA; sections~\ref{ch04:step3} and~\ref{ch04:step4-5} derive the GMEM loads K/16, K/32, and K/64 for kernels 3, 4, and 5.
+
+\begin{callout}{Good habit: write the measurement protocol first}
+Pranjal Shankhdhar’s H100 worklog fixes $M=N=K=4096$, discards one warm-up launch (driver/JIT/cache setup), averages 8 timed runs, and reports $\text{FLOP/s} = 2 M N K / t$.
+Valid comparisons always lock GPU model, $4096^{2}$ dimensions, compiler flags, repeat count, and the $2 M N K$ numerator (counting both multiply and add rather than halving the rate).
+\end{callout}
+
+Throughout our benchmarks at $M = N = K = 4096$, we discard warm-up, repeat timed launches to control clock/cache variance, and compute throughput as $\text{FLOP/s} = \frac{2 M N K}{t}$.
+
+\dualfigureunnumbered{ch04-gemm-access}{How the ladder kernels read A and B and accumulate C, for steps 1, 2, 3 and 5 (the HTML edition animates them; the print edition shows steps 1 and 2 here and steps 3 and 5 below).
+Steps 1 and 2 show one warp (32 lanes, \texttt{tx = 0..31}) at one value of \texttt{k}: the lane mapping decides whether \texttt{mA[row, k]} and \texttt{mB[k, col]} are strided, broadcast, or consecutive.
+Step 3 stages one $K$ slice at a time into \texttt{sA} and \texttt{sB} around \texttt{arch.sync\_threads()}. Step 5 shows one thread loading \texttt{regM} and \texttt{regN} from \texttt{sA} and \texttt{sB} so their outer product updates all 64 cells of \texttt{acc[i, j]}.}
+
+\dualfigureunnumbered{ch04-gemm-access-b}{Steps 3 and 5 (continued).}
+
+\section{Steps 1 and 2: naive and coalescing, same algorithm, 12× difference on B300}\label{ch04:step1-2}
+
+\subsection{Naive kernel}\label{ch04:naive-kernel}
+
+On B300 at $N=2048$, the naive CuTe Python kernel reaches \textbf{569.5 GFLOP/s} (574.5 GFLOP/s at $N=4096$; C++ reference: 570.4 and 575.7 GFLOP/s)—0.76\% of the 75 TFLOP/s FP32 vendor peak—by assigning one thread to accumulate the $K$-step dot product for one element of $C$.
+
+\begin{lstlisting}[language=Python,title={sgemm\_naive · CuTe Python · verified on B300 (labs/ch04\_gemm\_ladder\_dsl\_b300.py)}]
+# Step 1: naive. One thread computes one element of C (straight from the definition).
+# tx maps to row, so the 32 threads of a warp touch 32 different rows (A[row, k] strides by K*4 B).
+@cute.kernel
+def sgemm_naive_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor,
+                       M: cutlass.Int32, N: cutlass.Int32, K: cutlass.Int32):
+    tx, ty, _ = cute.arch.thread_idx()
+    bx, by, _ = cute.arch.block_idx()
+    row = bx * 32 + tx                       # x = row (bad mapping)
+    col = by * 32 + ty
+    if row < M and col < N:
+        acc = cutlass.Float32(0.0)
+        for k in range(K):
+            acc = acc + mA[row, k] * mB[k, col]   # one FMA = two GMEM loads
+        mC[row, col] = acc
+# Launch: grid=((M + 31) // 32, (N + 31) // 32, 1), block=(32, 32, 1)
+\end{lstlisting}
+
+\begin{callout}{CUDA execution model: why the index lines look like this}
+A grid of CTAs (\texttt{bx, by} from \texttt{block\_idx()}, size \texttt{block\_dim()}, 32-thread lockstep warps) covers the matrix with $\lceil M / 32 \rceil \times \lceil N / 32 \rceil$ blocks, where $\lceil a / b \rceil = \lfloor (a + b - 1) / b \rfloor$.
+Global coordinates follow $\text{idx} = \texttt{block\_idx} \cdot \texttt{block\_dim} + \texttt{thread\_idx}$: for CTA size 32, \texttt{bx = 2} and \texttt{tx = 5} give $\text{row} = 2 \cdot 32 + 5 = 69$.
+Row-major tensor views \texttt{mA[row, k]} and \texttt{mB[k, col]} lower to linear offsets \texttt{row * K + k} and \texttt{k * N + col}; \texttt{if row < M and col < N:} guards edge CTAs before writing the 1-FMA-per-$k$ sum \texttt{acc} once.
+\end{callout}
+
+Every FMA issues 2 GMEM loads (309.0 GFLOP/s on A6000: 1.3\% of cuBLAS’s 23,249.6 GFLOP/s and 0.8\% of the 38.7 TFLOP/s FP32 peak).
+Worse, mapping \texttt{tx} to \texttt{row} strides a warp’s 32 reads of \texttt{mA[row, k]} by $K \cdot 4\text{ B}$, pulling 32 separate 32 B sectors to use only 4 B per sector (\xref{ch02}{Chapter 3}).
+
+\begin{callout}{Tile quantization: wasted work in edge CTAs}
+When $M$ or $N$ is not a multiple of the CTA tile $(B_M, B_N)$ (with $K$-step $B_K$, section~\ref{ch04:derive-it-with-numbers-why-the-gmem-}, e.g.\ multiple of 32 above), predicated threads in edge CTAs do zero useful work (\emph{tile quantization}):
+\[
+\eta_{\text{tile}} = \frac{M N}{\lceil M / B_M \rceil B_M \cdot \lceil N / B_N \rceil B_N}.
+\]
+At $M = N = 130$ with $B_M = B_N = 128$, $\lceil 130/128 \rceil = 2$ tiles per axis (4 CTAs, second row tile using 2 rows and idling 126) cover $256 \times 256 = 65,536$ cells for $130 \times 130 = 16,900$ outputs ($16,900 \div 65,536 = 25.8\%$ efficiency).
+At $M = 4092$, $\lceil 4092/128 \rceil = 32$ tiles ($32 \times 128 = 4096$ rows) waste only $1 - (4092/4096)^{2} = 0.2\%$; $M = 4096$ fits 32 tiles exactly, while $M = 4100$ requires 33 tiles for the 4 trailing rows.
+\end{callout}
+
+\subsection{Coalescing: one line of difference}\label{ch04:coalescing-one-line-of-difference}
+
+Mapping \texttt{tx} to \texttt{col} instead of \texttt{row}—leaving algorithm and FLOP count untouched—lifts B300 in CuTe Python from \textbf{569.5 to 6,867.9 GFLOP/s} ($12.1\times$) at $N=2048$ and from \textbf{574.5 to 7,156.8 GFLOP/s} ($12.5\times$) at $N=4096$ (C++ reference: 6,962.3 and 7,194.3 GFLOP/s).
+
+\begin{lstlisting}[language=Python,title={sgemm\_coalesced · CuTe Python with index mapping swapped · verified on B300}]
+# Step 2: coalescing. Same math; only the index mapping changes (x = column).
+# Warp lanes touch consecutive B[k, col..col+31] and C[row, col..col+31] (one 128 B transaction),
+# while all 32 lanes read the same A[row, k] via one hardware broadcast.
+@cute.kernel
+def sgemm_coalesced_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor,
+                           M: cutlass.Int32, N: cutlass.Int32, K: cutlass.Int32):
+    tx, ty, _ = cute.arch.thread_idx()
+    bx, by, _ = cute.arch.block_idx()
+    row = by * 32 + ty
+    col = bx * 32 + tx                       # x = column (good mapping)
+    if row < M and col < N:
+        acc = cutlass.Float32(0.0)
+        for k in range(K):
+            acc = acc + mA[row, k] * mB[k, col]
+        mC[row, col] = acc
+\end{lstlisting}
+
+The reason \texttt{tx} (from \texttt{tx, ty, tz = cute.arch.thread\_idx()}) must select the column is how hardware linearizes threads inside a CTA of shape \texttt{bdx, bdy, \_ = cute.arch.block\_dim()}:
+\[
+\texttt{tid} = \texttt{tx} + \texttt{ty} \cdot \texttt{bdx} + \texttt{tz} \cdot \texttt{bdx} \cdot \texttt{bdy}.
+\]
+A warp groups 32 consecutive \texttt{tid} values ($\text{warp} = \lfloor \texttt{tid} / 32 \rfloor$, $\text{lane} = \texttt{tid} \bmod 32$), so for \texttt{block=(32, 32, 1)} lanes 0 to 31 of a warp share \texttt{ty} and step \texttt{tx} from 0 to 31 (for example, \texttt{tid} 64 to 95 all have \texttt{ty = 2}).
+With \texttt{col} tied to \texttt{tx}, the 32 lanes read 32 consecutive floats of \texttt{mB[k, col]} and write 32 consecutive floats of \texttt{mC[row, col]}, which is coalesced.
+If \texttt{bdx} is smaller than 32 or not a multiple of 32—for instance \texttt{block=(16, 16, 1)}—lanes 0 to 15 sit on \texttt{ty = 0} and lanes 16 to 31 sit on \texttt{ty = 1}, splitting every warp load across two matrix rows separated by $N \cdot 4\text{ B}$ instead of one contiguous 128 B line.
+Keeping \texttt{bdx} a multiple of 32 and binding \texttt{tx} to the unit-stride tensor mode is therefore the first invariant of every row-major CuTe Python kernel.
+
+\begin{callout}{Sector utilization: 4 coalesced sectors vs.\ 32 strided sectors}
+Hardware services global memory in 32 B sectors (4 B per float).
+When \texttt{col} runs 0 to 31 across a warp, \texttt{mB[k, col]} spans \texttt{base}, \texttt{base + 4}, …, \texttt{base + 124}: 128 B total, fetched in 128 ÷ 32 = 4 aligned sectors at 100\% byte utilization (or 5 sectors if \texttt{base} is unaligned across a 32 B boundary).
+When \texttt{row} varies across the warp instead, addresses stride by $K \cdot 4\text{ B} = 16\text{ KiB}$ at $K = 4096$, hitting 32 separate sectors (using 4 B and discarding 28 B per sector—$8\times$ sector amplification), explaining the 12× jump on B300 (6.4× on A6000).
+\end{callout}
+
+With \texttt{mB[k, col..col+31]} and \texttt{mC[row, col..col+31]} coalesced into 128 B transactions and \texttt{mA[row, k]} served to all 32 lanes via a single uniform broadcast, A6000 memory bandwidth rose from 15 GB/s to 110 GB/s and compute from 309 to 1986.5 GFLOP/s (6.4×, vs.\ 12.1×--12.5× on B300).
+
+\begin{callout}{Deep Dive: why it is still slow}
+Coalescing still stops at 1986 GFLOP/s on A6000 (5\% of 38.7 TFLOP/s) and 6,867.9 GFLOP/s in CuTe Python on B300 at $N=2048$ (9.2\% of 75 TFLOP/s; 6,962.3 GFLOP/s C++ ref) because every thread still issues 2 global loads per FMA.
+Although per-SM L1 and GPU-wide L2 caches filter part of the 32-lane $A$ and 32-warp $B$ redundancy before DRAM, explicit on-chip staging in SMEM is needed to eliminate repeated global loads.
+\end{callout}
+
+\section{Step 3: Shared Memory Tiling, 32 Times More Reuse}\label{ch04:step3}
+
+Instead of each output reading $2K = 8,192$ GMEM floats at $K = 4,096$, a 1,024-thread CTA cooperatively stages $32\times 32$ slices (\texttt{sA} and \texttt{sB}, shape \texttt{(32, 32)}) along $K$ into on-chip SMEM.
+All 32 threads in a tile row or column then reuse each staged element $\text{BS} = 32$ times.
+
+\begin{callout}{Tile reuse count: 8,192 GMEM reads drop to 256}
+Without SMEM, 32 threads along each tile axis independently fetch the same 32 rows of $A$ and 32 columns of $B$ from GMEM 32 times.
+Staging each $K$-slice once into SMEM serves all 32 threads per row and column, cutting per-output GMEM reads across the $4,096 \div 32 = 128$ slices from 8,192 to $K/16 = 256$ ($8,192 \div 256 = 32\times$ reuse).
+\end{callout}
+
+\texttt{SmemAllocator().allocate\_tensor(dtype, layout, align)} (\xref{ch05:tensor}{Chapter 2, section 10}) reserves a typed shared-memory tile inside the CTA—where \texttt{make\_ordered\_layout((32, 32), order=(1, 0))} makes the rightmost column mode unit-stride—and \texttt{cute.arch.sync\_threads()} (\xref{ch02}{Chapter 3}) is the CTA-wide barrier (\texttt{bar.sync}) ensuring all threads finish loading before any thread reads.
+On B300, $32\times 32$ SMEM tiling reaches \textbf{10,366.1 GFLOP/s} at $N=2048$ and \textbf{10,168.3 GFLOP/s} at $N=4096$ in CuTe Python (C++ reference: 11,022.8 and 10,767.5 GFLOP/s).
+
+\begin{lstlisting}[language=Python,title={sgemm\_smem · CuTe Python · 32×32 tile · SMEM 2·32·32·4 B = 8 KiB · verified on B300}]
+# Step 3: shared-memory tiling. Load one 32x32 tile into SMEM and reuse it 32 times.
+@cute.kernel
+def sgemm_smem_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor, K: cutlass.Int32):
+    tx, ty, _ = cute.arch.thread_idx()
+    bx, by, _ = cute.arch.block_idx()
+    smem = cutlass.memory.SmemAllocator()
+    s_lay = cute.make_ordered_layout((32, 32), order=(1, 0))
+    sA = smem.allocate_tensor(cutlass.Float32, s_lay, 16)   # 2 * 32 * 32 * 4 B = 8 KiB
+    sB = smem.allocate_tensor(cutlass.Float32, s_lay, 16)
+    row, col = by * 32 + ty, bx * 32 + tx
+    acc = cutlass.Float32(0.0)
+    for bk in range(0, K, 32):
+        sA[ty, tx] = mA[row, bk + tx]                       # coalesced
+        sB[ty, tx] = mB[bk + ty, col]                       # coalesced
+        cute.arch.sync_threads()                            # (a) wait until the whole tile is loaded
+        for k in cutlass.range_constexpr(32):
+            acc = acc + sA[ty, k] * sB[k, tx]               # 1 FMA = 2 SMEM loads
+        cute.arch.sync_threads()                            # (b) wait until all reads finish
+    mC[row, col] = acc
+\end{lstlisting}
+
+Assuming $M, N, K$ are multiples of 32 omits boundary predicates (Practice~\ref{ch04:p06} handles tail tiles).
+
+\begin{callout}{Line by line, and why there are two sync\_threads() calls}
+Each of the 1,024 threads copies one element via \texttt{sA[ty, tx] = mA[row, bk + tx]} (unit-stride in \texttt{tx} = 1, hence coalesced, and similarly for \texttt{sB} at offset \texttt{bk}).
+Two CTA-wide \texttt{cute.arch.sync\_threads()} barriers prevent timing-dependent SMEM data races that often pass on small inputs and fail intermittently at scale: barrier (a) prevents reading uninitialized SMEM before slow warps finish loading, and barrier (b) prevents fast warps from overwriting \texttt{sA}/\texttt{sB} with the next slice while slow warps still read the current slice.
+\end{callout}
+
+\subsection{Derive it with numbers: why the GMEM load is K/16}\label{ch04:derive-it-with-numbers-why-the-gmem-}
+
+For a $B_M \times B_N$ CTA tile stepping by $B_K$ along $K$, each step loads $B_M B_K + B_K B_N$ GMEM elements and executes $B_M B_N B_K$ FMAs, yielding $K(B_M + B_N)/(B_M B_N)$ GMEM loads per output—for kernel 3 ($B_M = B_N = 32$), $K \cdot 64 / 1024 = K/16$ ($32\times$ below naive $2K$).
+Dividing $2 B_M B_N B_K$ FLOP by $(B_M + B_N) B_K \cdot 4\text{ B}$ gives $\frac{2 B_M B_N}{(B_M + B_N)\cdot 4} = 8\text{ FLOP/B}$ for a $32 \times 32$ FP32 tile.
+
+\begin{formula}
+GMEM load per output $= \dfrac{K \cdot (\text{BM} + \text{BN})}{\text{BM} \cdot \text{BN}}$\quad |\quad $\text{AI}_{\text{tile}}\;[\text{FLOP/B}] = \dfrac{2 \cdot \text{BM} \cdot \text{BN}}{(\text{BM} + \text{BN}) \cdot \text{bytes per element}}$ (FP32: 4 B per element)
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Square FP32 tile (\texttt{(BM, BN) = (32, 32)}, 4 B):} loads $= K \cdot 64 / 1{,}024 = K / 16$, $\text{AI}_{\text{tile}} = 2 \cdot 1{,}024 / (64 \cdot 4) = 8\text{ FLOP/B}$.
+\item \textbf{Rectangular BF16 tile (\texttt{(BM, BN) = (128, 256)}, 2 B):} loads $= K \cdot 384 / 32{,}768 = 3K / 256$, $\text{AI}_{\text{tile}} = 2 \cdot 32{,}768 / (384 \cdot 2) = 85.3\text{ FLOP/B}$.
+\item \textbf{Large \texttt{BK} trap (\texttt{(BM, BN) = (128, 128)}, \texttt{BK = 8} vs.\ \texttt{64}, FP32):} \texttt{BK} cancels out, so $\text{AI}_{\text{tile}} = 2 \cdot 16{,}384 / (256 \cdot 4) = 32\text{ FLOP/B}$ in both cases while 1-stage SMEM grows $8\times$ ($8\text{ KiB} \to 64\text{ KiB}$).
+\end{itemize}
+
+\begin{callout}{Reading the formula}
+Element size is 4 B for FP32 and 2 B for BF16/FP16; \texttt{K·(BM+BN)} totals the $A$-row and $B$-column elements streamed across dot-product length \texttt{K} (in steps of \texttt{BK}), divided across the \texttt{BM·BN} outputs of one CTA tile.
+\end{callout}
+
+\begin{callout}{Worked example: BM = BN = 32, BK = 32, K = 4,096}
+One K step loads BM×BK = 32×32 = 1,024 elements of A plus 1,024 of B (2,048 elements = 8,192 B) and executes BM·BN·BK = 32·32·32 = 32,768 FMA (65,536 FLOP) across 1,024 outputs: 2,048 ÷ 1,024 = 2 GMEM loads per output per step, and 65,536 FLOP ÷ 8,192 B = 8 FLOP/B.
+Across K ÷ BK = 4,096 ÷ 32 = 128 steps, each output requires 2 × 128 = 256 = K/16 loads (32× below 2K = 8,192) because each A element feeds BN outputs and each B element feeds BM outputs (factors 1/BM and 1/BN).
+\end{callout}
+
+On A6000, SMEM tiling lifts throughput only 50\%, from 1986 to 2980 GFLOP/s: profiling shows warps stalled on MIO (memory input/output) queue throttling because issuing 2 SMEM loads per FMA simply shifts the bottleneck from GMEM to SMEM bandwidth (while both \texttt{cute.arch.sync\_threads()} barriers remain mandatory for race-free execution).
+
+\begin{callout}{Occupancy was not the cause (Boehm’s check)}
+On A6000 (CC 8.6: 1,536 threads, 48 warps, 65,536 registers, 102,400 B = 100 KiB SMEM/SM), kernel 3 uses 1,024 threads (32 warps), 37 registers/thread, and 8,192 B (8 KiB + 1 KiB CUDA reserve → 11 CTAs by SMEM), capping residency at 1 CTA/SM = 32 ÷ 48 = 66\% occupancy—high enough to rule out occupancy and confirm SMEM load issue as the bottleneck.
+
+On B300 (2,048 threads, 64 warps, 65,536 registers, 228 KiB SMEM, 32 CTAs/SM max), threads allow 2,048 ÷ 1,024 = 2 CTAs and SMEM allows ⌊228 ÷ (8 + 1)⌋ = 25 CTAs.
+While 37 registers would allow ⌊65,536 ÷ (37 × 1,024)⌋ = 1 CTA (32 ÷ 64 = 50\% occupancy), \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v --gpu-name sm\_103a} compiles \texttt{sgemm\_smem\_kernel} to \textbf{31 registers/thread} (allocated in multiples of 8 as 32), giving ⌊65,536 ÷ (32 × 1,024)⌋ = 2 CTAs and 64 ÷ 64 = 100\% occupancy.
+\end{callout}
+
+\section{Steps 4 and 5: Register Tiling, So Each Thread Does More Work}\label{ch04:step4-5}
+
+\subsection{1D register tiling: reuse a value you already loaded}\label{ch04:1d-register-tiling-reuse-a-value-you}
+
+1D register tiling lifts B300 in CuTe Python from \textbf{10,366.1 to 15,093.8 GFLOP/s} ($1.46\times$) at $N=2048$ and from \textbf{10,168.3 to 12,531.7 GFLOP/s} at $N=4096$ (C++ reference: 22,018.5 and 19,830.0 GFLOP/s; A6000: 2,980 to 8,474.7 GFLOP/s, $2.8\times$) while halving SMEM to 4 KiB.
+Instead of issuing 2 SMEM loads per \texttt{a * b + c} FMA for a single output, each thread computes $T_M$ outputs down one column: it loads \texttt{sB[dot, thread\_col]} once into scalar register \texttt{b\_val}, streams $T_M$ distinct rows of \texttt{sA}, and executes $T_M$ FMAs from $T_M + 1$ SMEM loads ($(T_M + 1)/T_M$ SMEM loads per FMA).
+
+\begin{callout}{Register reuse in 1D tiling: 9 SMEM loads for 8 FMAs}
+With $T_M = 8$ column outputs per thread, one \texttt{dot} step issues 8 loads from \texttt{sA} plus 1 load of \texttt{sB[dot, thread\_col]} into private register \texttt{b\_val} (reused 8 times): 9 SMEM loads for 8 FMAs, or $9/8 = 1.125$ loads/FMA versus 2 in step 3 ($9/8 \div 2 = 0.5625$, a 44\% reduction), at the cost of 8 FP32 accumulator registers (\texttt{res}) plus 1 operand register \texttt{b\_val} per thread.
+\end{callout}
+
+\texttt{make\_rmem\_tensor} and \texttt{make\_fragment\_like} allocate a thread-private register array (initialized via \texttt{.fill(0.0)}), indexed directly by \texttt{res[r]} or moved as whole vectors via \texttt{.load()} / \texttt{.store()} for fused arithmetic.
+
+\begin{lstlisting}[language=Python,title={sgemm\_1d\_blocktile · CuTe Python · BM=BN=64, BK=8, TM=8 · 512 threads/CTA · verified on B300}]
+# Step 4: 1D register tiling. One thread computes TM=8 values of C in one column.
+@cute.kernel
+def sgemm_1d_blocktile_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor, K: cutlass.Int32):
+    tid, _, _ = cute.arch.thread_idx()                # BM*BN/TM = 64*64/8 = 512 threads
+    bx, by, _ = cute.arch.block_idx()
+    smem = cutlass.memory.SmemAllocator()
+    sA = smem.allocate_tensor(cutlass.Float32, cute.make_ordered_layout((64, 8), order=(1, 0)), 16)
+    sB = smem.allocate_tensor(cutlass.Float32, cute.make_ordered_layout((8, 64), order=(1, 0)), 16)
+    thread_col, thread_row = tid % 64, tid // 64      # thread_row: 0 .. BM/TM - 1
+    a_row, a_col = tid // 8, tid % 8
+    b_row, b_col = tid // 64, tid % 64
+    row_base, col_base = by * 64, bx * 64
+    res = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    res.fill(0.0)
+    for bk in range(0, K, 8):
+        sA[a_row, a_col] = mA[row_base + a_row, bk + a_col]
+        sB[b_row, b_col] = mB[bk + b_row, col_base + b_col]
+        cute.arch.sync_threads()
+        for dot in cutlass.range_constexpr(8):
+            b_val = sB[dot, thread_col]               # read once into register
+            for r in cutlass.range_constexpr(8):
+                res[r] = res[r] + sA[thread_row * 8 + r, dot] * b_val
+        cute.arch.sync_threads()
+    for r in cutlass.range_constexpr(8):
+        mC[row_base + thread_row * 8 + r, col_base + thread_col] = res[r]
+\end{lstlisting}
+
+\begin{callout}{Line by line: how a thread number maps to a position}
+Base coordinates \texttt{row\_base = by * 64} and \texttt{col\_base = bx * 64} position the CTA tile, while \texttt{cutlass.range\_constexpr(8)} unrolls the fixed \texttt{dot} and \texttt{r} loops at compile time so \texttt{res[r]} stays in registers without dynamic indexing overhead.
+Because $B_M \times B_K = 512$ matches the CTA’s $8 \times 64 = 512$ threads (\texttt{thread\_row} in $0 \dots B_M/T_M - 1 = 7$), each thread loads one element of \texttt{sA} (\texttt{a\_row}, \texttt{a\_col}) and one of \texttt{sB} (\texttt{b\_row}, \texttt{b\_col}) between the two race-preventing \texttt{cute.arch.sync\_threads()} barriers; \texttt{thread\_col = tid \% 64} and \texttt{thread\_row = tid // 64} map e.g.\ \texttt{tid = 130}, $B_N = 64$ to column $130 \bmod 64 = 2$ and row $\lfloor 130 / 64 \rfloor = 2$.
+\end{callout}
+
+Even though kernel 4 shrinks SMEM from 8 KiB ($B_K = 32$ in kernel 3) to $(B_M B_K + B_K B_N) \times 4\text{ B} = (64 \cdot 8 + 8 \cdot 64) \cdot 4 = 4\text{ KiB}$, throughput jumps because SMEM load issue was the bottleneck: per-output SMEM loads drop 44\% from $2K = 8,192$ (at $K = 4,096$) to $K(T_M + 1)/T_M = 9K/8 = 4,608$, while widening the output tile to $64 \times 64$ halves GMEM loads from $K/16$ to $K(64+64)/(64 \cdot 64) = K/32$.
+
+\subsection{2D register tiling: the outer product idea}\label{ch04:2d-register-tiling-the-outer-product}
+
+2D register tiling nearly doubles CuTe Python throughput on B300—from \textbf{15,093.8 to 29,751.8 GFLOP/s} ($1.97\times$) at $N=2048$ and from \textbf{12,531.7 to 27,166.8 GFLOP/s} ($2.17\times$) at $N=4096$ (C++ reference: 34,630.6 and 36,156.3 GFLOP/s; A6000: 15,971.7 GFLOP/s, $1.9\times$).
+2D \texttt{make\_rmem\_tensor(make\_ordered\_layout((TM, TN), order=(1, 0)), Float32)} holds a $(T_M, T_N)$ outer-product register accumulator tile across the $K$-loop (initialized with \texttt{.fill(0.0)} and indexed as \texttt{acc[i, j]}): at each \texttt{dot} step, the thread loads 1D register fragments \texttt{regM} (\texttt{(TM,)}) from \texttt{sA} and \texttt{regN} (\texttt{(TN,)}) from \texttt{sB} and accumulates their rank-1 outer product ($C = \sum_{k=0}^{K-1} A_{:,k} \otimes B_{k,:}$), executing $T_M \cdot T_N$ FMAs from $T_M + T_N$ SMEM reads.
+
+\begin{callout}{Hand calculation: start with a 2×2 outer product}
+For column vector $a = (a_1, a_2)$ and row vector $b = (b_1, b_2)$, entry $(i, j)$ of $a \otimes b$ is $a_i \cdot b_j$, forming [[a1·b1, a1·b2], [a2·b1, a2·b2]]:
+\[
+a \otimes b = \begin{pmatrix} a_1 b_1 & a_1 b_2 \\
+a_2 b_1 & a_2 b_2 \end{pmatrix}, \qquad (1, 2)^{T} \otimes (3, 4) = \begin{pmatrix} 3 & 4 \\
+6 & 8 \end{pmatrix}.
+\]
+Lengths $n$ and $m$ consume $n + m$ inputs (4 for 2×2) to produce $n \cdot m$ products (4 for 2×2); scaling to an 8×1 column and 1×8 row turns 16 SMEM loads into 64 FMAs (8×8) at every $k$ step of $C = AB$.
+\end{callout}
+
+\dualfigure{ch04-fig03}{One \texttt{dot} step of the 2D register tile loads 16 values from SMEM: 8 into \texttt{regM (8,)} from \texttt{sA} and 8 into \texttt{regN (8,)} from \texttt{sB}. Their outer product \texttt{acc[i, j] += regM[i] * regN[j]} updates all 64 accumulators (64 FMA per 16 SMEM reads = 4 FMA/load).}
+
+\begin{lstlisting}[language=Python,title={sgemm\_2d\_blocktile · CuTe Python · BM=BN=128, BK=8, TM=TN=8 · 256 threads/CTA · verified on B300}]
+# Step 5: 2D register tiling. Each thread holds TM*TN = 8*8 = 64 accumulators in registers.
+@cute.kernel
+def sgemm_2d_blocktile_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor, K: cutlass.Int32):
+    tid, _, _ = cute.arch.thread_idx()               # 128*128/64 = 256 threads
+    bx, by, _ = cute.arch.block_idx()
+    smem = cutlass.memory.SmemAllocator()
+    sA = smem.allocate_tensor(cutlass.Float32, cute.make_ordered_layout((128, 8), order=(1, 0)), 16)
+    sB = smem.allocate_tensor(cutlass.Float32, cute.make_ordered_layout((8, 128), order=(1, 0)), 16)
+    thread_col, thread_row = tid % 16, tid // 16
+    a_row, a_col = tid // 8, tid % 8                 # strideA = 256/8 = 32 rows/pass
+    b_row, b_col = tid // 128, tid % 128             # strideB = 256/128 = 2 rows/pass
+    row_base, col_base = by * 128, bx * 128
+    acc = cute.make_rmem_tensor(cute.make_ordered_layout((8, 8), order=(1, 0)), cutlass.Float32)
+    regM = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    regN = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    acc.fill(0.0)
+    for bk in range(0, K, 8):
+        for off in cutlass.range_constexpr(0, 128, 32):
+            sA[a_row + off, a_col] = mA[row_base + a_row + off, bk + a_col]
+        for off in cutlass.range_constexpr(0, 8, 2):
+            sB[b_row + off, b_col] = mB[bk + b_row + off, col_base + b_col]
+        cute.arch.sync_threads()
+        for dot in cutlass.range_constexpr(8):
+            for i in cutlass.range_constexpr(8): regM[i] = sA[thread_row * 8 + i, dot]
+            for j in cutlass.range_constexpr(8): regN[j] = sB[dot, thread_col * 8 + j]
+            for i in cutlass.range_constexpr(8):
+                for j in cutlass.range_constexpr(8):
+                    acc[i, j] = acc[i, j] + regM[i] * regN[j]   # outer product
+        cute.arch.sync_threads()
+    for i in cutlass.range_constexpr(8):
+        for j in cutlass.range_constexpr(8):
+            mC[row_base + thread_row * 8 + i, col_base + thread_col * 8 + j] = acc[i, j]
+\end{lstlisting}
+
+\begin{callout}{Line by line: the new names in the 2D kernel}
+$N_T = \frac{B_M B_N}{T_M T_N}$ sets $128 \cdot 128 \div 64 = 256$ threads/CTA, requiring 4 passes of 256 floats to fill each $128 \times 8 = 1,024$-element SMEM tile (32 rows/pass for \texttt{sA}; 2 rows/pass for \texttt{sB}).
+Each \texttt{dot} step loads 8 floats into \texttt{regM} and 8 into \texttt{regN} (16 SMEM loads) to update 2D register tile \texttt{acc[i, j]} with 64 FMAs before writing \texttt{(thread\_row * 8 + i, thread\_col * 8 + j)} to \texttt{mC}.
+\end{callout}
+
+Raising the FMA-to-SMEM-load ratio to \texttt{64/16 = 4} shifts the inner loop from memory-heavy to FMA-bound: for kernel 5’s $128 \times 128$ tile, SMEM loads per output drop $8\times$ from $2K$ to $K(T_M + T_N)/(T_M T_N) = K(8+8)/(8 \cdot 8) = K/4$ and GMEM loads drop $4\times$ from $K/16$ to $K \cdot 256 / 16384 = K/64$.
+
+\begin{practice}{3}{Find the output mapping bug in a 2D CTA tile}
+\label{ch04:p04}
+One engineer copied code from a square tile kernel and changed it to a rectangular tile.
+The new settings are BM=64, BN=128, TM=8, TN=4, and 256 threads per CTA.
+
+Here BM and BN set the CTA tile size along M and N, in elements.
+TM and TN set the register tile size, the small block of outputs that one thread computes and keeps in registers.
+
+Matrix C has 64 rows and 128 columns.
+Its row pitch, the distance between row starts, is N = 128.
+Every cell in columns 32 to 127 is 0.
+
+The NVIDIA memory error checker, compute-sanitizer, reports global memory writes outside the array.
+Find the bug in the CuTe Python excerpt below, and then count how many times each output element is written.
+
+\begin{lstlisting}[language=Python,title={2D CTA tile store excerpt (CuTe Python) · BM=64, BN=128, TM=8, TN=4, block=256}]
+tid, _, _ = cute.arch.thread_idx()
+thread_row = tid // (BM // TM)
+thread_col = tid % (BM // TM)
+for i in cutlass.range_constexpr(TM):
+    for j in cutlass.range_constexpr(TN):
+        mC[thread_row * TM + i, thread_col * TN + j] = acc[i, j]   # N = 128
+\end{lstlisting}
+
+Three questions follow.
+(a) Find the bug and write the correct formula.
+(b) Count the writes.
+
+Part (b) needs four numbers.
+They are cells written once, cells written two or more times, cells that no thread writes, and writes outside the range.
+(c) Explain how the symptoms and the counts match.
+
+\begin{solution}
+\textbf{(a)} Begin with the symptoms, because they point to the cause.
+Columns 32 to 127 are all 0, so no thread wrote to them.
+Writes outside the range mean that some threads wrote to row 64 or higher.
+
+Both symptoms come from the index in the store lines, so read those lines first.
+The zeros can make you suspect the loads into the shared memory tiles \texttt{sA} and \texttt{sB}.
+Do not look there first, because the loads are not the cause.
+
+Find the correct mapping next.
+Each thread computes a register tile of TM × TN = 8 × 4 = 32 cells.
+
+Down the 64 rows, each register tile is TM = 8 rows tall, so BM/TM = 64 / 8 = 8 tiles fit.
+Across the 128 columns, each tile is TN = 4 columns wide, so BN/TN = 128 / 4 = 32 tiles fit.
+
+One thread for each register tile gives 8 × 32 = 256 threads.
+This matches \texttt{block=(256, 1, 1)}.
+
+Now map the thread number tid to a row index and a column index of the register tiles.
+Each row of register tiles has 32 tiles, so divide tid by 32 for the row and take the remainder for the column.
+
+\texttt{thread\_row} $= \lfloor \texttt{tid} / (B_N / T_N) \rfloor = \lfloor \texttt{tid} / 32 \rfloor$ gives 0 to 7, and \texttt{thread\_col} $= \texttt{tid} \bmod (B_N / T_N) = \texttt{tid} \bmod 32$ gives 0 to 31.
+Here \texttt{tid, \_, \_ = cute.arch.thread\_idx()}, so the fixed Python lines read \texttt{tid // (BN // TN)} and \texttt{tid \% (BN // TN)}.
+
+Each thread \texttt{tid} owns rows \texttt{thread\_row * 8} to \texttt{thread\_row * 8 + 7} and columns \texttt{thread\_col * 4} to \texttt{thread\_col * 4 + 3}.
+Across all threads, rows 0 to 63 and columns 0 to 127 are covered with no gaps and no overlaps.
+
+The mistake sits in the two lines that set \texttt{thread\_row} and \texttt{thread\_col}.
+Both use BM/TM = 8, but they need BN/TN = 32.
+
+The buggy line uses BM/TM, and it gives the right answer only when BM/TM equals BN/TN. That happens when the CTA tile is square and the thread tile is square too (TM = TN).
+Here BM/TM = 64 / 8 = 8 and BN/TN = 128 / 4 = 32, so the two values differ and the error shows.
+
+Now trace the buggy formula with numbers.
+With tid / 8, the row index goes from 0 to 31, so it can reach 31.
+The largest row is then 31 × 8 + 7 = 255, which is far past row 63.
+
+With tid \% 8, the column index goes from 0 to 7, so it reaches only 7.
+The largest column is 7 × 4 + 3 = 31.
+The fix is to use BN/TN in both lines.
+
+\textbf{(b)} Walk through the writes cell by cell.
+In the buggy mapping, each thread writes 8 × 4 = 32 cells.
+Its row index is tid / 8, and its column index is tid \% 8.
+
+\begin{itemize}
+\item Cells written once: 2,048.
+Threads 0 to 63 have tid / 8 at most 7, so their rows stay between 0 and 63.
+Each of these 64 threads writes 32 cells in columns 0 to 31, so 64 × 32 = 2,048.
+\item Cells written two or more times: 0.
+No two threads use the same pair of row and column indexes, so no cell gets two writes.
+\item Cells not written: 6,144.
+The tile has 64 × 128 = 8,192 cells, and 8,192 − 2,048 = 6,144 of them stay empty.
+\item Counting columns gives the same result.
+Columns 32 to 127 are 96 columns, and 96 × 64 = 6,144.
+\item Writes outside the range: 6,144.
+Threads 64 to 255 number 192, and their row index is 8 or more, so their rows start at 64 or higher.
+Each writes 32 cells, so 192 × 32 = 6,144 writes fall outside.
+\end{itemize}
+
+With the fixed mapping, the counts become 8,192 cells written once, 0 cells written twice, 0 cells not written, and 0 writes outside the range.
+Each cell then gets exactly one write.
+
+\textbf{(c)} The counts explain the symptoms.
+The 6,144 cells that no thread writes are exactly the cells in columns 32 to 127.
+
+The threads make 256 × 32 = 8,192 writes in total.
+Each write lands either inside the tile (2,048 writes) or outside it (6,144 writes).
+
+No cell gets two writes in this bug.
+So the empty cells must match the 6,144 writes that left the tile.
+The 6,144 writes outside the range come from the same wrong index.
+
+The general rule is this: cells not written = writes outside the range + extra writes to the same cell ($N_{\text{unwritten}} = N_{\text{oob}} + N_{\text{dup}}$).
+Use it to test any mapping.
+
+In this case, extra writes are 0, so the two counts match.
+Any extra writes leave even more cells empty.
+The missing columns and the writes past the tile come from one cause, the store index.
+
+\textbf{Cross-check.} Threads × TM × TN must equal BM × BN. Here 256 × 32 = 8,192 = 64 × 128.
+If this equation breaks, the mapping has a gap or an overlap somewhere.
+
+The first common mistake is to blame the loads.
+Changing the indices of \texttt{sA} and \texttt{sB} does nothing, because the loads are correct.
+Fix only the store lines.
+
+The second mistake is to think that a square CTA tile makes the copy safe.
+The copy is safe only when BM/TM equals BN/TN, which also needs a square thread tile (TM = TN).
+A square CTA tile with TM = 8 and TN = 4 fails the same way: BM/TM = 16 and BN/TN = 32.
+
+\end{solution}
+
+\end{practice}
+
+\subsection{The cost: register pressure and occupancy}\label{ch04:the-cost-register-pressure-and-occup}
+
+Holding $T_M T_N = 64$ accumulators, 16 fragment registers (\texttt{regM}, \texttt{regN}), and about 24 address and loop-counter registers yields the lab heuristic $R_{\text{est}} = T_M T_N + T_M + T_N + 24 = 104$ registers/thread (always verify exact hardware allocation via \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v} or Nsight Compute).
+Across 256 threads/CTA, 104 × 256 = 26,624 registers against B300’s 65,536-register (256 KiB/SM) file caps residency at ⌊65,536 ÷ 26,624⌋ = 2 CTAs/SM—far tighter than threads (2,048 ÷ 256 = 8 CTAs on B300; 6 on A6000) or SMEM (8 KiB + 1 KiB reserve → 25 CTAs).
+
+Nsight Compute measures \textbf{110 registers/thread} for CuTe Python Step 6 on B300 (127 registers/thread in C++; section~\ref{ch04:b300-measured}), leaving Block Limit Registers at $\lfloor 65,536 \div (112 \times 256) \rfloor = 2$ CTAs/SM and theoretical occupancy at $(2 \times 8) \div 64 = 25\%$ (33\% = 16 ÷ 48 vs.\ kernel 3’s 66\% on A6000).
+Throughput still nearly doubled despite half the occupancy because tile sizing balances register capacity, SMEM reuse, and latency hiding.
+
+\begin{callout}{Two ways to hide latency: switch to another warp, or keep more work ready}
+GMEM latency can be hidden either via \textbf{thread-level parallelism (TLP)}—switching among resident warps (higher occupancy)—or via \textbf{instruction-level parallelism (ILP)}—issuing independent instructions from the 64 independent FMAs within a single 2D-tiled thread, which is why 33\% occupancy beat 66\% on A6000.
+Shrinking tiles solely to raise occupancy sacrifices data reuse, yet exceeding the hardware ceiling of 255 registers/thread triggers \textbf{register spills} to thread-private DRAM (\textbf{local memory}), severely degrading throughput.
+\end{callout}
+
+\begin{callout}{Field note: measure exact register allocation with \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v}}
+Actual register allocation varies with loop unrolling (\texttt{cutlass.range\_constexpr}) and compiler version; always dump PTX with \texttt{CUTE\_DSL\_KEEP=ptx} (\xref{ch01:occupancy}{Chapter 1, section 4}) and shrink the tile if \texttt{spill stores} or stack bytes exceed 0.
+On B300 (\texttt{ptxas} 13.4, \texttt{--gpu-name sm\_103a}, \texttt{labs/ch04\_evidence/raw/ch04\_cute\_ptxas\_sm103a.log}), Step 5 uses 156 registers (1 CTA/SM), whereas Step 6’s 128-bit \texttt{TiledCopy} drops allocation to \textbf{110 registers} and \textbf{0 spill bytes} (restoring 2 CTAs/SM; C++ \texttt{sgemm\_2d\_vec4} uses 127 registers):
+
+\begin{lstlisting}
+ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_2d_vec4_kernel_...' for 'sm_103a'
+ptxas info    : Used 110 registers, used 1 barriers
+\end{lstlisting}
+\end{callout}
+
+\section{Step 6: Vectorize loads to cut the instruction count}\label{ch04:step6}
+
+Vectorizing with 128-bit (16 B) \texttt{CopyUniversalOp} + \texttt{make\_tiled\_copy\_tv} (\texttt{LDG.E.128} / \texttt{LDS.128} instead of scalar \texttt{LDG.E} / \texttt{LDS}, \xref{ch03:sass}{Chapter 4, section 3}) lifts CuTe Python on B300 by \textbf{1.22$\times$} at $N=2048$ (29,751.8 $\to$ \textbf{36,441.3 GFLOP/s}) and \textbf{1.42$\times$} at $N=4096$ (27,166.8 $\to$ \textbf{38,705.3 GFLOP/s}, slightly edging C++ Step 6’s 37,692.0 GFLOP/s; A6000: $+14.2\%$), cutting load instruction issue and SMEM pipe pressure $4\times$ in two places:
+
+\begin{enumerate}
+\item \textbf{Global to SMEM load}: a 128-bit \texttt{CopyAtom} (\texttt{num\_bits\_per\_copy=128}) moves 4 contiguous \texttt{Float32} elements (16 B) per thread, or 256 threads $\times$ 16 B = 4 KiB per pass.
+\item \textbf{SMEM to registers}: because row-major \texttt{sA[thread\_row * 8 + i, dot]} strides by $B_K = 8$ across \texttt{i}, allocating \texttt{sA} transposed with shape \texttt{(8, 128)} and storing \texttt{sA[a\_col4 + c, a\_row]} makes the 8 \texttt{regM} values contiguous along the unit-stride mode for two \texttt{LDS.128} reads.
+\end{enumerate}
+
+\begin{callout}{Why instruction count matters: 8 warp loads instead of 32}
+Moving 256 × 16 B = 4,096 B = 4 KiB across 256 threads (8 warps) takes 256 × 4 = 1,024 scalar thread loads (32 warp \texttt{LDG} instructions, 4 per warp), whereas 128-bit \texttt{LDG.128} (4 floats = 16 B) issues 256 thread loads = 8 warp instructions—occupying 1/4 of the warp scheduler issue slots and load/store unit (LSU) / memory input-output (MIO) pipeline cycles for identical byte volume.
+\end{callout}
+
+\begin{callout}{What a transpose is and why the kernel needs one}
+Along a fixed \texttt{dot}, rows $m = 0 \dots 7$ sit $B_K = 8$ elements apart in row-major \texttt{sA}, preventing 16 B vector loads.
+Transposing rows and columns into \texttt{sA[dot, m]} packs those 8 floats (32 B) contiguously for two \texttt{LDS.128} reads; although the four scalar transposed stores \texttt{sA[a\_col4 + c, a\_row]} can incur bank conflicts once per tile (section~\ref{ch04:bank-conflicts-the-problem-the-trans}), \texttt{LDS.128} reads amortize that cost across all $B_K$ inner steps.
+\end{callout}
+
+\begin{lstlisting}[language=Python,title={sgemm\_2d\_vec4 · CuTe Python · 128-bit CopyUniversalOp + transposed sA · verified on B300}]
+# Step 6: vectorized 128-bit (16 B, 4 x FP32) loads + transposed sA [BK, BM] for contiguous regM reads.
+@cute.kernel
+def sgemm_2d_vec4_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor, K: cutlass.Int32):
+    tid, _, _ = cute.arch.thread_idx()
+    bx, by, _ = cute.arch.block_idx()
+    smem = cutlass.memory.SmemAllocator()
+    sA = smem.allocate_tensor(cutlass.Float32, cute.make_ordered_layout((8, 128), order=(1, 0)), 16)
+    sB = smem.allocate_tensor(cutlass.Float32, cute.make_ordered_layout((8, 128), order=(1, 0)), 16)
+    thread_col, thread_row = tid % 16, tid // 16
+    a_row, a_col4 = tid // 2, (tid % 2) * 4
+    atom128 = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), cutlass.Float32, num_bits_per_copy=128)
+    tcA = cute.make_tiled_copy_tv(atom128, cute.make_ordered_layout((128, 2), order=(1, 0)),
+                                  cute.make_ordered_layout((1, 4), order=(1, 0))).get_slice(tid)
+    tcB = cute.make_tiled_copy_tv(atom128, cute.make_ordered_layout((8, 32), order=(1, 0)),
+                                  cute.make_ordered_layout((1, 4), order=(1, 0))).get_slice(tid)
+    gA_tiles, gB_tiles = cute.zipped_divide(mA, (128, 8)), cute.zipped_divide(mB, (8, 128))
+    rA_vec = cute.make_fragment_like(tcA.partition_S(gA_tiles[(None, None), (by, 0)]))
+    acc = cute.make_rmem_tensor(cute.make_ordered_layout((8, 8), order=(1, 0)), cutlass.Float32)
+    regM = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    regN = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    acc.fill(0.0)
+    for kt in range(K // 8):
+        cute.copy(atom128, tcA.partition_S(gA_tiles[(None, None), (by, kt)]), rA_vec)  # LDG.128
+        for c in cutlass.range_constexpr(4): sA[a_col4 + c, a_row] = rA_vec[c]         # transposed store
+        cute.copy(atom128, tcB.partition_S(gB_tiles[(None, None), (kt, bx)]), tcB.partition_D(sB))
+        cute.arch.sync_threads()
+        for dot in cutlass.range_constexpr(8):
+            for i in cutlass.range_constexpr(8): regM[i] = sA[dot, thread_row * 8 + i]  # contiguous LDS.128
+            for j in cutlass.range_constexpr(8): regN[j] = sB[dot, thread_col * 8 + j]
+            for i in cutlass.range_constexpr(8):
+                for j in cutlass.range_constexpr(8): acc[i, j] = acc[i, j] + regM[i] * regN[j]
+        cute.arch.sync_threads()
+    # Epilogue stores acc to gC_cta (see labs/ch04_gemm_ladder_dsl_b300.py; 36,441.3 GFLOP/s at N=2048 on B300)
+\end{lstlisting}
+
+\begin{callout}{Line by line: how CuTe Python expresses 128-bit tiled copies and transposed SMEM}
+\texttt{make\_copy\_atom(CopyUniversalOp(), Float32, num\_bits\_per\_copy=128)} requests 16 B (\texttt{LDG.E.128}) loads, and \texttt{make\_tiled\_copy\_tv(..., (128, 2), (1, 4))} maps 256 threads as $128 \times 2$ threads $\times$ $1 \times 4$ contiguous floats ($256 \times 4 = 1,024$ floats, filling the $128 \times 8$ $A$ tile and $8 \times 128$ $B$ tile in one pass, with 16 B SMEM alignment from \texttt{allocate\_tensor(..., 16)}).
+Slicing \texttt{gA\_tiles[(None, None), (by, kt)]} selects the CTA's 2D $(128, 8)$ tile at coordinate \texttt{(by, kt)} (mode slicing is formalized in \xref{ch05:tensor}{Chapter 2, section 10}).
+Thread \texttt{tid} loads its 4-float vector into register fragment \texttt{rA} (\texttt{tid = 5} $\to$ \texttt{a\_row = 2}, \texttt{a\_col4 = 4}, reading columns 4 to 7 of row 2) before scattering \texttt{sA[a\_col4 + c, a\_row]} into transposed $(8, 128)$ SMEM and copying \texttt{sB} directly in row order.
+\end{callout}
+
+Transposing \texttt{sA} alone added only about 500 GFLOP/s (3\%) on A6000, where vectorized kernel 6 reached 18,237.3 GFLOP/s (78.4\% of cuBLAS) once FMA pipes and register-file ports overtook load issue as the primary limiter.
+On B300, by contrast, Nsight Compute still measures \textbf{86.09\% L1/TEX throughput} against \textbf{54.01\% Compute (SM) throughput} for CuTe Python Step 6 (81.45\% vs.\ 55.46\% in C++; section~\ref{ch04:b300-measured}), showing how upper-rung bottlenecks shift across architectures.
+
+128-bit \texttt{CopyUniversalOp} loads require 16 B alignment: at $K = 1001$, row 1 starts at $1001 \times 4 = 4,004\text{ B}$, and $4,004 \div 16 = 250.25$ faults as misaligned, whereas row $r$ at $4 r K$ bytes equals $16 \times (r \cdot K / 4)$ whenever $K \bmod 4 = 0$.
+
+\begin{callout}{The alignment contract: \texttt{from\_dlpack(..., assumed\_align=16)}}
+Passing \texttt{from\_dlpack(x, assumed\_align=16)} in CuTe Python (\xref{ch02:vector}{Chapter 3, section 3}) certifies 16 B base alignment so MLIR lowers \texttt{CopyUniversalOp(num\_bits\_per\_copy=128)} to \texttt{LDG.E.128}; slicing an unaligned view (such as \texttt{x[:, 1:]}) violates that promise at runtime.
+Even when PyTorch’s caching allocator aligns tensor bases to 256 B, leading dimensions $K$ or $N$ not divisible by 4 misalign row $r \ge 1$, so production launchers check \texttt{K \% 4 == 0} and \texttt{N \% 4 == 0} before dispatching the 128-bit kernel.
+\end{callout}
+
+\subsection{Bank conflicts: the problem the transpose adds, and what kernels 7 and 8 teach}\label{ch04:bank-conflicts-the-problem-the-trans}
+
+In \texttt{sA[a\_col4 + c, a\_row]} (row stride $B_M = 128$ floats), one thread’s four stores stride by 128 words and adjacent \texttt{a\_col4} threads sharing \texttt{a\_row} stride by $4 \cdot 128 = 512$ words, colliding in SMEM banks (\xref{ch06}{Chapter 6}).
+Yet on A6000, bank-conflict-free kernels 7 (“linearize”, 16,213.4 GFLOP/s) and 8 (“offset”, 16,459.2 GFLOP/s) beat kernel 5 (15,971.7 GFLOP/s) by only 1.5\% and 3\% and trail vectorized kernel 6 (18,237.3 GFLOP/s) by about 10\%, so conflict avoidance pays off mainly once combined with vectorization and warp tiling.
+
+\begin{callout}{Quick bank-conflict check on \texttt{sA[a\_col4 + c, a\_row]} (\xref{ch06}{Chapter 6} recap)}
+Recall $\text{bank}(\text{addr}) = \lfloor \text{addr} / 4 \rfloor \bmod 32$: in \texttt{sA[a\_col4 + c, a\_row]} with $B_M = 128$, the two threads sharing \texttt{a\_row} (\texttt{a\_col4 = 0} and \texttt{4}) differ by $4 \cdot 128 = 512$ words ($512 \bmod 32 = 0$), placing 32 warp lanes across 16 banks (2-way conflict at each \texttt{c}; verify \emph{L1 Wavefronts Shared Excessive} in \xref{ch11}{Chapter 5}).
+\end{callout}
+
+Adding one dummy float per column (\xref{ch06:padding}{Chapter 6, section 4}) shifts the stride from 128 to 129 words ($\gcd(129, 32) = 1$) at the cost of broken 16 B vector alignment, whereas \texttt{cute.make\_swizzle(B, M, S)} (\xref{ch06:cute-swizzle}{Chapter 6, section 7}) eliminates conflicts with zero wasted capacity and full 16 B / 128 B alignment.
+
+\section{Step 7: Autotuning and warp tiling: fit tiles to the hardware levels}\label{ch04:step7}
+
+\subsection{Autotune: the best parameters differ by GPU}\label{ch04:autotune-the-best-parameters-differ-}
+
+\begin{callout}{What autotuning is: time each candidate and keep the best}
+Because optimal tile sizes (e.g.\ $B_M = 64$ vs.\ $128$) depend on GPU architecture and matrix shape, making tile sizes \texttt{cutlass.Constexpr} parameters in CuTe Python lets a host sweep script compile and time candidate grids—for example, $T_M = T_N \in \{4, 8\}$, $B_K \in \{8, 16\}$, and $B_M = B_N \in \{64, 128\}$ yield $2 \times 2 \times 2 = 8$ specialized kernels, and Boehm swept about 400 combinations (Practice~\ref{ch04:p02} filters 81 candidates on B300).
+Production libraries either ship offline per-GPU heuristic tables (cuBLAS / cuBLASLt) or benchmark candidate tile configs on first invocation (\xref{ch10:triton}{Chapter 10}).
+\end{callout}
+
+Raising BK to 16 with 256 threads breaks section~\ref{ch04:step6}’s single-pass tile count ($256 \times 4 = 1,024 \ne 128 \times 16 = 2,048$), requiring two strided 16 B copy passes per thread.
+Across architectures, A100 SXM4 40 GB (37.3 GiB) peaks at 12.6 TFLOP/s with BM = BN = 64, BK = 16, TM = TN = 4, whereas A6000’s winner (BM = BN = 128, BK = 16, TM = TN = 8, gaining about 5\% from 19 to 20 TFLOP/s on A6000) drops about 5\% to 12 TFLOP/s on A100—compare both presets in this chapter’s interactive lab.
+
+\subsection{Warp tiling: make the three levels of parallelism explicit}\label{ch04:warp-tiling-make-the-three-levels-of}
+
+Kernel 10 reaches 21,779.3 GFLOP/s on A6000 (93.7\% of cuBLAS) by explicitly structuring the three hardware execution tiers:
+
+\begin{enumerate}
+\item \textbf{CTA tiling}: CTAs (thread blocks that share SMEM) run in parallel on different SMs.
+\item \textbf{Warp tiling}: warps run in parallel on different \textbf{warp scheduler} units.
+\item \textbf{Thread level}: a few independent instructions in one thread overlap on the same CUDA core (ILP).
+\end{enumerate}
+
+\begin{callout}{Three-level tile partition: CTA, warp, and thread tiles}
+Rather than partitioning a 128×128 CTA tile directly into 256 thread tiles of 8×8, warp tiling inserts a 64×64 warp tile per warp: each of the 32 lanes computes an 8×4 register sub-tile repeated 4 times ($32 \times 8 \times 4 \times 4 = 4,096 = 64 \times 64$).
+Explicit warp tiles let adjacent lanes share \texttt{regM} and \texttt{regN} via SMEM broadcast while balancing issue across the SM’s warp schedulers and controlling bank-conflict stride.
+\end{callout}
+
+\dualfigure{ch04-fig04}{Three-level GEMM tile hierarchy: a $128\times 128$ CTA tile in SMEM splits into four $64\times 64$ warp tiles (one per warp scheduler), and each warp’s 32 lanes execute four iterations of an $8\times 4$ register sub-tile ($32 \times 4 = 128$ sub-tiles of $8\times 4$, updating \texttt{acc (8, 4) += regM (8,) $\otimes$ regN (4,)}).}
+
+\begin{callout}{What these parameter names mean}
+With 128 threads/CTA (4 warps) and CTA tile \texttt{Bm=Bn=128, Bk=16}, each warp covers row height \texttt{WM=64} across 64 columns using per-thread fragments \texttt{TM=8, TN=4} repeated \texttt{WNITER=4} times—the same hierarchy Gordić’s H100 kernel inherits from Boehm’s kernel 10.
+\end{callout}
+
+\begin{callout}{Expressing the three-level hierarchy with CuTe layouts}
+CuTe Python (\xref{ch05:why}{Chapter 2}) encodes CTA, warp, and thread partitioning directly via \texttt{zipped\_divide}, \texttt{make\_tiled\_copy\_tv}, and \texttt{make\_tiled\_mma} (sections~\ref{ch04:step9} and~\ref{ch04:compare}), replacing nested offset arithmetic with algebraic slices.
+\end{callout}
+
+\section{Step 8: Double buffering and cp.async, overlapping loads with compute}\label{ch04:step8}
+
+With a single SMEM buffer, \texttt{load tile → sync → compute → sync} serializes memory and math: 4 tiles with a 1 µs load and 2 µs compute take 12 µs while FMA pipes idle during loads and memory idles during compute.
+Because Step 6 is capped at 2 CTAs/SM by registers on B300 (110 registers/thread in CuTe Python, 127 in C++; section~\ref{ch04:step4-5}), intra-CTA \textbf{double buffering} allocates two SMEM stages so stage $s \oplus 1$ prefetches tile $i+1$ while stage $s$ computes tile $i$.
+
+\begin{callout}{Serial vs.\ 2-stage pipeline runtime}
+Single-buffered execution (\texttt{[load 0][compute 0][load 1][compute 1]…}) takes $T_{\text{serial}} = N_{\text{tiles}} (t_{\text{load}} + t_{\text{comp}})$, whereas 2-stage overlap (\texttt{[load 0][compute 0 + load 1]…}) takes
+\[
+T_{\text{pipe}} = t_{\text{load}} + t_{\text{comp}} + (N_{\text{tiles}} - 1)\max(t_{\text{load}}, t_{\text{comp}}),
+\]
+simplifying to $t_{\text{load}} + N_{\text{tiles}} t_{\text{comp}} = 9\text{ µs}$ when $t_{\text{comp}} \ge t_{\text{load}}$ (hiding every load after tile 0).
+Because \texttt{sA[...] = mA[...]} stages through an intermediate register, true overlap uses \texttt{cute.nvgpu.cpasync.CopyG2SOp} (\texttt{cp.async}, \xref{ch03:cp-async}{Chapter 4, section 6}) to stream 16 B directly from GMEM into SMEM.
+\end{callout}
+
+\dualfigure{ch04-dbuf-pipeline}{Step 8 timeline for 4 tiles with a 1 µs load and a 2 µs compute.
+With one buffer the loads and the computes alternate and take 12 µs.
+With two stages, tile $i+1$ loads while tile $i$ computes, so every load after tile 0 hides behind compute and the run takes 9 µs (the HTML edition animates it one µs at a time).}
+
+\begin{callout}{Commit groups and \texttt{cp\_async\_wait\_group(N)} (\xref{ch03:cp-async}{Chapter 4} recap)}
+\texttt{cute.arch.cp\_async\_commit\_group()} seals prior transfers into sequential FIFO groups (G0 for tile 0, G1 for tile 1), and \texttt{cute.arch.cp\_async\_wait\_group(N)} blocks only until at most $N$ newest groups remain in flight—so \texttt{cp\_async\_wait\_group(1)} guarantees G0 has arrived in SMEM while G1 stays in transit.
+\end{callout}
+
+In CuTe Python, \texttt{cute.nvgpu.cpasync.CopyG2SOp()} binds Chapter 4’s \texttt{cp.async} hardware transfer into a \texttt{TiledCopy} atom so \texttt{cute.copy(cp\_atom, src, dst)} prefetches whole CTA tiles from GMEM into SMEM without intermediate registers (requiring 16 B alignment via \texttt{from\_dlpack(..., assumed\_align=16)}).
+
+\begin{lstlisting}[language=Python,title={sgemm\_2d\_dbuf · CuTe Python · cp.async 2-stage double buffer · verified on B300}]
+# Step 8: 2-stage cp.async double buffering (CopyG2SOp + assumed_align=16).
+@cute.kernel
+def sgemm_2d_dbuf_kernel(mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor, K: cutlass.Int32):
+    tid, _, _ = cute.arch.thread_idx()
+    bx, by, _ = cute.arch.block_idx()
+    smem = cutlass.memory.SmemAllocator()
+    sA_lay = cute.make_ordered_layout((128, 8), order=(1, 0))
+    sB_lay = cute.make_ordered_layout((8, 128), order=(1, 0))
+    sA0, sA1 = smem.allocate_tensor(cutlass.Float32, sA_lay, 16), smem.allocate_tensor(cutlass.Float32, sA_lay, 16)
+    sB0, sB1 = smem.allocate_tensor(cutlass.Float32, sB_lay, 16), smem.allocate_tensor(cutlass.Float32, sB_lay, 16)
+    thread_col, thread_row = tid % 16, tid // 16
+    cp_atom = cute.make_copy_atom(cute.nvgpu.cpasync.CopyG2SOp(), cutlass.Float32, num_bits_per_copy=128)
+    tcA = cute.make_tiled_copy_tv(cp_atom, cute.make_ordered_layout((128, 2), order=(1, 0)),
+                                  cute.make_ordered_layout((1, 4), order=(1, 0))).get_slice(tid)
+    tcB = cute.make_tiled_copy_tv(cp_atom, cute.make_ordered_layout((8, 32), order=(1, 0)),
+                                  cute.make_ordered_layout((1, 4), order=(1, 0))).get_slice(tid)
+    gA_tiles, gB_tiles = cute.zipped_divide(mA, (128, 8)), cute.zipped_divide(mB, (8, 128))
+    acc = cute.make_rmem_tensor(cute.make_ordered_layout((8, 8), order=(1, 0)), cutlass.Float32)
+    regM = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    regN = cute.make_rmem_tensor(cute.make_ordered_layout((8,), order=(0,)), cutlass.Float32)
+    acc.fill(0.0)
+    num_k_tiles = K // 8
+    # Prologue: issue tile 0 into stage 0 and commit group 0
+    cute.copy(cp_atom, tcA.partition_S(gA_tiles[(None, None), (by, 0)]), tcA.partition_D(sA0))
+    cute.copy(cp_atom, tcB.partition_S(gB_tiles[(None, None), (0, bx)]), tcB.partition_D(sB0))
+    cute.arch.cp_async_commit_group()
+    for kt in range(num_k_tiles):
+        stage = kt & 1
+        if kt + 1 < num_k_tiles:
+            sA_next, sB_next = (sA1, sB1) if stage == 0 else (sA0, sB0)
+            cute.copy(cp_atom, tcA.partition_S(gA_tiles[(None, None), (by, kt + 1)]), tcA.partition_D(sA_next))
+            cute.copy(cp_atom, tcB.partition_S(gB_tiles[(None, None), (kt + 1, bx)]), tcB.partition_D(sB_next))
+            cute.arch.cp_async_commit_group()
+            cute.arch.cp_async_wait_group(1)   # wait for tile kt; tile kt+1 stays in flight
+        else:
+            cute.arch.cp_async_wait_group(0)   # final tile: drain all groups
+        cute.arch.sync_threads()
+        sA_cur, sB_cur = (sA0, sB0) if stage == 0 else (sA1, sB1)
+        for dot in cutlass.range_constexpr(8):
+            for i in cutlass.range_constexpr(8): regM[i] = sA_cur[thread_row * 8 + i, dot]
+            for j in cutlass.range_constexpr(8): regN[j] = sB_cur[dot, thread_col * 8 + j]
+            for i in cutlass.range_constexpr(8):
+                for j in cutlass.range_constexpr(8): acc[i, j] = acc[i, j] + regM[i] * regN[j]
+        cute.arch.sync_threads()
+    # Epilogue stores acc to gC_cta (see labs/ch04_gemm_ladder_dsl_b300.py; 19,449.0 GFLOP/s at N=2048 on B300)
+\end{lstlisting}
+
+\begin{callout}{Line by line: how the 2-stage kernel works (and why sA is non-transposed here)}
+After the prologue issues 16-byte \texttt{CopyG2SOp} (\texttt{cp.async}) loads of tile 0 into \texttt{(sA0, sB0)} and commits G0, each iteration \texttt{kt} with \texttt{kt + 1 < num\_k\_tiles} prefetches tile \texttt{kt + 1} into the opposite buffer (\texttt{(sA1, sB1)} when \texttt{stage = kt \& 1 == 0}, toggling $0 \leftrightarrow 1$) and calls \texttt{cp\_async\_wait\_group(1)}, whereas the final iteration calls \texttt{cp\_async\_wait\_group(0)} so the last tile finishes arriving before \texttt{cute.arch.sync\_threads()} and outer-product accumulation (section~\ref{ch04:step4-5}).
+Because \texttt{cp.async} streams 16 B chunks directly from GMEM into SMEM without passing through registers, \texttt{sA0}/\texttt{sA1} stay in row-major $(128, 8)$ layout rather than Step 6's register-transposed $(8, 128)$ layout—explaining why this FP32 SIMT \texttt{cp.async} kernel runs at 19,449.0 GFLOP/s vs.\ Step 6's 36,441.3 GFLOP/s at $N=2048$ on B300 (22,375.4 vs.\ 38,705.3 GFLOP/s at $N=4096$), whereas Tensor Core consumers (\texttt{ldmatrix} and \texttt{tcgen05} in Chapters 6--9) consume non-transposed swizzled SMEM tiles directly at full throughput.
+\end{callout}
+
+\subsection{Reading one iteration step by step}\label{ch04:reading-one-iteration-step-by-step}
+
+\begin{enumerate}
+\item \textbf{Prologue}: before the loop, issue tile 0 into \texttt{(sA0, sB0)} and call \texttt{cp\_async\_commit\_group()}.
+\item \textbf{Iteration \texttt{kt}}: issue tile \texttt{kt + 1} into the opposite stage and commit; \texttt{cp\_async\_wait\_group(1)} keeps that newest group in flight while guaranteeing tile \texttt{kt} has arrived.
+\item \texttt{cute.arch.sync\_threads()}: each thread waited only for its own \texttt{cp.async} lanes;
+The barrier makes every thread’s copies visible to the whole CTA.
+\item Compute outer-product FMAs from stage \texttt{kt \& 1} while tile \texttt{kt + 1} arrives in the background.
+\item \texttt{cute.arch.sync\_threads()}: all threads finish reading the current stage before iteration \texttt{kt + 1} overwrites it.
+\end{enumerate}
+
+For K = 32 and BK = 8 (4 iterations, commit groups G0 from prologue then G1, G2, G3):
+
+\begin{tablewrap}
+\begin{tabular}{lrlll}
+\toprule
+\textbf{Iteration \texttt{kt}} & \textbf{Start $K$} & \textbf{Tile issued now (buffer)} & \textbf{\texttt{cp\_async\_wait\_group}} & \textbf{Tile computed now (buffer)} \\
+\midrule
+0 & 0 & tile 8 → \texttt{(sA1, sB1)} & \texttt{wait\_group(1)}: G0 arrived & tile 0 (\texttt{sA0, sB0}) \\
+1 & 8 & tile 16 → \texttt{(sA0, sB0)} & \texttt{wait\_group(1)}: G1 arrived & tile 8 (\texttt{sA1, sB1}) \\
+2 & 16 & tile 24 → \texttt{(sA1, sB1)} & \texttt{wait\_group(1)}: G2 arrived & tile 16 (\texttt{sA0, sB0}) \\
+3 & 24 & none ($24 + 8 = 32 = K$) & \texttt{wait\_group(0)}: G3 arrived & tile 24 (\texttt{sA1, sB1}) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Notice that iteration 1 safely issues tile 16 into \texttt{(sA0, sB0)} only because iteration 0’s trailing \texttt{cute.arch.sync\_threads()} completed, and only iteration 3 drains the queue with \texttt{cp\_async\_wait\_group(0)}.
+
+For FP32 SIMT kernels where 2-CTA occupancy and 64-FMA ILP already hide load latency, 2-stage \texttt{cp.async} barely moves C++ throughput (37,895.9 vs.\ 37,733.4 GFLOP/s at $N=2048$) and pushes our unrolled CuTe Python \texttt{sgemm\_2d\_dbuf\_kernel} to the 255-register ceiling with 24 B stack spill (19,449.0 GFLOP/s at $N=2048$, 22,375.4 GFLOP/s at $N=4096$) while doubling SMEM from 8 KiB to 16 KiB.
+Multi-stage pipelining becomes decisive on Tensor Cores, where 3-, 4-, or 5-stage circular buffers driven by TMA and \texttt{mbarrier} (\xref{ch07:tma}{Chapter 8, section 4}) lifted Pranjal’s H100 kernel from 423 to 498 TFLOP/s at \texttt{QSIZE = 5}.
+
+\begin{callout}{Common trap: a wrong wait\_group count or a missing barrier}
+Using \texttt{cp\_async\_wait\_group(1)} on the final iteration (when no newer group was committed, requiring \texttt{cp\_async\_wait\_group(0)}) or omitting the trailing \texttt{cute.arch.sync\_threads()} lets warps read incomplete tiles or overwrite active SMEM—producing intermittent races that pass small tests and fail at large sizes.
+\end{callout}
+
+\begin{practice}{2}{What one log line shows: pipeline stage count and the SMEM limit}
+\label{ch04:p01}
+Consider a BF16 GEMM kernel on B300 (SM103) tiled at \texttt{BM=128, BN=256, BK=64} with 5 pipeline stages (each stage buffering one $A$ tile and one $B$ tile to hide load latency).
+The CuTe Python B300 launch log below (\texttt{labs/ch04\_tiles\_bf16\_cute\_b300.py}) tests \texttt{SmemAllocator} dynamic SMEM requests of 245,760 B (5 stages), 232,448 B (opt-in max), and 196,608 B (4 stages):
+
+\begin{lstlisting}[title={CuTe Python launch log · labs/ch04\_evidence/raw/ch04\_tiles\_bf16\_cute\_b300.log}]
+$ python labs/ch04_tiles_bf16_cute_b300.py
+[device] NVIDIA B300 SXM6 PC  smem/SM = 233472 B  smem/block (opt-in max) = 232448 B
+[launch] SmemAllocator dynamic_smem = 245760 B -> FAILED (CompilerDiagnosticError: compiler pass failed)
+[launch] SmemAllocator dynamic_smem = 232448 B -> launch OK (out[0]=3.0)
+[launch] SmemAllocator dynamic_smem = 196608 B -> launch OK (out[0]=3.0)
+\end{lstlisting}
+
+Four questions follow.
+(a) Explain in bytes why 5 stages fail.
+(b) What is the largest number of stages that fits under the limit for one CTA?
+
+(c) Suppose you cut the stages to 4, and then to 2.
+How many CTAs fit on one SM? (d) Choose a setting, and say how you will check it.
+
+\begin{solution}
+\textbf{(a)} The launch asks for 245,760 B of dynamic SMEM. Dynamic SMEM is shared memory sized at launch.
+To see why this fails, compare the request with the two limits.
+First, find the size of one pipeline stage.
+
+A BF16 value is 16 bits, so one element takes 2 B. Section~\ref{ch04:step8} defines the pipeline, and one stage holds one A tile and one B tile.
+
+\begin{itemize}
+\item A tile = BM × BK = 128 × 64 = 8,192 elements.
+Then 8,192 elements × 2 B/element = 16,384 B.
+\item B tile = BK × BN = 64 × 256 = 16,384 elements.
+Then 16,384 elements × 2 B/element = 32,768 B.
+\item One stage = 16,384 B + 32,768 B = 49,152 B. That is 48 KiB, because 1 KiB = 1,024 B.
+\end{itemize}
+
+Five stages total 5 × 49,152 B = 245,760 B. That is 240 KiB, and it matches the dynamic\_smem value in the log.
+
+Both limits apply, because a CTA runs on one SM. The SM limit is 233,472 B (228 KiB), and the CTA limit with opt-in is 232,448 B (227 KiB).
+The smaller value is the limit to check.
+
+The request exceeds the CTA limit by 245,760 B minus 232,448 B = 13,312 B (13 KiB).
+It is also over the SM limit by 245,760 B minus 233,472 B = 12,288 B, so CuTe DSL rejects the 245,760 B allocation at compile/launch time.
+
+\textbf{The 5-stage request of 245,760 B is more than the CTA limit of 232,448 B, so the launch fails.}
+
+\textbf{(b)} Count the whole stages that fit under the CTA limit.
+Divide 232,448 B by 49,152 B per stage: 232,448 B ÷ 49,152 B/stage = 4.73 stages.
+
+Round down to 4, because a stage cannot be partly used.
+Check it: 4 × 49,152 B = 196,608 B (192 KiB), which is less than 232,448 B. The same log shows that a request of exactly 232,448 B succeeds on B300.
+\textbf{The largest number of pipeline stages is 4.}
+
+\textbf{(c)} The CTA count per SM depends on the SM limit, because many CTAs share the SMEM of one SM. Use the SM limit of 233,472 B, and round down, because a CTA cannot be split across SMs.
+
+\begin{itemize}
+\item 4 stages: one CTA needs 196,608 B. Then 233,472 B ÷ 196,608 B/CTA = 1.19, so round down to \textbf{1 CTA/SM}.
+\item 2 stages: one CTA needs 2 × 49,152 B = 98,304 B. Then 233,472 B ÷ 98,304 B/CTA = 2.38, so round down to \textbf{2 CTAs/SM}.
+\end{itemize}
+
+The NVIDIA tuning guide describes a reserve of 1 KiB (1,024 B) of SMEM for each CTA. The lab in section~\ref{ch04:lab} uses this value too.
+
+The 1 KiB reserve changes neither answer.
+With 4 stages, one CTA needs 197,632 B (196,608 B + 1,024 B).
+Then 233,472 B ÷ 197,632 B/CTA = 1.18, so the answer is still 1 CTA/SM.
+
+2 stages need 99,328 B per CTA (98,304 B + 1,024 B).
+Then 233,472 B ÷ 99,328 B/CTA = 2.35, so the answer is still 2 CTAs/SM.
+
+\textbf{(d)} SMEM arithmetic shows only which settings can launch, not which one runs fastest.
+With 4 stages, one CTA loads up to 3 tiles ahead and hides latency on its own, but no second CTA can share the SM.
+
+With 2 stages, 2 CTAs/SM run together and cover each other’s stalls.
+Only a real timing run shows which trade-off wins.
+
+\textbf{Choose 4 stages as the starting build, and compare it against a 2-stage build (2 CTAs/SM).} Confirm that both launch without error, time both with CUDA event timers, and note in the design doc that 5 stages exceed the 227 KiB/CTA limit on B300.
+
+\textbf{Check.} 4 × 49,152 B = 196,608 B is below 232,448 B. 5 × 49,152 B = 245,760 B is above it.
+These two results support the answers to (a) and (b).
+
+\textbf{Common mistake.} A reader can think 240 KiB fits because the SM has 228 KiB. That is wrong, because 240 KiB is over the SM limit and also over the CTA limit of 227 KiB.
+
+A second error is to cut registers because SMEM is short.
+SMEM and registers are separate resources, so a register setting does not fix this log.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{The 3-stage cp.async kernel with a wrong wait\_group N}
+\label{ch04:p05}
+This kernel is a 3-stage pipeline that uses cp.async. cp.async copies data from global memory into shared memory without passing it through registers.
+
+Tile sizes are BM = BN = 128 and BK = 32, and the data is BF16.
+With K = 256, the tile count is T = 256 ÷ 32 = 8.
+
+Each tile is waited on before the code computes on it, as the code below shows.
+Some runs give wrong values, most often in the last two iterations.
+
+\begin{lstlisting}[language=Python,title={3-stage cp.async excerpt (CuTe Python) · BM=BN=128, BK=32, BF16, T=8}]
+load_tile(0); cute.arch.cp_async_commit_group()   # group 0: tile 0
+load_tile(1); cute.arch.cp_async_commit_group()   # group 1: tile 1
+for k in range(T):
+    if k + 2 < T:
+        load_tile(k + 2)
+        cute.arch.cp_async_commit_group()         # commit only when the tile exists
+    cute.arch.cp_async_wait_group(2)              # always 2  <- suspect line
+    cute.arch.sync_threads()
+    compute(k % 3)
+    cute.arch.sync_threads()
+\end{lstlisting}
+
+The problem has three questions.
+(a) Use a table to show whether iteration k makes sure that tile k is done.
+Then find the risky iterations.
+
+(b) Find the correct N, and fix the code.
+(c) Find the stage size, the total shared memory for 3 stages, and the number of CTAs per SM. Count shared memory only.
+
+\begin{solution}
+\textbf{(a)} First, learn what cp.async.wait\_group N guarantees.
+It waits until all groups except the newest N are complete.
+The groups finish in the same order that you committed them (section~\ref{ch04:step8}).
+
+Tile k is done when its group is not among the newest N groups.
+A safe N can be at most the number of groups committed after tile k.
+
+Next, list the groups at the wait in iteration k.
+The prologue commits tiles 0 and 1 before the loop starts.
+
+In iteration k, the code first commits tile k + 2 when k + 2 < T. The last tile is tile 7, so no new group is committed at k = 6 or k = 7.
+
+The newest committed tile is $\min(k + 2, T - 1) = \min(k + 2, 7)$.
+So the number of groups after tile $k$ is $\min(k + 2, 7) - k$.
+The code always uses N = 2, and the table compares this count with N.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{k} & \textbf{Newest committed tile} & \textbf{Groups after tile k} & \textbf{N used (bug)} & \textbf{Safe?} \\
+\midrule
+0 & 2 & 2 & 2 & $\checkmark$ \\
+1 & 3 & 2 & 2 & $\checkmark$ \\
+2 & 4 & 2 & 2 & $\checkmark$ \\
+3 & 5 & 2 & 2 & $\checkmark$ \\
+4 & 6 & 2 & 2 & $\checkmark$ \\
+5 & 7 & 2 & 2 & $\checkmark$ \\
+6 & 7 & 1 & 2 & \textbf{$\times$} \\
+7 & 7 & 0 & 2 & \textbf{$\times$} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Using N = 2 is too large when only 1 or 0 groups come after tile k.
+That happens at k = 6 and k = 7.
+So the risky iterations are k = 6 and k = 7.
+
+Runs that give wrong values suggest a data race (two unordered accesses to one address).
+The result depends on timing.
+
+Look at k = 6: the three newest groups are tiles 5, 6, and 7. wait\_group 2 does not wait for tiles 6 and 7, which are the two newest groups.
+The wait can pass while tile 6 is still loading.
+Then compute(6 \% 3) reads shared memory that is not full yet.
+
+For k = 5, the groups that are not waited for are tiles 6 and 7.
+Tile 5 must be complete, so k = 5 is safe.
+
+The end case appears in section~\ref{ch04:step8}, which warns about it.
+In the last iteration, no new tile is committed, so the wait must use N = 0.
+
+\textbf{(b)} Reverse the rule from part (a).
+N must not be larger than the number of groups after tile k.
+
+The bound is the smaller of two values.
+The first is stages − 1 = 2, the number of groups that the pipeline keeps ahead of tile k.
+The second is T − 1 − k, the number of tiles after tile k.
+
+The formula is $N(k) = \min(\text{stages} - 1,\, T - 1 - k) = \min(2,\, T - 1 - k)$.
+For k = 0 to 7, this gives 2, 2, 2, 2, 2, 2, 1, 0.
+At k = 7, no tile comes after tile 7, so N = 0.
+
+The N in cp.async.wait\_group must be an immediate.
+An immediate is a constant that the compiler writes into the instruction.
+A variable cannot go there, so use a switch that selects the right constant.
+
+\begin{lstlisting}[language=Python,title={Fixed wait (CuTe Python) · N = min(2, T-1-k) as a compile-time constant}]
+n = min(2, T - 1 - k)                             # groups committed after tile k
+if n == 2:
+    cute.arch.cp_async_wait_group(2)
+elif n == 1:
+    cute.arch.cp_async_wait_group(1)
+else:
+    cute.arch.cp_async_wait_group(0)
+cute.arch.sync_threads()
+\end{lstlisting}
+
+The B300 runs of this kernel show the race.
+The harness runs the kernel 2,000 times on 10,240 output values with \texttt{wait\_group 2}, and then with the fixed wait.
+
+\begin{lstlisting}[title={launch log with cp\_async\_wait<2>}]
+ch04_21 rep 0: 256 wrong of 10240
+ch04_21 rep 1999: 0 wrong of 10240
+FAIL
+\end{lstlisting}
+
+\begin{lstlisting}[title={launch log with the fixed wait}]
+ch04_21 with ch04_22 wait switch rep 0: 0 wrong of 10240
+ch04_21 with ch04_22 wait switch rep 1999: 0 wrong of 10240
+PASS
+\end{lstlisting}
+
+The first launch of the wrong version had 256 wrong values, and the last launch had none.
+A test that runs late or once can miss this bug.
+
+\textbf{(c)} Begin with the size of one pipeline stage.
+A stage holds one A tile and one B tile, and BF16 uses 2 B per element.
+
+\begin{itemize}
+\item A tile: BM × BK = 128 × 32 = 4,096 elements.
+At 2 B/element, that takes 4,096 elements × 2 B/element = 8,192 B (8 KiB).
+\item B tile: BK × BN = 32 × 128 = 4,096 elements.
+At 2 B/element, that takes 4,096 elements × 2 B/element = 8,192 B (8 KiB).
+\item One pipeline stage = 8,192 B + 8,192 B = 16,384 B (16 KiB).
+\end{itemize}
+
+Three stages need 3 × 16,384 B = 49,152 B (48 KiB).
+Each SM on B300 has 228 KiB of shared memory, which is 233,472 B.
+
+Divide the SM total by the CTA total: 233,472 B ÷ 49,152 B per CTA = 4.75.
+A CTA is a whole unit, so round down to 4 CTAs per SM.
+
+This count uses shared memory only.
+Other limits, such as the register file, can lower the count.
+
+Use k = 7 as a final test.
+The formula gives min(2, 8 − 1 − 7) = min(2, 0) = 0, which matches the table.
+
+A common mistake is to think that \texttt{cute.arch.sync\_threads()} makes the wait unnecessary.
+A barrier only makes the threads meet, and it does not finish an asynchronous copy.
+
+Another mistake is to use wait\_group 0 in every iteration.
+That result is correct, but it removes the overlap between the three stages, so the kernel runs slower.
+
+\end{solution}
+
+\end{practice}
+
+\section{Step 9: Tensor Cores raise the compute roof 30 times}\label{ch04:step9}
+
+\subsection{Why we need it: the CUDA core ceiling}\label{ch04:why-we-need-it-the-cuda-core-ceiling}
+
+On Blackwell Ultra B300 (SM103), FP32 CUDA cores top out at 75 TFLOP/s regardless of memory tuning; crossing that ceiling requires Tensor Core operand formats such as BF16 or TF32 (19-bit: FP32 exponent range, 10-bit mantissa).
+
+\begin{callout}{SIMT FFMA vs.\ warp-level matrix instructions}
+A warp-wide \texttt{FFMA} executes 32 scalar multiply-adds across 32 threads, whereas one warp \texttt{mma.sync} instruction computes an entire 16×8×16 matrix tile ($16 \times 8 \times 16 = 2,048$ multiply-adds = 64 warp \texttt{FFMA} instructions), partitioning each fixed-shape tile into per-lane register \textbf{fragments}.
+\end{callout}
+
+Non-matmul operations remain capped at the 75 TFLOP/s CUDA core rate (as Horace He notes), whereas B300’s dense BF16 Tensor Core peak reaches 2250 TFLOP/s (excluding 2:4 structural sparsity, where 2 of every 4 elements are zero, per the NVIDIA HGX B300 specification)—30× the FP32 peak (see section~\ref{ch04:tensor-core-tile-intensity-85-3-flop} for H100/A100).
+
+\begin{workedexample}{Warp instruction count and compute floor at $4096^{3}$: \texttt{FFMA} vs.\ \texttt{mma.sync} on B300}
+At $M = N = K = 4096$, a GEMM executes $4096^{3} = 68,719,476,736$ multiply-adds ($2 M N K = 137,438,953,472\text{ FLOP}$):
+\begin{itemize}
+\item \textbf{Warp instruction issue:} Scalar SIMT \texttt{FFMA} retires $32$ multiply-adds per warp instruction, requiring $68,719,476,736 \div 32 = 2,147,483,648$ ($2^{31}$) warp instructions; \texttt{mma.sync.m16n8k16} retires $16 \times 8 \times 16 = 2,048$ multiply-adds per warp instruction, cutting issue $64\times$ to $68,719,476,736 \div 2,048 = 33,554,432$ ($2^{25}$) warp instructions.
+\item \textbf{B300 compute-only floor:} At B300 vendor peaks ($75\text{ TFLOP/s}$ FP32 vs.\ $2,250\text{ TFLOP/s}$ dense BF16), the ideal compute floor drops $30\times$ from $137.439\text{ GFLOP} \div 75,000\text{ GFLOP/s} = 1.833\text{ ms}$ to $137.439\text{ GFLOP} \div 2,250,000\text{ GFLOP/s} = 0.0611\text{ ms}$.
+\end{itemize}
+\end{workedexample}
+
+\subsection{Tensor Core tile intensity: 85.3 FLOP/B is below the 281.3 ridge point, so why is it fast?}\label{ch04:tensor-core-tile-intensity-85-3-flop}
+
+On B300, cuBLAS runs a $4096^{3}$ BF16 GEMM at 1524.1 TFLOP/s (67.7\% of the 2250 TFLOP/s vendor peak; 86.1\% of our 1770.6 TFLOP/s measured roofline benchmark peak), even though a single 128×256 BF16 tile has only 85.3 FLOP/B against the 281.3 FLOP/B vendor ridge point.
+
+\begin{callout}{Hand calculation: ridge point and the 85.3 FLOP/B tile intensity}
+Dividing B300’s 2250 TFLOP/s vendor peak by 8 TB/s HBM gives $\text{AI}_{\text{ridge}} = 2250 \div 8 = 281.3\text{ FLOP/B}$ (or $1770.6\text{ TFLOP/s} \div 6720.7\text{ GB/s} = 263.5\text{ FLOP/B}$ measured).
+Per $K$ step, a 128×256 BF16 tile loads $(128 + 256) \times 2\text{ B} = 384 \times 2\text{ B} = 768\text{ B}$ for $2 \times 128 \times 256 = 65,536\text{ FLOP}$, yielding $65,536 \div 768 = 85.3\text{ FLOP/B}$—3.3× below the vendor ridge (3.1× below measured) if every tile missed in GPU-wide L2.
+\end{callout}
+
+In practice, each $A$ tile feeds $N / B_N$ CTAs and each $B$ tile feeds $M / B_M$ CTAs, so L2 hits and TMA cluster multicast (\xref{ch07:cluster}{Chapter 8, section 9}) filter HBM traffic toward the whole-problem compulsory AI ($\text{AI}_{\text{problem}} = \frac{2 M N K}{(M K + K N + M N)\cdot 2}$): for 4096 × 4096 × 4096 BF16, $2 \times 4096^{3} \div (3 \times 4096^{2} \times 2\text{ B}) = 1365.3\text{ FLOP/B}$.
+Swizzled CTA scheduling—Triton’s \texttt{GROUP\_SIZE\_M} (cutting tile loads from 90 to 54) or Pranjal’s 16×8 group—raises L2 hit rate so GPU-wide DRAM AI far exceeds the conservative single-CTA bound.
+
+\begin{mininote}
+Generation note: BF16-to-FP32 peak ratios were $989 \div 67 = 14.8$ ($\approx 15$, ridge 295 FLOP/B) on H100 and $312 \div 19.5 = 16$ on A100.
+\end{mininote}
+
+\begin{mininote}
+On H100, holding a 128×256 tile in 1 warpgroup serialized \texttt{wgmma} at 123 TFLOP/s vs.\ 610 TFLOP/s with 2 consumer warpgroups; L2 swizzling lifted L2 hits from 70\% to 83\% (660 TFLOP/s) on the way to 764 TFLOP/s vs.\ 716 TFLOP/s cuBLAS (\texttt{wgmma} is unsupported on sm\_103a).
+\end{mininote}
+
+\subsection{Tensor Core instruction generations: WMMA → mma.sync → wgmma → tcgen05}\label{ch04:tensor-core-instruction-generations-}
+
+Across GPU generations, Tensor Core instructions evolve along three axes: issuing scope (32-thread warp → 128-thread Hopper warpgroup → single thread on Blackwell), accumulator residency (GPRs → 256 KiB per-SM TMEM in \texttt{tcgen05}, while \texttt{mma.sync} remains backwards-compatible on B300, section~\ref{ch04:b300-measured}, and Hopper \texttt{wgmma} is rejected on sm\_103a, section~\ref{ch04:hopper-wgmma-a-warpgroup-that-runs-a}), and synchronous vs.\ asynchronous execution:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.16\linewidth}ll>{\raggedright\arraybackslash}p{0.18\linewidth}}
+\toprule
+\textbf{Generation} & \textbf{Unit that issues} & \textbf{Typical shape} & \textbf{Accumulator location} & \textbf{Asynchronous} & \textbf{Source} \\
+\midrule
+WMMA (Volta, CUDA 9) & warp (32 threads) & 16×16×16 fragment & fragment (registers) & No & NVIDIA, “Programming Tensor Cores in CUDA 9” \\
+\texttt{mma.sync} m16n8k16 (sm\_80, and \texttt{mma.sync} itself starts at sm\_70 with m8n8k4) & warp & m16n8k16 (f16/bf16) & registers & No & PTX ISA, CUTLASS \texttt{mma\_sm80.hpp} \\
+\texttt{wgmma.mma\_async} (Hopper sm\_90) & \textbf{warpgroup} (128 threads) & M=64, N=8..256 (multiples of 8), K=16 & registers & Yes (commit and wait) & PTX ISA, Colfax WGMMA tutorial \\
+\texttt{tcgen05.mma} (Blackwell sm\_100) & \textbf{one thread} issues, and a CTA pair can cooperate & 1-CTA: M=64 or 128. 2-CTA: M=128 or 256. & \textbf{TMEM} & Yes & CUTLASS tcgen05 guide (covered in Chapter 9) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Fifth-generation \texttt{tcgen05} and TMEM are detailed in \xref{ch08:tmem}{Chapter 9}; we start with \texttt{mma.sync} to see explicit lane fragment layouts.
+
+\begin{callout}{Why WMMA came first, and why few kernels use it}
+CUDA 9.0’s preview \texttt{wmma::fragment} / \texttt{load\_matrix\_sync} / \texttt{mma\_sync} API (16×16×16 tiles) hides per-lane register layout, preventing custom SMEM swizzling and epilogue fusion—so CUTLASS targets \texttt{mma.sync} PTX directly.
+Early \texttt{CUBLAS\_TENSOR\_OP\_MATH} alignment rules (\texttt{k, lda, ldb, ldc} multiples of 8, \texttt{m} a multiple of 4) also established zero-padding dimensions to multiples of 8 or 16 (e.g.\ K = 1001 → $16 \times 63 = 1008$).
+\end{callout}
+
+\begin{workedexample}{One $128 \times 256 \times 64$ BF16 tile step across three Tensor Core generations}
+Advancing a $128 \times 256$ CTA output tile by $B_K = 64$ executes $128 \times 256 \times 64 = 2,097,152$ multiply-adds across $128 \times 256 = 32,768$ FP32 accumulators ($131,072\text{ B} = 128\text{ KiB}$):
+\begin{itemize}
+\item \textbf{Ampere \texttt{mma.sync.m16n8k16} (8 warps = 256 threads):} Issues $2,097,152 \div 2,048 = 1,024$ warp instructions ($128$ per warp) and holds $32,768 \div 256 = 128$ accumulator GPRs/thread.
+\item \textbf{Hopper \texttt{wgmma.mma\_async.m64n256k16} (2 warpgroups = 256 threads):} Issues $2,097,152 \div (64 \times 256 \times 16) = 8$ warpgroup instructions ($4$ per warpgroup) and still holds $32,768 \div 256 = 128$ accumulator GPRs/thread ($256$ GPRs/thread if 1 warpgroup, exceeding the $255$-register limit).
+\item \textbf{Blackwell \texttt{tcgen05.mma} ($128 \times 256 \times 16$, 1-CTA):} Issues $2,097,152 \div (128 \times 256 \times 16) = 4$ single-thread instructions and stores all $128\text{ KiB}$ in TMEM with $0$ accumulator GPRs/thread.
+\end{itemize}
+\end{workedexample}
+
+\subsection{mma.sync.m16n8k16: one warp computes 16×8×16 in one instruction}\label{ch04:mma-sync-m16n8k16-one-warp-computes-}
+
+One 32-lane warp cooperatively computes $D_{16\times 8} = A_{16\times 16} B_{16\times 8} + C_{16\times 8}$, where PTX ISA fragment coordinates follow $g = \lfloor \text{lane} / 4 \rfloor$ (0..7) and $t = \text{lane} \bmod 4$ (0..3):
+
+\begin{itemize}
+\item \textbf{A (16×16, four half2 registers per lane)}: a half2 holds two FP16 values in one 32-bit register.
+Register 0 is row $g$ and register 1 is row $g + 8$, both at $k \in \{2t, 2t+1\}$.
+Register 2 is row $g$ and register 3 is row $g + 8$, both at $k \in \{2t+8, 2t+9\}$.
+\item \textbf{B ($16\times 8$, two half2 registers per lane)}: register 0 is $k \in \{2t, 2t+1\}$, column $g$.
+Register 1 is $k \in \{2t+8, 2t+9\}$, column $g$.
+\item \textbf{C/D ($16\times 8$, four f32 per lane)}: \texttt{c0,c1} sit in row $g$, columns $\{2t, 2t+1\}$.
+\texttt{c2,c3} sit in row $g + 8$, in the same columns.
+\end{itemize}
+
+\begin{callout}{Worked example: lane 5 in the \texttt{m16n8k16} fragment layout}
+Across the 16×8 = 128 output cells, each of the 32 lanes holds 4 cells ($32 \times 4 = 128$): four lanes sharing \texttt{g} span the 8 columns of rows \texttt{g} and \texttt{g+8} via column pairs $(2t, 2t+1)$.
+For lane 5, $\texttt{g} = 5 \div 4 = 1$ and $\texttt{t} = 5 \bmod 4 = 1$: its $A$ registers hold rows 1 and 9 at $k \in \{2, 3\}$ and $k \in \{10, 11\}$, its $B$ registers hold column 1 at $k \in \{2, 3\}$ and $k \in \{10, 11\}$, and its $C$ accumulators (\texttt{c0..c3}) hold row 1 and row $9 = 1 + 8$ at columns 2 and 3—while $k \in \{0\dots 15\}$ of row 1 and column 2 (held by lanes 8 to 11 with \texttt{g = 2}) are exchanged inside hardware during \texttt{mma.sync}.
+\end{callout}
+
+\dualfigure{ch04-fig05}{The C/D fragment of \texttt{m16n8k16} is a grid of 16 rows and 8 columns.
+Each cell shows the number of the lane that holds it.
+The color marks the group \texttt{g = lane/4}.}
+
+Because \texttt{cute.arch.inline\_ptx} in \texttt{nvidia-cutlass-dsl 4.9.0} rewrites \texttt{\%} to \texttt{\$} and hides raw \texttt{asm volatile} register-constraint bindings (\texttt{"+f"} read-write FP32 accumulators, \texttt{"r"} packed 32-bit \texttt{half2} registers), this 1-warp hardware microkernel stays in CUDA C++ / inline PTX to expose the exact per-lane PTX \texttt{mma.sync} register ownership (interactive viewer in section~\ref{ch04:fragment-viewer-what-one-lane-holds-}) right before \texttt{cute.make\_tiled\_mma} abstracts it below:
+
+\begin{lstlisting}[language=C++,title={mma\_16x8x16 · one warp, one instruction · runs on sm\_80 or newer}]
+// Step 9a: mma.sync.m16n8k16. One warp (32 threads) computes the 16×8×16 matrix product D = A·B + C in one instruction.
+// The indexing below is the fragment layout from the PTX ISA (lane = 0..31, g = lane/4, t = lane%4).
+#include <cuda_fp16.h>
+#include <cstdint>
+__global__ void mma_16x8x16(const half* A /*16x16 row-major*/, const half* B /*16x8, B[n*16+k] (col-major)*/, float* C /*16x8 row-major*/) {
+  const int lane = threadIdx.x, g = lane >> 2, t = lane & 3;
+  auto ld2 = [](const half* p) { return *reinterpret_cast<const uint32_t*>(p); };   // Two fp16 values (one half2) go into one 32-bit register
+  uint32_t a[4], b[2];
+  a[0] = ld2(&A[(g    ) * 16 + t * 2    ]);   // (row g,   k = 2t, 2t+1)
+  a[1] = ld2(&A[(g + 8) * 16 + t * 2    ]);   // (row g+8, k = 2t, 2t+1)
+  a[2] = ld2(&A[(g    ) * 16 + t * 2 + 8]);   // (row g,   k = 2t+8, 2t+9)
+  a[3] = ld2(&A[(g + 8) * 16 + t * 2 + 8]);   // (row g+8, k = 2t+8, 2t+9)
+  b[0] = ld2(&B[g * 16 + t * 2    ]);         // (col g, k = 2t, 2t+1)
+  b[1] = ld2(&B[g * 16 + t * 2 + 8]);         // (col g, k = 2t+8, 2t+9)
+  float c[4] = {0.f, 0.f, 0.f, 0.f};
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+  C[(g    ) * 8 + t * 2    ] = c[0];  C[(g    ) * 8 + t * 2 + 1] = c[1];   // c0,c1: row g
+  C[(g + 8) * 8 + t * 2    ] = c[2];  C[(g + 8) * 8 + t * 2 + 1] = c[3];   // c2,c3: row g+8
+}
+// Launch: mma_16x8x16<<<1, 32>>>(dA, dB, dC);  <- the whole warp (32 threads) must run this same instruction (.aligned)
+\end{lstlisting}
+
+\begin{callout}{Line by line: reading the instruction name}
+Launched at \texttt{<<<1, 32>>>} (\texttt{lane = threadIdx.x}), helper \texttt{ld2} packs two FP16 values into each 32-bit \texttt{"r"} register (\texttt{half2}).
+In \texttt{mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32}, all 32 lanes synchronously (\texttt{sync.aligned}) multiply row-major $A$ ($M=16, K=16$) by column-major $B$ ($K=16, N=8$) in \texttt{f16} and accumulate into four read-write \texttt{"+f"} \texttt{f32} registers \texttt{\{\%0,\%1,\%2,\%3\}}.
+\end{callout}
+
+Fixed fragment coordinates let each lane compute its own epilogue GMEM store address without inter-lane shuffles, and allow a single warp-wide \texttt{ldmatrix.sync.aligned.m8n8.x4.shared.b16} instruction (\xref{ch06:ldmatrix}{Chapter 6, section 5}) to route four 8×8 FP16/BF16 sub-tiles from SMEM straight into the exact $(g, t)$ lane registers above.
+
+In CuTe Python, \texttt{cute.make\_tiled\_mma} binds a hardware Tensor Core \texttt{MmaAtom} (such as \texttt{warp.MmaF16BF16Op(BFloat16, Float32, (16, 8, 16))}) across warps, and \texttt{cute.gemm(tiled\_mma, acc, tCrA, tCrB, acc)} issues tiled matrix-multiply-accumulate operations over partitioned fragments—eliminating manual $(g, t)$ register indexing completely when paired with \texttt{warp.LdMatrix8x8x16bOp} and \xref{ch06:cute-swizzle}{Chapter 6}’s \texttt{make\_swizzle(3, 3, 3)}:
+
+\begin{lstlisting}[language=Python,title={bf16\_warp\_mma · CuTe Python MmaF16BF16Op + LdMatrix8x8x16bOp + make\_swizzle(3,3,3) + cute.gemm · verified on B300}]
+# Step 9 in CuTe Python (labs/ch04_gemm_ladder_dsl_b300.py): 207.2 TFLOP/s at 4096^3, 217.7 TFLOP/s at 8192^3 on B300.
+mma_op = warp.MmaF16BF16Op(cutlass.BFloat16, cutlass.Float32, (16, 8, 16))
+tiled_mma = cute.make_tiled_mma(mma_op, cute.make_layout((2, 4, 1)), permutation_mnk=(32, 32, 16))
+thr_mma = tiled_mma.get_slice(tid)
+
+sw_atom = cute.make_composed_layout(cute.make_swizzle(3, 3, 3), 0, cute.make_ordered_layout((8, 64), order=(1, 0)))
+sA = smem.allocate_tensor(cutlass.BFloat16, cute.tile_to_shape(sw_atom, (128, 64), (0, 1)), 128)
+sB = smem.allocate_tensor(cutlass.BFloat16, cute.tile_to_shape(sw_atom, (128, 64), (0, 1)), 128)
+tCrA = tiled_mma.make_fragment_A(thr_mma.partition_A(sA))
+tCrB = tiled_mma.make_fragment_B(thr_mma.partition_B(sB))
+tCrC = tiled_mma.make_fragment_C(thr_mma.partition_C(gC_cta))
+tCrC.fill(0.0)
+# Inside each 64-element K-tile: ldmatrix.x4 loads swizzled SMEM -> fragments, then cute.gemm accumulates
+cute.autovec_copy(thr_ldA.partition_S(sA), thr_ldA.retile(tCrA))
+cute.autovec_copy(thr_ldB.partition_S(sB), thr_ldB.retile(tCrB))
+for kb in cutlass.range_constexpr(4):   # four k=16 steps per BK=64 tile
+    cute.gemm(tiled_mma, tCrC, tCrA[None, None, kb], tCrB[None, None, kb], tCrC)
+\end{lstlisting}
+
+\subsection{Hopper wgmma: a warpgroup that runs asynchronously}\label{ch04:hopper-wgmma-a-warpgroup-that-runs-a}
+
+Hopper’s \texttt{wgmma} instruction targets \texttt{sm\_90a} only and is rejected by \texttt{ptxas} on B300 (\texttt{sm\_103a}):
+
+\begin{lstlisting}
+ptxas ..., line 204; error   : Instruction 'wgmma.fence' not supported on .target 'sm_103a'
+ptxas ..., line 212; error   : Instruction 'wgmma.mma_async with floating point types' not supported on .target 'sm_103a'
+ptxas fatal   : Ptx assembly aborted due to errors
+\end{lstlisting}
+
+\begin{callout}{Synchronous warp MMA vs.\ asynchronous warpgroup WGMMA}
+Unlike warp-blocking \texttt{mma.sync}, \texttt{wgmma.mma\_async.sync.aligned} is a 128-thread \textbf{collective} (4 consecutive warps aligned to warp ID $\bmod 4 = 0$) that issues asynchronously from 64-bit SMEM \textbf{wgmma descriptors} (encoding base address, stride, and swizzle mode) and tracks completion via \texttt{commit\_group} / \texttt{wait\_group}.
+\end{callout}
+
+For BF16/FP16, \texttt{wgmma.mma\_async} fixes $M = 64$, $K = 16$, and $N \in \{8, 16, \dots, 256\}$, reading $A$ from registers or SMEM and $B$ from SMEM into register accumulators:
+
+This sketch stays in raw Hopper (\texttt{sm\_90a}) PTX because \texttt{wgmma} is a Hopper-only historical instruction rejected by \texttt{ptxas} on Blackwell (\texttt{sm\_103a}), where Blackwell’s \texttt{tcgen05.mma} replaces it in CuTe Python (\xref{ch08}{Chapter 9}).
+
+\begin{lstlisting}[language=C++,title={wgmma pseudocode (sketch with the descA, descB, scaleD declarations and the register list omitted) · Hopper (sm\_90a) only}]
+// Step 9b: Hopper wgmma. This is a sketch: the declarations of descA, descB, scaleD and d[], and the register list, are left out. A warpgroup (128 threads) issues this asynchronous MMA as a collective.
+//   A and B point to shared memory through descriptors (A can also come from registers). The accumulator D lives in registers.
+//   M is always 64. N is a multiple of 8 from 8 to 256. K is 16 (bf16/fp16).
+asm volatile("wgmma.fence.sync.aligned;\n");                         // Orders earlier accumulator and A register accesses before wgmma (shared memory writes need fence.proxy.async)
+asm volatile("wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 "
+             "{%0, %1, ... , %63}, descA, descB, p, 1, 1, 0, 0;\n"    // 64 f32 accumulator registers per thread (m64n128 over 128 threads)
+             : "+f"(d[0]), ..., "+f"(d[63]) : "l"(descA), "l"(descB), "r"(scaleD));
+asm volatile("wgmma.commit_group.sync.aligned;\n");                   // Groups the wgmma issued so far into one group
+asm volatile("wgmma.wait_group.sync.aligned 0;\n");                   // Waits until the group finishes. Only then read d[]
+// If BK=64, issue the mma_async above four times with K=16 each (moving the descriptor along K), then commit and wait.
+\end{lstlisting}
+
+\begin{callout}{Line by line: the four wgmma lines}
+\texttt{wgmma.mma\_async.sync.aligned.m64n128k16.f32.bf16.bf16} multiplies BF16 tiles ($M=64, N=128, K=16$) via \texttt{descA}/\texttt{descB} (scales 1, 1; transpose flags 0, 0) into 64 FP32 registers \texttt{d[0..63]} per thread, adding when predicate \texttt{p} is true and overwriting when false; for BK = 64, CUTLASS issues four $K=16$ calls before \texttt{commit\_group} and \texttt{wait\_group 0}.
+\texttt{wgmma.fence.sync.aligned} orders prior register accesses to \texttt{d[]}, whereas generic SMEM stores require \texttt{fence.proxy.async} before \texttt{wgmma.mma\_async} reads via the async proxy.
+\end{callout}
+
+\begin{callout}{Hand calculation: accumulators per thread}
+An \texttt{m64n128} accumulator holds $64 \times 128 = 8,192$ FP32 values = 64 registers across 128 threads (\texttt{float d[WGMMA\_N/16][8]}; at \texttt{WGMMA\_N = 64}, $128 \times (64/16) \times 8 = 4,096 = 64 \times 64$).
+A 128×256 tile ($128 \times 256 = 32,768$ floats) requires $32,768 \div 128 = 256$ registers/thread in one warpgroup—exceeding the 255-register hardware limit and triggering Pranjal’s kernel 5 \texttt{ptxas} serialization warning—whereas splitting across two consumer warpgroups (256 threads, paired with a TMA producer warpgroup via warp specialization, \xref{ch07:warp-spec}{Chapter 8, section 7}) halves pressure to $32,768 \div 256 = 128$ registers/thread.
+\end{callout}
+
+\section{Step 10: Final rung on B300 — TMA + \texttt{tcgen05} + TMEM BF16 Tensor Core}\label{ch04:step10-tcgen05}
+
+Hopper \texttt{wgmma} removed synchronous warp stalls, yet its FP32 accumulators remained inside the per-thread register file ($128 \times 256 = 32,768$ floats $= 128\text{ KiB}$, consuming 128 GPRs/thread across two consumer warpgroups).
+Blackwell Ultra B300 (\texttt{sm\_103a}) caps the GEMM optimization ladder by decoupling data movement, matrix issue, and accumulator storage across dedicated hardware units:
+
+\begin{itemize}
+\item \textbf{CuTe Python \texttt{tcgen05} + TMA + TMEM on B300:} Running the CuTe Python Blackwell \texttt{tcgen05} dense GEMM rung (\texttt{labs/ch04\_gemm\_ladder\_dsl\_b300.py} $\to$ \texttt{cute\_blackwell\_dense\_gemm.py}, \texttt{nvidia-cutlass-dsl 4.9.0}, \texttt{labs/ch04\_evidence/raw/ch04\_gemm\_ladder\_dsl\_v2\_b300.log}) reaches \textbf{1,187.1 TFLOP/s} at $2048^{3}$, \textbf{1,520.8 TFLOP/s} at $4096^{3}$ (2-CTA \texttt{CtaGroup.TWO}, matching \texttt{torch.matmul}’s 1,515.0 TFLOP/s), and \textbf{1,867.7 TFLOP/s} at $8192^{3}$ (beating \texttt{torch.matmul}’s 1,749.9 TFLOP/s) while using only \textbf{39--40 GPRs/thread} (\texttt{labs/ch17/logs/exp1\_three\_stacks.log}).
+\item \textbf{Sustained vs.\ burst throughput on B300:} Production BF16 Tensor Core GEMM (\texttt{cuBLAS} / \texttt{cuBLASLt}, which uses TMA + \texttt{tcgen05.mma} + TMEM) reaches \textbf{1,819.1 TFLOP/s sustained} ($[1,803.2,\, 1,837.9]\text{ TFLOP/s}$, $4.835\text{ ms}$ at $M=N=K=16384$ under the 1,100 W power cap, 80.8\% of the 2,250.0 TFLOP/s dense vendor peak; \texttt{labs/ch08\_evidence/raw/ch08\_lowprec\_peak\_sweep\_b300.log}) and \textbf{2,243.1 TFLOP/s burst} ($0.490\text{ ms}$ at $8192^{3}$, 99.7\% of vendor peak; \texttt{cublasGemmEx} default reaches 2,242.6 TFLOP/s; \texttt{labs/ch04\_evidence/raw/ch04\_tensor\_core\_ladder\_b300.log}).
+\item \textbf{Measured speedup over the 128-bit \texttt{TiledCopy} FP32 rung:} Compared against Step 6 (\texttt{sgemm\_2d\_vec4\_kernel}, 38.705 TFLOP/s in CuTe Python and 37.692 TFLOP/s in C++ at $N=4096$), the B300 BF16 final rung delivers \textbf{$47.0\times$--$48.3\times$ sustained} (1,819.1 TFLOP/s at $16384^{3}$), \textbf{$48.2\times$ in 2-CTA CuTe Python} (1,867.7 TFLOP/s at $8192^{3}$), and \textbf{$58.0\times$--$59.5\times$ burst} (2,243.1 TFLOP/s)—about \textbf{$50\times$} end-to-end over 128-bit vectorized FP32 SIMT (with standalone 1-CTA C++ Rung 9c2 reaching 1,637.2 TFLOP/s at \textbf{26 GPRs/thread}, section~\ref{ch04:b300-tc-ladder}).
+\end{itemize}
+
+\dualfigure{ch04-tcgen05-dataflow}{Five-stage hardware dataflow of the Blackwell B300 (\texttt{sm\_103a}) Step 10 BF16 Tensor Core rung ($128\times 256\times 64$ tile): async 3D TMA + \texttt{mbarrier} stages \texttt{make\_swizzle(3, 4, 3)} tiles into a 4-stage 192 KiB SMEM ring, single-thread \texttt{tcgen05.mma} accumulates $128\times 256$ FP32 ($128\text{ KiB}$) in $256\text{ KiB/SM}$ TMEM, and \texttt{tcgen05.ld} (\texttt{Ld32x32bOp}) casts to registers for TMA / 128-bit \texttt{TiledCopy} output stores.}
+
+Figure~\ref{ch04-tcgen05-dataflow} traces the five-stage hardware pipeline that replaces the SIMT mainloop and leads directly into \xref{ch07}{Chapter 8} and \xref{ch08}{Chapter 9}:
+
+\begin{enumerate}
+\item \textbf{Stage 1 — HBM3e $\to$ SMEM via async TMA:} One elected thread in a dedicated producer warp issues \texttt{cp.async.bulk.tensor} tile loads ($128 \times 64$ of $A$, $256 \times 64$ of $B$) and sets \texttt{mbarrier.expect\_tx} byte counts, spending zero GPRs on address arithmetic or staging (\xref{ch05:divide}{Chapter 2, section 9} CuTe \texttt{local\_tile}; \xref{ch07:tma}{Chapter 8, section 4} TMA descriptors).
+\item \textbf{Stage 2 — Multi-stage swizzled SMEM ring:} A 4-stage 192 KiB circular buffer in the 228 KiB SMEM stores tiles under hardware 128 B XOR swizzling (\texttt{make\_swizzle(3, 4, 3)}) so Tensor Core descriptor reads are 100\% bank-conflict-free while \texttt{full\_mbar} / \texttt{empty\_mbar} phase-flip barriers overlap HBM latency (\xref{ch06:cute-swizzle}{Chapter 6, sections 7--8}; \xref{ch07:mbarrier}{Chapter 8, sections 3 and 5}).
+\item \textbf{Stage 3 — Single-thread \texttt{tcgen05.mma} into 256 KiB/SM TMEM:} One elected consumer thread issues \texttt{tcgen05.mma} reading 64-bit SMEM descriptors (\texttt{descA}, \texttt{descB}) directly over the async proxy and accumulating FP32 sums into dedicated Tensor Memory ($128\text{ lanes} \times 512\text{ columns} = 256\text{ KiB/SM}$), eliminating register accumulator pressure and returning the freed SMEM slot via \texttt{tcgen05.commit(empty\_mbar + s)} (\texttt{PipelineTmaUmma}; \xref{ch05:tv}{Chapter 2, section 11} \texttt{TV-Layout}; \xref{ch08:tcgen05}{Chapter 9, sections 2--3} \texttt{tcgen05} and TMEM).
+\item \textbf{Stage 4 — Completion fence and \texttt{tcgen05.ld} epilogue read:} After the $K$ loop signals \texttt{done\_barrier} via \texttt{tcgen05.commit(done\_mbar)} and orders Tensor Memory with \texttt{tcgen05.fence::after\_thread\_sync}, four consumer warps (128 threads) read their 32-lane TMEM quadrants into GPRs via \texttt{tcgen05.ld.sync.aligned.32x32b.x8.b32} (\texttt{make\_tmem\_copy(Ld32x32bOp)}) and convert FP32 accumulators to BF16 (\xref{ch08:commit}{Chapter 9, section 4}).
+\item \textbf{Stage 5 — 128-bit \texttt{TiledCopy} / TMA store and L2 tile swizzling:} Consumer warps write BF16 output tiles back to HBM3e via 128-bit \texttt{TiledCopy} or async TMA stores while CTA-group L2 swizzling (\texttt{GROUP\_SIZE\_M=8}) and 2-CTA cluster multicast lift whole-GPU DRAM arithmetic intensity from 85.3 to 700.9 FLOP/B (\xref{ch07:warp-spec}{Chapter 8, section 7}; \xref{ch08:cta-pair}{Chapter 9, section 6}).
+\end{enumerate}
+
+Notice why the sustained and burst numbers differ across problem scales on B300.
+An $8192^{3}$ BF16 launch finishes in $0.490\text{ ms}$—short enough to hold B300’s full $2.032\text{ GHz}$ boost clock inside thermal capacitance and reach $2,243.1\text{ TFLOP/s}$ (99.7\% of datasheet peak).
+A multi-millisecond $16384^{3}$ launch ($4.835\text{ ms}$) or continuous training loop hits the $1,100\text{ W}$ board power envelope (\xref{ch01:b300-measured}{Chapter 1, section 10.1}), where the hardware clock governor settles steady-state throughput at $1,819.1\text{ TFLOP/s}$—still $48.3\times$ faster than our best FP32 SIMT kernel.
+
+\begin{workedexample}{On-chip memory budget of Rung 9c2 on B300: SMEM, TMEM, and GPRs}
+Trace the three on-chip capacity budgets of the 1-CTA $128 \times 256 \times 64$ kernel in \texttt{labs/ch04\_tensor\_core\_ladder\_b300.cu} (\texttt{labs/ch04\_evidence/raw/ch04\_tensor\_core\_ladder\_ptxas.log}):
+\begin{itemize}
+\item \textbf{4-stage SMEM ring:} Each stage holds $(128 \times 64 + 256 \times 64) \times 2\text{ B} = 24,576 \times 2\text{ B} = 49,152\text{ B}$ ($48\text{ KiB}$). Four stages require $4 \times 49,152\text{ B} = 196,608\text{ B}$ ($192\text{ KiB}$), fitting comfortably below B300’s $227\text{ KiB}$ ($232,448\text{ B}$) opt-in per-CTA limit while a fifth stage ($240\text{ KiB}$) would overflow (see Quick Drill~\ref{ch04:p01}).
+\item \textbf{TMEM accumulator:} One $128 \times 256$ FP32 accumulator occupies $128\text{ lanes} \times 256\text{ columns} \times 4\text{ B} = 131,072\text{ B}$ ($128\text{ KiB}$)—half of B300’s $512$-column ($256\text{ KiB/SM}$) Tensor Memory (\xref{ch08:tmem}{Chapter 9, section 3}).
+\item \textbf{GPR file:} Because neither TMA tile staging nor \texttt{tcgen05.mma} accumulation touches thread registers during the $K$ loop, \texttt{ptxas} compiles the 160-thread CTA (4 consumer warps + 1 TMA producer warp) to \textbf{26 registers/thread} in 1-CTA mode and \textbf{30 registers/thread} in 2-CTA multicast mode with \textbf{0 spill bytes}.
+\end{itemize}
+\end{workedexample}
+
+\section{Comparing with cuBLAS: how to read the numbers honestly}\label{ch04:compare}
+
+On B300, cuBLAS FP32 SGEMM reaches 56,358.5--57,422.4 GFLOP/s at $N = 2048$ and 65,426.2--65,536.0 GFLOP/s at $N = 4096$, with our CuTe Python 128-bit \texttt{TiledCopy} Step 6 reaching \textbf{64.7\%} (36,441.3 GFLOP/s) and \textbf{59.2\%} (38,705.3 GFLOP/s; C++ Step 6: 66\% and 58\%, section~\ref{ch04:b300-measured}).
+When reading published ladders side by side, compare relative progression within each GPU, precision, and layout rather than raw GFLOP/s across rows:
+
+\begin{callout}{Row-major and column-major: one matrix, two memory orders}
+Row-major (C) maps $(i, j)$ to $i \cdot \text{ld} + j$, whereas column-major (BLAS/Fortran) maps it to $j \cdot \text{ld} + i$ for leading dimension \texttt{ld}: on a 2×3 matrix, $(0, 1)$ lands at index 1 vs.\ 2 even though $(1, 2)$ lands at index 5 in both ($1 \cdot 3 + 2 = 5$ with \texttt{ld = 3}; $2 \cdot 2 + 1 = 5$ with \texttt{ld = 2}), causing silent numerical errors if mismatched (with $\alpha = 1, \beta = 0$ reducing $C = \alpha AB + \beta C$ to $C = AB$).
+\end{callout}
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.26\linewidth}}
+\toprule
+\textbf{} & \textbf{Boehm (SGEMM\_CUDA)} & \textbf{Pranjal Shankhdhar} \\
+\midrule
+GPU & NVIDIA A6000 (Ampere), from Boehm’s article & NVIDIA H100 SXM (132 SMs, 3.35 TB/s, 50 MB (about 47.7 MiB) L2, 1 MB = $10^{6}$ B), from Pranjal’s worklog \\
+Precision & FP32 (CUDA core) & BF16 (Tensor Core, FP32 accumulate) \\
+Size & $4096^{2}$, with alpha and beta (the scalar coefficients of $C = \alpha AB + \beta C$) & M = N = K = 4096, with B and C in column-major order (see the callout above) \\
+Starting point & Naive kernel: 309 GFLOP/s & Boehm’s warp tiling ported to BF16: 32 TFLOP/s (about 4\% of cuBLAS) \\
+End point & Warptiling 21.8 TFLOP/s (93.7\% of cuBLAS 23.2 TFLOP/s) & 764 TFLOP/s (about 107\% of cuBLAS 716 TFLOP/s, 764 ÷ 716 = 1.067) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In Pranjal’s H100 BF16 progression, adopting \texttt{wgmma}, TMA, and \texttt{mbarrier} (section~\ref{ch04:step8}) jumped from 32 to 317 TFLOP/s (423 TFLOP/s at 128×128×64); warp specialization with \texttt{QSIZE=5} reached 498 TFLOP/s, two consumer warpgroups on 128×256 reached 610 TFLOP/s, register reallocation reached 631 TFLOP/s, L2 tile swizzling reached 660 TFLOP/s (\xref{ch07}{Chapter 8}), PTX \texttt{mbarrier} reached 704 TFLOP/s, 2-CTA cluster DSMEM multicast reached 734 TFLOP/s (\xref{ch08}{Chapter 9}), and async TMA stores capped at 764 TFLOP/s.
+
+\begin{callout}{Terms in the Hopper pipeline ladder}
+\begin{itemize}
+\item \textbf{TMA} copies multi-dimensional tiles between GMEM and SMEM by coordinate (\xref{ch07}{Chapter 8}), synchronized via SMEM \textbf{mbarrier} byte/arrival tracking across a \textbf{QSIZE = 5} circular ring.
+\item \textbf{Warp specialization} separates TMA producer warps from MMA consumer warps, while \textbf{persistent} CTAs stay resident across multiple tiles in an \textbf{L2 tile order} and \textbf{multicast} shares one TMA fetch across cluster CTAs.
+\end{itemize}
+\end{callout}
+
+\begin{callout}{Relative speed and power limits at different sizes}
+Pranjal’s H100 BF16 lead over cuBLAS varied strongly with shape: +2\% at N = 512, +17\% at N = 1024, +7 to 8\% at N = 2048 and 4096, and +1.5\% at N = 8192.
+Sustained large GEMMs also become power-bound at B300’s 1,100 W cap (\texttt{labs/ch01\_run\_hw\_constants\_b300.sh}, \xref{ch01:b300-measured}{Chapter 1, section 10.1}): a 3.5 s $8192^{3}$ BF16 GEMM draws 1,086.1 W [987.0, 1,091.6 W] and throttles SM clocks from 2.032 GHz to 1.166 GHz [1.117, 1.177 GHz], whereas a 1.0 GiB HBM STREAM copy draws 999.6 W at the full 2.032 GHz.
+\end{callout}
+
+For direct side-by-side comparison within CuTe Python, the two listings below show the identical $128\times 128\times 8$ CTA-tile $K$ loop written with explicit thread coordinate math (Step 5) versus algebraic layout partitioning (\texttt{zipped\_divide} + \texttt{cute.copy} + \texttt{cute.gemm} from Step 9; \xref{ch10:triton-matmul}{Chapter 10, section 2.2} adds the block-level Triton \texttt{tl.dot} counterpart):
+
+\begin{lstlisting}[language=Python,title={CuTe Python (hand-indexed) · core loop from step 5 above}]
+for bk in range(0, K, 8):
+    # (1) Load global memory (GMEM) -> SMEM tile by explicit thread coordinates, then sync_threads()
+    for off in cutlass.range_constexpr(0, 128, 32):
+        sA[a_row + off, a_col] = mA[row_base + a_row + off, bk + a_col]
+    for off in cutlass.range_constexpr(0, 8, 2):
+        sB[b_row + off, b_col] = mB[bk + b_row + off, col_base + b_col]
+    arch.sync_threads()
+    # (2) SMEM -> registers -> 8x8 outer-product FMA per thread
+    for dot in cutlass.range_constexpr(8):
+        for i in cutlass.range_constexpr(8): regM[i] = sA[thread_row * 8 + i, dot]
+        for j in cutlass.range_constexpr(8): regN[j] = sB[dot, thread_col * 8 + j]
+        for i in cutlass.range_constexpr(8):
+            for j in cutlass.range_constexpr(8): acc[i, j] = acc[i, j] + regM[i] * regN[j]
+    arch.sync_threads()
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={CuTe Python (layout-partitioned) · zipped\_divide + cute.copy + cute.gemm}]
+# Same 128x128x8 CTA tile in CuTe layout algebra (Chapter 2 + Step 9): layouts replace index arithmetic.
+gA_tiles = cute.zipped_divide(mA, (128, 8))                 # ((128, 8), (M // 128, K // 8))
+gB_tiles = cute.zipped_divide(mB, (8, 128))                 # ((8, 128), (K // 8, N // 128))
+# tcA (32x8 threads) and tcB (8x32 threads) partition GMEM/SMEM; tiled_mma partitions 256 threads over 128x128
+for kt in range(K // 8):
+    cute.copy(cp_atom, tcA.partition_S(gA_tiles[(None, None), (by, kt)]), tcA.partition_D(sA))
+    cute.copy(cp_atom, tcB.partition_S(gB_tiles[(None, None), (kt, bx)]), tcB.partition_D(sB))
+    arch.sync_threads()
+    cute.gemm(tiled_mma, tCrC, tCsA, tCsB, tCrC)            # SMEM -> accumulator tile
+    arch.sync_threads()
+\end{lstlisting}
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}>{\raggedright\arraybackslash}p{0.40\linewidth}}
+\toprule
+\textbf{Concept} & \textbf{Hand-Indexed CuTe Python (Steps 1--6)} & \textbf{Layout-Partitioned CuTe Python (Steps 6, 8--10)} \\
+\midrule
+CTA tile & \texttt{row\_base, col\_base} + explicit offset arithmetic & \texttt{zipped\_divide} / \texttt{local\_tile} (\xref{ch05:divide}{Chapter 2, section 9}) \\
+GMEM $\to$ SMEM & Manual indexing + \texttt{arch.sync\_threads()} & \texttt{cute.copy(cp\_atom, ...)} over \texttt{make\_tiled\_copy\_tv} (or TMA in \xref{ch07}{Chapter 8}) \\
+SMEM swizzle & Unswizzled or manual transposed \texttt{sA} & \texttt{make\_composed\_layout(make\_swizzle(3, 3, 3), 0, ...)} (\xref{ch06}{Chapter 6}) \\
+Accumulator tile & \texttt{acc[8, 8]} \texttt{make\_rmem\_tensor} & \texttt{tiled\_mma.make\_fragment\_C(...)} (or TMEM in \xref{ch08}{Chapter 9}) \\
+MMA dispatch & Nested \texttt{range\_constexpr} FMA loops & \texttt{cute.make\_tiled\_mma} + \texttt{cute.gemm} (swapping SIMT, warp MMA, or \texttt{tcgen05}) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Why layout partitioning scales from SIMT to \texttt{tcgen05}}
+Hand-indexed CuTe Python makes every memory access and outer-product FMA transparent when learning Steps 1--5, but changing a tile dimension or switching from FP32 SIMT to \texttt{ldmatrix} + Tensor Cores forces rewriting every index expression.
+Layout-partitioned CuTe Python keeps the mainloop body invariant—\texttt{cute.copy(...)} followed by \texttt{cute.gemm(tiled\_mma, ...)}—so upgrading from warp \texttt{MmaF16BF16Op} (Step 9) to Blackwell \texttt{tcgen05.MmaF16BF16Op} + TMEM (\xref{ch08}{Chapter 9}) swaps the atom and storage engine without hand-rewriting lane coordinates.
+\end{callout}
+
+\begin{practice}{4}{Is the report that we beat cuBLAS honest?}
+\label{ch04:p07}
+Our kernel and cuBLAS were timed on the same $4096^{3}$ BF16 GEMM. Each one ran 5 times after a warm-up run.
+
+The timings use CUDA event timers, in ms.
+The cuBLAS median matches a B300 run of this shape (section~\ref{ch04:tensor-core-tile-intensity-85-3-flop}).
+
+\begin{tablewrap}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Run} & \textbf{Our kernel (ms)} & \textbf{cuBLAS (ms)} \\
+\midrule
+1 & 0.0912 & 0.0900 \\
+2 & 0.0904 & 0.0923 \\
+3 & 0.0918 & 0.0902 \\
+4 & 0.0907 & 0.0897 \\
+5 & 0.0935 & 0.0917 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+A review document claims that our kernel beat cuBLAS. Four questions examine that claim.
+
+(a) What is the median TFLOP/s of each kernel?
+(b) What is the ratio of our kernel to cuBLAS?
+
+(c) Is there overlap between the two measurement ranges?
+(d) What can the document say honestly?
+
+\begin{solution}
+\textbf{(a)} Start by converting each time into throughput in FLOP/s.
+That needs two inputs, the work done and a typical time.
+
+The work done equals 2 × M × N × K = 2 × $4096^{3}$ = 137,438,953,472 FLOP, which is about 1.374 × $10^{11}$ FLOP. Both kernels solve the same problem, so the work is the same.
+
+A single slow run shifts the median less than it shifts the average.
+The median serves as the typical time, and it is the middle value after you sort the runs.
+With five runs, it is the third value in sorted order.
+
+\begin{itemize}
+\item Our kernel: sorted, the times are 0.0904, 0.0907, 0.0912, 0.0918, and 0.0935 ms, so the median is 0.0912 ms.
+Throughput = 137,438,953,472 FLOP ÷ (0.0912 × $10^{-3}$ s) = 1.5070 × $10^{15}$ FLOP/s = \textbf{1,507.0 TFLOP/s}.
+\item cuBLAS: sorted, the times are 0.0897, 0.0900, 0.0902, 0.0917, and 0.0923 ms, so the median is 0.0902 ms.
+Throughput = 137,438,953,472 FLOP ÷ (0.0902 × $10^{-3}$ s) = 1.5237 × $10^{15}$ FLOP/s = \textbf{1,523.7 TFLOP/s}.
+\end{itemize}
+
+Convert the units as follows. 1 TFLOP/s = $10^{12}$ FLOP/s, and 1 ms = $10^{-3}$ s.
+So dividing by $10^{12}$ turns FLOP/s into TFLOP/s.
+
+\textbf{(b)} Because both kernels do identical work, the throughput ratio is the inverse of the time ratio ($\text{rate}_{\text{ours}} / \text{rate}_{\text{cuBLAS}} = t_{\text{cuBLAS}} / t_{\text{ours}}$).
+Compute the ratio as cuBLAS time over our time: 0.0902 ms ÷ 0.0912 ms = 0.9890.
+Our kernel runs at 98.9\% of cuBLAS speed, so it is slightly slower.
+
+\textbf{(c)} A single ratio hides measurement noise.
+Take the range of each kernel, from its lowest run to its highest run.
+
+\begin{itemize}
+\item Our kernel: 0.0904 ms to 0.0935 ms.
+\item cuBLAS: 0.0897 ms to 0.0923 ms.
+\end{itemize}
+
+Ranges overlap between 0.0904 ms and 0.0923 ms.
+When the ranges overlap, these five runs cannot show which kernel is faster.
+
+Our spread across runs is 0.0031 ms (0.0935 − 0.0904), and the medians differ by 0.0010 ms (0.0912 − 0.0902).
+The gap is smaller than the spread, so five runs cannot separate the two kernels.
+
+Compare both results with the vendor peak.
+The B300 dense BF16 peak is 2,250 TFLOP/s per GPU (vendor value).
+Our kernel reaches 1,507.0 ÷ 2,250 = 67.0\%, and cuBLAS reaches 1,523.7 ÷ 2,250 = 67.7\%.
+
+\textbf{(d)} The answers to (b) and (c) set the wording.
+The document cannot say that our kernel beat cuBLAS, because our median is slightly slower and the ranges overlap.
+
+An honest statement reads as follows.
+On B300 (SM103), for $4096^{3}$ BF16, the median of 5 runs gives our kernel 98.9\% of cuBLAS speed (1,507 vs 1,524 TFLOP/s).
+The timing ranges overlap, so these runs show no clear difference between the two kernels.
+A claim that is stronger needs interleaved, paired repeats with a confidence interval for the speed ratio, a fixed GPU clock, the driver and cuBLAS versions, and several matrix sizes.
+
+Comparing only the fastest runs is a frequent error.
+The best run of our kernel is 0.0904 ms, and the best run of cuBLAS is 0.0897 ms. cuBLAS is still faster.
+Its best time is 99.2\% of ours (0.0897 ÷ 0.0904).
+
+Treating 99\% as a tie, and so as a win, is wrong.
+Choosing the best run, or mixing medians with best runs, bends the numbers toward the answer you want.
+
+Generalizing from one size, 4096, to all sizes is a last error.
+A claim about other sizes needs runs at those sizes.
+
+\end{solution}
+
+\end{practice}
+
+\section{Interactive lab: tile, register, SMEM and arithmetic intensity explorer}\label{ch04:lab}
+
+Select a tile (BM, BN, BK, TM, TN), compute mode (FP32 SIMT, Hopper \texttt{wgmma}, or Blackwell \texttt{tcgen05} + TMEM), and GPU (default B300: 75 TFLOP/s FP32, 2,250 TFLOP/s BF16, 8,000 GB/s vendor peaks) to evaluate threads/CTA, register heuristic (\texttt{TM·TN + TM + TN + 24} in SIMT, \texttt{accumulators + 40} in \texttt{wgmma}, or $\approx 39$ GPRs with $128\text{ KiB}$ TMEM in \texttt{tcgen05}; verify with \texttt{ptxas -v}), SMEM/CTA, limiting CTAs/SM, tile AI, roofline bound, GMEM/SMEM loads, wave count, and tile quantization.
+Per the CUDA Programming Guide (1 KiB = 1,024 B; 65,536 32-bit registers = 256 KiB/SM, max 255/thread), SMEM/SM (and opt-in dynamic CTA max via \texttt{SmemAllocator} / \texttt{.launch(..., smem=...)} above 48 KiB) is 100/99 KiB on CC 8.6 (A6000: 1,536 threads, 16 CTAs/SM), 164/163 KiB on CC 8.0 (A100: 2,048 threads, 32 CTAs/SM), and 228/227 KiB (233,472 / 232,448 B) on CC 9.0 (H100) and CC 10.3 (B300: 2,048 threads, 32 CTAs/SM).
+
+\duallab{ch04-fig06}{GEMM Tile · Register · SMEM · Arithmetic Intensity Explorer}
+
+\begin{callout}{Check the lab result by hand: preset “5 2D (128,128,8,8×8)” on B300, FP32}
+(1) Threads/CTA: 128 × 128 ÷ (8 × 8) = 256 threads = 8 warps.
+(2) Register estimate: 64 + 8 + 8 + 24 = 104 registers/thread.
+(3) SMEM/CTA: (128 × 8 + 8 × 128) × 4 B = 8,192 B (8 KiB) + 1,024 B (1 KiB CUDA reserve) = 9,216 B.
+(4) Residency limits: registers ⌊65,536 ÷ (256 × 104)⌋ = ⌊2.46⌋ = 2 CTAs/SM; SMEM ⌊233,472 ÷ 9,216⌋ = ⌊25.3⌋ = 25; threads ⌊2,048 ÷ 256⌋ = 8; hardware cap 32 → register-limited at 2 CTAs/SM.
+(5) Occupancy: (2 × 8) ÷ 64 warps/SM = 16 ÷ 64 = 25\%.
+(6) Tile AI: 2 × 128 × 128 ÷ ((128 + 128) × 4 B) = 32 FLOP/B, above B300’s FP32 ridge (75 TFLOP/s ÷ 8,000 GB/s = 9.4 FLOP/B vendor; 11.2 FLOP/B at 6,720.7 GB/s measured, though memory-bound vs.\ A6000’s 50.4 FLOP/B ridge), giving $\min(75, 32 \times 8,000\text{ GB/s} = 256,000\text{ GFLOP/s} = 256) = 75\text{ TFLOP/s}$.
+(7) Loads at K = 4096: GMEM = K·256 ÷ 16,384 = K/64 = 64; SMEM = K·16 ÷ 64 = K/4 = 1,024 (64 ÷ 16 = 4.0 FMA/load).
+(8) Waves: $(4096 \div 128)^{2} = 1,024$ CTAs across $148 \times 2 = 296$ resident slots → $\lceil 1,024 / 296 \rceil = 4$ waves ($1,024 \div (4 \times 296) = 86.5\% \approx 86\%$ fill; wave 4 holds $1,024 - 3 \times 296 = 136$ CTAs = $136 \div 296 = 45.9\%$; 100\% tile quantization).
+\end{callout}
+
+\subsection{Experiments to try}\label{ch04:experiments-to-try}
+
+\begin{enumerate}
+\item \textbf{Walk the ladder (B300, FP32):} Click “3 SMEM 32×32” (K/16, 2K, 0.5), “4 1D (64,64,8,8×1)” (K/32, 9K/8, 0.89), and “5 2D (128,128,8,8×8)” (K/64, K/4, 4.0) to verify the load-count formulas.
+\item \textbf{Occupancy paradox:} On B300, “3 SMEM 32×32” hits 100\% occupancy (2 CTAs × 32 warps; 27 estimated / 31 \texttt{ptxas} registers rounded to 32, section~\ref{ch04:step3}; AI 8 FLOP/B → 64 TFLOP/s roof) at 10,366.1 GFLOP/s in CuTe Python at $N=2048$ (11,022.8 C++ ref), whereas “5 2D” at 25\% occupancy (75 TFLOP/s roof) reaches 29,751.8 GFLOP/s in CuTe Python (34,630.6 C++ ref; section~\ref{ch04:the-cost-register-pressure-and-occup}).
+\item \textbf{Register cliff:} Set TM = TN = 16 to watch fewer threads/CTA push estimated registers past the 255-register ceiling.
+\item \textbf{A6000 vs.\ A100 presets:} Toggle “Boehm A6000 best” (128,128,16,8×8) and “Boehm A100 best” (64,64,16,4×4) across GPUs to track SMEM, occupancy, and the limiting resource.
+\item \textbf{Hopper \texttt{wgmma} vs.\ B300 \texttt{tcgen05}:} Compare “9 wgmma 128×256 (Hopper style)” (1 consumer WG overflows at 256 registers/thread; 2 WGs need 128 accumulator GPRs/thread) against “10 tcgen05 128×256×64 (4-stage, TMEM)” on B300 (192 KiB SMEM, 128 KiB TMEM accumulator, $\approx 39$ GPRs/thread).
+\item \textbf{Wave quantization:} At M = N = K = 1024 on B300, a 128×128 tile launches only 64 blocks across 148 SMs (idling 84 SMs); switch to 64×64 to compare block distribution.
+\end{enumerate}
+
+\subsection{Fragment viewer: what one lane holds in mma.sync.m16n8k16}\label{ch04:fragment-viewer-what-one-lane-holds-}
+
+\duallab{ch04-fig07}{m16n8k16 Fragment Viewer}
+
+\section{Field notes: the traps you hit on the way up the ladder}\label{ch04:pitfalls}
+
+Five non-monotonic traps repeatedly bite real GEMM tuning:
+
+\begin{callout}{1.
+The best parameters differ by GPU, and some have no explanation}
+Across about 400 configs, Boehm’s fastest A6000 tile ran 5 to 6\% slower on A100 without a clean analytical explanation—always record target-GPU autotuning provenance in comments and commit the sweep script.
+\end{callout}
+
+\begin{callout}{2.
+Check the unit of “faster”: peak FLOP/s depends on the instruction mix}
+As kernels 7 and 8 demonstrate, datasheet FMA peak ignores load and pointer-arithmetic issue overhead; profile actual stall bottlenecks in Nsight Compute before changing code (\xref{ch11}{Chapter 5}).
+\end{callout}
+
+\begin{callout}{3.
+Too few accumulator registers for wgmma (ptxas C7511) cause silent serialization}
+On Hopper (sm\_90a; replaced by \texttt{tcgen05} on B300, \xref{ch08}{Chapter 9}), exceeding the 255-register/thread limit emits only warning \texttt{ptxas} C7511 while silently serializing \texttt{wgmma} several-fold—grep CI build logs for C7511, and budget warpgroup registers explicitly (Pranjal’s 2-consumer split used 168 registers × 384 threads = 64,512, or 98.4\% of 65,536).
+\end{callout}
+
+\begin{callout}{4.
+A persistent kernel can become slower}
+Pranjal’s naive persistent H100 kernel regressed from 631 to 400 TFLOP/s until an L2-swizzled 16×8 visit order lifted it to 660 TFLOP/s (and 128 SMs slightly beat all 132 SMs: 660 vs.\ 655 TFLOP/s).
+\end{callout}
+
+\begin{callout}{5.
+Wave quantization: the number of blocks is not a multiple of the SM count}
+With $N_{\text{waves}} = \lceil N_{\text{CTA}} / (N_{\text{SM}} \cdot C_{\text{SM}}) \rceil$, launching 149 1-CTA/SM blocks on B300’s 148 SMs requires $\lceil 149 / 148 \rceil = 2$ waves ($149 \div (2 \times 148) = 149 \div 296 = 50.3\%$ fill, leaving 147 SMs idle in wave 2)—motivating persistent scheduling (\xref{ch07:persistent}{Chapter 8, section 8}; explore in section~\ref{ch04:lab}).
+\end{callout}
+
+\section{Self-check}\label{ch04:quiz}
+
+\begin{quiz}{Q1.
+In a 2D thread tile (TM = TN = 8), each step of the inner loop reads 16 values from SMEM and does 64 FMA. What is the FMA to SMEM load ratio?}
+\correct{4: 1}{Each inner step loads 8 values into regM and 8 into regN from shared memory (SMEM), which is 16 loads.
+Those loads feed 64 fused multiply-add (FMA) operations, so the ratio is 64 / 16 = 4.
+A 2D tile reuses each loaded value many times, so the ratio grows with the tile size and the SMEM bandwidth pressure falls.
+For comparison, a 1×1 tile (kernel 3) gave 0.5, and an 8×1 tile (kernel 4) gave 8/9.}
+\incorrect{8: 1}{A ratio of 8: 1 counts only 8 loads.
+The code reads 8 values into regM and 8 into regN, so the step makes 16 loads.
+The correct ratio is $T_M T_N / (T_M + T_N) = 64 / 16 = 4$.}
+\incorrect{1: 1}{A 1: 1 ratio is not the value for a 1×1 thread tile, which gave 0.5 in kernel 3.
+A 2D tile reuses each value read from SMEM TN or TM times, so the ratio is much higher.}
+\incorrect{64: 64}{A 64: 64 ratio means every FMA needs its own SMEM load.
+The point of the outer product is that one load feeds several FMA operations.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+The CTA tile is BM = BN = 64.
+How many GMEM loads does each output element need?
+K is the inner length, and the type is FP32.}
+\incorrect{K/64}{K/64 is the value for a 128×128 tile (kernel 5).
+For a 64×64 tile, the count is (64 + 64) / (64 · 64) = 1/32 per K.}
+\incorrect{2K}{2K is the count for the naive kernel.
+It reads one A value and one B value from global memory (GMEM) at each of the K steps.
+Tiling lowers this count.}
+\incorrect{K/16}{K/16 is the value for a 32×32 tile (kernel 3).
+Bigger tiles reuse data more, so the count gets smaller.}
+\correct{K/32}{The count is $K(B_M + B_N)/(B_M B_N) = K \cdot 128 / 4096 = K/32$.
+This matches the kernel 4 row of Boehm’s table.
+For comparison, a 32×32 tile gives K/16 and a 128×128 tile gives K/64.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+In a 2-stage \texttt{cpasync.CopyG2SOp} double-buffering kernel, what happens if you delete the second \texttt{cute.arch.sync\_threads()}, the one after the compute step?}
+\incorrect{The compiler inserts a barrier automatically.}{cp.async runs asynchronously, so the compiler does not keep its order.
+Only \texttt{cp\_async\_wait\_group} and \texttt{cute.arch.sync\_threads()} guarantee the order.}
+\incorrect{SMEM use is cut in half.}{The SMEM size comes from the declared number of buffers, not from the barriers.
+Removing the barrier leaves SMEM at 2 times the single-buffer size.}
+\correct{A race appears.
+A slow warp can still read the old stage while a fast warp overwrites it.}{Without the second barrier, a fast warp starts cp.async for the other stage in the next iteration and overwrites it.
+A slow warp can still be reading that stage at that moment.
+The race can pass with small sizes and fail now and then with large ones.}
+\incorrect{A deadlock occurs.}{The barrier exists for correctness, not for speed.
+Removing it can give wrong results, but it does not cause a deadlock.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+A 128×256 BF16 tile has an arithmetic intensity of 85.3 FLOP/B, and the BF16 ridge point on B300 is 281.3 FLOP/B (vendor values).
+Real H100 kernels still reach over 70\% of peak with this kind of tile.
+Why?}
+\incorrect{The formula is wrong, so the real intensity is above the ridge point.}{Real kernels reach about 70 to 77\% of peak, which is a measured result.
+Pranjal’s run reached 764 of 990 TFLOP/s, about 77\%.
+The formula is not the problem.
+The 85.3 FLOP/B value assumes every tile load goes to dynamic random-access memory (DRAM), and real hardware does not match that.}
+\correct{Most tile loads hit L2 or cluster multicast, so the real HBM intensity is much higher.}{The value 85.3 FLOP/B counts every tile load as a DRAM read.
+In practice, many blocks read the same A and B tiles, so most loads hit the L2 cache or cluster multicast.
+That cuts the real traffic to high-bandwidth memory (HBM) by a large margin.
+For a $4096^{3}$ BF16 GEMM, the minimum HBM intensity is 1,365.3 FLOP/B, which is above the B300 ridge point.}
+\incorrect{Tensor Cores do not follow the roofline model.}{Tensor Cores follow the roofline model too.
+Only the ridge point changes, and the memory traffic limit still applies.}
+\incorrect{BF16 has fewer bytes, so the intensity formula changes.}{The intensity formula depends on the element size in bytes.
+The value 85.3 FLOP/B already uses BF16 at 2 B per element.
+With FP32, the value is lower.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+In \texttt{mma.sync.m16n8k16}, which C/D fragment elements does lane 5 hold?
+($g = \lfloor \text{lane}/4 \rfloor$, $t = \text{lane} \bmod 4$)}
+\incorrect{(row 5, col 0), (row 5, col 1), (row 13, col 0), (row 13, col 1)}{This answer uses t only for the column, which is wrong.
+Each lane holds two adjacent columns, 2t and 2t+1, and its row is g = lane/4, not the lane number.
+The 16 rows split into two groups, rows g and g+8.}
+\incorrect{(row 1, col 1), (row 1, col 2), (row 9, col 1), (row 9, col 2)}{Lane 5 has t = 1, so its columns are 2 and 3, not 1 and 2.
+The adjacent pair (2t, 2t+1) always starts at an even column.}
+\incorrect{(row 1, col 2), (row 1, col 3), (row 5, col 2), (row 5, col 3)}{The second row group is g+8, not g+4.
+The 16 rows split into an upper and a lower group of 8 rows, and each lane holds a piece of both.}
+\correct{(row 1, col 2), (row 1, col 3), (row 9, col 2), (row 9, col 3)}{Lane 5 gives g = 1 and t = 1.
+Registers c0 and c1 sit in row g = 1, at columns 2t and 2t+1, which are 2 and 3.
+Registers c2 and c3 sit in row g+8 = 9, in the same columns 2 and 3.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+Why is a 128-bit vectorized \texttt{CopyUniversalOp} (\texttt{assumed\_align=16}) FP32 GEMM kernel dangerous when $K$ is not a multiple of 4 (for example $K = 1001$)?}
+\incorrect{Floating-point addition order changes, which lowers the accuracy.}{Changing the addition order only shifts the sum by rounding error.
+The main risk here is the address alignment, not the accuracy.}
+\correct{The alignment breaks, so the access is misaligned.
+The compiler does not check it.}{At $K = 1001$, row 1 starts at $4,004\text{ B}$, breaking the 16-byte row alignment required by \texttt{LDG.E.128}.
+Promising \texttt{from\_dlpack(..., assumed\_align=16)} without checking row strides causes a misaligned address fault at run time.
+Make sure that K \% 4 and N \% 4 are both zero at kernel entry.
+Otherwise, take a scalar path.}
+\incorrect{128-bit vector loads always become slower than scalar loads.}{Aligned 128-bit loads are faster than scalar loads;
+The problem here is the alignment violation, not speed.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch04:labs-drills}
+
+\textbf{Primary CuTe Python Lab: \texttt{labs/ch04\_gemm\_ladder\_dsl\_b300.py}} (plus \texttt{labs/ch04\_tiles\_bf16\_cute\_b300.py}) benchmarks CuTe Python FP32 rungs 1--6 \& 8 at $N=2048$ and $N=4096$ plus BF16 Tensor Core rungs 9 (\texttt{MmaF16BF16Op}) and 10 (\texttt{tcgen05} 1-CTA/2-CTA) against \texttt{cuBLAS} on B300 (preserving standalone C++ \texttt{labs/ch04\_gemm\_ladder.cu} and \texttt{labs/ch04\_tensor\_core\_ladder\_b300.cu}):
+
+\begin{lstlisting}[language=bash]
+python -W ignore labs/ch04_gemm_ladder_dsl_b300.py
+python -W ignore labs/ch04_tiles_bf16_cute_b300.py
+\end{lstlisting}
+
+\textbf{Exercise ex04 (\texttt{ex04\_gemm\_tiling.md}):} Run the CPU-only verification suite from the book root:
+
+\begin{lstlisting}[language=bash]
+python3 -m pytest -q exercises/test_solutions.py
+\end{lstlisting}
+
+\subsection{Measured: this lab on NVIDIA B300}\label{ch04:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (CC 10.3, \texttt{sm\_103a}, 148 SMs, 275040 MiB = 268.6 GiB HBM3e), driver 580.178.04, CUDA 13.4 (\texttt{ptxas} / \texttt{nvcc} 13.4.92), Python 3.13.5, PyTorch 2.13.0+cu130 (cuDNN 9.20), Triton 3.7.1, \texttt{nvidia-cutlass-dsl} 4.9.0 (\texttt{cutlass.cute}), Nsight Compute 2025.3.1.0, Nsight Systems 2026.6.1.
+\end{callout}
+
+\textbf{Primary CuTe Python GEMM ladder on B300 (\texttt{labs/ch04\_gemm\_ladder\_dsl\_b300.py}, log \texttt{labs/ch04\_evidence/raw/ch04\_gemm\_ladder\_dsl\_v2\_b300.log}):} Running all CuTe Python FP32 SIMT rungs ($N=2048$ median of 10 runs, $N=4096$ median of 5 runs; \texttt{max\_err = 0.00e+00} on every FP32 rung) and BF16 Tensor Core rungs ($N \in \{2048, 4096, 8192\}$, \texttt{PASS} on every rung) with inline \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v --gpu-name sm\_103a} register counts produces the headline B300 table below (with preserved C++ \texttt{labs/ch04\_gemm\_ladder.cu} medians shown alongside for direct comparison):
+
+\begin{lstlisting}[title={labs/ch04\_evidence/raw/ch04\_gemm\_ladder\_dsl\_v2\_b300.log · CuTe Python B300 output}]
+device: NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs) | torch: 2.13.0+cu130 | cutlass: 4.9.0
+=== CuTe Python FP32 GEMM Ladder on B300 (M=N=K=2048, median of 10 runs) ===
+  cublas_fp32           N=2048  med=  0.305 ms    56358.5 GFLOP/s  (reference)
+  1_naive               N=2048  med= 30.169 ms      569.5 GFLOP/s  max_err=0.00e+00  PASS  [regs= 32 smem=    0B spill=0B]
+  2_coalesced           N=2048  med=  2.501 ms     6867.9 GFLOP/s  max_err=0.00e+00  PASS  [regs= 32 smem=    0B spill=0B]
+  3_smem                N=2048  med=  1.657 ms    10366.1 GFLOP/s  max_err=0.00e+00  PASS  [regs= 31 smem=    0B spill=0B]
+  4_1d_blocktile        N=2048  med=  1.138 ms    15093.8 GFLOP/s  max_err=0.00e+00  PASS  [regs= 90 smem=    0B spill=0B]
+  5_2d_blocktile        N=2048  med=  0.577 ms    29751.8 GFLOP/s  max_err=0.00e+00  PASS  [regs=156 smem=    0B spill=0B]
+  6_2d_vec4             N=2048  med=  0.471 ms    36441.3 GFLOP/s  max_err=0.00e+00  PASS  [regs=110 smem=    0B spill=0B]
+  8_2d_dbuf             N=2048  med=  0.883 ms    19449.0 GFLOP/s  max_err=0.00e+00  PASS  [regs=255 smem=    0B spill=24B]
+=== CuTe Python FP32 GEMM Ladder on B300 (M=N=K=4096, median of 5 runs) ===
+  cublas_fp32           N=4096  med=  2.101 ms    65426.2 GFLOP/s  (reference)
+  1_naive .. 6_2d_vec4  N=4096: 574.5 -> 7156.8 -> 10168.3 -> 12531.7 -> 27166.8 -> 38705.3 GFLOP/s (8_2d_dbuf: 22375.4)
+=== CuTe Python BF16 Tensor Core Rungs on B300 (Step 9 warp MMA + Step 10 tcgen05) ===
+  9_warp_mma_bf16       N=2048:  158.4 TFLOP/s [regs=211] | N=4096:  207.2 TFLOP/s | N=8192:  217.7 TFLOP/s  PASS
+  10a_tcgen05_1cta      N=2048: 1187.1 TFLOP/s            | N=4096: 1081.0 TFLOP/s | N=8192: 1220.9 TFLOP/s  PASS
+  10b_tcgen05_2cta      N=2048: 1186.2 TFLOP/s            | N=4096: 1520.8 TFLOP/s | N=8192: 1867.7 TFLOP/s  PASS
+\end{lstlisting}
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Step (B300, FP32)} & \textbf{CuTe \texttt{ptxas} regs} & \textbf{CuTe $N=2048$ (GFLOP/s)} & \textbf{C++ $N=2048$ ref} & \textbf{CuTe $N=4096$ (GFLOP/s)} & \textbf{C++ $N=4096$ ref} \\
+\midrule
+cuBLAS FP32 (reference) & – & 56,358.5 & 57,422.4 & 65,426.2 & 65,536.0 \\
+1 \texttt{sgemm\_naive} & 32 & 569.5 & 570.4 & 574.5 & 575.7 \\
+2 \texttt{sgemm\_coalesced} & 32 & 6,867.9 ($\times 12.06$) & 6,962.3 ($\times 12.21$) & 7,156.8 ($\times 12.46$) & 7,194.3 ($\times 12.50$) \\
+3 \texttt{sgemm\_smem} ($32\times 32$) & 31 & 10,366.1 ($\times 1.51$) & 11,022.8 ($\times 1.58$) & 10,168.3 ($\times 1.42$) & 10,767.5 ($\times 1.50$) \\
+4 \texttt{sgemm\_1d\_blocktile} & 90 & 15,093.8 ($\times 1.46$) & 22,018.5 ($\times 2.00$) & 12,531.7 ($\times 1.23$) & 19,830.0 ($\times 1.84$) \\
+5 \texttt{sgemm\_2d\_blocktile} & 156 & 29,751.8 ($\times 1.97$) & 34,630.6 ($\times 1.57$) & 27,166.8 ($\times 2.17$) & 36,156.3 ($\times 1.82$) \\
+6 \texttt{sgemm\_2d\_vec4} (128-bit \texttt{TiledCopy}) & 110 & 36,441.3 ($\times 1.22$) & 38,090.8 ($\times 1.10$) & 38,705.3 ($\times 1.42$) & 37,692.0 ($\times 1.04$) \\
+8 \texttt{sgemm\_2d\_dbuf} (2-stage \texttt{cp.async}) & 255 (24 B stack) & 19,449.0 & 37,895.9 & 22,375.4 & – \\
+Step 6 $\div$ cuBLAS (\%) & – & 64.7 \% & 66.3 \% & 59.2 \% & 57.5 \% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Coalescing jumps $12.1\times$--$12.5\times$ on B300 (vs.\ $6.4\times$ on A6000), and Step 6 reaches \textbf{59.2\%} of cuBLAS FP32 at $N=4096$ in CuTe Python (38,705.3 GFLOP/s, edging C++ Step 6’s 37,692.0 GFLOP/s because MLIR compiles \texttt{sgemm\_2d\_vec4\_kernel} to 110 registers vs.\ 127 in \texttt{nvcc}; at $N=2048$, cuBLAS selects 64×64 \texttt{cutlass3x\_sm100\_simt\_sgemm\_...\_64x64x16}).
+With 110--127 registers/thread ($\lfloor 65,536 \div (256 \times 112) \rfloor = 2$ CTAs/SM, wave size $148 \times 2 = 296$ CTAs), $N=2048$’s $16 \times 16 = 256$ CTAs give 0.86 Waves/SM, whereas $N=4096$’s $32 \times 32 = 1,024$ CTAs span $1,024 \div 296 = 3.46$ waves (4 waves, wave 4 at $136 \div 296 = 46\%$ fill).
+
+\textbf{\texttt{nsys} + \texttt{ncu} two-step profiler triage on the GEMM ladder (\xref{ch11:tools}{Chapter 5} workflow):} Following Chapter 5’s playbook (\texttt{labs/ch11\_ncu\_profile\_playbook.sh}), running \texttt{nsys} (Nsight Systems 2026.6.1, separate from the \texttt{ncu} capture below) on the multi-rung GEMM binary at $M = N = K = 1024$ ranks GPU time by kernel:
+
+\begin{lstlisting}[language=bash,title={shell · B300, trimmed output (labs/ch11\_ncu\_profile\_playbook.sh nsys)}]
+$ bash labs/ch11_ncu_profile_playbook.sh nsys --run -o prof -- ./ch04 1024
+$ nsys stats --report cuda_gpu_kern_sum --format table prof/timeline.nsys-rep
+ Time (%)  Total Time (ns)  Instances  Avg (ns)      Name
+     64.9        15085153          4   3771288.3     sgemm_naive
+      8.1         1881420          6    313570.0     sgemm_coalesced
+      7.3         1689611         11    153601.0     sgemm_2d_vec4<128, 128, 8, 8, 8>
+      7.1         1654122         11    150374.7     sgemm_2d_blocktile<128, 128, 8, 8, 8>
+      ...
+ALL CHECKS PASSED
+\end{lstlisting}
+
+\texttt{sgemm\_naive} consumes 64.9\% of total GPU time, making it the clear first target ahead of the coalesced, vectorized, and block-tiled rungs:
+
+\begin{workedexample}{Amdahl step speedup $S = \frac{1}{(1 - p) + p / s}$ on the B300 GEMM \texttt{nsys} trace}
+\begin{itemize}
+\item \textbf{Hot kernel (\texttt{sgemm\_naive}, $p = 0.649$, $s = 3{,}771{,}288.3 / 313{,}570.0 = 12.03\times$)}: $(1 - 0.649) + 0.649 / 12.03 = 0.351 + 0.054 = 0.405 \to S = \mathbf{2.47\times}$ ($86.7\%$ of ceiling).
+\item \textbf{Zero-time limit ($p = 0.649$, $s \to \infty$)}: $S_{\max} = 1 / (1 - 0.649) = \mathbf{2.85\times}$ (upper bound until the remaining $35.1\%$ is addressed).
+\item \textbf{Cold-kernel trap ($p = 0.05$, $s = 10\times$)}: $1 / (0.95 + 0.05 / 10) = 1 / 0.955 = \mathbf{1.05\times}$ ($4.5\%$ step reduction despite a $10\times$ kernel speedup).
+\end{itemize}
+\end{workedexample}
+
+Isolating Step 6 at $N=2048$ ($16\times 16 = 256$ CTAs $\times$ 256 threads, locked $\approx 1.09$ GHz SM replay clock) under \texttt{ncu --section SpeedOfLight --section Occupancy} (\texttt{labs/ch04\_evidence/ncu/ncu\_cute\_2d\_vec4\_2048.txt} for CuTe Python alongside the 10-pass C++ reference capture) confirms identical hardware limiters across CuTe Python and C++:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.42\linewidth}rr}
+\toprule
+\textbf{Nsight Compute metric ($N=2048$, grid $16\times 16$, 256 threads/CTA)} & \textbf{CuTe Python \texttt{sgemm\_2d\_vec4\_kernel}} & \textbf{C++ \texttt{sgemm\_2d\_vec4} ref} \\
+\midrule
+Duration (locked $\approx 1.09$ GHz replay clock) & 843.10 µs & 837.50 µs \\
+Memory Throughput (SpeedOfLight) & 75.23 \% & 74.84 \% \\
+L1/TEX Cache Throughput & 86.09 \% & 81.45 \% \\
+Compute (SM) Throughput & 54.01 \% & 55.46 \% \\
+DRAM Throughput & 0.52 \% & 0.52 \% \\
+L2 Cache Throughput / Hit Rate & 5.28 \% & 4.08 \% (83.09 \% hit) \\
+Registers Per Thread & 110 regs/thread & 127 regs/thread \\
+Shared Memory Per Block (8,192 B = 8 KiB tile) & 8.19 Kbyte dynamic & 8.19 Kbyte static \\
+Block Limit Registers / Shared Mem & 2 / 7 CTAs/SM & 2 / 7 CTAs/SM \\
+Waves Per SM & 0.86 & 0.86 \\
+Theoretical / Achieved Occupancy & 25 \% / 22.28 \% & 25 \% / 21.44 \% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{lstlisting}[title={ncu SpeedOfLight + Occupancy · CuTe Python sgemm\_2d\_vec4\_kernel on B300 (labs/ch04\_evidence/ncu/ncu\_cute\_2d\_vec4\_2048.txt)}]
+kernel_cutlass_sgemm_2d_vec4_kernel_... (16, 16, 1)x(256, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+  Section: GPU Speed Of Light Throughput
+    SM Frequency                    Ghz         1.09
+    Memory Throughput                 %        75.23
+    DRAM Throughput                   %         0.52
+    Duration                         us       843.10
+    L1/TEX Cache Throughput           %        86.09
+    L2 Cache Throughput               %         5.28
+    Compute (SM) Throughput           %        54.01
+  OPT   Memory is more heavily utilized than Compute: Look at the Memory Workload Analysis section to identify the L1
+        bottleneck. ...
+  Section: Occupancy
+    Block Limit Registers                block            2
+    Block Limit Shared Mem               block            7
+    Theoretical Occupancy                    %           25
+    Achieved Occupancy                       %        22.28
+\end{lstlisting}
+
+With Compute at 54.01\% (55.46\% C++) and DRAM at 0.52\%—both below 60\%—step 2 of \xref{ch11:triage}{Chapter 5, section 4} (\xref{ch11:first-question-what-is-saturated-spe}{section 3.1}) labels this launch \emph{balanced}, directing inspection to \texttt{WarpStateStats} and L1/TEX shared-memory delivery (\textbf{86.09\%} in CuTe Python, 81.45\% in C++; in \texttt{nsys} at $N = 1024$, C++ rung 5 \texttt{sgemm\_2d\_blocktile} averaged 150,374.7 ns vs.\ 153,601.0 ns for rung 6, a directional 2.1\% difference reflecting that L1/TEX pressure).
+Register allocation caps theoretical occupancy at 25\% ($\lfloor 65{,}536 / (110 \times 256) \rfloor = \lfloor 2.33 \rfloor = 2$ CTAs/SM in CuTe Python; $65{,}536 / (127 \times 256) = 2.016 \to 2$ CTAs/SM in C++) at 0.86 waves/SM ($< 1$ full wave); ignore host GFLOP/s printouts (e.g., 72.2 GFLOP/s) during multi-pass \texttt{ncu} replay at the locked 1.09 GHz clock (vs.\ 2.032 GHz boost in unprofiled runs).
+Testing cuBLAS’s $64\times 64\times 16$, $4\times 4$ tile (T4, 64 regs) against $128\times 128\times 16$, $8\times 8$ (T1, 128 regs) in CuTe Python \texttt{labs/ch04\_tiles\_bf16\_cute\_b300.py} runs $1.23\times$ slower at $N = 2048$ (678.4 vs.\ 553.1 µs, 25.32 vs.\ 31.06 TFLOP/s) and $1.37\times$ slower at $N = 4096$ (5,198.1 vs.\ 3,798.6 µs, 26.44 vs.\ 36.18 TFLOP/s; C++ \texttt{ch04\_tiles\_bf16\_b300.cu}: $1.39\times$ and $1.20\times$ slower), confirming that shrinking tiles for occupancy loses more outer-product reuse than it gains.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Block (section)} & \textbf{Command or build} & \textbf{B300 result} \\
+\midrule
+Step 8: cp.async 2-stage (section~\ref{ch04:step8}) & chapter block harness, N=2048, median of 7 timed runs & 37,895.9 [37,837.1, 37,952.1] GFLOP/s, PASS (the step 6 kernel of the same run: 37,733.4 GFLOP/s) \\
+Pipeline with \texttt{cp\_async\_wait<2>} (section~\ref{ch04:step8} trap) & chapter block harness, 2,000 repetitions, 10,240 output values each & FAIL as taught: 256 wrong values in launch 1, 0 wrong in launch 2,000. With the wait switch: 0 wrong in both, PASS \\
+\texttt{mma.sync.m16n8k16} (section~\ref{ch04:mma-sync-m16n8k16-one-warp-computes-}) & chapter block, f16 to f32, compared with float64 on the CPU & max error 0, PASS \\
+wgmma sketch (section~\ref{ch04:hopper-wgmma-a-warpgroup-that-runs-a}) & \texttt{nvcc -arch=sm\_90a -cubin} and \texttt{-arch=sm\_103a} & sm\_90a compiles (exit 0). sm\_103a fails: \texttt{Instruction 'wgmma.fence' not supported on.target 'sm\_103a'}, and the same for the other wgmma instructions \\
+CuTe \texttt{sgemm\_1.cu} (section~\ref{ch04:compare}) & CUTLASS tutorial, M = N = 5120, K = 4096, built with \texttt{-DCCCL\_DISABLE\_CTK\_COMPATIBILITY\_CHECK} & 38,755.8 GFLOP/s (5.5411 ms), PASS \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{Measured on B300: BF16 Tensor Core ladder and L2 tile swizzling}\label{ch04:b300-tc-ladder}
+
+To extend this chapter’s C++ ladder past the FP32 SIMT ceiling (75 TFLOP/s) onto B300’s Tensor Cores (2,250 TFLOP/s dense BF16 peak), \texttt{labs/ch04\_tensor\_core\_ladder\_b300.cu} benchmarks seven BF16 rungs with FP32 accumulation across $M = N = K \in \{2048, 4096, 8192\}$.
+The run log (\texttt{labs/ch04\_evidence/raw/ch04\_tensor\_core\_ladder\_b300.log}) uses \texttt{nvcc} 13.4.92 with \texttt{-gencode arch=compute\_103a,code=sm\_103a}, CUTLASS headers from \texttt{flashinfer} 0.7.6.post1, driver 580.178.04, and \texttt{ncu} 2025.3.1.0.
+Every rung checks 262,144 strided output elements against a cuBLAS reference GEMM and reports \texttt{rel\_err 0.00e+00 PASS}.
+
+Rung 9a tiles $128 \times 128 \times 32$ in 16 KiB of shared memory using scalar fragment loads into \texttt{mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32} (102 registers/thread), stalling on shared-memory bank conflicts at 144.5 TFLOP/s ($8192^{3}$).
+Rung 9b adds \texttt{ldmatrix.x4}, \texttt{make\_swizzle(3, 3, 3)}, and a 3-stage \texttt{cp.async} pipeline (164 registers/thread, 96.0 KiB dynamic SMEM), lifting $8192^{3}$ throughput 2.57 times to 371.6 TFLOP/s (while our unpipelined 1-stage CuTe Python \texttt{9\_warp\_mma\_bf16} reaches 207.2 TFLOP/s at $4096^{3}$ and 217.7 TFLOP/s at $8192^{3}$), where warp-register accumulator pressure (1 CTA/SM) caps further gains.
+
+Rungs 9c1–9c3 switch to Blackwell’s \texttt{tcgen05.mma} with 4-stage TMA loads and TMEM accumulators (26–30 GPRs/thread in standalone C++, 39–40 GPRs/thread in CuTe Python), jumping to 1,637.2 TFLOP/s in 1-CTA C++ and \textbf{1,867.7 TFLOP/s} in 2-CTA CuTe Python (\texttt{10b\_tcgen05\_2cta}) at $8192^{3}$.
+Autotuned \texttt{cuBLASLt} (32 MiB workspace) reaches 2,243.1 TFLOP/s (99.7\% of the 2,250 TFLOP/s ceiling on a 0.490 ms burst before multi-second power throttling).
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrr}
+\toprule
+\textbf{BF16 Tensor Core rung (\texttt{sm\_103a})} & \textbf{$N=2048$: TFLOP/s (ms)} & \textbf{$N=4096$: TFLOP/s (ms)} & \textbf{$N=8192$: TFLOP/s (ms)} \\
+\midrule
+9a \texttt{mma.sync} naive ($128 \times 128 \times 32$, 102 regs) & 123.1 (0.140) & 134.9 (1.019) & 144.5 (7.611) \\
+9 (CuTe Python) \texttt{MmaF16BF16Op} + \texttt{LdMatrix} + \texttt{make\_swizzle(3,3,3)} (1-stage, 211 regs) & 158.4 (0.108) & 207.2 (0.663) & 217.7 (5.052) \\
+9b (C++) \texttt{mma.sync} + \texttt{ldmatrix.x4} + \texttt{make\_swizzle(3,3,3)} + 3-stage \texttt{cp.async} & 296.4 (0.058) & 362.5 (0.379) & 371.6 (2.959) \\
+9c1 \texttt{tcgen05} + 4-stage TMA, 1-CTA, \texttt{GROUP\_SIZE\_M=1} (26 regs) & 1,034.5 (0.017) & 1,449.6 (0.095) & 1,606.2 (0.685) \\
+9c2 \texttt{tcgen05} + 4-stage TMA, 1-CTA, \texttt{GROUP\_SIZE\_M=8} swizzle & 1,035.0 (0.017) & 1,453.2 (0.095) & 1,637.2 (0.672) \\
+9c3 \texttt{tcgen05} + 4-stage TMA, 2-CTA $2 \times 2$ cluster multicast (30 regs) & 1,030.1 (0.017) & 1,365.7 (0.101) & 1,405.0 (0.783) \\
+10a (CuTe Python) \texttt{tcgen05} + TMA + TMEM, 1-CTA ($128\times 256$, 39 regs) & 1,187.1 (0.014) & 1,081.0 (0.127) & 1,220.9 (0.901) \\
+10b (CuTe Python) \texttt{tcgen05} + TMA + TMEM, 2-CTA \texttt{CtaGroup.TWO} ($256\times 256$, 40 regs) & 1,186.2 (0.014) & 1,520.8 (0.090) & 1,867.7 (0.589) \\
+9d1 \texttt{cublasGemmEx} default heuristic & 1,413.7 (0.012) & 1,865.5 (0.074) & 2,242.6 (0.490) \\
+9d2 \texttt{cublasLtMatmul} autotuned (8 algos, 32 MiB workspace) & 1,437.6 (0.012) & 1,953.4 (0.070) & 2,243.1 (0.490) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Nsight Compute hardware counters at $8192^{3}$ (\texttt{labs/ch04\_evidence/ncu/ncu\_*.txt}) directly verify the L2 reuse argument of section~\ref{ch04:tensor-core-tile-intensity-85-3-flop}.
+An $8192^{3}$ BF16 GEMM performs $2 \times 8192^{3} = 1,099.512$ GFLOP, and its compulsory HBM read of $A$ and $B$ is $2 \times 8192^{2} \times 2\text{ B} = 256.0\text{ MiB}$ ($0.268 \times 10^{9}\text{ B}$).
+Without L2 reuse, $128 \times 256$ tile loads across $64 \times 32 = 2,048$ output tiles would fetch $2,048 \times (128 + 256) \times 8192 \times 2\text{ B} = 12.0\text{ GiB}$ ($12.88 \times 10^{9}\text{ B}$).
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.28\linewidth}rrrrr}
+\toprule
+\textbf{$8192^{3}$ \texttt{tcgen05} variant} & \textbf{DRAM read} & \textbf{DRAM write} & \textbf{L2 traffic (\texttt{lts\_\_t\_bytes})} & \textbf{L2 hit rate} & \textbf{Effective DRAM AI} \\
+\midrule
+9c1 1-CTA row-major (\texttt{grp=1}) & 1.89 GiB (2.03 Gbyte) & 123.3 MiB (129.31 Mbyte) & 11.87 GiB (12.74 Gbyte) & 67.73 \% & 509.2 FLOP/B \\
+9c2 1-CTA swizzled (\texttt{grp=8}) & 1.34 GiB (1.44 Gbyte) & 122.8 MiB (128.80 Mbyte) & 10.60 GiB (11.38 Gbyte) & 73.84 \% & 700.9 FLOP/B \\
+9c3 2-CTA $2 \times 2$ multicast & 1.42 GiB (1.52 Gbyte) & 120.5 MiB (126.31 Mbyte) & 7.09 GiB (7.61 Gbyte) & 58.00 \% & 667.9 FLOP/B \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{workedexample}{How CTA tile swizzling lifts DRAM arithmetic intensity from 85.3 to 700.9 FLOP/B}
+Each $128 \times 256$ CTA tile still requests $768\text{ B}$ per $K$-step, so \texttt{lts\_\_t\_bytes.sum} in Rung 9c1 measures $12.74 \times 10^{9}\text{ B}$ (11.87 GiB), matching the uncached $12.88 \times 10^{9}\text{ B}$ SMEM demand.
+Even with row-major CTA launch order (\texttt{grp=1}), B300’s 126 MiB L2 serves 67.73\% of sectors and cuts off-chip DRAM reads to $2.03 \times 10^{9}\text{ B}$ (1.89 GiB).
+
+Grouping 8 CTA rows per L2 tile strip (\texttt{GROUP\_SIZE\_M=8}, Rung 9c2) raises the L2 sector hit rate to 73.84\% and drops DRAM reads by 29.1\% to $1.44 \times 10^{9}\text{ B}$ (1.34 GiB).
+That lifts whole-GPU DRAM arithmetic intensity to $(1,099.512 \times 10^{9}\text{ FLOP}) \div ((1.44 + 0.1288) \times 10^{9}\text{ B}) = \mathbf{700.9\text{ FLOP/B}}$, which is 2.49 times above the 281.3 FLOP/B vendor ridge.
+Adding $2 \times 2$ 2-CTA TMA multicast (Rung 9c3) further cuts L2-to-SMEM traffic by 40.3\% (from 11.87 down to 7.09 GiB, or 12.74 to 7.61 Gbyte), though non-persistent cluster wave scheduling on 148 SMs runs slower than persistent 2-CTA pairing (\xref{ch08:b300-measured}{Chapter 9, section 12.2}).
+\end{workedexample}
+
+\section{Practice problems}\label{ch04:practice}
+
+Work each problem on paper before opening its solution; every solution states the motivation, intermediate values, units, and constant provenance.
+All problems use NVIDIA B300 (SM103): 148 SMs, 228 KiB (233,472 B) SMEM/SM (48 KiB default per CTA, 227 KiB = 232,448 B opt-in dynamic SMEM via \texttt{SmemAllocator}), 65,536 32-bit registers/SM, 2,048 max threads/SM, and vendor peaks of 75 TFLOP/s FP32, 2,250 TFLOP/s dense BF16, and 8 TB/s HBM.
+
+\begin{callout}{How to run}
+Run the CPU-only verification tests for all seven chapter problems (the four inline Quick Drills above plus the three integrative problems below) from the repository root:
+
+\begin{lstlisting}[language=bash,title={Practice tests · from the book root}]
+python3 -m pytest -q exercises/test_practice_ch04.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{3}{Filter 81 tuning candidates with rules}
+\label{ch04:p02}
+A new kernel needs a tile, and this problem picks one from 81 candidates.
+Each candidate sets BM and BN from \{64, 128, 256\}, BK from \{16, 32, 64\}, and (TM, TN) from \{(4,4), (8,4), (8,8)\}.
+Here (TM, TN) is the block of output cells that one thread computes.
+
+Each element is BF16, and the pipeline uses 2 stages.
+A candidate must pass all five rules below, which are checked from top to bottom.
+It fails at the first rule it breaks.
+
+\begin{itemize}
+\item The thread count $(B_M / T_M) \times (B_N / T_N) \le 1,024$ is at most 1,024 and a multiple of 32, because a warp is 32 threads that run in lockstep.
+\item The estimated registers per thread, $T_M T_N + T_M + T_N + 24 \le 255$, is at most 255.
+This estimate comes from this chapter’s lab.
+Check the real count with ptxas -v, the NVIDIA assembler option that prints register use.
+\item The registers per CTA (threads × registers per thread) are at most 65,536, the register count of one SM.
+\item The 2-stage SMEM is at most 232,448 B (227 KiB, the CTA opt-in limit).
+\item The registers allow at least 2 CTAs per SM. This is a conservative search rule for this problem only.
+Two CTAs per SM do not guarantee speed.
+\end{itemize}
+
+Four questions follow.
+(a) How many candidates fail for each reason, and how many survive?
+(b) Which candidate is best, and why?
+
+(c) The large 128 × 256 tile is rejected, even though its arithmetic intensity (AI, FLOP per byte moved from memory) is high.
+Why?
+(d) Write the rules as a function.
+
+\begin{solution}
+\textbf{(a)} Group the candidates by (BM, BN, TM, TN), because only the SMEM rule depends on BK. Check the SMEM rule first, using its largest case, BM = BN = 256 with BK = 64.
+
+The worst case needs 2 stages × (256 × 64 + 64 × 256) elements × 2 B/element.
+That product is 2 × 32,768 × 2 B = 131,072 B, which is less than 232,448 B. So the SMEM rule rejects no candidate, and BK does not change any count.
+
+9 (BM, BN) pairs times 3 (TM, TN) pairs leave 27 groups.
+Each group has 3 BK values, so there are 27 × 3 = 81 candidates.
+
+Every group passes the shape rule, BM \% TM = 0 and BN \% TN = 0.
+TM is 4 or 8, and every BM and BN is a multiple of 64.
+Three values then decide the other rules for each group.
+
+\begin{itemize}
+\item Threads per CTA = (BM/TM) × (BN/TN).
+Each thread computes one TM × TN piece of the tile, so divide the tile cells by TM × TN. Example: 128 × 128 ÷ (8 × 8) = 256 threads.
+\item Registers per thread (estimate) = TM·TN + TM + TN + 24.
+For (4,4): 16 + 4 + 4 + 24 = 48.
+For (8,4): 32 + 8 + 4 + 24 = 68.
+\item For (8,8): 64 + 8 + 8 + 24 = 104.
+All three are at most 255, so the per-thread rule rejects no group.
+\end{itemize}
+
+With two CTAs on one SM, each CTA gets at most 65,536 ÷ 2 = 32,768 registers, because the SM holds 65,536.
+Take BM = BN = 128 with (8,8) as the example, which gives 256 threads.
+Each thread needs 104 registers, so the CTA needs 256 × 104 = 26,624 registers, which is at most 32,768.
+This candidate passes.
+
+The table lists, for each group, the threads per CTA, the registers per CTA, and the result.
+Swapping BM and BN gives the same numbers, so each pair shares one row.
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}}
+\toprule
+\textbf{(BM, BN)} & \textbf{(TM,TN) = (4,4)\newline [threads/CTA / registers/CTA]} & \textbf{(8,4)\newline [threads/CTA / registers/CTA]} & \textbf{(8,8)\newline [threads/CTA / registers/CTA]} \\
+\midrule
+(64, 64) & 256 / 12,288 → pass & 128 / 8,704 → pass & 64 / 6,656 → pass \\
+(64, 128) and (128, 64) & 512 / 24,576 → pass & 256 / 17,408 → pass & 128 / 13,312 → pass \\
+(128, 128) & 1,024 / 49,152 → fewer than 2 CTAs per SM & 512 / 34,816 → fewer than 2 CTAs per SM & 256 / 26,624 → pass \\
+(64, 256) and (256, 64) & 1,024 / 49,152 → fewer than 2 CTAs per SM & 512 / 34,816 → fewer than 2 CTAs per SM & 256 / 26,624 → pass \\
+(128, 256) and (256, 128) & 2,048 threads → too many threads & 1,024 / 69,632 → too many registers & 512 / 53,248 → fewer than 2 CTAs per SM \\
+(256, 256) & 4,096 threads → too many threads & 2,048 threads → too many threads & 1,024 / 106,496 → too many registers \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Next, count each candidate by the first rule it fails.
+“Too many threads” means more than 1,024 threads per CTA. “Too many registers” means more than 65,536 registers per CTA.
+
+The label “Fewer than 2 CTAs per SM” means the CTA needs more than 32,768 registers, so only one CTA fits on the SM.
+
+\begin{itemize}
+\item Too many threads: (128, 256) and (256, 128) with (4,4), and (256, 256) with (4,4) and (8,4).
+That is 4 groups × 3 BK values = \textbf{12 candidates}.
+\item Too many registers: (128, 256) and (256, 128) with (8,4), and (256, 256) with (8,8).
+That is 3 groups × 3 = \textbf{9 candidates}.
+\item Fewer than 2 CTAs per SM: (128, 128) with (4,4) and (8,4), and (64, 256) and (256, 64) with (4,4) and (8,4).
+\item Also (128, 256) and (256, 128) with (8,8).
+That is 8 groups × 3 BK values = \textbf{24 candidates}.
+\item Pass: 27 − 4 − 3 − 8 = 12 groups.
+Across 3 BK values per group, that is 12 × 3 = \textbf{36 candidates}.
+\end{itemize}
+
+The per-thread register rule, the shape rule, and the SMEM rule reject no candidate.
+Make sure that the total matches: 36 + 12 + 9 + 24 = 81.
+
+\textbf{(b)} Use three criteria, in order, to pick one of the 36 survivors.
+First, the higher arithmetic intensity wins.
+AI is FLOP per byte moved from memory, so a higher AI means less memory traffic for the same work.
+
+When AI ties, more CTAs per SM wins, because CTAs on the same SM cover each other’s waits.
+If the CTA count also ties, the smaller SMEM wins.
+
+The AI formula appears in section~\ref{ch04:derive-it-with-numbers-why-the-gmem-}: $\text{AI} = \frac{2 B_M B_N}{(B_M + B_N)\cdot \text{bytes}}$.
+For BF16, each element is 2 B, so the unit is FLOP/B. The AI of each surviving (BM, BN) pair is:
+
+\begin{itemize}
+\item (64, 64): 2 × 64 × 64 ÷ (128 × 2) = 32.0 FLOP/B
+\item (64, 128) and (128, 64): 2 × 64 × 128 ÷ (192 × 2) = 42.67 FLOP/B
+\item (64, 256) and (256, 64): 2 × 64 × 256 ÷ (320 × 2) = 51.2 FLOP/B
+\item (128, 128): 2 × 128 × 128 ÷ (256 × 2) = 64.0 FLOP/B
+\end{itemize}
+
+(128, 128) has the highest AI, at 64.0 FLOP/B, and only the (8,8) group survives there.
+The three BK values tie on AI and on 2 CTAs per SM, so SMEM decides.
+
+The SMEM per CTA is 2 stages × (128 × BK + BK × 128) elements × 2 B/element = 1,024 × BK B.
+
+\begin{itemize}
+\item BK = 16: 16,384 B per CTA
+\item BK = 32: 32,768 B per CTA
+\item BK = 64: 65,536 B per CTA
+\end{itemize}
+
+\textbf{BK = 16 needs the least SMEM. The answer is (BM, BN, BK, TM, TN) = (128, 128, 16, 8, 8).}
+
+Boehm’s article reports this setting as the best one for the A6000, and section~\ref{ch04:autotune-the-best-parameters-differ-} cites it.
+An A6000 result does not prove the best setting for B300, so measure it on B300 before you choose it.
+
+\textbf{Measured on B300.} The CuTe Python script \texttt{labs/ch04\_tiles\_bf16\_cute\_b300.py} (\texttt{labs/ch04\_evidence/raw/ch04\_tiles\_bf16\_cute\_b300.log}, alongside preserved C++ \texttt{labs/ch04\_tiles\_bf16\_b300.cu}) times the top three surviving tiles by AI rank on B300.
+Each kernel reads BF16 inputs into SMEM via \texttt{SmemAllocator} and accumulates outer products in FP32 on CUDA cores without Tensor Cores or pipelining ($M = N = K = 4096$, median of 11 trials $\times$ 5 calls, \texttt{ptxas -v --gpu-name sm\_103a} register counts):
+
+\begin{tablewrap}
+\begin{tabular}{lrrlr>{\raggedright\arraybackslash}p{0.34\linewidth}rr}
+\toprule
+\textbf{Tile (BM, BN, BK, TM, TN)} & \textbf{AI (FLOP/B)} & \textbf{Threads/CTA} & \textbf{CuTe / C++ \texttt{ptxas} regs (est.)} & \textbf{Grid CTAs} & \textbf{CuTe Python median µs [min, max] (C++ ref µs)} & \textbf{CuTe (C++) TFLOP/s} & \textbf{Time vs T1} \\
+\midrule
+T1 (128, 128, 16, 8, 8) & 64.0 & 256 & 128 / 128 (104) & 1,024 & 3,798.6 [3,794.3, 3,815.4] (4,555.6) & 36.18 (30.17) & 1.00 \\
+T2 (64, 256, 16, 8, 8) & 51.2 & 256 & 128 / 114 (104) & 1,024 & 3,893.6 [3,888.7, 3,896.2] (4,628.4) & 35.30 (29.69) & 1.03 \\
+T3 (128, 64, 16, 8, 8) & 42.67 & 128 & 168 / 129 (104) & 2,048 & 5,242.3 [5,172.6, 5,302.0] (5,174.6) & 26.22 (26.56) & 1.38 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At $2 \times 4096^{3} = 137,438,953,472\text{ FLOP}$, CuTe Python T1 reaches $137.439\text{ GFLOP} \div 3,798.6\text{ µs} = 36.18\text{ TFLOP/s}$ (C++ T1: $30.17\text{ TFLOP/s}$), preserving the exact AI rank order $\text{T1} > \text{T2} > \text{T3}$ in both CuTe Python and C++.
+Notice that the 104-register heuristic underestimates actual \texttt{ptxas} usage (128, 128, and 168 registers in CuTe Python; 128, 114, and 129 in C++)—always verify \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v} before locking in a tile.
+
+With the real counts, T1 still passes the 2-CTA rule: 256 threads/CTA × 128 registers/thread = 32,768 registers/CTA, which equals 65,536 ÷ 2 and gives 2 CTAs/SM. For T3, 128 threads/CTA × 129 registers/thread = 16,512 registers/CTA, and ⌊65,536 ÷ 16,512⌋ = 3 CTAs/SM.
+
+\textbf{(c)} The AI of 128 × 256 is high.
+Its value is 2 × 128 × 256 ÷ ((128 + 256) × 2) = 65,536 ÷ 768 = 85.33 FLOP/B. That is more than 64.0 FLOP/B, so AI is not the reason for the rejection.
+
+The registers are the reason.
+With (8,8), the CTA has 128 × 256 ÷ 64 = 512 threads.
+At 104 registers per thread, it needs 512 × 104 = 53,248 registers.
+So CTAs per SM = 65,536 ÷ 53,248 = 1.23, which rounds down to \textbf{1 CTA per SM}.
+
+That CTA holds 512 ÷ 32 = 16 warps.
+One SM on B300 holds at most 64 warps, which is 2,048 threads ÷ 32 threads per warp.
+So 16 warps ÷ 64 warps per SM = 25\% of the warp slots.
+The rule needs at least 2 CTAs per SM, so this tile fails.
+
+Choosing the largest AI is not the answer either.
+The 256 × 256 tile has AI = 2 × 256 × 256 ÷ (512 × 2) = 128 FLOP/B. With (8,8), it needs 1,024 threads × 104 = 106,496 registers per CTA. That is more than 65,536 registers per SM, so the register rule rejects it first.
+
+\textbf{AI is necessary, but it is not sufficient.} A rule that uses AI alone picks a tile that the SM cannot hold.
+
+\textbf{(d)} Turn the rules into a function that checks them in order and returns the first reason that fails.
+This matches the counting order in part (a), so running the function on all 81 candidates gives the same counts.
+
+\begin{lstlisting}[language=Python,title={Rule check function (Python example)}]
+MAX_THREADS_PER_BLOCK = 1024          # max threads per CTA (CUDA limit)
+MAX_REGS_PER_THREAD = 255             # max 32-bit registers per thread
+REGS_PER_SM = 65536                   # 32-bit registers per SM (B300)
+SMEM_PER_BLOCK_MAX = 232448           # max SMEM per CTA (227 KiB, opt-in)
+SMEM_PER_SM = 233472                  # SMEM per SM (228 KiB, B300)
+P2_STAGES = 2
+P2_ELEM = 2                           # bf16
+P2_MIN_BLOCKS_BY_REGS = 2             # this problem only: at least 2 CTAs per SM
+
+def config_reject_reason(BM, BN, BK, TM, TN, stages=P2_STAGES, elem_bytes=P2_ELEM):
+    """Check order: shape -> threads -> regs_thread -> regs_block -> smem -> occupancy."""
+    if BM % TM or BN % TN:
+        return "shape", {}
+    threads = (BM // TM) * (BN // TN)
+    if threads > MAX_THREADS_PER_BLOCK or threads % 32:
+        return "threads", {}
+    regs_thread = TM * TN + TM + TN + 24
+    if regs_thread > MAX_REGS_PER_THREAD:
+        return "regs_thread", {}
+    regs_block = threads * regs_thread
+    if regs_block > REGS_PER_SM:
+        return "regs_block", {}
+    smem = stages * (BM * BK + BK * BN) * elem_bytes   # one stage = A tile + B tile
+    if smem > SMEM_PER_BLOCK_MAX:
+        return "smem", {}
+    blocks_by_regs = REGS_PER_SM // regs_block
+    if blocks_by_regs < P2_MIN_BLOCKS_BY_REGS:
+        return "occupancy", {}
+    info = dict(BM=BM, BN=BN, BK=BK, TM=TM, TN=TN, threads=threads, regs_thread=regs_thread,
+                regs_block=regs_block, smem=smem, blocks_by_regs=blocks_by_regs,
+                blocks_by_smem=SMEM_PER_SM // smem,
+                ai=2 * BM * BN / ((BM + BN) * elem_bytes))
+    return None, info
+\end{lstlisting}
+
+\textbf{Check.} There are 36 passing candidates and 45 rejected candidates, which make 81.
+The 45 rejected candidates are 12 + 9 + 24.
+
+The rule order matters.
+If the occupancy rule runs first, the (256, 256) (8,8) candidate gives 65,536 ÷ 106,496 = 0.62 CTA per SM. So it counts as an occupancy failure instead of a register failure.
+This is why the problem fixes the order.
+
+\textbf{Common mistake.} Using AI alone, and skipping the register check, is wrong.
+
+Treating the estimate TM·TN + TM + TN + 24 as the real register count is another error.
+Run ptxas -v to get the real count before you choose the final tile.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{Pick a ladder step from four ncu rows}
+\label{ch04:p03}
+Four kernels each compute the same $4096^{3}$ FP32 (32-bit floating-point) matrix multiply.
+Nsight Compute (ncu) profiled each kernel, and the table below shows the results.
+
+The table lists DRAM throughput, Compute (SM) \%, Tensor pipe \%, the top stall, and the time.
+Tensor pipe \% shows how busy the Tensor Cores were.
+The top stall is the reason a warp waited longest, and time is one measured run of the kernel.
+
+The times of kernels A, B, and C are the B300 values at N=4096 from section~\ref{ch04:b300-measured}.
+Kernel A is the step 3 kernel, B is the step 6 kernel, and C is the step 2 kernel.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrlr}
+\toprule
+\textbf{Kernel} & \textbf{DRAM Throughput \%} & \textbf{Compute (SM) \%} & \textbf{Tensor pipe \%} & \textbf{Top stall} & \textbf{Time (ms)} \\
+\midrule
+A\_smem\_tiled\_fp32 & 35 & 25 & 0 & MIO Throttle & 12.76 \\
+B\_blocktile\_fp32 & 20 & 62 & 0 & Barrier & 3.65 \\
+C\_coalesced\_no\_smem & 75 & 12 & 0 & Long Scoreboard & 19.10 \\
+D\_blocktile\_fp32\_v2 & 18 & 88 & 0 & Math Pipe Throttle & 2.60 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Long Scoreboard means the warp waits for a global memory result.
+MIO Throttle means the queue for shared memory and other MIO instructions is full.
+
+A Barrier stall means the warp waits at \texttt{cute.arch.sync\_threads()}.
+Math Pipe Throttle means the math unit that the next instruction needs is full.
+
+The metric behind Compute (SM) \% is \texttt{sm\_\_throughput.avg.pct\_of\_peak\_sustained\_elapsed}, and it is not the use of one FMA pipe.
+An FMA (fused multiply-add) pipe runs one multiply plus one add as a single instruction.
+
+Among the SM sub-units, Compute (SM) \% shows the highest use.
+These sub-units include instruction issue, LSU (Load/Store Unit, which moves data for loads and stores), MIO, and the math pipes.
+\xref{ch11}{Chapter 5} calls it the highest use among the compute-side resources.
+
+Three questions follow.
+(a) Use the measured time to find each kernel’s achieved TFLOP/s.
+(b) For each kernel, pick its rung on the ladder, and name the next rung to climb.
+
+(c) Multiply Compute (SM) \% by the B300 FP32 CUDA core peak of 75 TFLOP/s, then compare the product with your answer from (a).
+Explain why that product is only an estimate.
+
+\begin{solution}
+\textbf{(a)} Speed equals work divided by time for a kernel.
+All four kernels solve the same problem, so they share one work value.
+
+Each matrix multiply does $\text{FLOP} = 2 M N K$ (section~\ref{ch04:intuition}), because each multiply and add pair counts as 2 FLOP. With $M = N = K = 4096$, we get $4096^{3} = 68,719,476,736$.
+
+So the work is 2 × $4096^{3}$ = 137,438,953,472 FLOP, or about 137.4 GFLOP.
+
+Achieved rate equals FLOP divided by time in seconds ($\text{FLOP/s} = \frac{2 M N K}{t}$), giving FLOP/s.
+Convert each time from ms to s first using 1 ms = $10^{-3}$ s (for example, Kernel A’s 12.76 ms = 0.01276 s).
+Then express the result in TFLOP/s using 1 TFLOP/s = $10^{12}$ FLOP/s.
+
+\begin{tablewrap}
+\begin{tabular}{llrl}
+\toprule
+\textbf{Kernel} & \textbf{Time (ms) and in s} & \textbf{Calculation (FLOP ÷ s)} & \textbf{Achieved (TFLOP/s)} \\
+\midrule
+A & 12.76 ms = 0.01276 s & 137,438,953,472 ÷ 0.01276 & \textbf{10.77} \\
+B & 3.65 ms = 0.00365 s & 137,438,953,472 ÷ 0.00365 & \textbf{37.66} \\
+C & 19.10 ms = 0.01910 s & 137,438,953,472 ÷ 0.01910 & \textbf{7.20} \\
+D & 2.60 ms = 0.00260 s & 137,438,953,472 ÷ 0.00260 & \textbf{52.86} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Kernel A shows the method: 137,438,953,472 FLOP ÷ 0.01276 s = 1.0771 × $10^{13}$ FLOP/s = 10.77 TFLOP/s.
+
+\textbf{(b)} Read each row in a fixed order.
+First, see which resource is full: DRAM, compute, or the Tensor pipe.
+Second, see what the warps wait for, which is the top stall.
+A resource that is idle while warps wait for a long time points to the bottleneck.
+
+Treat each judgment as a first guess drawn from the numbers in its row.
+Each item ends with the check that confirms the guess in a real profile.
+
+\begin{itemize}
+\item \textbf{A.} DRAM is 35\% and compute is 25\%, so both are low.
+The top stall is MIO Throttle, so the queue for shared memory load instructions is full.
+This fits the tiling step (section~\ref{ch04:step3}), where each FMA needs two shared memory loads.
+\item The next rung is \textbf{register tiling, first 1D and then 2D (steps 4 and 5)}.
+Each thread keeps a strip or a TM × TN piece of C in registers, and it reuses each loaded value for several FMAs.
+\item \textbf{B.} Compute is 62\% and DRAM is 20\%, while the top stall is Barrier.
+\item Two causes can explain this row.
+Warps with uneven work make the fast warps wait for the slow ones.
+Or the load of a tile and the compute on it run one after the other, so compute waits for the load.
+\item The table cannot tell these causes apart.
+Find where the barrier wait happens, and make sure that each warp runs the same number of instructions.
+If the second cause is right, the next rung is \textbf{double buffering (step 8)}.
+\item \textbf{C.} DRAM is 75\%, compute is 12\%, and the top stall is Long Scoreboard.
+\item Step 2 already made the access coalesced, yet DRAM is 75\% busy.
+The likely cause is low reuse: the same values are read from DRAM many times.
+Moving A, B, and C once each takes 3 × $4096^{2}$ × 4 B = 201,326,592 B (192 MiB), as section~\ref{ch04:intuition} gives.
+\item Compare the DRAM bytes you measure with this minimum, and count how many times each address is read.
+If the guess is right, the next rung is \textbf{SMEM tiling (step 3)}.
+\item \textbf{D.} Compute is 88\% and the Tensor pipe is 0\%, while the top stall is Math Pipe Throttle.
+So the math unit is full, and the FP32 CUDA cores are nearly full.
+\item Section~\ref{ch04:why-we-need-it-the-cuda-core-ceiling} explains why 75 TFLOP/s (the B300 FP32 peak) is the ceiling of this unit.
+The next rung is \textbf{Tensor Core use (step 9)}.
+\item Step 9 also forces a precision choice, because FP32 math cannot move to Tensor Cores as it is.
+You must use TF32 or BF16 instead.
+\item TF32 (TensorFloat-32) is a 19-bit format with the FP32 exponent range and a 10-bit mantissa, which holds the fraction bits.
+Either choice changes the numerical behavior.
+\end{itemize}
+
+\textbf{(c)} A common error treats Compute (SM) \% × the peak as the achieved rate, and that is wrong.
+If the FMA pipe is the highest unit, the FP32 FMA use equals this percentage.
+If another unit, such as LSU or MIO, is the highest, the FMA use is lower.
+
+Either way, the FMA use is at most SM \%, so the product is an estimate of the FP32 ceiling, in TFLOP/s.
+It assumes that the clock of the run matches the clock behind the 75 TFLOP/s peak, and that one FMA counts as 2 FLOP. The B300 FP32 CUDA core peak is 75 TFLOP/s (vendor value).
+Put each estimate next to the achieved value from part (a).
+
+\begin{tablewrap}
+\begin{tabular}{llr}
+\toprule
+\textbf{Kernel} & \textbf{Upper limit = SM \% × 75 TFLOP/s} & \textbf{Achieved (TFLOP/s)} \\
+\midrule
+A & 0.25 × 75 = 18.75 & 10.77 \\
+B & 0.62 × 75 = 46.50 & 37.66 \\
+C & 0.12 × 75 = 9.00 & 7.20 \\
+D & 0.88 × 75 = 66.00 & 52.86 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Check.} The achieved value sits below each estimate.
+An achieved value far above its estimate means that the SM \% or the clock assumption is wrong.
+
+The achieved value for kernel A reaches 57.4\% of its limit (10.77 ÷ 18.75), a gap of 7.98 TFLOP/s (18.75 − 10.77).
+Its top stall is MIO Throttle, so the 25\% unit is probably LSU or MIO, not FMA. So the FMA pipe is less busy than 25\%.
+
+Of the four kernels, B comes closest to its limit, at 37.66 ÷ 46.50 = 81.0\%.
+D is at 52.86 ÷ 66.00 = 80.1\%, and C is at 7.20 ÷ 9.00 = 80.0\%.
+These are estimates, so the closeness alone does not name the pipe.
+Kernel D’s top stall is Math Pipe Throttle, and the real FMA use needs the per-pipe metric, \texttt{sm\_\_pipe\_fma\_cycles\_active}.
+
+Final verdicts: A → register tiling, B → double buffering, C → SMEM tiling, and D → Tensor Core.
+The achieved values 10.77, 37.66, 7.20, and 52.86 TFLOP/s are all below the estimates 18.75, 46.50, 9.00, and 66.00 TFLOP/s.
+
+\textbf{Common mistake.} A reader who sees 35\% DRAM for kernel A can wrongly think it is memory-bound and add cp.async.
+DRAM is not the limit here, and the clue is the SMEM load queue.
+
+Stopping at kernel D because it is at 88\% is also an error.
+That 88\% figure means the CUDA cores are near their ceiling, not that the work is finished, and the Tensor Cores are the next rung.
+
+Reporting Compute (SM) \% × peak as the achieved rate is the last error.
+That product is only an estimate of the ceiling.
+The achieved rate is always 2·M·N·K ÷ the measured time.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Row start addresses and the tail tile: a K=4100 BF16 GEMM}
+\label{ch04:p06}
+One layer of a model runs a GEMM on A, with M = 4100 and K = 4100.
+The data is BF16 in row-major layout.
+The kernel uses 16 B vectorized loads (cp.async 16 B), with BM = 128 and BK = 32.
+
+Some CTAs crash with a misaligned address when you run the kernel.
+A misaligned address is an address that is not a multiple of 16 B.
+
+Assume that the allocator aligns the base address of the array to 16 B. The last tile along a direction can be only partly filled.
+This partial tile is the tail tile.
+
+The problem asks four questions.
+(a) Which rows break the alignment, and how many are there?
+(b) How many K tiles are there, and how many valid K columns does the last tile have?
+
+(c) Find the tail in M. (d) Choose the K padding and write the planning function.
+
+\begin{solution}
+\textbf{(a)} Each 16 B vector load needs a start address that is a multiple of 16.
+So find the byte position where each row starts.
+
+Row r, in a row-major array, starts after r full rows.
+Each row has K elements, and each BF16 element takes 2 B. So row r starts at r × K × 2 B = r × 4,100 × 2 B = r × 8,200 B.
+
+Next, take each side mod 16.
+Since 8,200 = 16 × 512 + 8, we get 8,200 mod 16 = 8.
+
+So $(r \cdot K \cdot 2) \bmod 16 = (r \cdot 8,200) \bmod 16 = (8 r) \bmod 16$.
+If r is even, 8r is a multiple of 16, so the remainder is 0.
+If r is odd, the remainder is 8.
+
+Only odd rows, therefore, break the alignment.
+Rows 0 to 4,099 are 4,100 rows, and half of them are odd.
+That gives 2,050 misaligned rows.
+
+Rows 1, 3, 5, 7, and 9 are the first five misaligned rows.
+This matches the symptom, because only the CTAs that read odd rows with a 16 B vector load fail.
+
+\textbf{(b)} Start by counting K tiles.
+Divide K by BK and round up, because the leftover columns need one more tile.
+
+Dividing 4,100 by 32 gives 128.125 ($\lceil K / B_K \rceil = \lceil 4,100 / 32 \rceil = 129$).
+Rounded up, this is 129 tiles.
+
+Of the 129 tiles, the first 128 are full.
+They cover 128 × 32 = 4,096 columns, so the leftover is 4,100 − 4,096 = 4 columns.
+
+The last tile, therefore, has 4 valid K columns and 28 invalid ones.
+Without tail handling, the last tile reads outside the row.
+
+\textbf{(c)} Repeat the same steps for M. With BM = 128, 4,100 ÷ 128 = 32.03, and rounded up this is 33 row tiles.
+The 32 full tiles cover 32 × 128 = 4,096 rows, so the leftover is 4,100 − 4,096 = 4 rows.
+
+The last row tile therefore has 4 valid rows and 124 invalid rows.
+Mask the invalid rows in the same way.
+
+\textbf{(d)} Extra elements added to K can remove both problems.
+There are two problems, alignment and the tail, so there are two candidate padding sizes.
+
+\begin{itemize}
+\item Alignment padding.
+One 16 B vector holds 16 B ÷ 2 B per element = 8 BF16 elements.
+\item Round K up to a multiple of 8.
+Then 4,100 becomes 4,104 (= 513 × 8).
+\item Each row is then 4,104 × 2 B = 8,208 B = 16 × 513 B, so every row starts on a 16 B boundary.
+The extra work is 4 ÷ 4,100 = 0.098\%.
+\item But 4,104 is not a multiple of 32.
+A tail remains, because 4,104 = 128 × 32 + 8, so the last tile has 8 valid columns.
+\item Tile padding.
+Round K up to a multiple of 32.
+Then 4,100 becomes 4,128 (= 129 × 32).
+\item The extra work is 28 ÷ 4,100 = 0.683\%.
+Because 4,128 is also a multiple of 8, the alignment problem and the tail go away together.
+\end{itemize}
+
+Pick K = 4,128.
+It adds 0.68\% extra work, but it removes both problems at once.
+
+Fewer padding edge cases mean fewer places for a bug to hide.
+The best choice still depends on the case.
+
+Changing K also changes the row pitch (lda) to 4,128, because the real memory layout changes.
+If the tensor already exists with K = 4,100, the copy into a padded buffer costs time too.
+Count that cost in your plan.
+
+An old cuBLAS rule for Tensor Core GEMM also asked for k, lda, ldb, and ldc to be multiples of 8.
+That is the same direction as the alignment fix.
+
+Every padding element must be 0.
+The extra columns of A and the extra rows of B must both be 0, so that they add nothing to the dot product.
+
+Below is the planning function.
+The code uses math.ceil, so add import math at the top of your file.
+
+\begin{lstlisting}[language=Python,title={K padding and tail planning function (Python example)}]
+def pad_to(x: int, m: int) -> int:
+    return -(-x // m) * m
+
+def misaligned_rows(M: int, K: int, elem_bytes: int, align: int = 16) -> list[int]:
+    """Return the rows whose start address is not on an align-byte boundary. Assumes the base address is aligned, row-major, lda = K."""
+    return [r for r in range(M) if (r * K * elem_bytes) % align != 0]
+
+def tail_plan(K: int, BK: int) -> dict:
+    tiles = math.ceil(K / BK)
+    return dict(tiles=tiles, full=K // BK, tail=K - (tiles - 1) * BK)
+
+def k_padding_options(K: int, BK: int, elem_bytes: int = 2, align: int = 16) -> dict:
+    vec = align // elem_bytes                       # bf16: 8 elements
+    k_vec = pad_to(K, vec)                          # smallest padding that puts row starts on 16 B
+    k_tile = pad_to(K, BK)                          # padding that removes the tile tail
+    return dict(vec_elems=vec, k_vec=k_vec, waste_vec=(k_vec - K) / K,
+                k_tile=k_tile, waste_tile=(k_tile - K) / K)
+\end{lstlisting}
+
+\textbf{Cross-check.} The misaligned rows are 2,050, and the first five are 1, 3, 5, 7, and 9.
+The tiles are 129, with 128 full tiles and a tail of 4.
+The padded K values are 4,104 (0.098\% extra) and 4,128 (0.683\% extra).
+
+A frequent error is to think that odd rows fail because K is odd.
+K = 4,100 is even, so the cause is the byte position of each row start, not the parity of K.
+
+One more error is to round to a multiple of 16 instead of 8.
+A 16 B vector holds 8 BF16 elements, so a multiple of 8 is enough.
+
+Filling the padding with garbage values is the final error.
+It gives a wrong answer that no error message reports.
+
+\end{solution}
+
+\end{practice}
+
+\begin{callout}{After the practice problems}
+All seven problems share three habits.
+Name the memory level before you count bytes.
+Before you state a speed, make sure that the timing window and a cross-check agree.
+When a bug appears, count the threads and indices instead of changing code by feel.
+
+\end{callout}
+
+\section{Summary and the bridge to the next chapter}\label{ch04:summary}
+
+Every rung maximizes FLOP per byte moved, overlaps remaining transfers with compute, and finally switches to matrix hardware: coalescing (Step 2) packs 32 B sectors, SMEM and 1D/2D register tiling (Steps 3--5) cut per-output GMEM loads ($K/16 \to K/32 \to K/64$) and SMEM loads ($2K \to 9K/8 \to K/4$), 128-bit \texttt{TiledCopy} and warp tiling (Steps 6--7) trim instruction issue, and \texttt{cpasync.CopyG2SOp} double buffering (Step 8) overlaps GMEM loads with compute.
+Step 9 moves onto Tensor Cores ($30\times$ higher ceiling on B300: 2,250 vs.\ 75 TFLOP/s vendor peak).
+Step 10 caps the ladder on B300 with asynchronous TMA, single-thread \texttt{tcgen05.mma}, and 256 KiB/SM TMEM accumulators, reaching 1,867.7 TFLOP/s in 2-CTA CuTe Python at $8192^{3}$, 1,819.1 TFLOP/s sustained at $16384^{3}$, and 2,243.1 TFLOP/s burst—about $50\times$ over the 38.71 TFLOP/s 128-bit \texttt{TiledCopy} FP32 SIMT rung.
+At every step, diagnose bottlenecks from arithmetic intensity, access counts, \texttt{ptxas -v}, and \texttt{ncu} rather than chasing occupancy or copying another GPU’s table.
+
+\begin{callout}{Three common misconceptions}
+1. \textbf{Cutting FLOPs:} Dense GEMM always executes $2 M N K$ FLOP; speed comes from cutting byte transfers and switching execution units.
+2. \textbf{Chasing occupancy:} On A6000, 2D register tiling at 33\% occupancy (15,971.7 GFLOP/s) beat SMEM tiling at 66\% occupancy (2,980.3 GFLOP/s) by 5.4× (and 1D tiling’s 8,474.7 GFLOP/s by 1.9×) via register reuse and ILP.
+3. \textbf{Fixing bank conflicts in isolation:} Kernels 7 and 8 gained only 1.5 to 3\% and trailed vectorized kernel 6—always profile the dominant stall first (\xref{ch11}{Chapter 5}).
+\end{callout}
+
+\begin{callout}{Bridge to Part IV: asynchronous TMA pipelines and Blackwell \texttt{tcgen05} / TMEM}
+Step 9’s 1-stage warp MMA kernel (\texttt{bf16\_warp\_mma\_kernel}, 217.7 TFLOP/s) still spends 211 registers/thread holding accumulators and blocks warps at \texttt{cute.arch.sync\_threads()} every $K$-tile, whereas Step 10 reached 1,867.7 TFLOP/s at just 40 registers/thread.
+Part IV builds the two hardware engines behind that $8.6\times$ leap in CuTe Python: \xref{ch07}{Chapter 8} replaces thread-driven \texttt{cp.async} and \texttt{sync\_threads()} with single-thread 3D TMA atoms (\texttt{make\_tiled\_tma\_atom}), \texttt{PipelineTmaAsync} phase-flip \texttt{mbarrier} rings, warp specialization (\texttt{warpgroup\_reg\_dealloc/alloc}), and persistent L2 tile scheduling; \xref{ch08}{Chapter 9} then pairs those pipelines with Blackwell’s \texttt{tcgen05.Mma*Op}, 256 KiB/SM \texttt{TmemAllocator}, 2-CTA cluster multicast (\texttt{CtaGroup.TWO}), and \texttt{FP8}/\texttt{MXFP8}/\texttt{NVFP4} block-scaled Tensor Cores.
+\end{callout}
+
+\section{Further reading}\label{ch04:further}
+
+\begin{refcards}
+\refcard{https://siboehm.com/articles/22/CUDA-MMM}{Simon Boehm}{How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance}{The original of this chapter’s ladder.
+It goes from naive to warp tiling.
+Read it one kernel at a time, and follow each memory access count and profile.}
+\refcard{https://github.com/siboehm/SGEMM_CUDA}{Simon Boehm}{siboehm/SGEMM\_CUDA}{The repository behind the Ampere A6000 literature baseline in section~\ref{ch04:ladder}.
+You can read the sources of its 12 kernels and the README table, and reproduce them on your GPU.}
+\refcard{https://www.aleksagordic.com/blog/matmul}{Aleksa Gordić}{Inside NVIDIA GPUs: Anatomy of high performance matmul kernels}{A ladder and roofline guide that runs from warp tiling to wgmma and TMA, written for H100.
+It is the best next step after this chapter.}
+\refcard{https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog}{Pranjal Shankhdhar}{Outperforming cuBLAS on H100: a Worklog}{A full record of a BF16 wgmma ladder from 32 to 764 TFLOP/s on H100.
+The numbers show register spills, L2 tile order, and the real effect of cluster multicast.}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html\#warp-level-matrix-instructions-mma}{NVIDIA}{PTX ISA: mma instructions}{The official definition of the m16n8k16 fragment layout: which lane holds which element.
+It is the source of Figure~\ref{ch04-fig05} in section~\ref{ch04:mma-sync-m16n8k16-one-warp-computes-}.}
+\refcard{https://developer.nvidia.com/blog/cutlass-linear-algebra-cuda/}{NVIDIA}{CUTLASS: Fast Linear Algebra in CUDA C++}{The first article that sets out the CTA tile, warp tile, and thread tile hierarchy, and double buffering.
+It also has the 8×8 thread tile outer product figure.}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/0x_gemm_tutorial.md}{NVIDIA CUTLASS}{CuTe docs: 0x\_gemm\_tutorial}{The CuTe version of the SGEMM explained in the code tab of section~\ref{ch04:compare}.
+It shows how hand-written index arithmetic becomes Layout calls.}
+\refcard{https://developer.nvidia.com/blog/programming-tensor-cores-cuda-9/}{NVIDIA}{Programming Tensor Cores in CUDA 9}{The original article on the WMMA fragment API and its 16×16×16 operation unit.
+It is a good first read if you are new to Tensor Cores.}
+\refcard{https://docs.nvidia.com/cuda/hopper-tuning-guide/index.html}{NVIDIA}{Hopper Tuning Guide}{The official source for the Hopper limits: 228 KiB of SMEM per SM, 65,536 registers, and 64 warps per SM. The B300 measurements in this chapter match the 228 KiB and the 65,536 registers.
+Use this page to check the occupancy constants in the lab.}
+\refcard{https://jax-ml.github.io/scaling-book/}{JAX Scaling Book}{How to Scale Your Model}{Its GPU chapter, How to Think About GPUs, gives the H100 ridge point as 295 FLOP/B (990 TFLOP/s divided by 3.35 TB/s).
+It also explains CUDA core and Tensor Core throughput in roofline terms.
+With the B300 vendor values (2,250 TFLOP/s BF16 dense and 8 TB/s), the same division gives 281.3 FLOP/B.}
+\end{refcards}
+

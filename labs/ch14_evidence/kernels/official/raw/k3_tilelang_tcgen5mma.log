@@ -1,0 +1,82 @@
+$ python tilelang_gemm_tcgen5mma.py
+    for (int i_5 = 0; i_5 < 8; ++i_5) {
+      tl::cp_async_gs<16>((&(((bfloat16_t*)B_shared)[((((((((k & 1) * 16384) + (((((int)threadIdx.x) & 15) >> 3) * 8192)) + (i_5 * 1024)) + ((((int)threadIdx.x) >> 4) * 64)) + (((((((int)threadIdx.x) & 127) >> 6) + ((((int)threadIdx.x) & 7) >> 2)) & 1) * 32)) + (((((((int)threadIdx.x) & 63) >> 5) + ((((int)threadIdx.x) & 3) >> 1)) & 1) * 16)) + (((((((int)threadIdx.x) & 31) >> 4) + (((int)threadIdx.x) & 1)) & 1) * 8))])), (&(B[((((((((int)blockIdx.x) * 1048576) + (i_5 * 131072)) + ((((int)threadIdx.x) >> 4) * 8192)) + (k * 128)) + ((((int)threadIdx.x) & 15) * 8)) + 256)])));
+    }
+    tl::cp_async_commit();
+    mbar[0].wait((k & 1));
+  }
+  tl::cp_async_wait<1>();
+  tl::tcgen05_before_thread_sync();
+  __syncthreads();
+  tl::tcgen05_after_thread_sync();
+  {
+    tl::Tcgen05SMemDescriptor desc_a_1;
+    tl::Tcgen05SMemDescriptor desc_b_1;
+    if ((((int)threadIdx.x) >> 5) == 0) {
+      tl::initialize_tcgen05_descriptor(desc_a_1, (&(((bfloat16_t*)A_shared)[0])), 1, 64, 0, 0, 2);
+      tl::initialize_tcgen05_descriptor(desc_b_1, (&(((bfloat16_t*)B_shared)[0])), 1, 64, 0, 0, 2);
+      tl::fence_proxy_async();
+      #pragma unroll
+      for (int ki_1 = 0; ki_1 < 8; ++ki_1) {
+        tl::tcgen05mma_ss<tl::DataType::kBFloat16, false>(uint64_t(desc_a_1 + (((ki_1 >> 2) * 16384) + ((ki_1 & 3) * 32))), uint64_t(desc_b_1 + (((ki_1 >> 2) * 16384) + ((ki_1 & 3) * 32))), (*reinterpret_cast<uint32_t*>(C_tmem)) + 0, 1, static_cast<uint32_t>(136316048), 0, 0, 0, 0);
+      }
+      tl::tcgen05_mma_arrive((&(mbar[0])));
+    }
+  }
+  mbar[0].wait(0);
+  tl::cp_async_wait<0>();
+  tl::tcgen05_before_thread_sync();
+  __syncthreads();
+  tl::tcgen05_after_thread_sync();
+  {
+    tl::Tcgen05SMemDescriptor desc_a_2;
+    tl::Tcgen05SMemDescriptor desc_b_2;
+    if ((((int)threadIdx.x) >> 5) == 0) {
+      tl::initialize_tcgen05_descriptor(desc_a_2, (&(((bfloat16_t*)A_shared)[0])), 1, 64, 0, 0, 2);
+      tl::increase_descriptor_offset<int>(desc_a_2, 32768);
+      tl::initialize_tcgen05_descriptor(desc_b_2, (&(((bfloat16_t*)B_shared)[0])), 1, 64, 0, 0, 2);
+      tl::increase_descriptor_offset<int>(desc_b_2, 32768);
+      tl::fence_proxy_async();
+      #pragma unroll
+      for (int ki_2 = 0; ki_2 < 8; ++ki_2) {
+        tl::tcgen05mma_ss<tl::DataType::kBFloat16, false>(uint64_t(desc_a_2 + (((ki_2 >> 2) * 16384) + ((ki_2 & 3) * 32))), uint64_t(desc_b_2 + (((ki_2 >> 2) * 16384) + ((ki_2 & 3) * 32))), (*reinterpret_cast<uint32_t*>(C_tmem)) + 0, 1, static_cast<uint32_t>(136316048), 0, 0, 0, 0);
+      }
+      tl::tcgen05_mma_arrive((&(mbar[0])));
+    }
+  }
+  mbar[0].wait(1);
+  tl::tcgen05_after_thread_sync();
+  tl::tcgen05_ld_32dp32bNx<64, false>(C_tmem[0], ((((int)threadIdx.x) >> 7) * 64), (&(C_local[0])));
+  tl::tcgen05_before_thread_sync();
+  __syncthreads();
+  tl::tcgen05_after_thread_sync();
+  #pragma unroll
+  for (int i_6 = 0; i_6 < 8; ++i_6) {
+    for (int vec = 0; vec < 2; ++vec) {
+      uint2 __1;
+      float4 v_ = *(float4*)(C_local + ((i_6 * 8) + (vec * 4)));
+      (reinterpret_cast<__nv_bfloat162*>(&__1))[0] = __float22bfloat162_rn(((float2*)(&v_))[0]);
+      (reinterpret_cast<__nv_bfloat162*>(&__1))[1] = __float22bfloat162_rn(((float2*)(&v_))[1]);
+      *(uint2*)(C_shared_local_cast + (vec * 4)) = __1;
+    }
+    *(uint4*)(((bfloat16_t*)C_shared) + ((((((int)threadIdx.x) & 127) * 128) + ((((int)threadIdx.x) >> 7) * 64)) + (i_6 * 8))) = *(uint4*)(C_shared_local_cast + 0);
+  }
+  tl::tcgen05_before_thread_sync();
+  __syncthreads();
+  tl::tcgen05_after_thread_sync();
+  #pragma unroll
+  for (int i_7 = 0; i_7 < 8; ++i_7) {
+    *(uint4*)(C + (((((((int)blockIdx.y) * 524288) + (i_7 * 65536)) + ((((int)threadIdx.x) >> 4) * 4096)) + (((int)blockIdx.x) * 128)) + ((((int)threadIdx.x) & 15) * 8))) = *(uint4*)(((bfloat16_t*)C_shared) + ((i_7 * 2048) + (((int)threadIdx.x) * 8)));
+  }
+  if ((((int)threadIdx.x) >> 5) == 0) {
+    tl::tmem_deallocate((&(C_tmem[0])), 128);
+  }
+}
+
+
+All checks passed. ✅
+Tilelang latency: 0.3132520000000004 ms
+Flops: 877.4976917753107 TFLOPS
+Torch latency: 0.19749529135802538 ms
+Flops: 1391.8200532978435 TFLOPS
+[exit=0]

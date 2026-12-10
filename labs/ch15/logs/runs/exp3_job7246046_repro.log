@@ -1,0 +1,237 @@
+# B300 Benchmark Environment (Chapter 15)
+date_utc: 2026-12-09T01:16:29Z
+name, compute_cap, driver_version, vbios_version, memory.total [MiB], clocks.max.sm [MHz], clocks.max.memory [MHz], power.limit [W]
+NVIDIA B300 SXM6 PC, 10.3, 580.178.04, 97.10.73.00.07, 275040 MiB, 2032 MHz, 3996 MHz, 1100.00 W
+nvcc: nvcc: NVIDIA (R) Cuda compiler driver Copyright (c) 2005-2026 NVIDIA Corporation Built on Tue_Sep_01_08:45:21_PDT_2026 Cuda compilation tools, release 13.4, V13.4.92 Build cuda_13.4.r13.4/compiler.38855100_0 
+nvdisasm: Build cuda_13.5.r13.5/compiler.39125733_0
+ncu: Version 2025.3.1.0 (build 36398880) (public-release)
+gcc: gcc (Ubuntu 11.4.0-1ubuntu1~22.04.2) 11.4.0
+python: 3.13.5
+torch: 2.13.0+cu130 cuda: 13.0 cudnn: 92000
+triton: 3.7.1
+nvidia-cutlass-dsl: 4.9.0
+cuda-tile: 1.7.0
+flashinfer: 0.7.6.post1
+llvm/nvvm: NVVM 23.0.0 (nvidia-nvvm 13.4.92, Triton embedded LLVM target sm_103a)
+================================================================================
+$ /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python -W ignore labs/ch15/exp3_decode_vs_prefill_roofline_b300.py
+================================================================================
+python: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python
+MoE layer geometry: E=64, K=8, H=4096, I=1536 (18,874,368 params/expert)
+  Per-expert footprint: BF16 = 36.000 MiB | NVFP4 = 10.125 MiB (3.556x smaller)
+  64-expert layer     : BF16 = 2304.0 MiB | NVFP4 = 648.0 MiB
+device: NVIDIA B300 SXM6 PC (cc 10.3, 148 SMs, 267.7 GiB HBM)
+
+=== [1] End-to-End Correctness Check at T=64 vs BF16 F.grouped_mm Oracle ===
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+warning[DivmodMigration]: The % operator on signed integers will adopt Python modulo semantics in a future release, with the result taking the sign of the divisor. Compile with options="--divmod-semantics=python" to opt in now, or options="--divmod-semantics=legacy" to keep the current behavior. Recompile with options="--warnings" to show source locations and code context.
+  [PASS] BF16 Triton vs F.grouped_mm (cos=1.000000)
+  [PASS] NVFP4 CuTe Regular vs W4A4 dequant oracle & BF16 MoE (cos_w4a4_oracle=0.998483, cos_bf16=0.972010)
+  [PASS] NVFP4 CuTe Swap-AB (MMA_N=16) vs W4A4 dequant oracle & BF16 MoE (cos_w4a4_oracle=0.998482, cos_bf16=0.972010)
+  [PASS] NVFP4 Regular vs Swap-AB agreement (cos=0.999995)
+
+=== [2] Decode-to-Prefill Sweep (Warm Steady-State + Cold-L2 Decode Check) ===
+    T | E_act | BF16 grp_mm us | BF16 Tri us | NVFP4 Reg us | NVFP4 Swap16 us | NVFP4/BF16 | Swap/Reg | Best GB/s | Best TFLOP/s
+--------------------------------------------------------------------------------------------------------------------------------
+    1 |     8 |          251.2 |       271.9 |        480.1 |           436.8 |      0.57x |    1.10x |     194.7 |          0.7
+    4 |    18 |          320.4 |       325.1 |        478.3 |           441.6 |      0.73x |    1.08x |     434.0 |          2.7
+   16 |    32 |          420.3 |       406.6 |        479.5 |           439.8 |      0.96x |    1.09x |     777.3 |         11.0
+   64 |    52 |          594.3 |       558.0 |        476.0 |           438.6 |      1.36x |    1.09x |    1278.0 |         44.1
+  256 |    61 |          744.1 |       747.3 |        478.4 |           444.8 |      1.67x |    1.08x |    1531.9 |        173.8
+ 1024 |    64 |         1274.2 |      1422.9 |        502.2 |           503.0 |      2.54x |    1.00x |    1622.2 |        615.7
+ 4096 |    64 |         3261.2 |      4004.9 |        590.4 |          1725.4 |      5.52x |    0.34x |    2067.4 |       2095.2
+[2026-12-09 01:17:58.097] [info] TRT-LLM fused MoE cooperative launch SM allocation: 140 SMs used for MoE, 8 SMs reserved for overlapping kernels (total SMs: 148)
+ 8192 |    64 |         6059.7 |        skip |        889.5 |          3334.8 |      6.81x |    0.27x |    1980.5 |       2781.4
+
+=== [3] Cold-L2 (256 MiB Flush) vs Warm Decode Comparison (T <= 64) ===
+  T=  1 (E_act= 8): cold BF16= 291.1 us (1037.9 GB/s) | cold NVFP4 Swap16= 447.1 us ( 190.3 GB/s) -> 0.65x speedup
+  T=  4 (E_act=18): cold BF16= 347.1 us (1959.5 GB/s) | cold NVFP4 Swap16= 460.5 us ( 416.1 GB/s) -> 0.75x speedup
+  T= 16 (E_act=32): cold BF16= 454.4 us (2664.0 GB/s) | cold NVFP4 Swap16= 456.2 us ( 749.3 GB/s) -> 1.00x speedup
+  T= 64 (E_act=52): cold BF16= 618.4 us (3190.3 GB/s) | cold NVFP4 Swap16= 458.4 us (1222.7 GB/s) -> 1.35x speedup
+
+EXP3_JSON_BEGIN
+{
+  "E": 64,
+  "K": 8,
+  "H": 4096,
+  "I": 1536,
+  "rows": [
+    {
+      "T": 1,
+      "E_active": 8,
+      "flops": 301989888.0,
+      "bf16_bytes": 302145536.0,
+      "nvfp4_bytes": 85066752.0,
+      "bf16_ai": 0.9994848575224358,
+      "nvfp4_ai": 3.5500343071756166,
+      "bf16_grouped_mm_us": 251.17,
+      "bf16_triton_us": 271.94,
+      "nvfp4_reg_us": 480.11,
+      "nvfp4_swap16_us": 436.85,
+      "cold_bf16_us": 291.1,
+      "cold_nvfp4_swap16_us": 447.1,
+      "bf16_tflops": 1.2,
+      "nvfp4_reg_tflops": 0.63,
+      "nvfp4_swap16_tflops": 0.69,
+      "bf16_gbs": 1202.9,
+      "nvfp4_best_gbs": 194.7
+    },
+    {
+      "T": 4,
+      "E_active": 18,
+      "flops": 1207959552.0,
+      "bf16_bytes": 680099840.0,
+      "nvfp4_bytes": 191631360.0,
+      "bf16_ai": 1.776150325222838,
+      "nvfp4_ai": 6.303558832959282,
+      "bf16_grouped_mm_us": 320.4,
+      "bf16_triton_us": 325.09,
+      "nvfp4_reg_us": 478.27,
+      "nvfp4_swap16_us": 441.59,
+      "cold_bf16_us": 347.07,
+      "cold_nvfp4_swap16_us": 460.51,
+      "bf16_tflops": 3.77,
+      "nvfp4_reg_tflops": 2.53,
+      "nvfp4_swap16_tflops": 2.74,
+      "bf16_gbs": 2122.7,
+      "nvfp4_best_gbs": 434.0
+    },
+    {
+      "T": 16,
+      "E_active": 32,
+      "flops": 4831838208.0,
+      "bf16_bytes": 1210449920.0,
+      "nvfp4_bytes": 341852160.0,
+      "bf16_ai": 3.9917704385489983,
+      "nvfp4_ai": 14.134291876347952,
+      "bf16_grouped_mm_us": 420.26,
+      "bf16_triton_us": 406.6,
+      "nvfp4_reg_us": 479.55,
+      "nvfp4_swap16_us": 439.79,
+      "cold_bf16_us": 454.37,
+      "cold_nvfp4_swap16_us": 456.22,
+      "bf16_tflops": 11.5,
+      "nvfp4_reg_tflops": 10.08,
+      "nvfp4_swap16_tflops": 10.99,
+      "bf16_gbs": 2880.3,
+      "nvfp4_best_gbs": 777.3
+    },
+    {
+      "T": 64,
+      "E_active": 52,
+      "flops": 19327352832.0,
+      "bf16_bytes": 1972895744.0,
+      "nvfp4_bytes": 560529408.0,
+      "bf16_ai": 9.796439011427053,
+      "nvfp4_ai": 34.48053314626447,
+      "bf16_grouped_mm_us": 594.32,
+      "bf16_triton_us": 557.96,
+      "nvfp4_reg_us": 475.96,
+      "nvfp4_swap16_us": 438.58,
+      "cold_bf16_us": 618.4,
+      "cold_nvfp4_swap16_us": 458.43,
+      "bf16_tflops": 32.52,
+      "nvfp4_reg_tflops": 40.61,
+      "nvfp4_swap16_tflops": 44.07,
+      "bf16_gbs": 3319.6,
+      "nvfp4_best_gbs": 1278.0
+    },
+    {
+      "T": 256,
+      "E_active": 61,
+      "flops": 77309411328.0,
+      "bf16_bytes": 2342518784.0,
+      "nvfp4_bytes": 681443328.0,
+      "bf16_ai": 33.002685765443154,
+      "nvfp4_ai": 113.44950952106174,
+      "bf16_grouped_mm_us": 744.15,
+      "bf16_triton_us": 747.33,
+      "nvfp4_reg_us": 478.39,
+      "nvfp4_swap16_us": 444.84,
+      "cold_bf16_us": null,
+      "cold_nvfp4_swap16_us": null,
+      "bf16_tflops": 103.89,
+      "nvfp4_reg_tflops": 161.6,
+      "nvfp4_swap16_tflops": 173.79,
+      "bf16_gbs": 3147.9,
+      "nvfp4_best_gbs": 1531.9
+    },
+    {
+      "T": 1024,
+      "E_active": 64,
+      "flops": 309237645312.0,
+      "bf16_bytes": 2575302656.0,
+      "nvfp4_bytes": 814743552.0,
+      "bf16_ai": 120.07817589576547,
+      "nvfp4_ai": 379.55212355212353,
+      "bf16_grouped_mm_us": 1274.17,
+      "bf16_triton_us": 1422.95,
+      "nvfp4_reg_us": 502.25,
+      "nvfp4_swap16_us": 503.05,
+      "cold_bf16_us": null,
+      "cold_nvfp4_swap16_us": null,
+      "bf16_tflops": 242.7,
+      "nvfp4_reg_tflops": 615.71,
+      "nvfp4_swap16_tflops": 614.73,
+      "bf16_gbs": 2021.2,
+      "nvfp4_best_gbs": 1622.2
+    },
+    {
+      "T": 4096,
+      "E_active": 64,
+      "flops": 1236950581248.0,
+      "bf16_bytes": 3053453312.0,
+      "nvfp4_bytes": 1220542464.0,
+      "bf16_ai": 405.0989010989011,
+      "nvfp4_ai": 1013.4432989690722,
+      "bf16_grouped_mm_us": 3261.16,
+      "bf16_triton_us": 4004.89,
+      "nvfp4_reg_us": 590.38,
+      "nvfp4_swap16_us": 1725.37,
+      "cold_bf16_us": null,
+      "cold_nvfp4_swap16_us": null,
+      "bf16_tflops": 379.3,
+      "nvfp4_reg_tflops": 2095.16,
+      "nvfp4_swap16_tflops": 716.92,
+      "bf16_gbs": 936.3,
+      "nvfp4_best_gbs": 2067.4
+    },
+    {
+      "T": 8192,
+      "E_active": 64,
+      "flops": 2473901162496.0,
+      "bf16_bytes": 3690987520.0,
+      "nvfp4_bytes": 1761607680.0,
+      "bf16_ai": 670.2545454545455,
+      "nvfp4_ai": 1404.3428571428572,
+      "bf16_grouped_mm_us": 6059.68,
+      "bf16_triton_us": null,
+      "nvfp4_reg_us": 889.46,
+      "nvfp4_swap16_us": 3334.78,
+      "cold_bf16_us": null,
+      "cold_nvfp4_swap16_us": null,
+      "bf16_tflops": 408.26,
+      "nvfp4_reg_tflops": 2781.36,
+      "nvfp4_swap16_tflops": 741.85,
+      "bf16_gbs": 609.1,
+      "nvfp4_best_gbs": 1980.5
+    }
+  ]
+}
+EXP3_JSON_END
+
+ALL CHECKS PASSED
+[exit_code=0]

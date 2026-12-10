@@ -1,0 +1,1417 @@
+	.target	sm_103a
+
+	.elftype	@"ET_EXEC"
+
+
+//--------------------- .text.kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0 --------------------------
+	.section	.text.kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0,"ax",@progbits
+	.align	128
+        .global         kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0
+        .type           kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0,@function
+        .size           kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0,(.L_x_131 - kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0)
+        .other          kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0,@"STO_CUDA_ENTRY STV_DEFAULT"
+kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0:
+.text.kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 813
+        /*0010*/                   S2UR UR4, SR_CTAID.Z ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0020*/                   LDCU.64 UR6, c[0x0][0x560] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 594
+        /*0030*/                   S2R R147, SR_TID.X ;
+        /*0040*/                   LDCU.U8 UR17, c[0x0][0x55c] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0050*/                   LDCU.64 UR18, c[0x0][0x538] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*0060*/                   LDCU UR10, c[0x0][0x444] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0070*/                   LDCU.U8 UR20, c[0x0][0x381] ;
+        /*0080*/                   LDCU.U8 UR16, c[0x0][0x55d] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0090*/                   UIMAD.WIDE.U32 UR8, UR4, UR6, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*00a0*/                   LDCU.U8 UR21, c[0x0][0x382] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*00b0*/                   LDCU UR11, c[0x0][0x56c] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 594
+        /*00c0*/                   SHF.R.U32.HI R147, RZ, 0x5, R147 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*00d0*/                   UIADD3 UR5, UPT, UPT, -UR9, UR4, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*00e0*/                   UIMAD UR19, UR19, UR18, URZ ;
+        /*00f0*/                   S2UR UR18, SR_CgaCtaId ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0100*/                   USHF.R.U32.HI UR5, URZ, UR17, UR5 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 600
+        /*0110*/                   ISETP.NE.U32.AND P1, PT, R147.reuse, 0x5, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*0120*/                   USHF.R.S32.HI UR22, URZ, 0x1f, UR10 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 643
+        /*0130*/                   ISETP.NE.U32.AND P0, PT, R147, RZ, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0140*/                   UIADD3 UR5, UPT, UPT, UR9, UR5, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0150*/                   LDCU UR13, c[0x0][0x540] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 814
+        /*0160*/                   LDCU UR12, c[0x0][0x370] ;
+        /*0170*/                   LDCU.U8 UR15, c[0x0][0x568] ;
+        /*0180*/                   LDCU UR9, c[0x0][0x374] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0190*/                   ULOP3.LUT UP4, URZ, UR20, 0x1, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*01a0*/                   USHF.R.U32.HI UR8, URZ, UR16, UR5 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*01b0*/                   ULEA.HI UR20, UR22, UR10, URZ, 0x6 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*01c0*/                   ULOP3.LUT UP5, URZ, UR21, 0x1, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*01d0*/                   ULOP3.LUT UR21, UR20, 0xffffffc0, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*01e0*/                   UIMAD.WIDE.U32 UR22, UR8, UR11, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*01f0*/                   UISETP.NE.U32.AND UP2, UPT, UR21, UR10, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0200*/                   UIADD3 UR6, UPT, UPT, URZ, -UR8, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0210*/                   UMOV UR14, 0x400 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0220*/                   UMOV UR21, UR23 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0230*/                   UIMAD UR6, UR6, UR7, UR4 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0240*/                   UIADD3 UR11, UPT, UPT, UR8, -UR21, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0250*/                   UIMAD UR13, UR19, UR13, URZ ;
+        /*0260*/                   LDCU.U8 UR7, c[0x0][0x569] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0270*/                   LDCU UR5, c[0x0][0x570] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*0280*/                   ULEA UR14, UR18, UR14, 0x18 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 814
+        /*0290*/                   LDCU UR19, c[0x0][0x378] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*02a0*/                   UIMAD UR9, UR12, UR9, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*02b0*/                   USHF.R.U32.HI UR11, URZ, UR15, UR11 ;
+        /*02c0*/                   UISETP.GT.AND UP2, UPT, UR10, -0x1, UP2 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*02d0*/               @P1 BRA `(.L_x_0) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 601
+        /*02e0*/                   LDCU.64 UR22, c[0x0][0x348] ;
+        /*02f0*/                   UIADD3 UR24, UP1, UPT, UR22, 0x40, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 602
+        /*0300*/                   UIADD3 UR22, UP0, UPT, UR22, 0x100, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 601
+        /*0310*/                   UIADD3.X UR25, UPT, UPT, URZ, UR23, URZ, UP1, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 602
+        /*0320*/                   UIADD3.X UR23, UPT, UPT, URZ, UR23, URZ, UP0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 601
+        /*0330*/                   UTMACCTL.PF [UR24] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 602
+        /*0340*/                   UTMACCTL.PF [UR22] ;
+        /*0350*/                   NOP ;
+.L_x_0:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 643
+        /*0360*/               @P0 BRA `(.L_x_1) ;
+        /*0370*/                   UMOV UR10, 0x1 ;
+        /*0380*/                   UIADD3 UR22, UPT, UPT, -UR10, 0x100000, URZ ;
+        /*0390*/                   USHF.L.U32 UR23, UR22, 0xb, URZ ;
+        /*03a0*/                   USHF.L.U32 UR22, UR22, 0x1, URZ ;
+        /*03b0*/                   UIADD3 UR24, UPT, UPT, -UR10, 0x100000, URZ ;
+        /*03c0*/                   USHF.L.U32 UR25, UR24, 0xb, URZ ;
+        /*03d0*/                   USHF.L.U32 UR24, UR24, 0x1, URZ ;
+        /*03e0*/                   FENCE.VIEW.ASYNC.S ;
+.L_x_74:
+        /*03f0*/                   SYNCS.EXCH.64 URZ, [UR14], UR22 ;
+.L_x_75:
+        /*0400*/                   SYNCS.EXCH.64 URZ, [UR14+0x8], UR22 ;
+.L_x_76:
+        /*0410*/                   SYNCS.EXCH.64 URZ, [UR14+0x10], UR22 ;
+.L_x_77:
+        /*0420*/                   SYNCS.EXCH.64 URZ, [UR14+0x18], UR22 ;
+.L_x_78:
+        /*0430*/                   SYNCS.EXCH.64 URZ, [UR14+0x20], UR22 ;
+.L_x_79:
+        /*0440*/                   SYNCS.EXCH.64 URZ, [UR14+0x28], UR22 ;
+.L_x_80:
+        /*0450*/                   SYNCS.EXCH.64 URZ, [UR14+0x30], UR22 ;
+.L_x_81:
+        /*0460*/                   SYNCS.EXCH.64 URZ, [UR14+0x38], UR24 ;
+.L_x_82:
+        /*0470*/                   SYNCS.EXCH.64 URZ, [UR14+0x40], UR24 ;
+.L_x_83:
+        /*0480*/                   SYNCS.EXCH.64 URZ, [UR14+0x48], UR24 ;
+.L_x_84:
+        /*0490*/                   SYNCS.EXCH.64 URZ, [UR14+0x50], UR24 ;
+.L_x_85:
+        /*04a0*/                   SYNCS.EXCH.64 URZ, [UR14+0x58], UR24 ;
+.L_x_86:
+        /*04b0*/                   SYNCS.EXCH.64 URZ, [UR14+0x60], UR24 ;
+.L_x_87:
+        /*04c0*/                   SYNCS.EXCH.64 URZ, [UR14+0x68], UR24 ;
+.L_x_88:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 662
+        /*04d0*/                   SYNCS.EXCH.64 URZ, [UR14+0x70], UR24 ;
+.L_x_89:
+        /*04e0*/                   SYNCS.EXCH.64 URZ, [UR14+0x78], UR24 ;
+        /*04f0*/                   NOP ;
+.L_x_1:
+        /*0500*/               @P0 BRA `(.L_x_2) ;
+        /*0510*/                   UMOV UR10, 0x4 ;
+        /*0520*/                   UIADD3 UR22, UPT, UPT, -UR10, 0x100000, URZ ;
+        /*0530*/                   USHF.L.U32 UR23, UR22, 0xb, URZ ;
+        /*0540*/                   USHF.L.U32 UR22, UR22, 0x1, URZ ;
+        /*0550*/                   FENCE.VIEW.ASYNC.S ;
+.L_x_90:
+        /*0560*/                   SYNCS.EXCH.64 URZ, [UR14+0x80], UR22 ;
+.L_x_91:
+        /*0570*/                   SYNCS.EXCH.64 URZ, [UR14+0x88], UR22 ;
+        /*0580*/                   NOP ;
+.L_x_2:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0590*/                   UIADD3 UR11, UPT, UPT, UR21, UR11, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 691
+        /*05a0*/                   NOP ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 573
+        /*05b0*/                   UISETP.GT.AND UP0, UPT, UR13, UR4, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*05c0*/                   USHF.R.U32.HI UR12, URZ, UR7, UR11 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*05d0*/                   UIMAD UR19, UR9, UR19, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*05e0*/                   USHF.R.S32.HI UR10, URZ, 0x6, UR20 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*05f0*/                   UIADD3 UR11, UPT, UPT, URZ, -UR12, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0600*/                   USEL UR9, URZ, 0x1, !UP0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 728
+        /*0610*/                   ULEA.HI.SX32 UR20, UR20, 0x1, 0x1a ;
+        /*0620*/                   @!UP2 UIADD3 UR20, UPT, UPT, UR10, URZ, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0630*/                   UIMAD UR5, UR11, UR5, UR8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 62
+        /*0640*/                   UISETP.NE.U32.AND UP1, UPT, UR9, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 806
+        /*0650*/                   BAR.SYNC.DEFER_BLOCKING 0x0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0660*/               @P1 BRA `(.L_x_3) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 62
+        /*0670*/                   UISETP.NE.U32.AND UP0, UPT, UR9, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0680*/                   UMOV UR22, 0x1 ;
+        /*0690*/                   UMOV UR21, URZ ;
+        /*06a0*/                   BRA.U !UP0, `(.L_x_4) ;
+.L_x_9:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 849
+        /*06b0*/                   ULEA UR8, UR21, UR14, 0x3 ;
+        /*06c0*/                   MOV R0, UR22 ;
+        /*06d0*/                   UISETP.GE.AND UP0, UPT, UR20, 0x1, UPT ;
+        /*06e0*/                   SHF.L.U32 R0, R0, 0x1f, RZ ;
+.L_x_92:
+        /*06f0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P1, [UR8+0x38], R0 ;
+        /*0700*/                   BRA.U !UP0, `(.L_x_5) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*0710*/                   LDCU.64 UR8, c[0x0][0x348] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 862
+        /*0720*/                   HFMA2 R2, -RZ, RZ, 0, -0.0  ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 839
+        /*0730*/                   USHF.L.U32 UR24, UR6, 0x7, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 843
+        /*0740*/                   USHF.L.U32 UR5, UR5, 0x7, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 839
+        /*0750*/                   UMOV UR25, UR21 ;
+        /*0760*/                   UMOV UR6, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*0770*/                   UIADD3 UR28, UP1, UPT, UR8, 0x40, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 866
+        /*0780*/                   UIADD3 UR26, UP0, UPT, UR8, 0x100, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*0790*/                   UIADD3.X UR29, UPT, UPT, URZ, UR9, URZ, UP1, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 866
+        /*07a0*/                   UIADD3.X UR27, UPT, UPT, URZ, UR9, URZ, UP0, !UPT ;
+.L_x_8:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 856
+        /*07b0*/                   ULEA UR9, UR25, UR14, 0x3 ;
+        /*07c0*/               @P1 BRA `(.L_x_6) ;
+        /*07d0*/                   MOV R3, UR22 ;
+        /*07e0*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_93:
+        /*07f0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR9+0x38], R3 ;
+        /*0800*/              @!P0 BRA `(.L_x_7) ;
+.L_x_6:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 862
+        /*0810*/                   UIADD3 UR23, UPT, UPT, UR6, 0x1, URZ ;
+        /*0820*/                   UIADD3 UR21, UPT, UPT, UR25, 0x1, URZ ;
+        /*0830*/                   ELECT P1, URZ, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 876
+        /*0840*/                   UISETP.GT.AND UP0, UPT, UR20, UR23, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 862
+        /*0850*/                   UISETP.NE.U32.AND UP1, UPT, UR21, 0x7, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 861
+        /*0860*/                   USHF.L.U32 UR10, UR6, 0x6, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 862
+        /*0870*/                   USEL UR6, URZ, 0x1, UP1 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 877
+        /*0880*/                   PLOP3.LUT P0, PT, PT, PT, UP0, 0x80, 0x8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 862
+        /*0890*/                   USEL UR21, UR21, URZ, UP1 ;
+        /*08a0*/                   ULEA UR25, UR25, UR14, 0xe ;
+        /*08b0*/               @P1 SYNCS.ARRIVE.TRANS64 RZ, [UR9], R2 ;
+        /*08c0*/                   ULOP3.LUT UR22, UR22, UR6, URZ, 0x3c, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*08d0*/                   PLOP3.LUT P1, PT, PT, PT, PT, 0x80, 0x8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 877
+        /*08e0*/                   @UP0 ULEA UR6, UR21, UR14, 0x3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*08f0*/                   UIADD3 UR8, UPT, UPT, UR25, 0x100, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0900*/                   UISETP.NE.U32.AND UP0, UPT, UR23, UR20, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 877
+        /*0910*/                   IMAD.U32 R0, RZ, RZ, UR22 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 866
+        /*0920*/                   UIADD3 UR25, UPT, UPT, UR25, 0x1c100, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*0930*/                   UMOV UR11, UR24 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 877
+        /*0940*/               @P0 SHF.L.U32 R0, R0, 0x1f, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*0950*/                   UTMALDG.3D [UR8], [UR28], desc[URZ] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 866
+        /*0960*/                   UMOV UR8, UR25 ;
+        /*0970*/                   UMOV UR11, UR5 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0980*/                   UMOV UR25, UR21 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 866
+        /*0990*/                   UTMALDG.3D [UR8], [UR26], desc[URZ] ;
+.L_x_94:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 877
+        /*09a0*/               @P0 SYNCS.PHASECHK.TRANS64.TRYWAIT P1, [UR6+0x38], R0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*09b0*/                   UMOV UR6, UR23 ;
+        /*09c0*/                   BRA.U UP0, `(.L_x_8) ;
+.L_x_5:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*09d0*/                   LDCU.64 UR8, c[0x0][0x560] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 683
+        /*09e0*/                   UIADD3 UR4, UPT, UPT, UR19, UR4, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*09f0*/                   LDCU UR5, c[0x0][0x56c] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 573
+        /*0a00*/                   UISETP.GT.AND UP0, UPT, UR13, UR4, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0a10*/                   UIMAD.WIDE.U32 UR10, UR4, UR8, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0a20*/                   USEL UR8, URZ, 0x1, !UP0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0a30*/                   UIADD3 UR6, UPT, UPT, UR4, -UR11, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 62
+        /*0a40*/                   UISETP.NE.U32.AND UP0, UPT, UR8, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0a50*/                   USHF.R.U32.HI UR6, URZ, UR17, UR6 ;
+        /*0a60*/                   UIADD3 UR11, UPT, UPT, UR11, UR6, URZ ;
+        /*0a70*/                   USHF.R.U32.HI UR11, URZ, UR16, UR11 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0a80*/                   UIMAD.WIDE.U32 UR24, UR11, UR5, URZ ;
+        /*0a90*/                   LDCU UR5, c[0x0][0x570] ;
+        /*0aa0*/                   UMOV UR23, UR25 ;
+        /*0ab0*/                   UIADD3 UR6, UPT, UPT, UR11, -UR23, URZ ;
+        /*0ac0*/                   USHF.R.U32.HI UR6, URZ, UR15, UR6 ;
+        /*0ad0*/                   UIADD3 UR6, UPT, UPT, UR23, UR6, URZ ;
+        /*0ae0*/                   USHF.R.U32.HI UR12, URZ, UR7, UR6 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0af0*/                   UIADD3 UR6, UPT, UPT, URZ, -UR11, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0b00*/                   UIADD3 UR10, UPT, UPT, URZ, -UR12, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*0b10*/                   UIMAD UR6, UR9, UR6, UR4 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*0b20*/                   UIMAD UR5, UR5, UR10, UR11 ;
+        /*0b30*/                   BRA.U UP0, `(.L_x_9) ;
+.L_x_4:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 888
+        /*0b40*/                   ULEA UR8, UR21, UR14, 0x3 ;
+        /*0b50*/                   MOV R3, UR22 ;
+        /*0b60*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_95:
+        /*0b70*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x38], R3 ;
+        /*0b80*/              @!P0 BRA `(.L_x_10) ;
+.L_x_43:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 894
+        /*0b90*/                   UIADD3 UR10, UPT, UPT, UR21, 0x1, URZ ;
+        /*0ba0*/                   UISETP.NE.U32.AND UP0, UPT, UR10, 0x7, UPT ;
+        /*0bb0*/                   USEL UR9, URZ, 0x1, UP0 ;
+        /*0bc0*/                   USEL UR10, UR10, URZ, UP0 ;
+        /*0bd0*/                   ULOP3.LUT UR9, UR22, UR9, URZ, 0x3c, !UPT ;
+        /*0be0*/                   ULEA UR8, UR10, UR14, 0x3 ;
+        /*0bf0*/                   MOV R3, UR9 ;
+        /*0c00*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_96:
+        /*0c10*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x38], R3 ;
+        /*0c20*/              @!P0 BRA `(.L_x_11) ;
+.L_x_45:
+        /*0c30*/                   UIADD3 UR10, UPT, UPT, UR10, 0x1, URZ ;
+        /*0c40*/                   UISETP.NE.U32.AND UP0, UPT, UR10, 0x7, UPT ;
+        /*0c50*/                   USEL UR8, URZ, 0x1, UP0 ;
+        /*0c60*/                   USEL UR10, UR10, URZ, UP0 ;
+        /*0c70*/                   ULOP3.LUT UR9, UR9, UR8, URZ, 0x3c, !UPT ;
+        /*0c80*/                   ULEA UR8, UR10, UR14, 0x3 ;
+        /*0c90*/                   MOV R3, UR9 ;
+        /*0ca0*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_97:
+        /*0cb0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x38], R3 ;
+        /*0cc0*/              @!P0 BRA `(.L_x_12) ;
+.L_x_47:
+        /*0cd0*/                   UIADD3 UR10, UPT, UPT, UR10, 0x1, URZ ;
+        /*0ce0*/                   UISETP.NE.U32.AND UP0, UPT, UR10, 0x7, UPT ;
+        /*0cf0*/                   USEL UR8, URZ, 0x1, UP0 ;
+        /*0d00*/                   USEL UR10, UR10, URZ, UP0 ;
+        /*0d10*/                   ULOP3.LUT UR9, UR9, UR8, URZ, 0x3c, !UPT ;
+        /*0d20*/                   ULEA UR8, UR10, UR14, 0x3 ;
+        /*0d30*/                   MOV R3, UR9 ;
+        /*0d40*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_98:
+        /*0d50*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x38], R3 ;
+        /*0d60*/              @!P0 BRA `(.L_x_13) ;
+.L_x_49:
+        /*0d70*/                   UIADD3 UR10, UPT, UPT, UR10, 0x1, URZ ;
+        /*0d80*/                   UISETP.NE.U32.AND UP0, UPT, UR10, 0x7, UPT ;
+        /*0d90*/                   USEL UR8, URZ, 0x1, UP0 ;
+        /*0da0*/                   USEL UR10, UR10, URZ, UP0 ;
+        /*0db0*/                   ULOP3.LUT UR9, UR9, UR8, URZ, 0x3c, !UPT ;
+        /*0dc0*/                   ULEA UR8, UR10, UR14, 0x3 ;
+        /*0dd0*/                   MOV R3, UR9 ;
+        /*0de0*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_99:
+        /*0df0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x38], R3 ;
+        /*0e00*/              @!P0 BRA `(.L_x_14) ;
+.L_x_51:
+        /*0e10*/                   UIADD3 UR10, UPT, UPT, UR10, 0x1, URZ ;
+        /*0e20*/                   UISETP.NE.U32.AND UP0, UPT, UR10, 0x7, UPT ;
+        /*0e30*/                   USEL UR8, URZ, 0x1, UP0 ;
+        /*0e40*/                   USEL UR10, UR10, URZ, UP0 ;
+        /*0e50*/                   ULOP3.LUT UR9, UR9, UR8, URZ, 0x3c, !UPT ;
+        /*0e60*/                   ULEA UR8, UR10, UR14, 0x3 ;
+        /*0e70*/                   MOV R3, UR9 ;
+        /*0e80*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_100:
+        /*0e90*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x38], R3 ;
+        /*0ea0*/              @!P0 BRA `(.L_x_15) ;
+.L_x_53:
+        /*0eb0*/                   UIADD3 UR10, UPT, UPT, UR10, 0x1, URZ ;
+        /*0ec0*/                   UISETP.NE.U32.AND UP0, UPT, UR10, 0x7, UPT ;
+        /*0ed0*/                   USEL UR8, URZ, 0x1, UP0 ;
+        /*0ee0*/                   ULOP3.LUT UR8, UR9, UR8, URZ, 0x3c, !UPT ;
+        /*0ef0*/                   USEL UR9, UR10, URZ, UP0 ;
+        /*0f00*/                   ULEA UR9, UR9, UR14, 0x3 ;
+        /*0f10*/                   MOV R3, UR8 ;
+        /*0f20*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_101:
+        /*0f30*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR9+0x38], R3 ;
+        /*0f40*/              @!P0 BRA `(.L_x_16) ;
+.L_x_55:
+        /*0f50*/                   UPLOP3.LUT UP1, UPT, UPT, UPT, UPT, 0x40, 0x4 ;
+.L_x_3:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 893
+        /*0f60*/                   ISETP.NE.U32.AND P0, PT, R147, 0x4, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0f70*/               @P0 BRA `(.L_x_17) ;
+.L_x_68:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 897
+        /*0f80*/                   BAR.SYNC.DEFER_BLOCKING 0x2, 0xa0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0f90*/                   HFMA2 R4, -RZ, RZ, 0, 5.9604644775390625e-08 ;
+        /*0fa0*/                   UMOV UR23, 0x1 ;
+        /*0fb0*/                   BRA.U !UP1, `(.L_x_18) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 898
+        /*0fc0*/                   LDS R0, [UR14+0x98] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 704
+        /*0fd0*/                   UIADD3 UR21, UPT, UPT, UR14, 0x1c100, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*0fe0*/                   MOV R2, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 697
+        /*0ff0*/                   UIADD3 UR22, UPT, UPT, UR14, 0x100, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1000*/                   UMOV UR26, 0x8202010 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 795
+        /*1010*/                   USHF.R.U32.HI UR21, URZ, 0x4, UR21 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 793
+        /*1020*/                   USHF.R.U32.HI UR22, URZ, 0x4, UR22 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1030*/                   USEL UR26, UR26, 0x8200010, UP4 ;
+        /*1040*/                   USEL UR27, URZ, 0x4000, !UP5 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1050*/                   ULOP3.LUT UR12, UR20, 0x7ffffffe, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 795
+        /*1060*/                   ULOP3.LUT UR21, UR21, 0x3fd0, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 793
+        /*1070*/                   ULOP3.LUT UR22, UR22, 0x3fd0, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1080*/                   UIADD3 UR27, UPT, UPT, UR27, UR26, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 898
+        /*1090*/                   UIADD3 UR6, UPT, UPT, UR20, -0x1, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*10a0*/                   UIADD3 UR12, UPT, UPT, URZ, -UR12, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 795
+        /*10b0*/                   ULOP3.LUT UR21, UR21, 0x10000, URZ, 0xfc, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 793
+        /*10c0*/                   ULOP3.LUT UR22, UR22, 0x10000, URZ, 0xfc, !UPT ;
+        /*10d0*/                   ULOP3.LUT UP1, URZ, UR20, 0x1, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*10e0*/                   UMOV UR28, URZ ;
+        /*10f0*/                   UMOV UR23, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1100*/                   UMOV UR26, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 898
+        /*1110*/                   R2UR UR24, R0 ;
+.L_x_29:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 926
+        /*1120*/                   ULEA UR8, UR28, UR14, 0x3 ;
+        /*1130*/                   SHF.L.U32 R0, R2, 0x1f, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 932
+        /*1140*/                   ULEA UR5, UR23, UR14, 0x3 ;
+        /*1150*/                   SHF.L.U32 R3, R4, 0x1f, RZ ;
+        /*1160*/                   UISETP.GE.AND UP0, UPT, UR20, 0x1, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 920
+        /*1170*/                   ULEA UR25, UR23, UR24, 0x7 ;
+.L_x_102:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 926
+        /*1180*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P1, [UR8], R0 ;
+.L_x_103:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 932
+        /*1190*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR5+0x80], R3 ;
+        /*11a0*/              @!P0 BRA `(.L_x_19) ;
+.L_x_57:
+        /*11b0*/                   BRA.U !UP0, `(.L_x_20) ;
+        /*11c0*/                   UISETP.NE.U32.AND UP0, UPT, UR20, 0x1, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*11d0*/                   UMOV UR29, URZ ;
+        /*11e0*/                   BRA.U !UP0, `(.L_x_21) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*11f0*/                   LDCU.128 UR8, c[0x0][0x390] ;
+        /*1200*/                   UMOV UR30, 0x2 ;
+        /*1210*/                   UMOV UR33, UR12 ;
+.L_x_26:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1220*/                   UIADD3 UR33, UPT, UPT, UR33, 0x2, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*1230*/                   UMOV UR29, UR30 ;
+        /*1240*/                   ULEA UR30, UR28, UR14, 0x3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1250*/                   UISETP.NE.U32.AND UP0, UPT, UR33, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*1260*/               @P1 BRA `(.L_x_22) ;
+        /*1270*/                   SHF.L.U32 R3, R2, 0x1f, RZ ;
+.L_x_104:
+        /*1280*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR30], R3 ;
+        /*1290*/              @!P0 BRA `(.L_x_23) ;
+.L_x_22:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*12a0*/                   ULEA UR36, UR28, UR21, 0xa ;
+        /*12b0*/                   ULEA UR34, UR28, UR22, 0xa ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 943
+        /*12c0*/                   UISETP.NE.U32.AND UP2, UPT, UR29, 0x2, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*12d0*/                   UIADD3 UR48, UPT, UPT, UR36, 0x2, URZ ;
+        /*12e0*/                   UIADD3 UR46, UPT, UPT, UR34, 0x2, URZ ;
+        /*12f0*/                   UIADD3 UR44, UPT, UPT, UR36, 0x4, URZ ;
+        /*1300*/                   UIADD3 UR42, UPT, UPT, UR34, 0x4, URZ ;
+        /*1310*/                   UIADD3 UR40, UPT, UPT, UR36, 0x6, URZ ;
+        /*1320*/                   UIADD3 UR38, UPT, UPT, UR34, 0x6, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 950
+        /*1330*/                   UIADD3 UR30, UPT, UPT, UR30, 0x38, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1340*/                   UIADD3 UR28, UPT, UPT, UR28, 0x1, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1350*/                   UMOV UR37, 0x40004040 ;
+        /*1360*/                   UMOV UR35, 0x40004040 ;
+        /*1370*/                   UMOV UR49, 0x40004040 ;
+        /*1380*/                   UTCHMMA gdesc[UR34], gdesc[UR36], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UP2 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1390*/                   UISETP.NE.U32.AND UP2, UPT, UR28, 0x7, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*13a0*/                   UMOV UR47, 0x40004040 ;
+        /*13b0*/                   UMOV UR45, 0x40004040 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*13c0*/                   USEL UR32, UR28, URZ, UP2 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*13d0*/                   UTCHMMA gdesc[UR46], gdesc[UR48], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*13e0*/                   UIADD3 UR28, UPT, UPT, UR29, -0x2, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*13f0*/                   USEL UR50, URZ, 0x1, UP2 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 954
+        /*1400*/                   UISETP.GE.AND UP2, UPT, UR28, UR6, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*1410*/                   ULEA UR31, UR32, UR14, 0x3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1420*/                   UMOV UR43, 0x40004040 ;
+        /*1430*/                   UMOV UR41, 0x40004040 ;
+        /*1440*/                   UMOV UR39, 0x40004040 ;
+        /*1450*/                   UTCHMMA gdesc[UR42], gdesc[UR44], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+        /*1460*/                   UTCHMMA gdesc[UR38], gdesc[UR40], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1470*/                   LOP3.LUT R2, R2, UR50, RZ, 0x3c, !PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 950
+        /*1480*/                   UTCBAR [UR30], URZ ;
+        /*1490*/                   BRA.U UP2, `(.L_x_24) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*14a0*/                   SHF.L.U32 R3, R2, 0x1f, RZ ;
+.L_x_105:
+        /*14b0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR31], R3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*14c0*/               @P0 BRA `(.L_x_24) ;
+.L_x_106:
+        /*14d0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR31], R3 ;
+        /*14e0*/              @!P0 BRA `(.L_x_25) ;
+.L_x_24:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 954
+        /*14f0*/                   UISETP.GT.AND UP2, UPT, UR20, UR29, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1500*/                   PLOP3.LUT P1, PT, PT, PT, PT, 0x80, 0x8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*1510*/                   UIADD3 UR28, UPT, UPT, UR32, 0x1, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1520*/                   ULEA UR48, UR32, UR21, 0xa ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*1530*/                   UISETP.NE.U32.AND UP3, UPT, UR28, 0x7, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*1540*/                   PLOP3.LUT P0, PT, PT, PT, UP2, 0x80, 0x8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1550*/                   ULEA UR46, UR32, UR22, 0xa ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*1560*/                   USEL UR32, URZ, 0x1, UP3 ;
+        /*1570*/                   USEL UR28, UR28, URZ, UP3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1580*/                   UIADD3 UR44, UPT, UPT, UR48, 0x2, URZ ;
+        /*1590*/                   UIADD3 UR42, UPT, UPT, UR46, 0x2, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*15a0*/                   LOP3.LUT R2, R2, UR32, RZ, 0x3c, !PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*15b0*/                   UIADD3 UR40, UPT, UPT, UR48, 0x4, URZ ;
+        /*15c0*/                   UIADD3 UR38, UPT, UPT, UR46, 0x4, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*15d0*/               @P0 SHF.L.U32 R0, R2, 0x1f, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*15e0*/                   UIADD3 UR36, UPT, UPT, UR48, 0x6, URZ ;
+        /*15f0*/                   UIADD3 UR34, UPT, UPT, UR46, 0x6, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 950
+        /*1600*/                   UIADD3 UR31, UPT, UPT, UR31, 0x38, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*1610*/                   @UP2 ULEA UR30, UR28, UR14, 0x3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1620*/                   UMOV UR49, 0x40004040 ;
+        /*1630*/                   UMOV UR47, 0x40004040 ;
+        /*1640*/                   UMOV UR45, 0x40004040 ;
+        /*1650*/                   UMOV UR43, 0x40004040 ;
+        /*1660*/                   UTCHMMA gdesc[UR46], gdesc[UR48], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+        /*1670*/                   UMOV UR41, 0x40004040 ;
+        /*1680*/                   UMOV UR39, 0x40004040 ;
+        /*1690*/                   UTCHMMA gdesc[UR42], gdesc[UR44], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+        /*16a0*/                   UMOV UR37, 0x40004040 ;
+        /*16b0*/                   UMOV UR35, 0x40004040 ;
+        /*16c0*/                   UTCHMMA gdesc[UR38], gdesc[UR40], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+        /*16d0*/                   UTCHMMA gdesc[UR34], gdesc[UR36], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 950
+        /*16e0*/                   UTCBAR [UR31], URZ ;
+.L_x_107:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*16f0*/               @P0 SYNCS.PHASECHK.TRANS64.TRYWAIT P1, [UR30], R0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1700*/                   UIADD3 UR30, UPT, UPT, UR29, 0x2, URZ ;
+        /*1710*/                   BRA.U UP0, `(.L_x_26) ;
+        /*1720*/                   BRA.U !UP1, `(.L_x_20) ;
+.L_x_21:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 940
+        /*1730*/                   ULEA UR30, UR28, UR14, 0x3 ;
+        /*1740*/               @P1 BRA `(.L_x_27) ;
+        /*1750*/                   SHF.L.U32 R3, R2, 0x1f, RZ ;
+.L_x_108:
+        /*1760*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR30], R3 ;
+        /*1770*/              @!P0 BRA `(.L_x_28) ;
+.L_x_27:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1780*/                   LDCU.128 UR8, c[0x0][0x390] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 954
+        /*1790*/                   UISETP.GE.AND UP0, UPT, UR29, UR6, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*17a0*/                   UIADD3 UR31, UPT, UPT, UR28, 0x1, URZ ;
+        /*17b0*/                   ULEA UR32, UR28, UR22, 0xa ;
+        /*17c0*/                   UISETP.NE.U32.AND UP2, UPT, UR31, 0x7, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*17d0*/                   PLOP3.LUT P0, PT, PT, PT, UP0, 0x80, 0x8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*17e0*/                   ULEA UR46, UR28, UR21, 0xa ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 943
+        /*17f0*/                   UISETP.NE.U32.AND UP3, UPT, UR29, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1800*/                   USEL UR29, URZ, 0x1, UP2 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1810*/                   UIADD3 UR44, UPT, UPT, UR46, 0x2, URZ ;
+        /*1820*/                   UIADD3 UR42, UPT, UPT, UR32, 0x2, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 946
+        /*1830*/                   USEL UR28, UR31, URZ, UP2 ;
+        /*1840*/                   LOP3.LUT R2, R2, UR29, RZ, 0x3c, !PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1850*/                   UIADD3 UR40, UPT, UPT, UR46, 0x4, URZ ;
+        /*1860*/                   UIADD3 UR38, UPT, UPT, UR32, 0x4, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*1870*/              @!P0 SHF.L.U32 R0, R2, 0x1f, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*1880*/                   UIADD3 UR34, UPT, UPT, UR32, 0x6, URZ ;
+        /*1890*/                   UIADD3 UR36, UPT, UPT, UR46, 0x6, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 950
+        /*18a0*/                   UIADD3 UR30, UPT, UPT, UR30, 0x38, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*18b0*/                   @!UP0 ULEA UR31, UR28, UR14, 0x3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 945
+        /*18c0*/                   UMOV UR47, 0x40004040 ;
+        /*18d0*/                   UMOV UR33, 0x40004040 ;
+        /*18e0*/                   UMOV UR45, 0x40004040 ;
+        /*18f0*/                   UMOV UR43, 0x40004040 ;
+        /*1900*/                   UTCHMMA gdesc[UR32], gdesc[UR46], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UP3 ;
+        /*1910*/                   UMOV UR41, 0x40004040 ;
+        /*1920*/                   UMOV UR39, 0x40004040 ;
+        /*1930*/                   UMOV UR37, 0x40004040 ;
+        /*1940*/                   UMOV UR35, 0x40004040 ;
+        /*1950*/                   UTCHMMA gdesc[UR42], gdesc[UR44], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+        /*1960*/                   UTCHMMA gdesc[UR38], gdesc[UR40], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+        /*1970*/                   UTCHMMA gdesc[UR34], gdesc[UR36], tmem[UR25], tmem[UR26], idesc[UR27], UR8, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 950
+        /*1980*/                   UTCBAR [UR30], URZ ;
+.L_x_109:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 955
+        /*1990*/              @!P0 SYNCS.PHASECHK.TRANS64.TRYWAIT PT, [UR31], R0 ;
+        /*19a0*/                   NOP ;
+.L_x_20:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*19b0*/                   LDCU.64 UR8, c[0x0][0x560] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 683
+        /*19c0*/                   UIADD3 UR4, UPT, UPT, UR19, UR4, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*19d0*/                   LDCU UR30, c[0x0][0x56c] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 962
+        /*19e0*/                   UIADD3 UR29, UPT, UPT, UR23, 0x1, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 573
+        /*19f0*/                   UISETP.GT.AND UP2, UPT, UR13, UR4, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 962
+        /*1a00*/                   UISETP.NE.U32.AND UP0, UPT, UR29, 0x2, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1a10*/                   UIMAD.WIDE.U32 UR10, UR4, UR8, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 961
+        /*1a20*/                   UIADD3 UR10, UPT, UPT, UR5, 0x70, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1a30*/                   UIADD3 UR8, UPT, UPT, UR4, -UR11, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1a40*/                   LDCU UR5, c[0x0][0x570] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1a50*/                   USHF.R.U32.HI UR8, URZ, UR17, UR8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 961
+        /*1a60*/                   UTCBAR [UR10], URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1a70*/                   UIADD3 UR8, UPT, UPT, UR11, UR8, URZ ;
+        /*1a80*/                   USHF.R.U32.HI UR8, URZ, UR16, UR8 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1a90*/                   UIMAD.WIDE.U32 UR30, UR8, UR30, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1aa0*/                   UIADD3 UR11, UPT, UPT, URZ, -UR8, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 962
+        /*1ab0*/                   USEL UR30, URZ, 0x1, UP0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1ac0*/                   UIMAD UR11, UR9, UR11, UR4 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1ad0*/                   UMOV UR25, UR31 ;
+        /*1ae0*/                   UIADD3 UR23, UPT, UPT, UR8, -UR25, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 962
+        /*1af0*/                   LOP3.LUT R4, R4, UR30, RZ, 0x3c, !PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1b00*/                   USHF.R.U32.HI UR23, URZ, UR15, UR23 ;
+        /*1b10*/                   UIADD3 UR23, UPT, UPT, UR25, UR23, URZ ;
+        /*1b20*/                   USHF.R.U32.HI UR9, URZ, UR7, UR23 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 962
+        /*1b30*/                   USEL UR23, UR29, URZ, UP0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1b40*/                   USEL UR29, URZ, 0x1, !UP2 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1b50*/                   UIADD3 UR25, UPT, UPT, URZ, -UR9, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 62
+        /*1b60*/                   UISETP.NE.U32.AND UP0, UPT, UR29, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1b70*/                   UIMAD UR5, UR5, UR25, UR8 ;
+        /*1b80*/                   BRA.U UP0, `(.L_x_29) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 973
+        /*1b90*/                   UIADD3 UR23, UPT, UPT, UR23, 0x1, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 592
+        /*1ba0*/                   UMOV UR6, UR11 ;
+        /*1bb0*/                   UMOV UR12, UR9 ;
+.L_x_18:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 973
+        /*1bc0*/                   ULOP3.LUT UP0, URZ, UR18, 0x1, URZ, 0xc0, !UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1bd0*/                   UPLOP3.LUT UP1, UPT, UPT, UPT, UPT, 0x40, 0x4 ;
+        /*1be0*/                   BRA.U UP0, `(.L_x_17) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 973
+        /*1bf0*/                   UISETP.NE.U32.AND UP0, UPT, UR23, 0x2, UPT ;
+        /*1c00*/                   USEL UR9, URZ, 0x1, UP0 ;
+        /*1c10*/                   USEL UR8, UR23, URZ, UP0 ;
+        /*1c20*/                   ULEA UR8, UR8, UR14, 0x3 ;
+        /*1c30*/                   LOP3.LUT R3, R4, UR9, RZ, 0x3c, !PT ;
+        /*1c40*/                   SHF.L.U32 R3, R3, 0x1f, RZ ;
+.L_x_110:
+        /*1c50*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [UR8+0x80], R3 ;
+        /*1c60*/              @!P0 BRA `(.L_x_30) ;
+.L_x_17:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 988
+        /*1c70*/                   ISETP.GT.AND P0, PT, R147, 0x3, PT ;
+.L_x_127:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1c80*/               @P0 EXIT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 643
+        /*1c90*/                   ISETP.NE.U32.AND P0, PT, R147, RZ, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*1ca0*/               @P0 BRA `(.L_x_31) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 992
+        /*1cb0*/                   ELECT P0, URZ, PT ;
+.L_x_69:
+        /*1cc0*/                   NOP ;
+        /*1cd0*/              @!P0 BRA `(.L_x_32) ;
+        /*1ce0*/                   S2UR UR8, SR_CgaCtaId ;
+        /*1cf0*/                   UMOV UR7, 0x8 ;
+        /*1d00*/                   HFMA2 R2, -RZ, RZ, 0, 1.5199184417724609375e-05 ;
+        /*1d10*/                   MOV R0, 0x1 ;
+        /*1d20*/                   UMOV UR9, 0x40 ;
+        /*1d30*/                   DEPBAR.LE SB0, 0x36 ;
+        /*1d40*/                   UTCATOMSWS.FIND_AND_SET.ALIGN UP0, UR7, UR7 ;
+        /*1d50*/                   MOV R3, UR7 ;
+        /*1d60*/                   ULEA UR8, UR8, UR9, 0x18 ;
+        /*1d70*/                   BRA.U UP0, `(.L_x_33) ;
+.L_x_34:
+        /*1d80*/                   UMOV UR7, 0x8 ;
+        /*1d90*/                   NANOSLEEP 0x64 ;
+        /*1da0*/                   DEPBAR.LE SB0, 0x36 ;
+        /*1db0*/                   UTCATOMSWS.FIND_AND_SET.ALIGN UP0, UR7, UR7 ;
+        /*1dc0*/                   MOV R3, UR7 ;
+        /*1dd0*/                   BRA.U !UP0, `(.L_x_34) ;
+.L_x_33:
+        /*1de0*/                   SHF.L.U32 R2, R2, R3.reuse, RZ ;
+        /*1df0*/                   SHF.L.U32 R0, R0, R3, RZ ;
+        /*1e00*/                   IMAD.SHL.U32 R3, R3, 0x20, RZ ;
+        /*1e10*/                   ATOMS.OR RZ, [UR8+0x14], R2 ;
+        /*1e20*/                   ATOMS.OR RZ, [UR8+0x18], R0 ;
+        /*1e30*/                   STS [UR14+0x98], R3 ;
+.L_x_32:
+        /*1e40*/                   WARPSYNC.ALL ;
+.L_x_31:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 997
+        /*1e50*/                   BAR.SYNC.DEFER_BLOCKING 0x2, 0xa0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 998
+        /*1e60*/                   LDS R146, [UR14+0x98] ;
+        /*1e70*/                   BRA.U !UP1, `(.L_x_35) ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 594
+        /*1e80*/                   S2R R2, SR_TID.X ;
+        /*1e90*/                   CS2R R144, SRZ ;
+        /*1ea0*/                   LDCU.U8 UR20, c[0x0][0x55c] ;
+        /*1eb0*/                   S2R R0, SR_TID.X ;
+        /*1ec0*/                   LDCU.U8 UR19, c[0x0][0x55d] ;
+        /*1ed0*/                   LDCU.U8 UR18, c[0x0][0x568] ;
+        /*1ee0*/                   LDCU.U8 UR17, c[0x0][0x569] ;
+        /*1ef0*/                   LDCU.64 UR22, c[0x0][0x358] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*1f00*/                   LDCU UR16, c[0x0][0x56c] ;
+        /*1f10*/                   LDCU UR15, c[0x0][0x570] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*1f20*/                   LDCU.64 UR10, c[0x0][0x560] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*1f30*/                   IMAD.U32 R2, R2, 0x10000, RZ ;
+        /*1f40*/                   LOP3.LUT R143, R2, 0xe00000, RZ, 0xc0, !PT ;
+        /*1f50*/                   IMAD.IADD R143, R146, 0x1, R143 ;
+.L_x_37:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 814
+        /*1f60*/                   LDCU UR9, c[0x0][0x370] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*1f70*/                   LEA R142, R144.reuse, UR14, 0x3 ;
+        /*1f80*/                   IMAD R4, R144, 0x80, R143 ;
+        /*1f90*/                   SHF.L.U32 R3, R145, 0x1f, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 814
+        /*1fa0*/                   LDCU UR7, c[0x0][0x374] ;
+.L_x_111:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*1fb0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R142+URZ+0x70], R3 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 814
+        /*1fc0*/                   LDCU UR8, c[0x0][0x378] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*1fd0*/                   USHF.L.U32 UR5, UR5, 0x7, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 573
+        /*1fe0*/                   UIMAD UR7, UR9, UR7, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 683
+        /*1ff0*/                   UIMAD UR4, UR7, UR8, UR4 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*2000*/                   UIMAD.WIDE.U32 UR24, UR4, UR10, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 573
+        /*2010*/                   UISETP.GT.AND UP0, UPT, UR13, UR4, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*2020*/                   UIADD3 UR21, UPT, UPT, UR4, -UR25, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*2030*/                   USEL UR24, URZ, 0x1, !UP0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*2040*/                   USHF.R.U32.HI UR21, URZ, UR20, UR21 ;
+        /*2050*/                   UIADD3 UR25, UPT, UPT, UR25, UR21, URZ ;
+        /*2060*/                   USHF.R.U32.HI UR25, URZ, UR19, UR25 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*2070*/                   UIMAD.WIDE.U32 UR26, UR25, UR16, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*2080*/                   UIADD3 UR26, UPT, UPT, URZ, -UR25, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*2090*/                   UIADD3 UR21, UPT, UPT, UR25, -UR27, URZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 634
+        /*20a0*/                   UIMAD UR26, UR11, UR26, UR4 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 639
+        /*20b0*/                   USHF.R.U32.HI UR21, URZ, UR18, UR21 ;
+        /*20c0*/                   UIADD3 UR21, UPT, UPT, UR27, UR21, URZ ;
+        /*20d0*/                   USHF.R.U32.HI UR21, URZ, UR17, UR21 ;
+        /*20e0*/                   UIADD3 UR27, UPT, UPT, URZ, -UR21, URZ ;
+        /*20f0*/                   UIMAD UR25, UR15, UR27, UR25 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2100*/              @!P0 BRA `(.L_x_36) ;
+.L_x_62:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*2110*/                   LDC.64 R132, c[0x0][0x518] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1056
+        /*2120*/                   R2UR UR7, R4 ;
+        /*2130*/                   ELECT P2, URZ, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2140*/                   IMAD.U32 R135, RZ, RZ, UR6 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*2150*/                   UMOV UR6, UR26 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2160*/                   IMAD.U32 R2, RZ, RZ, UR5 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1056
+        /*2170*/                   VIADD R144, R144, 0x1 ;
+        /*2180*/                   LDC R134, c[0x0][0x520] ;
+        /*2190*/                   LDTM.x128 R4, tmem[UR7] ;
+.L_x_112:
+        /*21a0*/               @P2 SYNCS.ARRIVE.TRANS64.A1T0 RZ, [R142+URZ+0x80], RZ ;
+        /*21b0*/                   F2FP.F16.F32.PACK_AB R4, R5, R4 ;
+        /*21c0*/                   F2FP.F16.F32.PACK_AB R6, R7, R6 ;
+        /*21d0*/                   F2FP.F16.F32.PACK_AB R14, R15, R14 ;
+        /*21e0*/                   F2FP.F16.F32.PACK_AB R8, R9, R8 ;
+        /*21f0*/                   F2FP.F16.F32.PACK_AB R12, R13, R12 ;
+        /*2200*/                   F2FP.F16.F32.PACK_AB R16, R17, R16 ;
+        /*2210*/                   F2FP.F16.F32.PACK_AB R18, R19, R18 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2220*/                   PRMT R7, R8, 0x7632, R7 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1056
+        /*2230*/                   F2FP.F16.F32.PACK_AB R24, R25, R24 ;
+        /*2240*/                   F2FP.F16.F32.PACK_AB R20, R21, R20 ;
+        /*2250*/                   F2FP.F16.F32.PACK_AB R22, R23, R22 ;
+        /*2260*/                   F2FP.F16.F32.PACK_AB R26, R27, R26 ;
+        /*2270*/                   F2FP.F16.F32.PACK_AB R28, R29, R28 ;
+        /*2280*/                   F2FP.F16.F32.PACK_AB R34, R35, R34 ;
+        /*2290*/                   F2FP.F16.F32.PACK_AB R30, R31, R30 ;
+        /*22a0*/                   F2FP.F16.F32.PACK_AB R32, R33, R32 ;
+        /*22b0*/                   F2FP.F16.F32.PACK_AB R36, R37, R36 ;
+        /*22c0*/                   F2FP.F16.F32.PACK_AB R38, R39, R38 ;
+        /*22d0*/                   F2FP.F16.F32.PACK_AB R44, R45, R44 ;
+        /*22e0*/                   F2FP.F16.F32.PACK_AB R40, R41, R40 ;
+        /*22f0*/                   F2FP.F16.F32.PACK_AB R42, R43, R42 ;
+        /*2300*/                   F2FP.F16.F32.PACK_AB R46, R47, R46 ;
+        /*2310*/                   F2FP.F16.F32.PACK_AB R48, R49, R48 ;
+        /*2320*/                   F2FP.F16.F32.PACK_AB R54, R55, R54 ;
+        /*2330*/                   F2FP.F16.F32.PACK_AB R50, R51, R50 ;
+        /*2340*/                   F2FP.F16.F32.PACK_AB R52, R53, R52 ;
+        /*2350*/                   F2FP.F16.F32.PACK_AB R56, R57, R56 ;
+        /*2360*/                   F2FP.F16.F32.PACK_AB R58, R59, R58 ;
+        /*2370*/                   F2FP.F16.F32.PACK_AB R64, R65, R64 ;
+        /*2380*/                   F2FP.F16.F32.PACK_AB R60, R61, R60 ;
+        /*2390*/                   F2FP.F16.F32.PACK_AB R62, R63, R62 ;
+        /*23a0*/                   F2FP.F16.F32.PACK_AB R66, R67, R66 ;
+        /*23b0*/                   F2FP.F16.F32.PACK_AB R68, R69, R68 ;
+        /*23c0*/                   F2FP.F16.F32.PACK_AB R70, R71, R70 ;
+        /*23d0*/                   F2FP.F16.F32.PACK_AB R74, R75, R74 ;
+        /*23e0*/                   F2FP.F16.F32.PACK_AB R72, R73, R72 ;
+        /*23f0*/                   F2FP.F16.F32.PACK_AB R76, R77, R76 ;
+        /*2400*/                   F2FP.F16.F32.PACK_AB R78, R79, R78 ;
+        /*2410*/                   F2FP.F16.F32.PACK_AB R80, R81, R80 ;
+        /*2420*/                   F2FP.F16.F32.PACK_AB R84, R85, R84 ;
+        /*2430*/                   F2FP.F16.F32.PACK_AB R82, R83, R82 ;
+        /*2440*/                   F2FP.F16.F32.PACK_AB R86, R87, R86 ;
+        /*2450*/                   F2FP.F16.F32.PACK_AB R88, R89, R88 ;
+        /*2460*/                   F2FP.F16.F32.PACK_AB R90, R91, R90 ;
+        /*2470*/                   F2FP.F16.F32.PACK_AB R94, R95, R94 ;
+        /*2480*/                   F2FP.F16.F32.PACK_AB R92, R93, R92 ;
+        /*2490*/                   F2FP.F16.F32.PACK_AB R96, R97, R96 ;
+        /*24a0*/                   F2FP.F16.F32.PACK_AB R98, R99, R98 ;
+        /*24b0*/                   F2FP.F16.F32.PACK_AB R100, R101, R100 ;
+        /*24c0*/                   F2FP.F16.F32.PACK_AB R104, R105, R104 ;
+        /*24d0*/                   F2FP.F16.F32.PACK_AB R102, R103, R102 ;
+        /*24e0*/                   F2FP.F16.F32.PACK_AB R106, R107, R106 ;
+        /*24f0*/                   F2FP.F16.F32.PACK_AB R108, R109, R108 ;
+        /*2500*/                   F2FP.F16.F32.PACK_AB R110, R111, R110 ;
+        /*2510*/                   F2FP.F16.F32.PACK_AB R114, R115, R114 ;
+        /*2520*/                   F2FP.F16.F32.PACK_AB R112, R113, R112 ;
+        /*2530*/                   F2FP.F16.F32.PACK_AB R116, R117, R116 ;
+        /*2540*/                   F2FP.F16.F32.PACK_AB R118, R119, R118 ;
+        /*2550*/                   F2FP.F16.F32.PACK_AB R120, R121, R120 ;
+        /*2560*/                   F2FP.F16.F32.PACK_AB R124, R125, R124 ;
+        /*2570*/                   F2FP.F16.F32.PACK_AB R10, R11, R10 ;
+        /*2580*/                   F2FP.F16.F32.PACK_AB R122, R123, R122 ;
+        /*2590*/                   F2FP.F16.F32.PACK_AB R126, R127, R126 ;
+        /*25a0*/                   F2FP.F16.F32.PACK_AB R128, R129, R128 ;
+        /*25b0*/                   F2FP.F16.F32.PACK_AB R130, R131, R130 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*25c0*/                   PRMT R9, R10, 0x7632, R9 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*25d0*/                   ISETP.LE.AND P0, PT, R133, UR5, PT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*25e0*/                   IMAD R133, R135, 0x80, R0.reuse ;
+        /*25f0*/                   ISETP.GE.OR P0, PT, R133, R132, P0 ;
+        /*2600*/                   ISETP.LE.OR P0, PT, R134, UR12, P0 ;
+        /*2610*/                   @!UPT UIADD3 URZ, UPT, UPT, URZ, URZ, URZ ;
+        /*2620*/              @!P0 LDC.64 R136, c[0x0][0x530] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 594
+        /*2630*/              @!P0 IMAD.MOV.U32 R150, RZ, RZ, R0 ;
+.L_x_64:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2640*/                   VOTEU.ALL UP0, P0 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 594
+        /*2650*/              @!P0 IMAD.MOV.U32 R151, RZ, RZ, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2660*/              @!P0 IMAD.WIDE R150, R135, 0x80, R150 ;
+        /*2670*/              @!P0 LDC.64 R138, c[0x0][0x528] ;
+        /*2680*/                   @!UP0 USHF.R.S32.HI UR7, URZ, 0x1f, UR5 ;
+        /*2690*/                   @!UP0 USHF.R.S32.HI UR9, URZ, 0x1f, UR12 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/helpers/static_persistent_tile_scheduler.py", line 62
+        /*26a0*/                   UISETP.NE.U32.AND UP0, UPT, UR24, URZ, UPT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*26b0*/                   IMAD.U32 R3, RZ, RZ, UR7 ;
+        /*26c0*/              @!P0 LDC.64 R140, c[0x0][0x510] ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*26d0*/                   UMOV UR5, UR25 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*26e0*/              @!P0 IMAD.WIDE.U32 R2, R136.reuse, UR12, R2 ;
+        /*26f0*/              @!P0 IMAD R148, R136, UR9, RZ ;
+        /*2700*/              @!P0 IMAD R5, R151, R138.reuse, RZ ;
+        /*2710*/              @!P0 IMAD R148, R137, UR12, R148 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*2720*/                   UMOV UR12, UR21 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1050
+        /*2730*/              @!P0 IMAD R139, R150, R139, R5.reuse ;
+        /*2740*/                   PRMT R5, R6, 0x7632, R5 ;
+        /*2750*/              @!P0 IMAD.IADD R3, R3, 0x1, R148 ;
+        /*2760*/              @!P0 IMAD.WIDE.U32 R2, R150, R138, R2 ;
+        /*2770*/              @!P0 IMAD.IADD R139, R3, 0x1, R139 ;
+        /*2780*/              @!P0 LEA R140, P1, R2, R140, 0x1 ;
+        /*2790*/                   PRMT R3, R4, 0x7632, R3 ;
+        /*27a0*/              @!P0 LEA.HI.X R141, R2, R141, R139, 0x1, P1 ;
+        /*27b0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64], R4 ;
+        /*27c0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x2], R3 ;
+        /*27d0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x4], R6 ;
+        /*27e0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x6], R5 ;
+        /*27f0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xa], R7 ;
+        /*2800*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x84], R70 ;
+        /*2810*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x8], R8 ;
+        /*2820*/                   PRMT R4, R14, 0x7632, R4 ;
+        /*2830*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xc], R10 ;
+        /*2840*/                   PRMT R3, R12, 0x7632, R3 ;
+        /*2850*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x16], R4 ;
+        /*2860*/                   PRMT R6, R18, 0x7632, R6 ;
+        /*2870*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x12], R3 ;
+        /*2880*/                   PRMT R5, R16, 0x7632, R5 ;
+        /*2890*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x1e], R6 ;
+        /*28a0*/                   PRMT R7, R20, 0x7632, R7 ;
+        /*28b0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x1a], R5 ;
+        /*28c0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x22], R7 ;
+        /*28d0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xe], R9 ;
+        /*28e0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x10], R12 ;
+        /*28f0*/                   PRMT R4, R24, 0x7632, R4 ;
+        /*2900*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x14], R14 ;
+        /*2910*/                   PRMT R3, R22, 0x7632, R3 ;
+        /*2920*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x2a], R4 ;
+        /*2930*/                   PRMT R6, R28, 0x7632, R6 ;
+        /*2940*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x26], R3 ;
+        /*2950*/                   PRMT R5, R26, 0x7632, R5 ;
+        /*2960*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x32], R6 ;
+        /*2970*/                   PRMT R7, R30, 0x7632, R7 ;
+        /*2980*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x2e], R5 ;
+        /*2990*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x36], R7 ;
+        /*29a0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x18], R16 ;
+        /*29b0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x1c], R18 ;
+        /*29c0*/                   PRMT R4, R34, 0x7632, R4 ;
+        /*29d0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x20], R20 ;
+        /*29e0*/                   PRMT R3, R32, 0x7632, R3 ;
+        /*29f0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x3e], R4 ;
+        /*2a00*/                   PRMT R6, R38, 0x7632, R6 ;
+        /*2a10*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x3a], R3 ;
+        /*2a20*/                   PRMT R5, R36, 0x7632, R5 ;
+        /*2a30*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x46], R6 ;
+        /*2a40*/                   PRMT R7, R40, 0x7632, R7 ;
+        /*2a50*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x42], R5 ;
+        /*2a60*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x4a], R7 ;
+        /*2a70*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x24], R22 ;
+        /*2a80*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x28], R24 ;
+        /*2a90*/                   PRMT R4, R44, 0x7632, R4 ;
+        /*2aa0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x2c], R26 ;
+        /*2ab0*/                   PRMT R3, R42, 0x7632, R3 ;
+        /*2ac0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x52], R4 ;
+        /*2ad0*/                   PRMT R6, R48, 0x7632, R6 ;
+        /*2ae0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x4e], R3 ;
+        /*2af0*/                   PRMT R5, R46, 0x7632, R5 ;
+        /*2b00*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x5a], R6 ;
+        /*2b10*/                   PRMT R7, R50, 0x7632, R7 ;
+        /*2b20*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x56], R5 ;
+        /*2b30*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x5e], R7 ;
+        /*2b40*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x30], R28 ;
+        /*2b50*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x34], R30 ;
+        /*2b60*/                   PRMT R4, R54, 0x7632, R4 ;
+        /*2b70*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x38], R32 ;
+        /*2b80*/                   PRMT R3, R52, 0x7632, R3 ;
+        /*2b90*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x66], R4 ;
+        /*2ba0*/                   PRMT R6, R58, 0x7632, R6 ;
+        /*2bb0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x62], R3 ;
+        /*2bc0*/                   PRMT R5, R56, 0x7632, R5 ;
+        /*2bd0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x6e], R6 ;
+        /*2be0*/                   PRMT R7, R60, 0x7632, R7 ;
+        /*2bf0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x6a], R5 ;
+        /*2c00*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x72], R7 ;
+        /*2c10*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x3c], R34 ;
+        /*2c20*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x40], R36 ;
+        /*2c30*/                   PRMT R4, R64, 0x7632, R4 ;
+        /*2c40*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x44], R38 ;
+        /*2c50*/                   PRMT R3, R62, 0x7632, R3 ;
+        /*2c60*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x7a], R4 ;
+        /*2c70*/                   PRMT R6, R68, 0x7632, R6 ;
+        /*2c80*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x76], R3 ;
+        /*2c90*/                   PRMT R5, R66, 0x7632, R5 ;
+        /*2ca0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x82], R6 ;
+        /*2cb0*/                   PRMT R7, R70, 0x7632, R7 ;
+        /*2cc0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x7e], R5 ;
+        /*2cd0*/                   PRMT R70, R76, 0x7632, R70 ;
+        /*2ce0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x48], R40 ;
+        /*2cf0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x92], R70 ;
+        /*2d00*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x4c], R42 ;
+        /*2d10*/                   PRMT R4, R74, 0x7632, R4 ;
+        /*2d20*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x50], R44 ;
+        /*2d30*/                   PRMT R3, R72, 0x7632, R3 ;
+        /*2d40*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x8e], R4 ;
+        /*2d50*/                   PRMT R6, R80, 0x7632, R6 ;
+        /*2d60*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x8a], R3 ;
+        /*2d70*/                   PRMT R5, R78, 0x7632, R5 ;
+        /*2d80*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x9a], R6 ;
+        /*2d90*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x96], R5 ;
+        /*2da0*/                   PRMT R70, R86, 0x7632, R70 ;
+        /*2db0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x54], R46 ;
+        /*2dc0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xa6], R70 ;
+        /*2dd0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x58], R48 ;
+        /*2de0*/                   PRMT R4, R84, 0x7632, R4 ;
+        /*2df0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x5c], R50 ;
+        /*2e00*/                   PRMT R3, R82, 0x7632, R3 ;
+        /*2e10*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xa2], R4 ;
+        /*2e20*/                   PRMT R6, R90, 0x7632, R6 ;
+        /*2e30*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x9e], R3 ;
+        /*2e40*/                   PRMT R5, R88, 0x7632, R5 ;
+        /*2e50*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xae], R6 ;
+        /*2e60*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xaa], R5 ;
+        /*2e70*/                   PRMT R70, R96, 0x7632, R70 ;
+        /*2e80*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x60], R52 ;
+        /*2e90*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xba], R70 ;
+        /*2ea0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x64], R54 ;
+        /*2eb0*/                   PRMT R4, R94, 0x7632, R4 ;
+        /*2ec0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x68], R56 ;
+        /*2ed0*/                   PRMT R3, R92, 0x7632, R3 ;
+        /*2ee0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xb6], R4 ;
+        /*2ef0*/                   PRMT R6, R100, 0x7632, R6 ;
+        /*2f00*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xb2], R3 ;
+        /*2f10*/                   PRMT R5, R98, 0x7632, R5 ;
+        /*2f20*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xc2], R6 ;
+        /*2f30*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xbe], R5 ;
+        /*2f40*/                   PRMT R70, R106, 0x7632, R70 ;
+        /*2f50*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x6c], R58 ;
+        /*2f60*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xce], R70 ;
+        /*2f70*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x70], R60 ;
+        /*2f80*/                   PRMT R4, R104, 0x7632, R4 ;
+        /*2f90*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x74], R62 ;
+        /*2fa0*/                   PRMT R3, R102, 0x7632, R3 ;
+        /*2fb0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xca], R4 ;
+        /*2fc0*/                   PRMT R6, R110, 0x7632, R6 ;
+        /*2fd0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xc6], R3 ;
+        /*2fe0*/                   PRMT R5, R108, 0x7632, R5 ;
+        /*2ff0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xd6], R6 ;
+        /*3000*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xd2], R5 ;
+        /*3010*/                   PRMT R70, R116, 0x7632, R70 ;
+        /*3020*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x78], R64 ;
+        /*3030*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xe2], R70 ;
+        /*3040*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x7c], R66 ;
+        /*3050*/                   PRMT R4, R114, 0x7632, R4 ;
+        /*3060*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x80], R68 ;
+        /*3070*/                   PRMT R3, R112, 0x7632, R3 ;
+        /*3080*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xde], R4 ;
+        /*3090*/                   PRMT R6, R120, 0x7632, R6 ;
+        /*30a0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xda], R3 ;
+        /*30b0*/                   PRMT R5, R118, 0x7632, R5 ;
+        /*30c0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xea], R6 ;
+        /*30d0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xe6], R5 ;
+        /*30e0*/                   PRMT R70, R126, 0x7632, R70 ;
+        /*30f0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x86], R7 ;
+        /*3100*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x88], R72 ;
+        /*3110*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x8c], R74 ;
+        /*3120*/                   PRMT R4, R124, 0x7632, R4 ;
+        /*3130*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x90], R76 ;
+        /*3140*/                   PRMT R3, R122, 0x7632, R3 ;
+        /*3150*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xf2], R4 ;
+        /*3160*/                   PRMT R6, R130, 0x7632, R6 ;
+        /*3170*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x94], R78 ;
+        /*3180*/                   PRMT R5, R128, 0x7632, R5 ;
+        /*3190*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x98], R80 ;
+        /*31a0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0x9c], R82 ;
+        /*31b0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xa0], R84 ;
+        /*31c0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xa4], R86 ;
+        /*31d0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xa8], R88 ;
+        /*31e0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xac], R90 ;
+        /*31f0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xb0], R92 ;
+        /*3200*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xb4], R94 ;
+        /*3210*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xb8], R96 ;
+        /*3220*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xbc], R98 ;
+        /*3230*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xc0], R100 ;
+        /*3240*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xc4], R102 ;
+        /*3250*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xc8], R104 ;
+        /*3260*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xcc], R106 ;
+        /*3270*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xd0], R108 ;
+        /*3280*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xd4], R110 ;
+        /*3290*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xd8], R112 ;
+        /*32a0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xdc], R114 ;
+        /*32b0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xe0], R116 ;
+        /*32c0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xe4], R118 ;
+        /*32d0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xe8], R120 ;
+        /*32e0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xec], R122 ;
+        /*32f0*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xee], R3 ;
+        /*3300*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xf0], R124 ;
+        /*3310*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xf4], R126 ;
+        /*3320*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xf6], R70 ;
+        /*3330*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xf8], R128 ;
+        /*3340*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xfa], R5 ;
+        /*3350*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xfc], R130 ;
+        /*3360*/              @!P0 STG.E.NA.U16 desc[UR22][R140.64+0xfe], R6 ;
+        /*3370*/                   ISETP.NE.U32.AND P0, PT, R144.reuse, 0x2, PT ;
+        /*3380*/                   SEL R4, RZ, 0x1, P0 ;
+        /*3390*/                   SEL R144, R144, RZ, P0 ;
+        /*33a0*/                   LOP3.LUT R145, R145, R4, RZ, 0x3c, !PT ;
+        /*33b0*/                   BRA.U UP0, `(.L_x_37) ;
+.L_x_35:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1069
+        /*33c0*/                   BAR.SYNC.DEFER_BLOCKING 0x3, 0x80 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 643
+        /*33d0*/                   ISETP.NE.U32.AND P0, PT, R147, RZ, PT ;
+.L_x_128:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*33e0*/               @P0 EXIT ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1074
+        /*33f0*/                   S2UR UR6, SR_CgaCtaId ;
+        /*3400*/                   ELECT P0, URZ, PT ;
+        /*3410*/                   IMAD.MOV.U32 R0, RZ, RZ, 0x1 ;
+        /*3420*/                   UMOV UR4, 0x40 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1075
+        /*3430*/                   LOP3.LUT R2, R146, 0xffff, RZ, 0xc0, !PT ;
+        /*3440*/                   IMAD.MOV.U32 R3, RZ, RZ, 0xff ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1074
+        /*3450*/                   UVIRTCOUNT.DEALLOC.SMPOOL 0x80 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1075
+        /*3460*/                   IMAD.MOV.U32 R5, RZ, RZ, 0x1 ;
+        /*3470*/                   SHF.R.U32.HI R2, RZ, 0x5, R2 ;
+        /*3480*/                   SHF.L.U32 R3, R3, R2.reuse, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1074
+        /*3490*/               @P0 PRMT R4, R0, 0x7610, R4 ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1075
+        /*34a0*/                   SHF.L.U32 R5, R5, R2, RZ ;
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1074
+        /*34b0*/                   ULEA UR6, UR6, UR4, 0x18 ;
+        /*34c0*/               @P0 STS.U8 [UR6+0x1c], R4 ;
+.L_x_72:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1075
+        /*34d0*/                   NOP ;
+        /*34e0*/                   LDS R0, [UR6+0x14] ;
+        /*34f0*/                   LOP3.LUT R0, R0, R3, RZ, 0xc0, !PT ;
+        /*3500*/                   ISETP.NE.AND P0, PT, R0, R3, PT ;
+        /*3510*/               @P0 BRA `(.L_x_38) ;
+        /*3520*/                   LDS R0, [UR6+0x18] ;
+        /*3530*/                   LOP3.LUT R0, R0, R5, RZ, 0xc0, !PT ;
+        /*3540*/                   ISETP.NE.AND P0, PT, R0, R5, PT ;
+        /*3550*/               @P0 BRA `(.L_x_39) ;
+        /*3560*/                   R2UR UR8, R3 ;
+        /*3570*/                   S2R R2, SR_LANEID ;
+        /*3580*/                   LOP3.LUT R5, RZ, R5, RZ, 0x33, !PT ;
+.L_x_65:
+        /*3590*/                   VOTEU.ANY UR7, UPT, PT ;
+        /*35a0*/                   UFLO.U32 UR7, UR7 ;
+.L_x_66:
+        /*35b0*/                   REDUX UR4, R5 ;
+        /*35c0*/                   ULOP3.LUT UR8, URZ, UR8, URZ, 0x33, !UPT ;
+        /*35d0*/                   IMAD.U32 R0, RZ, RZ, UR8 ;
+.L_x_67:
+        /*35e0*/                   REDUX UR5, R0 ;
+        /*35f0*/                   UTCATOMSWS.AND URZ, UR8 ;
+        /*3600*/                   ISETP.EQ.U32.AND P0, PT, R2, UR7, PT ;
+        /*3610*/                   IMAD.U32 R2, RZ, RZ, UR4 ;
+        /*3620*/                   IMAD.U32 R3, RZ, RZ, UR5 ;
+        /*3630*/               @P0 ATOMS.AND RZ, [UR6+0x14], R3 ;
+        /*3640*/               @P0 ATOMS.AND RZ, [UR6+0x18], R2 ;
+        /*3650*/                   BRA `(.L_x_40) ;
+.L_x_39:
+        /*3660*/                   MOV R2, 0x3680 ;
+        /*3670*/                   CALL.REL.NOINC `($__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc) ;
+        /*3680*/                   BRA `(.L_x_40) ;
+.L_x_38:
+        /*3690*/                   MOV R2, 0x36b0 ;
+        /*36a0*/                   CALL.REL.NOINC `($__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced) ;
+.L_x_40:
+        /*36b0*/                   NOP ;
+.L_x_129:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1411
+        /*36c0*/                   EXIT ;
+.L_x_7:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 859
+        /*36d0*/                   MOV R0, UR9 ;
+.L_x_41:
+        /*36e0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*36f0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3700*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*3710*/              @!P0 BRA `(.L_x_41) ;
+        /*3720*/                   BRA `(.L_x_6) ;
+.L_x_10:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 891
+        /*3730*/                   MOV R0, UR8 ;
+.L_x_42:
+        /*3740*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*3750*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3760*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*3770*/              @!P0 BRA `(.L_x_42) ;
+        /*3780*/                   BRA `(.L_x_43) ;
+.L_x_11:
+        /*3790*/                   MOV R0, UR8 ;
+.L_x_44:
+        /*37a0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*37b0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*37c0*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*37d0*/              @!P0 BRA `(.L_x_44) ;
+        /*37e0*/                   BRA `(.L_x_45) ;
+.L_x_12:
+        /*37f0*/                   MOV R0, UR8 ;
+.L_x_46:
+        /*3800*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*3810*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3820*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*3830*/              @!P0 BRA `(.L_x_46) ;
+        /*3840*/                   BRA `(.L_x_47) ;
+.L_x_13:
+        /*3850*/                   MOV R0, UR8 ;
+.L_x_48:
+        /*3860*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*3870*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3880*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*3890*/              @!P0 BRA `(.L_x_48) ;
+        /*38a0*/                   BRA `(.L_x_49) ;
+.L_x_14:
+        /*38b0*/                   MOV R0, UR8 ;
+.L_x_50:
+        /*38c0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*38d0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*38e0*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*38f0*/              @!P0 BRA `(.L_x_50) ;
+        /*3900*/                   BRA `(.L_x_51) ;
+.L_x_15:
+        /*3910*/                   MOV R0, UR8 ;
+.L_x_52:
+        /*3920*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*3930*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3940*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*3950*/              @!P0 BRA `(.L_x_52) ;
+        /*3960*/                   BRA `(.L_x_53) ;
+.L_x_16:
+        /*3970*/                   MOV R0, UR9 ;
+.L_x_54:
+        /*3980*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x38], R3 ;
+        /*3990*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*39a0*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x38], R3 ;
+        /*39b0*/              @!P0 BRA `(.L_x_54) ;
+        /*39c0*/                   BRA `(.L_x_55) ;
+.L_x_19:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 935
+        /*39d0*/                   MOV R0, UR5 ;
+.L_x_56:
+        /*39e0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x80], R3 ;
+        /*39f0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3a00*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x80], R3 ;
+        /*3a10*/              @!P0 BRA `(.L_x_56) ;
+        /*3a20*/                   BRA `(.L_x_57) ;
+.L_x_23:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 943
+        /*3a30*/                   MOV R0, UR30 ;
+.L_x_58:
+        /*3a40*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ], R3 ;
+        /*3a50*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3a60*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ], R3 ;
+        /*3a70*/              @!P0 BRA `(.L_x_58) ;
+        /*3a80*/                   BRA `(.L_x_22) ;
+.L_x_25:
+        /*3a90*/                   MOV R0, UR31 ;
+.L_x_59:
+        /*3aa0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ], R3 ;
+        /*3ab0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3ac0*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ], R3 ;
+        /*3ad0*/              @!P0 BRA `(.L_x_59) ;
+        /*3ae0*/                   BRA `(.L_x_24) ;
+.L_x_28:
+        /*3af0*/                   MOV R0, UR30 ;
+.L_x_60:
+        /*3b00*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ], R3 ;
+        /*3b10*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3b20*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ], R3 ;
+        /*3b30*/              @!P0 BRA `(.L_x_60) ;
+        /*3b40*/                   BRA `(.L_x_27) ;
+.L_x_30:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 976
+        /*3b50*/                   MOV R0, UR8 ;
+.L_x_61:
+        /*3b60*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R0+URZ+0x80], R3 ;
+        /*3b70*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3b80*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R0+URZ+0x80], R3 ;
+        /*3b90*/              @!P0 BRA `(.L_x_61) ;
+        /*3ba0*/                   BRA `(.L_x_17) ;
+.L_x_36:
+	//## File "~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent.py", line 1053
+        /*3bb0*/                   SYNCS.PHASECHK.TRANS64.TRYWAIT P0, [R142+URZ+0x70], R3 ;
+        /*3bc0*/              @!P0 NANOSLEEP.SYNCS 0x989680 ;
+        /*3bd0*/              @!P0 SYNCS.PHASECHK.TRANS64 P0, [R142+URZ+0x70], R3 ;
+        /*3be0*/              @!P0 BRA `(.L_x_36) ;
+        /*3bf0*/                   BRA `(.L_x_62) ;
+        .type           $__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc,@function
+        .size           $__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc,($__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced - $__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc)
+$__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc:
+        /*3c00*/                   BPT.TRAP 0x1 ;
+        /*3c10*/                   HFMA2 R3, -RZ, RZ, 0, 0 ;
+        /*3c20*/                   RET.REL.NODEC R2 `(kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0) ;
+        .type           $__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced,@function
+        .size           $__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced,(.L_x_131 - $__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced)
+$__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced:
+        /*3c30*/                   BPT.TRAP 0x1 ;
+        /*3c40*/                   MOV R3, 0x0 ;
+        /*3c50*/                   RET.REL.NODEC R2 `(kernel_cutlass_kernel___main__PersistentDenseGemmKernel_object_at__TiledMMA_ThrLayoutVMNK11110000_PermutationMNK____MMAAtom_ThrID10_ShapeMNK12812816_TVLayoutA1128161281128_TVLayoutB112816_0) ;
+.L_x_63:
+        /*3c60*/                   BRA `(.L_x_63);
+        /*3c70*/                   NOP;
+        /*3c80*/                   NOP;
+        /*3c90*/                   NOP;
+        /*3ca0*/                   NOP;
+        /*3cb0*/                   NOP;
+        /*3cc0*/                   NOP;
+        /*3cd0*/                   NOP;
+        /*3ce0*/                   NOP;
+        /*3cf0*/                   NOP;
+.L_x_131:
+
+
+//--------------------- SYMBOLS --------------------------
+
+	.type		.nv.reservedSmem.offset0,@object
+	.size		.nv.reservedSmem.offset0,0x4
+	.type		.nv.reservedSmem.cap,@object
+	.size		.nv.reservedSmem.cap,0x4

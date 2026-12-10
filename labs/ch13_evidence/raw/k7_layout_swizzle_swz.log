@@ -1,0 +1,8 @@
+$ (cd out/dump/k7_layout_swizzle_swz; CUTE_DSL_DUMP_DIR=. ~/scratch/gpu-bible-t114.eXY8AP/venv/bin/python ~/scratch/gpu-bible-t114.eXY8AP/harness/k7_layout_swizzle.py swz)
+base layout        : (32,32):(32,1)
+swizzled layout    : S<5,0,5> o 0 o (32,32):(32,1)
+local_tile (16,16) on gIn tensor, tile (1,0): tensor<ptr<f32, gmem> o (16,16):(32,1)>
+composition        : (8,4):(128,32)
+k7_swz: max abs err vs x.T = 0.0 PASS
+k7_swz: 32x32 fp32 1 CTA/32 threads, per launch us: median 4.93 min 4.86 max 5.98 (7 trials x 200 launches, warmup 1, CUDA events)
+[exit=0]

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c13-svg" viewBox="0 0 860 252" role="img" aria-label="Reading order of this chapter: three correspondence steps from hardware model to CuTe Python line to PTX, SASS and ncu, and the seven kernels in reading order" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <defs>
+    <marker id="c13a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+  </defs>
+  <!-- Top 3 correspondence boxes -->
+  <rect x="16" y="16" width="252" height="74" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="142" y="44" text-anchor="middle" font-size="14" font-weight="700" fill="#111827">① Hardware model</text>
+  <text x="142" y="68" text-anchor="middle" font-size="12" fill="#4b5563">32 SMEM banks · 512 TMEM cols/SM</text>
+
+  <line x1="270" y1="53" x2="300" y2="53" stroke="#4b5563" stroke-width="1.8" marker-end="url(#c13a1)"/>
+
+  <rect x="304" y="16" width="252" height="74" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+  <text x="430" y="44" text-anchor="middle" font-size="14" font-weight="700" fill="#111827">② CuTe Python line</text>
+  <text x="430" y="68" text-anchor="middle" font-size="12" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" fill="#111827">cute.gemm(tiled_mma, …)</text>
+
+  <line x1="558" y1="53" x2="588" y2="53" stroke="#4b5563" stroke-width="1.8" marker-end="url(#c13a1)"/>
+
+  <rect x="592" y="16" width="252" height="74" rx="9" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="718" y="44" text-anchor="middle" font-size="14" font-weight="700" fill="#111827">③ PTX → SASS + ncu</text>
+  <text x="718" y="68" text-anchor="middle" font-size="12" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" fill="#111827">tcgen05.mma → UTCHMMA · µs</text>
+
+  <text x="430" y="118" text-anchor="middle" font-size="12" fill="#4b5563">Line linkage: <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">CUTE_DSL_LINEINFO=1</tspan> emits PTX <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">.loc 1 &lt;line&gt;</tspan> and SASS <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">//## File "…", line &lt;line&gt;</tspan></text>
+
+  <!-- Bottom 7 kernel cards in exact section reading order -->
+  <g font-size="12">
+    <rect x="16" y="140" width="108" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="70" y="163" text-anchor="middle" font-weight="700">K1 add</text>
+    <text x="70" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">TiledCopy (§3)</text>
+
+    <rect x="136" y="140" width="108" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="190" y="163" text-anchor="middle" font-weight="700">K7 swizzle</text>
+    <text x="190" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">S&lt;5,0,5&gt; (§4)</text>
+
+    <rect x="256" y="140" width="114" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="313" y="163" text-anchor="middle" font-weight="700">K2a / K4 TMA</text>
+    <text x="313" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">warp spec. (§5)</text>
+
+    <rect x="382" y="140" width="108" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="436" y="163" text-anchor="middle" font-weight="700">K3 Hopper</text>
+    <text x="436" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">wgmma (§6.1)</text>
+
+    <rect x="502" y="140" width="114" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="559" y="163" text-anchor="middle" font-weight="700">K2a / K2b</text>
+    <text x="559" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">tcgen05 · 2-CTA (§6)</text>
+
+    <rect x="628" y="140" width="102" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="679" y="163" text-anchor="middle" font-weight="700">K5a / K5b</text>
+    <text x="679" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">block FP4 (§6.5)</text>
+
+    <rect x="742" y="140" width="102" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="793" y="163" text-anchor="middle" font-weight="700">K6 FMHA</text>
+    <text x="793" y="182" text-anchor="middle" font-size="10.5" fill="#4b5563">online softmax (§9)</text>
+  </g>
+
+  <line x1="24" y1="216" x2="836" y2="216" stroke="#4b5563" stroke-width="1.5" marker-end="url(#c13a1)"/>
+  <text x="430" y="238" text-anchor="middle" font-size="11.5" fill="#4b5563">Chapter progression: SIMT elementwise → SMEM swizzle → TMA warp-spec → Blackwell tcgen05 / FP4 → FMHA</text>
+</svg>

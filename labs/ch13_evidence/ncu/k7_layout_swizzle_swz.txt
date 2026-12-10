@@ -1,0 +1,121 @@
+$ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section WarpStateStats --metrics l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum,l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum,smsp__inst_executed_op_shared_ld.sum,smsp__inst_executed_op_shared_st.sum -k regex:transpose -c 1 python k7_layout_swizzle.py swz
+==PROF== Connected to process 3640044 (/opt/conda/bin/python3.13)
+base layout        : (32,32):(32,1)
+swizzled layout    : S<5,0,5> o 0 o (32,32):(32,1)
+local_tile (16,16) on gIn tensor, tile (1,0): tensor<ptr<f32, gmem> o (16,16):(32,1)>
+composition        : (8,4):(128,32)
+~/scratch/gpu-bible-t114.eXY8AP/harness/k7_layout_swizzle.py:10: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+==PROF== Profiling "kernel_cutlass_transpose_via_smem_tensorptrf32gmemo3232321_tensorptrf32gmemo3232321_True_0": 0%....50%....100% - 15 passes
+k7_swz: max abs err vs x.T = 0.0 PASS
+k7_swz: 32x32 fp32 1 CTA/32 threads, per launch us: median 50.25 min 49.46 max 57.80 (7 trials x 200 launches, warmup 1, CUDA events)
+==PROF== Disconnected from process 3640044
+[3640044] python3.13@127.0.0.1
+  kernel_cutlass_transpose_via_smem_tensorptrf32gmemo3232321_tensorptrf32gmemo3232321_True_0 (1, 1, 1)x(32, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+    Section: Command line profiler metrics
+    -------------------------------------------------------- ----------- ------------
+    Metric Name                                              Metric Unit Metric Value
+    -------------------------------------------------------- ----------- ------------
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum                        0
+    l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum                        0
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum                           32
+    l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum                           32
+    smsp__inst_executed_op_shared_ld.sum                            inst           32
+    smsp__inst_executed_op_shared_st.sum                            inst           32
+    -------------------------------------------------------- ----------- ------------
+
+    Section: GPU Speed Of Light Throughput
+    ----------------------- ----------- ------------
+    Metric Name             Metric Unit Metric Value
+    ----------------------- ----------- ------------
+    DRAM Frequency                  Ghz         3.97
+    SM Frequency                    Ghz         1.09
+    Elapsed Cycles                cycle         6371
+    Memory Throughput                 %         2.06
+    DRAM Throughput                   %         0.03
+    Duration                         us         5.86
+    L1/TEX Cache Throughput           %        56.19
+    L2 Cache Throughput               %         0.24
+    SM Active Cycles              cycle        14.24
+    Compute (SM) Throughput           %         0.01
+    ----------------------- ----------- ------------
+
+    OPT   This kernel grid is too small to fill the available resources on this device, resulting in only 0.0 full      
+          waves across all SMs. Look at Launch Statistics for more details.                                             
+
+    Section: Warp State Statistics
+    ---------------------------------------- ----------- ------------
+    Metric Name                              Metric Unit Metric Value
+    ---------------------------------------- ----------- ------------
+    Warp Cycles Per Issued Instruction             cycle         6.07
+    Warp Cycles Per Executed Instruction           cycle         6.07
+    Avg. Active Threads Per Warp                                   32
+    Avg. Not Predicated Off Threads Per Warp                       32
+    ---------------------------------------- ----------- ------------
+
+    WRN   The optional metric smsp__pcsamp_sample_count could not be found. Collecting it as an additional metric could 
+          enable the rule to provide more guidance.                                                                     
+
+    Section: Launch Statistics
+    -------------------------------- --------------- ---------------
+    Metric Name                          Metric Unit    Metric Value
+    -------------------------------- --------------- ---------------
+    Block Size                                                    32
+    Cluster Scheduling Policy                           PolicySpread
+    Cluster Size                                                   0
+    Function Cache Configuration                     CachePreferNone
+    Grid Size                                                      1
+    Preferred Cluster Size                                         0
+    Registers Per Thread             register/thread              64
+    Shared Memory Configuration Size           Kbyte          167.94
+    Driver Shared Memory Per Block       Kbyte/block            1.02
+    Dynamic Shared Memory Per Block      Kbyte/block            4.10
+    Static Shared Memory Per Block        byte/block               0
+    # SMs                                         SM             148
+    Stack Size                                                  1024
+    Threads                                   thread              32
+    # TPCs                                                        74
+    Enabled TPC IDs                                              all
+    Uses Green Context                                             0
+    Waves Per SM                                                0.00
+    -------------------------------- --------------- ---------------
+
+    OPT   Est. Speedup: 99.32%                                                                                          
+          The grid for this launch is configured to execute only 1 block, which is less than the GPU's 148              
+          multiprocessors. This can underutilize some multiprocessors. If you do not intend to execute this kernel      
+          concurrently with other workloads, consider reducing the block size to have at least one block per            
+          multiprocessor or increase the size of the grid to fully utilize the available hardware resources. See the    
+          Hardware Model (https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#metrics-hw-model)            
+          description for more details on launch configurations.                                                        
+
+    Section: Occupancy
+    ------------------------------- ----------- ------------
+    Metric Name                     Metric Unit Metric Value
+    ------------------------------- ----------- ------------
+    Max Active Clusters                 cluster            0
+    Max Cluster Size                      block           16
+    Overall GPU Occupancy                     %            0
+    Cluster Occupancy                         %            0
+    Block Limit Barriers                  block           32
+    Block Limit SM                        block           32
+    Block Limit Registers                 block           32
+    Block Limit Shared Mem                block           32
+    Block Limit Warps                     block           64
+    Theoretical Active Warps per SM        warp           32
+    Theoretical Occupancy                     %           50
+    Achieved Occupancy                        %         1.41
+    Achieved Active Warps Per SM           warp         0.91
+    ------------------------------- ----------- ------------
+
+    OPT   Est. Local Speedup: 97.17%                                                                                    
+          The difference between calculated theoretical (50.0%) and measured achieved occupancy (1.4%) can be the       
+          result of warp scheduling overheads or workload imbalances during the kernel execution. Load imbalances can   
+          occur between warps within a block as well as across blocks of the same kernel. See the CUDA Best Practices   
+          Guide (https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#occupancy) for more details on     
+          optimizing occupancy.                                                                                         
+    ----- --------------------------------------------------------------------------------------------------------------
+    OPT   Est. Local Speedup: 50%                                                                                       
+          The 8.00 theoretical warps per scheduler this kernel can issue according to its occupancy are below the       
+          hardware maximum of 16. This kernel's theoretical occupancy (50.0%) is limited by the number of blocks that   
+          can fit on the SM, and the required amount of shared memory.                                                  
+

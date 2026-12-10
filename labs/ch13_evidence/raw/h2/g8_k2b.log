@@ -1,0 +1,297 @@
+=== h2 K2b nat run 1
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1128: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (256, 128), Cluster Shape (M, N): (2, 1)
+2CTA MMA instructions: True
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: True
+Use cold L2: False
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1473: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1474: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1475: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:357: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:358: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:359: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:233: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:279: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1267: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:368: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:524: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/tmp/gpu-bible-t151/g6/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:567: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/space/fleets/gpu-bible/notes/research/b300_ch13/harness/cli_time.py:8: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1678: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+[cli_time] benchmark median-ish avg time = 94.23 us per call (iterations/warmup as given on the command line)
+[cli_time] 1458.6 TFLOP/s  (FLOP=1.374e+11 per call)
+PASS
+[exit=0]
+=== h2 K2b forced6 run 1
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1130: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (256, 128), Cluster Shape (M, N): (2, 1)
+2CTA MMA instructions: True
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: True
+Use cold L2: False
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1475: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1476: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1477: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:359: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:360: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:361: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:233: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:279: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+[h2] forced num_ab_stage = 6
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1269: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:370: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:526: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/tmp/gpu-bible-t151/g6/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:569: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/space/fleets/gpu-bible/notes/research/b300_ch13/harness/cli_time.py:8: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1680: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+[cli_time] benchmark median-ish avg time = 113.11 us per call (iterations/warmup as given on the command line)
+[cli_time] 1215.1 TFLOP/s  (FLOP=1.374e+11 per call)
+PASS
+[exit=0]
+=== h2 K2b nat run 2
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1128: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (256, 128), Cluster Shape (M, N): (2, 1)
+2CTA MMA instructions: True
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: True
+Use cold L2: False
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1473: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1474: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1475: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:357: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:358: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:359: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:233: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:279: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1267: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:368: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:524: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/tmp/gpu-bible-t151/g6/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:567: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/space/fleets/gpu-bible/notes/research/b300_ch13/harness/cli_time.py:8: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1678: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+[cli_time] benchmark median-ish avg time = 94.29 us per call (iterations/warmup as given on the command line)
+[cli_time] 1457.6 TFLOP/s  (FLOP=1.374e+11 per call)
+PASS
+[exit=0]
+=== h2 K2b forced6 run 2
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1130: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (256, 128), Cluster Shape (M, N): (2, 1)
+2CTA MMA instructions: True
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: True
+Use cold L2: False
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1475: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1476: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1477: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:359: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:360: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:361: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:233: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:279: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+[h2] forced num_ab_stage = 6
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1269: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:370: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:526: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/tmp/gpu-bible-t151/g6/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:569: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/space/fleets/gpu-bible/notes/research/b300_ch13/harness/cli_time.py:8: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1680: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+[cli_time] benchmark median-ish avg time = 113.28 us per call (iterations/warmup as given on the command line)
+[cli_time] 1213.3 TFLOP/s  (FLOP=1.374e+11 per call)
+PASS
+[exit=0]
+=== h2 K2b nat run 3
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1128: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (256, 128), Cluster Shape (M, N): (2, 1)
+2CTA MMA instructions: True
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: True
+Use cold L2: False
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1473: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1474: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1475: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:357: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:358: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:359: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:233: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:279: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1267: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:368: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:524: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/tmp/gpu-bible-t151/g6/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:567: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/space/fleets/gpu-bible/notes/research/b300_ch13/harness/cli_time.py:8: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k2/nat.py:1678: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+[cli_time] benchmark median-ish avg time = 94.29 us per call (iterations/warmup as given on the command line)
+[cli_time] 1457.6 TFLOP/s  (FLOP=1.374e+11 per call)
+PASS
+[exit=0]
+=== h2 K2b forced6 run 3
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1130: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (256, 128), Cluster Shape (M, N): (2, 1)
+2CTA MMA instructions: True
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: True
+Use cold L2: False
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1475: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1476: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1477: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:359: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:360: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:361: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:233: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:279: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+[h2] forced num_ab_stage = 6
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1269: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:370: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:526: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/tmp/gpu-bible-t151/g6/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:569: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/space/fleets/gpu-bible/notes/research/b300_ch13/harness/cli_time.py:8: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  us = _orig(*a, **k)
+~/tmp/gpu-bible-t151/h2ch13/k2/forced6.py:1680: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+[cli_time] benchmark median-ish avg time = 113.06 us per call (iterations/warmup as given on the command line)
+[cli_time] 1215.6 TFLOP/s  (FLOP=1.374e+11 per call)
+PASS
+[exit=0]

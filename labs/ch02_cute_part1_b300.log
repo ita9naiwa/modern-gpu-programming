@@ -1,0 +1,34 @@
+=== ENVIRONMENT ===
+Python       : 3.13.5
+PyTorch      : 2.13.0+cu130, CUDA 13.0
+GPU          : NVIDIA B300 SXM6 PC (cc (10, 3))
+cutlass.cute : 4.9.0
+===================
+[PASS] scale_kernel          n=1000000 max|err|=0.0
+[PASS] scale_gs_kernel       n=1000000 max|err|=0.0
+[PASS] extract_ch0_kernel    npix=16384 max|err|=0.0
+[PASS] copy_vec128_kernel    tails (1, 31, 33, 1000, 1000003) bit-exact
+[PASS] peel_copy (+1 offset) n=1000003 head=3 bit-exact
+[BENCH] copy_scalar (CuTe Py): 0.136 ms   3949.8 GB/s  ok
+[BENCH] copy_vec128 (CuTe Py): 0.105 ms   5128.8 GB/s  ok
+[PASS] block_reduce          n=4206649 sum=1051662.25 ref=1051662.25 err=0.0
+[BENCH] smem_tree_reduce(CuTe): 0.142 ms   1894.0 GB/s  rel.err=1.69e-07
+[BENCH] block_reduce (CuTe Py): 0.106 ms   2524.5 GB/s  rel.err=1.54e-07
+[BENCH] read_stride s= 1 (CuTe): 0.0093 ms    901.0 GB/s (footprint   8.0 MiB, x1.00 vs s=1)
+[BENCH] read_stride s= 2 (CuTe): 0.0094 ms    896.2 GB/s (footprint  16.0 MiB, x1.01 vs s=1)
+[BENCH] read_stride s= 4 (CuTe): 0.0091 ms    926.6 GB/s (footprint  32.0 MiB, x0.97 vs s=1)
+[BENCH] read_stride s= 8 (CuTe): 0.0090 ms    933.0 GB/s (footprint  64.0 MiB, x0.97 vs s=1)
+[BENCH] read_stride s=32 (CuTe): 0.0418 ms    200.7 GB/s (footprint 256.0 MiB, x4.49 vs s=1)
+[BENCH] stride_pair s=1 (CuTe): footprint=256.0 MiB  median=0.0631 ms [0.0617, 0.0694]  useful=4251.7 GB/s
+[BENCH] stride_pair s=8 (CuTe): footprint=2048.0 MiB  median=0.3108 ms [0.3074, 0.3144]  useful=863.8 GB/s
+[PASS] hillis_steele_warp    8-lane inc=[2, 7, 8, 12, 15, 21, 21, 23] exc=[0, 2, 7, 8, 12, 15, 21, 21]
+[BENCH] block_scan_hs (CuTe Py): 0.221 ms  max|err|=3.81e-06
+[PASS] scan_blelloch         blocks=64 max|err|=0.0 bsum_err=0.0
+[PASS] atomic_block_reduce   n=4206649 sum=1051662.25 ref=1051662.25
+[BENCH] atomic_naive (CuTe Py): median 1432.7 us [1432.0, 1435.3] total=67108864 (exact)
+[BENCH] atomic_reduce(CuTe Py): median 33.0 us [31.9, 33.8] total=67108864 (exact)
+[BENCH] atomic ratio naive/reduce (CuTe Py) = 43.4x
+[PASS] filter_gt             n=1000003 count=308130 want=308130 multiset-equal=1
+[PASS] sum_bug (aligned)     n=65536 sum=65536
+[PASS] filt_pitched          shape=(512,1000) pitch=4096B (1024 floats) max|err|=0.0
+ALL CH02 CUTE PYTHON CHECKS PASSED

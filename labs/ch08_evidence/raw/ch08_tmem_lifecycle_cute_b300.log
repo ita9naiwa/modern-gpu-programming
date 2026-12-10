@@ -1,0 +1,11 @@
+# Slurm job 7294665 on slurm-b300-134-157 (--qos=xhigh --gres=gpu:b300:1)
+# Command: ~/.local/envs/carbon-b300/bin/python labs/ch08_tmem_lifecycle_cute_b300.py
+Device: NVIDIA B300 SXM6 PC, torch 2.13.0+cu130, cutlass 4.9.0
+[CORRECT] shape 1024x1024x1024: max_abs_err=0.000e+00, wrong=0/1048576 (rows 0-63: 0, rows 64-127: 0)
+  timing 1024x1024x1024 fp16->fp32 (20 trials, 5 warmup): median 27.9 us [min 26.7, max 36.6] -> 76.9 TFLOP/s
+[BUG(accum kblk!=0)] shape 1024x1024x1024: max_abs_err=2.910e+02, wrong=1041829/1048576 (rows 0-63: 520906, rows 64-127: 520923)
+[FIXED(warps2..5 q=warp%4)] shape 1024x1024x1024: max_abs_err=0.000e+00, wrong=0/1048576 (rows 0-63: 0, rows 64-127: 0)
+[BUG(warps2..5 w=warp-4)] shape 1024x1024x1024: max_abs_err=1.264e+04, wrong=524288/1048576 (rows 0-63: 0, rows 64-127: 524288)
+[CORRECT] shape 4096x4096x4096: max_abs_err=0.000e+00, wrong=0/16777216 (rows 0-63: 0, rows 64-127: 0)
+  timing 4096x4096x4096 fp16->fp32 (20 trials, 5 warmup): median 331.8 us [min 330.1, max 335.2] -> 414.2 TFLOP/s
+ALL CHECKS PASSED

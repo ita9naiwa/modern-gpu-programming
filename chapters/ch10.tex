@@ -1,0 +1,2115 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch10_triton_inductor_fusion.html; hand-edited afterwards.
+\chapter{Kernel Fusion, Triton, torch.compile \& Custom Autograd Ops}\label{ch10}
+
+\begin{chapterlead}
+Chapters 7 to 9 pushed matrix multiplication onto Tensor Cores, TMA pipelines, and TMEM; surrounding every GEMM, however, sit normalization, positional, and activation chains—RMSNorm + Residual, RoPE, SwiGLU, and AdaLN—that perform barely 1 FLOP per byte moved.
+Because HBM (high-bandwidth memory) transfers set their run time, eliminating intermediate tensor round trips delivers the primary speedup.
+This chapter counts those bytes, implements single-pass fused kernels in CuTe Python alongside Triton and \texttt{torch.compile}, captures launch-bound decode chains in \texttt{torch.cuda.CUDAGraph}, connects custom kernels to PyTorch training via \texttt{torch.library.custom\_op} and \texttt{torch.autograd.Function}, and establishes an evidence-driven framework ladder.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Count unfused and fused HBM reads and writes across an operator chain, and explain why memory-bound speedup equals the byte ratio.
+\item Derive the byte ratios of RMSNorm+Residual, RoPE, SwiGLU, and AdaLN (2.0×, 2.75×, 2.67×, 2.5×), and quantify the three regimes where speedup diverges: launch-bound decode (cured with fusion + \texttt{torch.cuda.CUDAGraph}), register-overflowing rows, and compute-bound GEMM epilogues.
+\item Write a row-wise fused Triton kernel using program instances, masked \texttt{tl.load}/\texttt{tl.store}, \texttt{tl.constexpr}, \texttt{num\_warps}, and \texttt{num\_stages}, distinguishing compiler-automated choices from manual limits.
+\item Trace the \texttt{torch.compile} pipeline (TorchDynamo → AOTAutograd → TorchInductor), guards, graph breaks, recompilations, and compile modes to predict fusion boundaries.
+\item Bridge a CuTe Python or Triton kernel into training with \texttt{torch.autograd.Function} and \texttt{torch.library.custom\_op} (return arity, \texttt{save\_for\_backward}, \texttt{register\_fake}), verify forward and backward against a float64 reference, and climb the ladder PyTorch → \texttt{torch.compile} → Triton → CuTe Python (CuTe DSL) only with measured evidence.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{How to read the numbers in this chapter}
+Model times come from compulsory HBM traffic (\texttt{labs/ch10\_fused\_rmsnorm\_triton.py}, verified on CPU) on the reference NVIDIA B300 (CC 10.3, SM103; 8 TB/s vendor HBM bandwidth × 0.8 assumed efficiency = 6.4 TB/s effective), ignoring L2 hits unless noted; measured B300 runs appear in “Measured: this lab on NVIDIA B300”.
+\textbf{CUDA Graph} (\texttt{torch.cuda.CUDAGraph}) captures a sequence of GPU kernel launches once and replays them with a single host submission (section~\ref{ch10:three-cases-where-the-gain-differs-f}; extended to multi-GPU serving in \xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}).
+\end{callout}
+
+\begin{callout}{Earlier chapters and terms you need first}
+\textbf{Prerequisites:} Roofline, arithmetic intensity, ridge point, launch overhead, and occupancy (Chapter 1); CuTe \texttt{Layout} algebra, \texttt{local\_tile}, and \texttt{SmemAllocator} (Chapter 2); 128-bit vectorized \texttt{CopyUniversalOp}, \texttt{make\_tiled\_copy\_tv}, and \texttt{warp\_reduction\_sum} (Chapter 3); PTX/SASS inspection and register spills (Chapter 4); CUDA Event timing and \texttt{nsys}/\texttt{ncu} profiling (Chapter 5); and GEMM tiling, TMA, and \texttt{tcgen05} pipelines (Chapters 7–9).
+\textbf{Fusion} merges multiple operators into one kernel.
+\begin{itemize}
+\item \emph{RMSNorm} / \emph{residual connection}: row-wise scaling by inverse root mean square, paired with adding a layer’s input shortcut to its output.
+\item \emph{RoPE} (rotary position embedding): position encoding that rotates paired query and key coordinates.
+\item \emph{SwiGLU}: FFN (feed-forward network) activation $\operatorname{SiLU}(g) \odot u$, where $\operatorname{SiLU}(x) = x \sigma(x)$.
+\item \emph{AdaLN} (adaptive LayerNorm): LayerNorm (subtract mean, divide by standard deviation) modulated by conditioning scale and shift (e.g., diffusion timestep).
+\item \emph{SDPA}: \texttt{torch.nn.functional.scaled\_dot\_product\_attention}, PyTorch’s fused attention dispatcher (whose online-softmax kernels are derived next in \xref{ch09:memory-bound}{Chapter 11, section 1}).
+\item \emph{register spill} / \emph{epilogue} / \emph{dispatcher}: eviction of excess registers to local memory (Chapters 1, 4); post-accumulator GEMM bias/activation stage (Chapter 7); and PyTorch’s operator-to-kernel routing layer.
+\end{itemize}
+\end{callout}
+
+\section{The core of fusion: remove the HBM round trip}\label{ch10:fusion}
+
+Recall the Roofline (Chapter 1): an elementwise operator with arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) near 1 FLOP/B sits far below B300’s 281.25 FLOP/B BF16 Tensor Core ridge point (2250 TFLOP/s ÷ 8 TB/s).
+Its run time is $t \approx \text{Bytes} / (\eta B_{\text{peak}})$, so cutting byte traffic is the only lever.
+
+PyTorch eager executes Python line by line, launching one kernel per operator.
+Each intermediate tensor written by one kernel and consumed only by the next incurs a redundant HBM write plus read (two transfers); fusing the chain into a single kernel keeps intermediates in registers and eliminates that round trip.
+
+\begin{callout}{Register residency vs.\ HBM round trips: a four-element trace}
+Registers sit directly alongside the SM execution units, whereas off-chip HBM (Chapter 1) costs hundreds of cycles and consumes limited memory bandwidth on every load and store.
+Materializing intermediate results to HBM stalls the SMs on DRAM transfers; fusion keeps intermediates live in registers across the entire operator chain and writes only final outputs to HBM.
+
+\textbf{Four-element trace:} For $D = 4$ BF16 elements (2 B each) computing \texttt{y = (x + r) × 2}, unfused step ① \texttt{t = x + r} transfers 12 elements (read 4 $x$, 4 $r$; write 4 $t$) and step ② \texttt{y = t × 2} transfers 8 (read 4 $t$, write 4 $y$), totaling \textbf{20} element transfers.
+Fused into one kernel, reading 4 $x$ and 4 $r$ and writing 4 $y$ totals \textbf{12}—eliminating the 8 transfers (4 writes + 4 reads) of temporary $t$.
+
+\textbf{Compute utilization:} At 1 FLOP/B and 8 TB/s HBM, B300 sustains at most 8 TB/s × 1 FLOP/B = 8 TFLOP/s on CUDA cores—10.7\% of the 75 TFLOP/s FP32 peak, leaving $\sim 89\%$ of FP32 compute idle while waiting on HBM.
+\end{callout}
+
+A fused kernel reads external inputs once, holds intermediates in registers (0 intermediate HBM bytes), and writes only external outputs: \textbf{fused HBM bytes = external input reads + external output writes} ($B_{\text{fused}} = \sum B_{\text{in,ext}} + \sum B_{\text{out,ext}}$).
+Over-fusing—such as forcing a wide reduction behind a large GEMM—exhausts registers and triggers local-memory spills, so fuse to eliminate large intermediate HBM round trips without degrading occupancy or spilling.
+
+\begin{formula}
+unfused bytes $= \sum_{k} (B_{\text{read},k} + B_{\text{write},k})$ \quad|\quad fused bytes $= \sum B_{\text{in,ext}} + \sum B_{\text{out,ext}}$\\
+$\text{runtime} \approx N_{\text{kernels}} \cdot t_{\text{launch}} + \dfrac{\text{bytes}}{\eta \cdot B_{\text{peak}}}$ \quad|\quad $\text{expected speedup} = \dfrac{t_{\text{unfused}}}{t_{\text{fused}}}$ (equals $B_{\text{unfused}} / B_{\text{fused}}$ when memory-bound and launch cost is ignored)
+\end{formula}
+
+Unfused traffic sums reads and writes across every operator, whereas fused traffic counts only tensors crossing the chain boundary.
+Dividing bytes by effective bandwidth ($\eta B_{\text{peak}}$, e.g.\ $\eta = 0.8$ for 80\% of nominal HBM peak) yields transfer time in seconds; adding fixed per-kernel launch cost $N_{\text{kernels}} t_{\text{launch}}$ (section~\ref{ch10:three-cases-where-the-gain-differs-f}(a)) gives total runtime, and when launch cost is negligible at matched $\eta B_{\text{peak}}$, bandwidth cancels to leave the byte ratio.
+
+\subsection{RMSNorm + Residual: count the operators one by one}\label{ch10:rmsnorm-residual-count-the-operators}
+
+Consider the Transformer post-block chain at $M = 8192$ tokens and hidden size $D = 8192$ in BF16 (2 B/element), where one $M \times D$ tensor is $8192 \times 8192 = 67,108,864 = 2^{26}$ elements = \textbf{134,217,728 B = 128 MiB} (1 MD):
+① residual add $h = x + r$; ② row reduction $\text{ms} = \frac{1}{D}\sum_{j=0}^{D-1} h_j^2$; ③ row normalization $n = h / \sqrt{\text{ms} + \varepsilon}$ (with row inverse RMS $\text{rstd} = (\text{ms} + \varepsilon)^{-1/2}$); and ④ weight scale $y = n \odot w$, returning both \texttt{y} and the next residual stream \texttt{h}.
+
+\begin{tablewrap}
+\begin{tabular}{llll}
+\toprule
+\textbf{Kernel (grouped operators)} & \textbf{Reads (elements)} & \textbf{Writes (elements)} & \textbf{Sum (elements)} \\
+\midrule
+① \texttt{h = x + r} & x, r (2MD) & h (1MD) & 3MD \\
+② \texttt{ms = mean($h^{2}$)} & h (1MD) & ms (M values, small) & 1MD + M \\
+③ \texttt{n = h · rsqrt(ms+eps)} & h (1MD), ms (M values) & n (1MD) & 2MD + M \\
+④ \texttt{y = n · w} & n (1MD), w (D values) & y (1MD) & 2MD + D \\
+\textbf{unfused total} & \multicolumn{2}{l}{} & \textbf{8MD + 2M + D} \\
+\textbf{fused (1 kernel)} & x, r (2MD), w (D) & y, h (2MD) & \textbf{4MD + D} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+(Eager PyTorch actually dispatches seven kernels—traced step by step in Practice~\ref{ch10:p01} below—though the $M$-element \texttt{eps}/\texttt{rsqrt} ops add negligible traffic.)
+Summing the four stages gives $3 + 1 + 2 + 2 = 8$ tensor sweeps plus vector terms ($8MD + 2M + D$), whereas one fused kernel reads $x, r, w$ and writes $y, h$ ($4MD + D$): fusion eliminates the two re-reads of $h$ in ②–③ ($2MD$) and the write/read round trip of $n$ across ③–④ ($2MD$), while keeping the single write of $h$ required by the downstream residual stream.
+
+\dualfigure{ch10-fig01}{Unfused four-kernel Add + RMSNorm vs.\ single-CTA-per-row fusion at $M = D = 8192$ BF16. Blue arrows denote HBM reads and red arrows denote HBM writes; keeping intermediates in SM registers cuts HBM traffic $2.0\times$ ($167.8 \to 83.9\text{ µs}$ on B300; small vectors \texttt{ms} and \texttt{w} omitted).}
+
+In decimal SI ($1\text{ GB} = 10^{9}\text{ B}$, 7.4\% smaller than $1\text{ GiB} = 2^{30}\text{ B}$), the unfused chain transfers $8 \times 67,108,864 = 536,870,912$ tensor elements plus $2 \times 8192 + 8192 = 24,576$ vector elements = 536,895,488 elements = \textbf{1,073,790,976 B ≈ 1.074 GB ≈ 1024 MiB} ($1.0738 \times 10^{9}\text{ B}$).
+The fused kernel transfers $4 \times 67,108,864 + 8192 = 268,443,648$ elements = \textbf{536,887,296 B ≈ 0.537 GB ≈ 512 MiB} ($0.5369 \times 10^{9}\text{ B}$), a byte ratio of 2.00003 ($\approx 2.0\times$).
+
+At B300’s $0.8 \times 8\text{ TB/s} = 6.4\text{ TB/s} = 6.4 \times 10^{12}\text{ B/s}$ model bandwidth (close to B300’s 6221.7 GB/s measured copy rate; profile real kernels via Nsight Compute \texttt{ncu} SpeedOfLight DRAM Throughput in \xref{ch11:ncu}{Chapter 5, section 3}), unfused execution takes $1.0738 \times 10^{9}\text{ B} \div 6.4 \times 10^{12}\text{ B/s} = 1.678 \times 10^{-4}\text{ s} = \textbf{167.8 µs}$ ($1\text{ µs} = 10^{-6}\text{ s}$) and fused takes \textbf{83.9 µs}.
+On H100 ($3.35\text{ TB/s} \times 0.8 = 2.68\text{ TB/s}$), times are 400.7 µs → 200.3 µs—the identical 2.0× ratio because bandwidth cancels.
+
+\begin{practice}{2}{A 130 µs “accurate” RMSNorm: the HBM cost of one float() line}
+\label{ch10:p01}
+The training team wrote this reference function.
+It casts the values to FP32 with \texttt{.float()} for numerical safety.
+Its inputs \texttt{x, r, w} and its outputs \texttt{y, h} are BF16.
+
+A timeline profile from Nsight Systems (\texttt{nsys}, a timeline profiler) shows that this one function takes \textbf{130 µs} on a B300.
+Assume M = 4096 tokens and D = 4096, which are made-up numbers.
+The team lead says: “Section~\ref{ch10:rmsnorm-residual-count-the-operators} says fusion gives 2×, so the fused version will take 65 µs.”
+
+\begin{lstlisting}[language=Python,title={add\_norm\_ref.py · reference implementation}]
+def add_norm_ref(x, r, w, eps=1e-6):                 # x, r, w : bf16
+    h = x + r                                          # bf16
+    hf = h.float()                                     # fp32 copy
+    n = hf * torch.rsqrt(hf.pow(2).mean(-1, keepdim=True) + eps)
+    y = (n * w.float()).to(x.dtype)                    # back to bf16
+    return y, h
+\end{lstlisting}
+
+(a) Count the HBM bytes that each eager kernel reads and writes, with one kernel per operation.
+Skip the small vectors of M or D elements.
+
+(b) Count the bytes of one fused kernel that does the same work.
+Count only its inputs and outputs, because the FP32 values stay in registers.
+Then find its B300 time at an achieved efficiency of 0.8.
+
+(c) Build an unfused chain in all BF16, as in section~\ref{ch10:rmsnorm-residual-count-the-operators}, and compare its bytes with the reference.
+By what factor does the cast to FP32 raise the traffic?
+
+(d) Test whether the byte model explains the measured 130 µs.
+Then say why the team lead’s 65 µs guess is wrong.
+
+\begin{solution}
+The lead guesses 65 µs, which is half of 130 µs.
+That guess assumes an all-BF16 chain, but this function computes in FP32, so its intermediate tensors are larger.
+
+Start by counting the bytes that each kernel reads from and writes to HBM. Count in B/element first, then multiply by the element count at the end.
+
+\textbf{(a) Byte count of each kernel.} In eager mode, each operator is one kernel that reads its inputs from HBM and writes its result to HBM.
+
+The \texttt{.float()} call is a kernel too, and it writes a new FP32 tensor to HBM.
+
+MD is the element count of one M × D tensor, so MD = 4096 × 4096 = 16,777,216 elements.
+The table gives its costs in B/element.
+
+A BF16 element takes 2 B, and an FP32 element takes 4 B. Multiply the table total (46 B/element) by MD to get the total in B.
+
+\begin{tablewrap}
+\begin{tabular}{lllr}
+\toprule
+\textbf{Kernel} & \textbf{Reads (B/element)} & \textbf{Writes (B/element)} & \textbf{Sum (B/element)} \\
+\midrule
+① \texttt{h = x + r} & x, r: 2 + 2 & h (BF16): 2 & 6 \\
+② \texttt{hf = h.float()} & h: 2 & hf (FP32): 4 & 6 \\
+③ \texttt{hf.pow(2)} & hf: 4 & sq (FP32): 4 & 8 \\
+④ \texttt{.mean(-1)} & sq: 4 & M elements (not counted) & 4 \\
+⑤ \texttt{hf * rsqrt(ms+eps)} & hf: 4 & n (FP32): 4 & 8 \\
+⑥ \texttt{n * w.float()} & n: 4 & nw (FP32): 4 & 8 \\
+⑦ \texttt{.to(bf16)} & nw: 4 & y (BF16): 2 & 6 \\
+\multicolumn{3}{l}{\textbf{Total}} & \textbf{46} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{The total is 46 B/element.} Add the Sum column: 6 + 6 + 8 + 4 + 8 + 8 + 6 = 46 B/element.
+Over all 16,777,216 elements, that is 46 B/element × 16,777,216 elements = \textbf{771,751,936 B ≈ 0.772 GB (736 MiB)} (1 GB = $10^{9}$ B).
+
+The \texttt{ms + eps} and \texttt{rsqrt} steps touch only M elements, so their traffic is tiny and the table leaves them out.
+
+\textbf{(b) The fused kernel.} Only x and r are read from HBM, and only y and h are written to HBM.
+
+Registers hold the intermediate tensors hf, sq, n, and nw, so their FP32 values never reach HBM.
+
+Two inputs of 2 B each, x and r, are read.
+Two outputs of 2 B each, y and h, are written.
+The sum is 8 B/element, so the total is 8 B/element × 16,777,216 elements = \textbf{134,217,728 B}.
+
+Time equals bytes divided by effective bandwidth.
+Here the effective bandwidth is 0.8 × 8 TB/s = 6.4 TB/s = 6.4×$10^{12}$ B/s, where 0.8 is the efficiency this chapter assumes.
+
+Fused, the time is 134,217,728 B ÷ 6.4×$10^{12}$ B/s = \textbf{20.97 µs}.
+Unfused, it is 771,751,936 B ÷ 6.4×$10^{12}$ B/s = \textbf{120.59 µs}.
+The byte ratio is 46 ÷ 8 = \textbf{5.75}.
+
+\textbf{(c) Compare with an all-BF16 chain.} The factor from the cast depends on the baseline, so this solution uses two baselines.
+
+The section~\ref{ch10:rmsnorm-residual-count-the-operators} model has four stages and moves 8MD elements, which is 16 B/element × 16,777,216 elements = 268,435,456 B (41.94 µs at 6.4 TB/s).
+The reference code moves 46 B/element, so the ratio is 46 ÷ 16 = \textbf{2.875×}.
+
+Now split the same code into kernels, all in BF16.
+Each tensor is then 2 B per element, and the code has no \texttt{.float()} call.
+
+The add kernel moves 6 B/element, because it reads x and r and writes h.
+The pow kernel moves 4, because it reads h and writes sq.
+The mean kernel moves 2, because it reads sq and its result is ignored.
+
+The norm moves 4 B/element, because it reads h and writes n.
+The weight multiply moves 4 B/element, because it reads n and writes y.
+The sum is 6 + 4 + 2 + 4 + 4 = 20 B/element, so the ratio is 46 ÷ 20 = \textbf{2.3×}.
+
+The price of FP32 is therefore paid in bytes, not in arithmetic.
+Each FP32 intermediate tensor that goes to HBM adds bytes, and those bytes set the run time.
+
+\textbf{(d) The 130 µs and the lead’s guess.} Test the byte model with a rate: how fast did the function move its bytes in 130 µs?
+
+130 µs = 1.30×$10^{-4}$ s.
+The effective rate is 771,751,936 B ÷ 1.30×$10^{-4}$ s = 5.94×$10^{12}$ B/s, or 5.94 TB/s.
+The vendor peak is 8×$10^{12}$ B/s, so the efficiency is 5.94 TB/s ÷ 8 TB/s = \textbf{0.742}.
+
+At the assumed efficiency of 0.8, the model predicts 120.59 µs (771,751,936 B ÷ 6.4 TB/s), which is close to the measured 130 µs.
+So the byte model explains the timing.
+The function is memory-bound, and its cost comes from a large byte count, not from hidden waste.
+
+This is the bandwidth term only.
+Adding the 5 µs launch overhead of the preamble to each of the seven eager kernels gives 120.59 + 35 = 155.6 µs, above the measurement.
+The measurement would then need 771,751,936 B ÷ (130 µs − 35 µs) = 8.12 TB/s, which is over the 8 TB/s vendor peak.
+So the launch term does not add to this timeline in series.
+
+The lead took the 2× from the BF16 chain in section~\ref{ch10:rmsnorm-residual-count-the-operators}, which moves 16 B/element.
+The real baseline is 46 B/element, so the fused version takes about 20.97 µs (134,217,728 B ÷ 6.4 TB/s).
+The real gain is 130 µs ÷ 20.97 µs ≈ \textbf{6.2×}.
+
+Against the all-BF16 baseline, the gain is only 2×. The baseline you choose sets the size of the gain.
+
+\textbf{Check.} Unfused, the chain moves 46 B/element, or 771,751,936 B. Fused, it moves 8 B/element, or 134,217,728 B.
+
+The all-BF16 chain moves 16 B/element, or 268,435,456 B, and the split BF16 chain moves 20 B/element, or 335,544,320 B. Against the 46 B/element reference, the ratios are 5.75 for the fused kernel, 2.875 for the section~\ref{ch10:rmsnorm-residual-count-the-operators} chain, and 2.3 for the split chain.
+
+At 6.4 TB/s, the times are 120.59 µs for 46 B/element, 41.94 µs for 16 B/element, and 20.97 µs for the fused 8 B/element.
+Solving backward from the measured 130 µs gives an efficiency of 0.742.
+
+\textbf{Common wrong turns.} ① Some readers assume \texttt{.float()} costs nothing, because it changes only the dtype.
+It is a kernel, and it writes a new tensor.
+
+② Counting every intermediate tensor as BF16 gives 16 B/element, which is too low for this function.
+
+③ Assuming that the fused kernel also pays for FP32 traffic is wrong.
+FP32 values stay in registers, so they add no HBM bytes.
+
+\end{solution}
+
+\end{practice}
+
+\subsection{Single-pass fused Add + RMSNorm in CuTe Python}\label{ch10:cute-fusion}
+
+Before examining Triton’s block-level programming model, express the single-pass fused Add + RMSNorm chain directly in CuTe Python (\texttt{labs/ch10\_cute\_fusion\_b300.py}), combining \texttt{local\_tile} and \texttt{SmemAllocator} from Chapter 2 with the 128-bit vectorized \texttt{CopyUniversalOp} + \texttt{make\_tiled\_copy\_tv} and \texttt{warp\_reduction\_sum} patterns from Chapter 3.
+Each 256-thread CTA processes one row in 2,048-element tiles (\texttt{VEC = 8} BF16 elements = 16 B per thread), keeps the rounded BF16 residual sum \texttt{h} live in registers (\texttt{rH\_cache}) to avoid re-reading \texttt{h} from HBM, and reduces across warps through an 8-float SMEM buffer:
+
+\begin{lstlisting}[language=Python,title={fused\_add\_rmsnorm\_cute.py · CuTe Python single-pass kernel (labs/ch10\_cute\_fusion\_b300.py) · runs on B300}]
+BLOCK_THREADS, NUM_WARPS, VEC = 256, 8, 8
+TILE_COLS = BLOCK_THREADS * VEC  # 2048 BF16 elements per vectorized tile
+
+@cute.kernel
+def _fused_add_rmsnorm_1pass_kernel(
+    mX: cute.Tensor, mR: cute.Tensor, mW: cute.Tensor,
+    mY: cute.Tensor, mH: cute.Tensor, mRstd: cute.Tensor,
+    tiled_copy: cute.TiledCopy, D: cutlass.Int32, eps: cutlass.Float32,
+    NUM_TILES: cutlass.Constexpr[int],
+):
+    tid, _, _ = cute.arch.thread_idx()
+    row, _, _ = cute.arch.block_idx()
+    lane, warp = cute.arch.lane_idx(), cute.arch.warp_idx()
+    smem = cutlass.memory.SmemAllocator()
+    sWarp = smem.allocate_tensor(cutlass.Float32, cute.make_layout((NUM_WARPS,)), byte_alignment=16)
+    thr_copy = tiled_copy.get_slice(tid)
+    cId = cute.make_identity_tensor(mX.shape)
+    rH_cache = cute.make_rmem_tensor(cute.make_layout((NUM_TILES, VEC)), cutlass.BFloat16)
+    t0 = thr_copy.partition_S(cute.local_tile(mX, (1, TILE_COLS), (row, 0)))
+    rX, rR, rW, rY, rH_tmp = (cute.make_fragment_like(t0) for _ in range(5))
+    pred = cute.make_rmem_tensor(t0.shape, cutlass.Boolean)
+
+    local_sq = cutlass.Float32(0.0)
+    for t in cutlass.range_constexpr(NUM_TILES):
+        tXgX = thr_copy.partition_S(cute.local_tile(mX, (1, TILE_COLS), (row, t)))
+        tRgR = thr_copy.partition_S(cute.local_tile(mR, (1, TILE_COLS), (row, t)))
+        tHgH = thr_copy.partition_D(cute.local_tile(mH, (1, TILE_COLS), (row, t)))
+        if (t + 1) * TILE_COLS <= D:                 # full tile: unpredicated 128-bit LDG/STG
+            cute.copy(tiled_copy, tXgX, rX)
+            cute.copy(tiled_copy, tRgR, rR)
+            for j in cutlass.range_constexpr(VEC):
+                hq = cutlass.BFloat16(cutlass.Float32(rX[j]) + cutlass.Float32(rR[j]))
+                rH_tmp[j], rH_cache[t, j] = hq, hq
+                hf = cutlass.Float32(hq)
+                local_sq = local_sq + hf * hf
+            cute.copy(tiled_copy, rH_tmp, tHgH)
+        else:                                        # partial tail tile: predicated copy
+            tCgC = thr_copy.partition_S(cute.local_tile(cId, (1, TILE_COLS), (row, t)))
+            for j in cutlass.range_constexpr(VEC):
+                pred[j] = cute.elem_less(tCgC[j], (row + 1, D))
+            cute.copy(tiled_copy, tXgX, rX, pred=pred)
+            cute.copy(tiled_copy, tRgR, rR, pred=pred)
+            for j in cutlass.range_constexpr(VEC):
+                if pred[j]:
+                    hq = cutlass.BFloat16(cutlass.Float32(rX[j]) + cutlass.Float32(rR[j]))
+                    rH_tmp[j], rH_cache[t, j] = hq, hq
+                    hf = cutlass.Float32(hq)
+                    local_sq = local_sq + hf * hf
+            cute.copy(tiled_copy, rH_tmp, tHgH, pred=pred)
+
+    warp_sq = cute.arch.warp_reduction_sum(local_sq)
+    if lane == 0:
+        sWarp[warp] = warp_sq
+    cute.arch.sync_threads()
+    if warp == 0:
+        v = sWarp[lane] if lane < NUM_WARPS else cutlass.Float32(0.0)
+        row_sq = cute.arch.warp_reduction_sum(v)
+        if lane == 0:
+            rstd = cute.math.rsqrt(row_sq / cutlass.Float32(D) + eps)
+            sWarp[0], mRstd[row] = rstd, rstd
+    cute.arch.sync_threads()
+
+    rstd = sWarp[0]
+    for t in cutlass.range_constexpr(NUM_TILES):
+        tWgW = thr_copy.partition_S(cute.local_tile(mW, (1, TILE_COLS), (0, t)))
+        tYgY = thr_copy.partition_D(cute.local_tile(mY, (1, TILE_COLS), (row, t)))
+        if (t + 1) * TILE_COLS <= D:
+            cute.copy(tiled_copy, tWgW, rW)
+            for j in cutlass.range_constexpr(VEC):
+                rY[j] = cutlass.BFloat16(cutlass.Float32(rH_cache[t, j]) * rstd * cutlass.Float32(rW[j]))
+            cute.copy(tiled_copy, rY, tYgY)
+        else:
+            tCgC = thr_copy.partition_S(cute.local_tile(cId, (1, TILE_COLS), (row, t)))
+            for j in cutlass.range_constexpr(VEC):
+                pred[j] = cute.elem_less(tCgC[j], (row + 1, D))
+            cute.copy(tiled_copy, tWgW, rW, pred=pred)
+            for j in cutlass.range_constexpr(VEC):
+                if pred[j]:
+                    rY[j] = cutlass.BFloat16(cutlass.Float32(rH_cache[t, j]) * rstd * cutlass.Float32(rW[j]))
+            cute.copy(tiled_copy, rY, tYgY, pred=pred)
+\end{lstlisting}
+
+On NVIDIA B300 (\texttt{labs/ch10\_cute\_fusion\_b300.log}, same 10-warmup / $11 \times 20$-call CUDA-event harness as section~\ref{ch10:b300-measured}), this CuTe Python kernel achieves \textbf{27.56 µs} (4,870.3 GB/s effective) at $4096 \times 4096$—faster than the Triton lab kernel’s 32.32 µs—and \textbf{94.01 µs} (5,711.1 GB/s effective) at $8192 \times 8192$ (10.5× faster than unfused eager and 1.25× faster than \texttt{add + F.rms\_norm}).
+
+\subsection{RoPE, SwiGLU, AdaLN}\label{ch10:rope-swiglu-adaln}
+
+Applying section~\ref{ch10:rmsnorm-residual-count-the-operators}’s boundary accounting to four more transformer chains:
+\begin{itemize}
+\item \textbf{RoPE (Hugging Face expanded form):} Materializing \texttt{rotate\_half(x)} ($x \to xr$: $2MD$) and reading $M \times D$ expanded \texttt{cos}/\texttt{sin} across $x \cdot \cos \to a$ ($3MD$), $xr \cdot \sin \to b$ ($3MD$), and $a + b \to \text{out}$ ($3MD$) totals $11MD$, vs.\ $4MD$ fused (read $x, \cos, \sin$, write $\text{out}$) = \textbf{2.75×} (broadcasting a head-dimension table changes the baseline; Practice~\ref{ch10:p02}).
+\item \textbf{SwiGLU} ($y = \operatorname{SiLU}(g) \odot u$ with $\operatorname{SiLU}(g) = g \sigma(g)$ at FFN width $F$): Splitting SiLU into \texttt{sigmoid} ($g \to sg$: $2MF$), \texttt{mul} ($g \cdot sg \to s$: $3MF$), and \texttt{mul} ($s \cdot u \to y$: $3MF$) totals $8MF$ vs.\ $3MF$ fused (read $g, u$, write $y$) = $8/3 \approx \textbf{2.67×}$ (or $5MF$ unfused $\to 5/3 \approx 1.67\times$ if \texttt{F.silu} is already fused into $2 + 3 = 5MF$).
+\item \textbf{AdaLN} ($y = \operatorname{LN}(x) \odot (1 + \text{scale}) + \text{shift}$): Assuming batch size 1 so broadcast \texttt{scale} and \texttt{shift} have length $D$, statistics + normalize + modulate move $5MD + 4M + 2D$ unfused vs.\ $2MD + 2D$ fused $\approx \textbf{2.5×}$ (with per-token $M \times D$ scale/shift, $7MD + 4M$ vs.\ $4MD = 1.75\times$).
+\item \textbf{Norm $\to$ +Residual $\to$ SiLU} (\texttt{n = RMSNorm(x)}, \texttt{h = n + r}, \texttt{y = SiLU(h)}, returning \texttt{y} only): Three kernels move $2MD$ (\texttt{x} $\to$ \texttt{n}) + $3MD$ (\texttt{n, r} $\to$ \texttt{h}) + $2MD$ (\texttt{h} $\to$ \texttt{y}) = $7MD$ ($896\text{ MiB}$, $146.8\text{ µs}$ on B300), vs.\ $3MD$ fused (read \texttt{x, r}, write \texttt{y}: $384\text{ MiB}$, $62.9\text{ µs}$) = $7/3 \approx \textbf{2.33×}$.
+\end{itemize}
+
+\begin{callout}{Count the three chains yourself: rotate\_half and why 11MD}
+\textbf{RoPE rotation:} Pairing coordinate $i$ with $i + h$ ($h = \text{head\_dim}/2$) at position angle $\theta \propto \texttt{pos}$ gives $(x_i \cos\theta - x_{i+h}\sin\theta,\; x_{i+h}\cos\theta + x_i\sin\theta)$, written vectorially as $x \odot \cos\theta + \operatorname{rotate\_half}(x) \odot \sin\theta$.
+For head dimension 4 and \texttt{x = [a, b, c, d]}, \texttt{rotate\_half(x) = [−c, −d, a, b]}, yielding first component $a\cos\theta - c\sin\theta$.
+
+\textbf{Stepwise element counts:}
+RoPE: ① \texttt{xr = rotate\_half(x)} ($1MD + 1MD = 2MD$), ② \texttt{a = x·cos} ($3MD$), ③ \texttt{b = xr·sin} ($3MD$), ④ \texttt{out = a + b} ($3MD$) $\to 2MD + 3MD + 3MD + 3MD = 11MD$ vs.\ $4MD$ fused.
+SwiGLU: ① \texttt{sg = sigmoid(g)} ($1MF + 1MF = 2MF$), ② \texttt{s = g·sg} ($2MF + 1MF = 3MF$), ③ \texttt{y = s·u} ($3MF$) $\to 8MF$ vs.\ $3MF$ fused.
+AdaLN: ① row mean/variance ($MD + 2M$), ② normalize ($2MD + 2M$), ③ modulate ($2MD + 2D$) $\to 5MD + 4M + 2D$ vs.\ $2MD + 2D$ fused.
+Every eliminated intermediate tensor saves $2MD$ (one write + one read).
+\end{callout}
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}lr>{\raggedright\arraybackslash}p{0.27\linewidth}}
+\toprule
+\textbf{Chain (M=D=8192, SwiGLU uses F=28672, BF16)} & \textbf{Unfused (elements/call → GB/call, 1 GB = $10^{9}$ B)} & \textbf{Fused (elements/call → GB/call)} & \textbf{Byte ratio (×)} & \textbf{B300 time (µs/call, unf → fus, at 6.4 TB/s per GPU effective)} \\
+\midrule
+RMSNorm + Residual & 8MD+2M+D → 1.074 GB (1024 MiB) & 4MD+D → 0.537 GB (512 MiB) & 2.00 & 167.8 → 83.9 \\
+RoPE (cos/sin expanded) & 11MD → 1.476 GB (1408 MiB) & 4MD → 0.537 GB (512 MiB) & 2.75 & 230.7 → 83.9 \\
+SwiGLU (silu split) & 8MF → 3.758 GB (3584 MiB) & 3MF → 1.409 GB (1344 MiB) & 2.67 & 587.2 → 220.2 \\
+AdaLN & 5MD+4M+2D → 0.671 GB (640 MiB) & 2MD+2D → 0.268 GB (256 MiB) & 2.50 & 104.9 → 41.9 \\
+Norm → +Residual → SiLU & 7MD+D → 0.940 GB (896 MiB) & 3MD+D → 0.403 GB (384 MiB) & 2.33 & 146.8 → 62.9 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{mininote}
+Model times assume $0.8 \times 8\text{ TB/s}$ with zero launch overhead (on H100 at 2.68 TB/s effective: 400.7 → 200.3, 550.9 → 200.3, 1402.3 → 525.9, and 250.4 → 100.2 µs).
+\end{mininote}
+
+\begin{mininote}
+Counts assume one kernel per operator; built-in ops like \texttt{F.rms\_norm} are already internally fused, so check library baselines first.
+\end{mininote}
+
+\dualfigure{ch10-fig02}{Kernel fusion across the five BF16 chains ($M = D = 8192$, SwiGLU $F = 28672$, $1\text{ MD} = 128\text{ MiB}$, B300 $6.4\text{ TB/s}$ model) and the three divergence regimes of section~\ref{ch10:three-cases-where-the-gain-differs-f}. The HTML animation steps from unfused $8MD$ to CuTe Python $4MD$, compares all five chains ($2.00\times$–$2.75\times$), and summarizes launch-bound decode, register-budget two-pass, and compute-bound GEMM epilogues.}
+
+\begin{practice}{2}{Fusing RoPE: expand cos and sin, or keep a table?}
+\label{ch10:p02}
+Apply RoPE (rotary position embedding, which rotates pairs of values by a position-based angle) to the \texttt{q} tensor of a Llama-style model.
+Here batch = 8, seq = 2048, heads = 32 and head\_dim = 128, all in BF16.
+So there are M = 8 × 2048 = 16384 tokens, and the hidden size is D = 32 × 128 = 4096.
+
+The Hugging Face style eager code \texttt{q * cos + rotate\_half(q) * sin} moves 11MD elements, as in section~\ref{ch10:rope-swiglu-adaln}.
+This count assumes that cos and sin are expanded to M×D.
+
+Compare two fused designs.
+Design A has the host expand cos and sin to M×D. Its kernel reads x, cos and sin, which is the 4MD of the main text.
+
+Design B keeps one table for cos and one for sin, each of size seq × head\_dim.
+The kernel finds the table row with \texttt{pos = row \% seq}.
+It finds the column inside the head with \texttt{col \% head\_dim}, and it reads the table directly.
+
+(a) Find the element count and the byte count of the three versions.
+(b) Find the B300 time at an achieved efficiency of 0.8, and the byte ratio, which is the speedup.
+
+(c) For design B, write the indexes that one token row needs: the table position, the partner column for rotate\_half, and the sign.
+(d) Can you trust the “5×” value for design B as it is?
+
+\begin{solution}
+Fusing RoPE cuts the byte count.
+How much it cuts depends on how the kernel reads cos and sin.
+So count the traffic of all three versions and compare them.
+
+\textbf{(a) Elements and byte counts.} The byte count equals the element count × 2 B for BF16.
+
+So count the elements first.
+Each read or write of one M×D tensor counts as MD.
+
+M = 8 × 2048 = 16,384 tokens and D = 32 × 128 = 4,096.
+So MD = 16,384 × 4,096 = 67,108,864 elements.
+One table has seq × head\_dim = 2048 × 128 = 262,144 elements, and there is one table for cos and one for sin.
+
+\begin{itemize}
+\item Unfused: 11MD = \textbf{738,197,504} elements.
+At 2 B/element, that is 738,197,504 elements × 2 B/element = 1,476,395,008 B.
+\item Design A (expanded cos and sin): read x, cos, and sin, and write out, which is 4MD = \textbf{268,435,456} elements.
+At 2 B/element, that is 268,435,456 elements × 2 B/element = 536,870,912 B.
+\item Design B (tables): read x and write out (2MD), plus the two tables (2 × 262,144 = 524,288).
+The total is 2MD + 524,288 = \textbf{134,742,016} elements.
+At 2 B/element, that is 134,742,016 elements × 2 B/element = 269,484,032 B.
+\end{itemize}
+
+\textbf{(b) Time and speedup.} All three versions run on the same GPU, so time follows the byte count.
+
+The effective bandwidth is 0.8 × 8 TB/s = 6.4 TB/s = 6.4×$10^{12}$ B/s, and the 0.8 is an assumed efficiency.
+
+The unfused time is 1,476,395,008 B ÷ 6.4×$10^{12}$ B/s = \textbf{230.69 µs}.
+Design A takes 536,870,912 B ÷ 6.4×$10^{12}$ B/s = \textbf{83.89 µs}, so its ratio is 11 ÷ 4 = 2.75.
+
+Design B takes 269,484,032 B ÷ 6.4×$10^{12}$ B/s = \textbf{42.11 µs}.
+Its ratio is 738,197,504 ÷ 134,742,016 = \textbf{5.479}.
+
+Going from A to B replaces the 2MD elements that read expanded cos and sin with two small tables.
+That replacement is the whole gain.
+One table of 262,144 elements is only 0.4 \% of MD.
+
+\textbf{(c) The index math.} Design B does not read expanded cos and sin.
+
+So the kernel must find two things itself.
+It needs the table row of the token, and the partner column for rotate\_half.
+
+One program instance handles one token row, where $\text{row} = b \cdot \text{seq} + s$.
+The table row is $\text{pos} = \text{row} \bmod \text{seq}$.
+If \texttt{cols} is the column inside the row, the column inside the head is $d_{\text{in}} = \text{col} \bmod d_{\text{head}}$.
+
+\texttt{rotate\_half} moves the back half of a head to the front with its sign flipped, and it moves the front half to the back.
+Column \texttt{cols − d\_in} is the first column of the head.
+Inside the head, the partner of column \texttt{d\_in} sits in the other half, at \texttt{(d\_in + head\_dim/2) \% head\_dim}.
+
+So the partner column is $\text{partner} = (\text{col} - d_{\text{in}}) + \bigl(\bigl(d_{\text{in}} + \frac{d_{\text{head}}}{2}\bigr) \bmod d_{\text{head}}\bigr)$.
+The sign factor is $\text{sign} = -1$ when $d_{\text{in}} < d_{\text{head}}/2$, and $+1$ otherwise.
+
+The final formula is $\text{out}_{\text{row},\text{col}} = x_{\text{row},\text{col}} \cos_{\text{pos}, d_{\text{in}}} + \text{sign} \cdot x_{\text{row},\text{partner}} \sin_{\text{pos}, d_{\text{in}}}$.
+
+Small example with head\_dim = 128.
+Take cols = 5.
+Then d\_in = 5 < 64, so sign = −1, and partner = 5 − 5 + (5 + 64) \% 128 = 69.
+
+Next take cols = 69.
+Then d\_in = 69 ≥ 64, so sign = +1, and partner = 69 − 69 + (69 + 64) \% 128 = 5.
+
+\begin{lstlisting}[language=Python,title={rope\_fused\_cute.py · design B in CuTe Python (labs/ch10\_cute\_fusion\_b300.py)}]
+@cute.kernel
+def _rope_fused_kernel(
+    mX: cute.Tensor, mCos: cute.Tensor, mSin: cute.Tensor, mOut: cute.Tensor,
+    SEQ: cutlass.Int32, D: cutlass.Int32, HEAD_DIM: cutlass.Constexpr[int],
+):
+    tid, _, _ = cute.arch.thread_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    row, _, _ = cute.arch.block_idx()               # one token = b*SEQ + s
+    pos = row % SEQ                                 # position s of this token
+    half = HEAD_DIM // 2
+    col = tid
+    while col < D:
+        d_in = col % HEAD_DIM                       # column inside the head
+        partner = col - d_in + (d_in + half) % HEAD_DIM   # partner column in the same head
+        sign = cutlass.Float32(-1.0) if d_in < half else cutlass.Float32(1.0)
+        x_val  = cutlass.Float32(mX[row, col])
+        xp_val = cutlass.Float32(mX[row, partner])  # same row: hits L1/L2 cache
+        c_val  = cutlass.Float32(mCos[pos, d_in])
+        s_val  = cutlass.Float32(mSin[pos, d_in])
+        mOut[row, col] = cutlass.BFloat16(x_val * c_val + sign * xp_val * s_val)
+        col = col + bdim
+
+@cute.jit
+def _rope_fused_jit(mX, mCos, mSin, mOut, M: cutlass.Int32, SEQ: cutlass.Int32,
+                    D: cutlass.Int32, HEAD_DIM: cutlass.Constexpr[int]):
+    _rope_fused_kernel(mX, mCos, mSin, mOut, SEQ, D, HEAD_DIM).launch(
+        grid=(M, 1, 1), block=(256, 1, 1)
+    )
+\end{lstlisting}
+
+On B300 (\texttt{B=16, SEQ=512, D=4096, HEAD\_DIM=128}, BF16, \texttt{labs/ch10\_cute\_fusion\_b300.log}), this CuTe Python kernel matches the \texttt{float64} reference (\texttt{max\_abs\_err = 1.562e-02}) in 77.20 µs/call (1,741.9 GB/s effective).
+
+This kernel makes two assumptions.
+First, HEAD\_DIM must be even, so that \texttt{half = HEAD\_DIM // 2} is exactly half of it.
+Second, each row of \texttt{mX} and \texttt{mOut} is indexed as \texttt{[row, col]} across \texttt{col} $\in [0, D)$, requiring unit-stride rows for coalesced 128 B sector loads.
+
+\textbf{(d) Can you trust 5.48×?} Not as a measurement.
+The value comes from the byte model, and two assumptions sit inside it.
+
+If eager mode multiplies by the cos and sin tables with broadcasting, it never builds an expanded tensor.
+Repeated reads of the same table then mostly hit L2.
+So the real unfused chain reads less HBM traffic than 11MD.
+
+The second assumption is that the second read \texttt{x[partner]} hits the cache.
+
+So report it this way: “The gap between A and B (2MD) is solid.
+The ratio 5.48 is an upper bound.”
+
+Confirm both numbers with the DRAM read byte count from ncu (Chapter 5).
+
+\textbf{Check.} The element counts are 738,197,504 (unfused), 268,435,456 (A) and 134,742,016 (B).
+
+The ratios are 2.75 and 5.4786.
+The times are 230.69 µs, 83.89 µs and 42.11 µs for unfused, A and B.
+
+\textbf{Common wrong turns.} ① Keeping the cos and sin tables expanded to M×D. That leads to the claim “RoPE tops out at 2.75×”.
+
+② Using \texttt{row} as the table index instead of \texttt{pos = row \% seq}.
+From the second batch on, the index runs past the end of the table.
+
+③ Putting the rotate\_half sign on the back half.
+The result is a silent error, because the rotation turns the wrong way.
+
+\end{solution}
+
+\end{practice}
+
+\subsection{Three cases where the gain differs from the byte ratio}\label{ch10:three-cases-where-the-gain-differs-f}
+
+\textbf{(a) Launch-bound: decode with M = 1.} Autoregressive decode processes one row per step (\xref{ch12:inference}{Chapter 14, section 6}).
+At $M = 1, D = 4096$, unfused RMSNorm+Residual moves $8 \times 4096 + 2 + 4096 = 36,866$ elements = 73,732 B (0.0115 µs at 6.4 TB/s) vs.\ 20,480 elements fused (byte ratio $36,866 / 20,480 = 1.8\times$).
+Each kernel submission pays a fixed CPU driver and command-processor dispatch latency regardless of payload size; assuming 5 µs/kernel ($434\times$ larger than 0.0115 µs), four kernels take 20 µs vs.\ 5 µs for one, yielding the \textbf{kernel-count ratio ≈ 4×}.
+Cutting kernel launches via fusion or CUDA Graph (\xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}) is the cure; launch dominance ends where fused byte time reaches 5 µs (32,000,000 B at 6.4 TB/s), at $M \approx 488$ tokens for $D = 8192$ and $M \approx 976$ for $D = 4096$ on B300 (204 and 409 on H100; Practice~\ref{ch10:p03}).
+
+\texttt{torch.cuda.CUDAGraph} records a fixed-shape sequence of GPU kernel launches on a capture stream once and replays the entire sequence from a single host submission, eliminating per-kernel CPU dispatch overhead across repeated decode steps.
+For a \texttt{@cute.jit} launcher to record inside \texttt{with torch.cuda.graph(g):}, pass PyTorch’s active stream handle (\texttt{cuda.CUstream(torch.cuda.current\_stream().cuda\_stream)}) into \texttt{.launch(..., stream=stream)} rather than defaulting to stream 0 (\texttt{labs/ch10\_cute\_fusion\_b300.py}):
+
+\begin{lstlisting}[language=Python,title={cudagraph\_decode\_cute.py · single-GPU CUDAGraph capture of CuTe Python decode (labs/ch10\_cute\_fusion\_b300.py)}]
+import cuda.bindings.driver as cuda
+
+def run_cute_decode():
+    st = cuda.CUstream(torch.cuda.current_stream().cuda_stream)  # bind to PyTorch's active capture stream
+    for mx, mr, mw, my, mh, mrstd in dl_args:                    # 8 pre-wrapped M=1, D=4096 decode chains
+        fn_dec(mx, mr, mw, my, mh, mrstd, 1, 4096, eps, st)
+
+s_cap = torch.cuda.Stream()                                      # warm up on a non-default stream before capture
+s_cap.wait_stream(torch.cuda.current_stream())
+with torch.cuda.stream(s_cap):
+    for _ in range(5): run_cute_decode()
+torch.cuda.current_stream().wait_stream(s_cap)
+
+g_dec = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g_dec):                                    # capture all 8 launches into one graph node list
+    run_cute_decode()
+g_dec.replay()                                                   # single host submission replays all 8 kernels
+\end{lstlisting}
+
+On NVIDIA B300 across 8 consecutive $(M = 1, D = 4096)$ BF16 chains (\texttt{labs/ch10\_cute\_fusion\_b300.log}), unfused eager takes \textbf{500.74 [498.68, 505.34] µs}, individual CuTe Python fused launches drop that to \textbf{134.47 [132.26, 135.81] µs} (\textbf{3.72×}), and replaying \texttt{g\_dec.replay()} finishes in \textbf{18.59 [18.55, 18.62] µs}—\textbf{7.23×} faster than individual fused launches and \textbf{26.9×} faster than eager.
+
+\textbf{(b) The row does not fit in registers.} RMSNorm cannot scale a row until the full row sum $\sum_{j=0}^{D-1} h_j^2$ finishes for $\text{rstd} = (\frac{1}{D}\sum_{j=0}^{D-1} h_j^2 + \varepsilon)^{-1/2}$.
+A B300 SM has 65,536 32-bit registers (4 B each = 262,144 B = 256 KiB/SM); assuming a 64 KiB/CTA (65,536 B/CTA) row budget so multiple CTAs share the SM, an FP32 row ($D \times 4\text{ B}$) holds at most $65,536 \div 4 = 16,384$ elements ($D = 32,768$ needs 131,072 B = 128 KiB).
+Equivalently, at \texttt{num\_warps = 8} ($32 \cdot \texttt{num\_warps} = 256$ threads/CTA), holding $h$ alone takes $D \div 256$ registers/thread ($D / (32 \cdot \texttt{num\_warps})$), and four live vectors ($h, x, r$, temporary) quadruple that against the 255-register/thread hardware cap:
+
+\begin{tablewrap}
+\begin{tabular}{lr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Row length D (FP32)} & \textbf{h alone (registers per thread)} & \textbf{Four live vectors (registers per thread)} \\
+\midrule
+8,192 & 32 & 128 \\
+16,384 & 64 & 256 \\
+32,768 & 128 & 512 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Forcing a single-pass kernel past the register budget compiles with local-memory spills (Chapters 1, 4; inspectable in \texttt{ncu}, Chapter 5).
+Switching explicitly to a chunked two-pass kernel (Practice~\ref{ch10:p07}, ex10) writes $h$ in pass 1 to accumulate $\sum h_j^2$ and re-reads $h$ from HBM in pass 2 to normalize, raising fused traffic from $4MD + D$ to $5MD + D$ and lowering the byte ratio to $8/5 = \textbf{1.6}$.
+
+\textbf{(c) A compute-bound GEMM.} On B300 (8 TB/s HBM, 2250 TFLOP/s BF16 peak, 281.25 FLOP/B ridge), a BF16 GEMM with $M = N = K = 8192$ executes $\text{FLOP} = 2MNK = 1.0995 \times 10^{12}$ FLOP and moves $B_{\text{GMEM}} = 2(MK + KN + MN) = 402,653,184\text{ B} = 384\text{ MiB}$.
+Its arithmetic intensity ($\text{AI} = \frac{2 M N K}{2(M K + K N + M N)}$) is $1.0995 \times 10^{12} \div 402,653,184 = 2730.7 \approx 2731\text{ FLOP/B}$ (matching Chapter 1’s $N / 3$ rule, $\gg 281\text{ FLOP/B}$).
+At $0.8 \times 2250\text{ TFLOP/s} = 1.8 \times 10^{15}\text{ FLOP/s}$, the GEMM takes $1.0995 \times 10^{12} \div 1.8 \times 10^{15} = 610.8\text{ µs}$, while a standalone bias-add kernel reading and writing $M \times N$ ($2 \times 67,108,864 \times 2\text{ B} = 2 \times 134,217,728\text{ B} = 268,435,456\text{ B} = 256\text{ MiB}$) takes $268,435,456 \div 6.4 \times 10^{12} = 41.9\text{ µs}$.
+Fusing bias into the GEMM epilogue (Chapter 7) removes only those 41.9 µs out of $610.8 + 41.9 = 652.8\text{ µs}$ = \textbf{6.4\%}.
+
+\begin{callout}{Fusion must also cover backward}
+Training requires forward activations in backward: saving RMSNorm’s row scalar \texttt{rstd} ($M$ values) avoids recomputation cheaply, whereas large intermediates like attention’s $P$ matrix are recomputed in backward instead of saved.
+If forward fusion forces extra HBM reads during backward recomputation, the end-to-end training speedup shrinks—never quote “2×” from forward traffic alone.
+\end{callout}
+
+\begin{practice}{3}{When does launch overhead stop dominating as the decode batch grows?}
+\label{ch10:p03}
+You serve an 80-layer model.
+Each layer has two chains of residual add plus RMSNorm, one before attention and one before the FFN (feed-forward network).
+The hidden size is D = 8192, and the data is BF16.
+
+Decode, the step that makes one new token, runs every layer once per token.
+Assume a launch overhead of 5 µs per kernel, an achieved efficiency of 0.8, and a B300 vendor bandwidth of 8 TB/s.
+The unfused chain has 4 kernels, and the fused chain has 1.
+
+(a) Take M = 1, the batch-1 decode.
+Find the unfused and fused time of one chain, and the speedup.
+(b) For the whole model (160 chains), find the time difference per token.
+
+(c) Grow the batch (M) and make a table for M = 16, 64, 256 and 1024.
+Then find the M where the byte time of the fused kernel equals the launch overhead.
+
+(d) Suppose the server uses a CUDA Graph, which cuts the launch overhead to 1 µs per kernel.
+That value is an assumption.
+How does (b) change?
+
+\begin{solution}
+For tiny tensors, launch overhead sets the time, not the byte count.
+As the batch (M) grows, the byte count grows too.
+At some M, the byte count sets the time instead, and this problem finds that M with numbers.
+
+Every calculation uses the formula from section~\ref{ch10:fusion}: $t = N_{\text{kernels}} t_{\text{launch}} + \frac{\text{Bytes}}{0.8 B_{\text{peak}}}$.
+Here BW is the B300 vendor bandwidth of 8 TB/s, so the effective bandwidth is 6.4×$10^{12}$ B/s.
+The launch overhead is 5 µs per kernel, as assumed.
+
+The unfused chain moves 8MD + 2M + D elements.
+The fused chain moves 4MD + D elements.
+Each element is 2 B in BF16.
+
+\textbf{(a) M = 1 (decode).} Start with the basic decode case.
+The byte count is small, which shows why launch overhead dominates.
+
+The unfused element count is 8 × 8192 + 2 + 8192 = 65,536 + 2 + 8,192 = 73,730.
+The byte count is 147,460 B, so the byte time is 147,460 B ÷ 6.4×$10^{12}$ B/s = 0.023 µs.
+
+The launch overhead of 4 kernels is 4 kernels × 5 µs/kernel = 20 µs.
+The total is \textbf{20.023 µs}.
+
+The fused element count is 4 × 8192 + 8192 = 40,960.
+The byte count is 81,920 B, so the byte time is 81,920 B ÷ 6.4×$10^{12}$ B/s = 0.0128 µs.
+
+The total is 5 + 0.0128 = 5.0128 µs, which the table shows as 5.013 µs.
+The speedup is 20.023 µs ÷ 5.0128 µs = \textbf{3.99×}.
+
+The byte ratio is only 73,730 ÷ 40,960 = 1.8.
+Yet the time ratio is close to 4.
+The byte time is only 0.3 \% of the launch time, so the \emph{kernel count ratio (4: 1)} decides the time.
+
+\textbf{(b) The whole model.} Each layer has 2 chains, and the model has 80 layers.
+So 80 × 2 = 160 chains run for each generated token.
+
+The unfused time is 160 chains/token × 20.023 µs/chain = \textbf{3,203.7 µs/token}.
+The fused time is 160 chains/token × 5.0128 µs/chain = \textbf{802.0 µs/token}.
+
+The difference is 3,203.7 µs − 802.0 µs = 2,401.6 µs/token, or about \textbf{2.4 ms} per token.
+A server that decodes at 30 ms per token saves 2.4 ms ÷ 30 ms = 8 \%.
+This count covers only the 160 norm chains, not the other operations.
+
+\textbf{(c) Growing M.} As M grows, the byte term grows, but the launch term stays the same.
+The speedup then moves toward the byte ratio, which is about 2.
+
+Work M = 64 all the way through.
+The unfused element count is 8 × 64 × 8192 + 2 × 64 + 8192 = 4,194,304 + 128 + 8,192 = 4,202,624.
+That gives 8,405,248 B.
+
+So the byte time is 8,405,248 B ÷ 6.4×$10^{12}$ B/s = 1.313 µs.
+The total is 20 + 1.313 = 21.313 µs.
+
+The fused element count is 4 × 64 × 8192 + 8192 = 2,097,152 + 8,192 = 2,105,344.
+That gives 4,210,688 B, so the byte time is 0.658 µs.
+The total is 5 + 0.658 = 5.658 µs.
+
+The speedup is 21.313 ÷ 5.658 = 3.77.
+
+Use the same method for the other M values.
+
+\begin{tablewrap}
+\begin{tabular}{lrrl}
+\toprule
+\textbf{M (tokens)} & \textbf{unfused (µs/chain)} & \textbf{fused (µs/chain)} & \textbf{speedup (×)} \\
+\midrule
+1 & 20.023 & 5.013 & 3.99 \\
+16 & 20.330 & 5.166 & 3.94 \\
+64 & 21.313 & 5.658 & \textbf{3.77} \\
+256 & 25.246 & 7.624 & \textbf{3.31} \\
+1024 & 40.975 & 15.488 & \textbf{2.65} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+As M grows, the speedup falls slowly toward the byte ratio (≈ 2).
+
+The crossover is the M where the byte time of the fused kernel equals the 5 µs launch overhead.
+First, find the traffic that moves in 5 µs.
+That is 5×$10^{-6}$ s × 6.4×$10^{12}$ B/s = 3.2×$10^{7}$ B (32 MB, 30.5 MiB).
+
+A BF16 element is 2 B, so 3.2×$10^{7}$ B ÷ 2 B/element = 16,000,000 elements.
+Set this equal to the fused element count $4MD + D = t_{\text{launch}} \cdot \eta B_{\text{peak}} / 2$, with $D = 8{,}192$.
+Then 4 × 8,192 × M = 16,000,000 − 8,192 = 15,991,808.
+
+Divide both sides by 32,768, which is 4 × 8,192 elements per token, and you get M = \textbf{488.0 tokens}.
+
+Below about M = 490, launch overhead dominates, and CUDA Graphs and fewer kernels help most.
+Above it, the byte count dominates, so fusion that cuts the byte count helps most.
+
+The B300 crossover sits at a larger M than on a slower-memory GPU. Its HBM moves more data in the same 5 µs.
+
+\textbf{(d) The 1 µs launch overhead case.} A CUDA Graph submits many kernel launches as one unit, so each launch costs less.
+Put this 1 µs into the same formula as (b).
+
+The 1 µs is an assumption.
+Measure it on your own server, and replace it with the result.
+
+The unfused chain takes 4 kernels × 1 µs/kernel + 0.023 µs = 4.023 µs/chain.
+The fused chain takes 1 kernel × 1 µs/kernel + 0.0128 µs = 1.0128 µs/chain, which rounds to 1.013 µs/chain.
+
+Per token, the unfused model takes 160 chains/token × 4.023 µs/chain = \textbf{643.7 µs/token}.
+The fused model takes 160 chains/token × 1.0128 µs/chain = \textbf{162.0 µs/token}.
+
+The two fixes stack.
+The CUDA Graph cuts 3,203.7 µs to 643.7 µs (−2,560 µs).
+Fusion then cuts 643.7 µs to 162.0 µs (−482 µs).
+
+\textbf{Check.} The speedups for M = 1, 16, 64, 256 and 1024 are 3.994, 3.935, 3.767, 3.311 and 2.646.
+The crossover is M ≈ 488.0.
+
+For the whole model, the unfused and fused totals are 3,203.69 µs and 802.05 µs.
+With the 1 µs launch overhead, they are 643.69 µs and 162.05 µs.
+
+\textbf{Common wrong turns.} ① Predicting the speedup from the byte ratio (1.8).
+That prediction is wrong at M = 1.
+
+② Keeping the rule “fusion is 4×” after M has grown.
+
+③ Solving with the unfused count (8MD + 2M + D) instead of the fused count (4MD + D) gives M near 244, which is wrong.
+The correct step uses the fused count and gives M = 488.
+Match each byte count with the right launch time.
+
+\end{solution}
+
+\end{practice}
+
+\section{The Triton programming model: think in blocks}\label{ch10:triton}
+
+This section keeps Triton and TorchInductor listings intact to compare Triton’s compiler-managed tile programming model—and the Triton code emitted by \texttt{torch.compile}—directly against the explicit thread/warp CuTe Python kernel above.
+
+Launching \texttt{kernel[grid](...)} runs one \textbf{program instance} per grid coordinate, corresponding to one CUDA CTA.
+Unlike section~\ref{ch10:cute-fusion}’s thread-and-warp CuTe Python kernel (\texttt{cute.arch.thread\_idx()}, \texttt{local\_tile}, and 128-bit \texttt{TiledCopy}), Triton programs operate on whole tiles via \texttt{tl.arange} index vectors while the compiler automates thread mapping, memory coalescing, and SMEM staging.
+
+\begin{callout}{Block-level tile execution in a program instance}
+\texttt{tl.arange(0, 8)} produces a vector of tile offsets \texttt{[0, 1, 2, 3, 4, 5, 6, 7]}; writing \texttt{cols * 2} doubles all eight lanes at once, and in RMSNorm one tile vector holds an entire $D$-element row.
+Whereas CuTe Python explicitly partitions each CTA tile across thread coordinates (\texttt{tid, \_, \_ = cute.arch.thread\_idx()} and \texttt{tiled\_copy.get\_slice(tid)}), Triton expresses operations over the whole tile per CTA and lets the compiler partition elements across warps and registers.
+\end{callout}
+
+Core Triton primitives used below:
+
+\begin{itemize}
+\item \texttt{tl.program\_id(axis)}: grid coordinate of this program instance (\texttt{row = tl.program\_id(0)} for one row per CTA).
+\item \texttt{tl.arange(0, BLOCK)}: parallel index vector of power-of-two length \texttt{BLOCK}.
+\item \texttt{tl.load(ptrs, mask=mask, other=0.0)} / \texttt{tl.store(ptrs, x, mask=mask)}: masked tile memory ops substituting \texttt{other} for out-of-bounds lanes.
+\item \textbf{Stride}: element step between adjacent rows or columns; omitting stride arguments requires \textbf{contiguous} tensors where row $i$ starts at $i \cdot D$ (element address $i \cdot D + j$).
+\item \texttt{tl.constexpr}: compile-time constant (each distinct value specializes a new kernel binary).
+\item \texttt{tl.dot}: tile matrix multiply targeting Tensor Cores when shapes and dtypes qualify.
+\item \texttt{num\_warps} / \texttt{num\_stages}: warps (32 lockstep threads each) per CTA and software-pipeline depth overlapping loads with compute.
+\end{itemize}
+
+Below are the hand-fused Triton kernel, the 4-step eager chain of Figure~\ref{ch10-fig01}, and \texttt{torch.compile}:
+
+\begin{lstlisting}[language=Python,title={fused\_add\_rmsnorm.py · the kernel of labs/ch10\_fused\_rmsnorm\_triton.py · runs on B300}]
+import triton
+import triton.language as tl
+
+@triton.jit
+def _fused_add_rmsnorm_kernel(X, R, W, Y, H, RSTD, D, eps, BLOCK: tl.constexpr):
+    row = tl.program_id(0)                       # one program = one row
+    cols = tl.arange(0, BLOCK)                   # BLOCK = next_power_of_2(D)
+    m = cols < D                                 # mask for the tail when D is not a power of two
+    x = tl.load(X + row * D + cols, mask=m, other=0.0).to(tl.float32)   # read the input once
+    r = tl.load(R + row * D + cols, mask=m, other=0.0).to(tl.float32)
+    w = tl.load(W + cols, mask=m, other=0.0).to(tl.float32)
+    h = (x + r).to(H.dtype.element_ty).to(tl.float32)   # round the residual sum to the storage dtype first
+                                                 # → the stored H is exactly the h that rstd and y are built from
+    rstd = 1.0 / tl.sqrt(tl.sum(h * h, axis=0) / D + eps)   # row reduction: inside registers
+    y = h * rstd * w                             # reuse h: the 2 re-reads of h in the unfused chain are gone
+    tl.store(H + row * D + cols, h.to(H.dtype.element_ty), mask=m)  # output for the next residual (already rounded)
+    tl.store(Y + row * D + cols, y.to(Y.dtype.element_ty), mask=m)
+    tl.store(RSTD + row, rstd)                   # save M floats so backward needs no recompute
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={eager · one kernel per operator (rows ② and ③ of the table group operators) · the byte model of this chapter = 8MD+2M+D}]
+import torch
+
+def add_rmsnorm_eager(x, r, w, eps=1e-6):         # x, r, w are all bf16 (the byte model of this chapter)
+    h = x + r                                        # kernel ①: read x,r / write h
+    ms = h.pow(2).mean(dim=-1, keepdim=True)         # kernel ② (pow and mean can be separate kernels)
+    n = h * torch.rsqrt(ms + eps)                    # kernel ③
+    y = n * w                                        # kernel ④
+    return y, h
+# Note 1) If you upcast with h.float() for accuracy, the temporaries n and y become fp32 (4 B) and the bytes grow.
+#         That is a different chain from the byte model of this chapter (bf16 everywhere, 2 B per element), so match the dtype when you compare.
+# Note 2) Real eager has 7 operators (add, pow, mean, add, rsqrt, mul, mul), so it has more kernels than the 4 above. Also, the built-in rms_norm
+#         of recent PyTorch can already be fused inside, so check that first (the F.rms_norm column of section 9 shows its time).
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={torch.compile · Inductor tries the fusion · runs on B300}]
+import torch
+
+compiled = torch.compile(add_rmsnorm_eager)         # decorate the same function, nothing else
+y, h = compiled(x, r, w)                            # first call: graph capture + compile (seconds to tens of seconds)
+y, h = compiled(x, r, w)                            # later calls: run the cached kernel (if the guards pass)
+
+# To see what was fused (check the docs for options in your version):
+#   TORCH_LOGS=output_code python run.py            # print the generated Triton code
+#   TORCH_LOGS=graph_breaks,recompiles python run.py
+# The usual goal: merge the reduction (mean) and the pointwise operators before and after it into one kernel. Section 12 lists the reference pages.
+\end{lstlisting}
+
+\begin{callout}{Read the kernel one line at a time: pointers, mask, type casts}
+On a two-element row $h = [3, 4]$ with unit weight $w = 1$ (so only normalization appears), $\text{mean}(h^{2}) = (9 + 16) / 2 = 12.5$, $\text{rstd} = 1/\sqrt{12.5} = 0.2828$, and $h \cdot \text{rstd} = [0.8485, 1.1314]$, whose mean square is 1.
+
+\textbf{Pointers and grid:} \texttt{X + row * D + cols} adds \emph{element} (not byte) offsets to base pointer \texttt{X}: at $D = 8$ and zero-indexed \texttt{row = 2} (the third row), \texttt{row * D = 16} addresses elements 16, 17, …, 23 from the tensor start, with one program instance per row across grid \texttt{(M,)}.
+
+\textbf{Masking:} For $D = 5$, power-of-two \texttt{BLOCK = 8} generates \texttt{cols = [0..7]} and \texttt{m = cols < 5 = [true,true,true,true,true,false,false,false]}; false lanes issue no memory reads and substitute \textbf{neutral identity} \texttt{other=0.0} so masked lanes contribute nothing to \texttt{sum(h*h)} (whereas a maximum reduction requires \texttt{other=-inf}), and \texttt{tl.store} reuses \texttt{m} to keep writes in bounds.
+
+\textbf{FP32 register accumulation:} BF16 retains only 8 significand bits (2 to 3 decimal digits; above 256, spacing is 2 so $256 + 1 = 257$ rounds back to 256), dropping small terms when summing 8192 squares.
+Casting inputs via \texttt{.to(tl.float32)} accumulates in 32-bit registers with zero extra HBM traffic: $h$ rounds to BF16 once via \texttt{.to(H.dtype.element\_ty)} when formed so the stored residual matches the value feeding the statistics, and $y$ casts back via \texttt{.to(Y.dtype.element\_ty)} only at the HBM store.
+
+\textbf{Reduction and reuse:} \texttt{tl.sum(h * h, axis=0)} collapses the \texttt{BLOCK}-wide vector to $\sum_{j=0}^{D-1} h_j^2$; dividing by \emph{D, not BLOCK} ($\frac{1}{D}\sum_{j=0}^{D-1} h_j^2$; Practice~\ref{ch10:p04}) and computing \texttt{1.0 / tl.sqrt(… + eps)} (where small \texttt{eps} guards near-zero means) produces \texttt{rstd}, after which \texttt{y = h * rstd * w} reuses register-resident $h$ instead of re-reading HBM twice.
+\end{callout}
+
+\dualfigureunnumbered{ch10-triton-row}{One Triton program per row. For D = 8 the program with \texttt{row = 2} touches elements 16 to 23 (\texttt{X + row * D + cols}). For D = 5 and \texttt{BLOCK = 8} the mask \texttt{cols < D} keeps 5 lanes; the 3 masked lanes issue no load, read as 0.0, and the mean divides by D, not \texttt{BLOCK}. The HTML edition steps through it; the print edition shows the pointer and the reduction frames.}
+
+\subsection{What the compiler does for you and what it does not}\label{ch10:what-the-compiler-does-for-you-and-w}
+
+Triton automates thread layout, vectorized loads, coalescing, and software pipelining while exposing high-level knobs (\texttt{BLOCK}, \texttt{num\_warps}, \texttt{num\_stages}).
+Because optimal settings vary with shape and GPU, \texttt{@triton.autotune} benchmarks a candidate list and caches the winner per \texttt{key} (e.g., $D$); since unseen keys re-trigger benchmarking, serving stacks persist autotune caches or bucket input sizes.
+
+Compared with Chapters 8–9’s explicit CuTe Python producer-consumer pipelines, Triton trades away fine-grained stage control: flags like \texttt{tl.range(..., warp\_specialize=True)} and \texttt{tl.make\_tensor\_descriptor} request warp specialization and TMA descriptors declaratively, whereas tightly coupled TMA multicast + \texttt{mbarrier} phase-flip + \texttt{setmaxnreg} warp specialization + \texttt{tcgen05}/TMEM pipelines require CuTe Python (Chapters 8–9).
+
+\begin{callout}{Terms and numbers: warp, num\_warps, autotune}
+\texttt{num\_warps = 8} allocates 8 warps × 32 threads = 256 threads/CTA, giving each thread $8192 \div 256 = 32$ elements at \texttt{BLOCK = 8192} (for $D = 5000$, \texttt{next\_power\_of\_2(5000)} = 8192 and masking hides the 3192 tail columns).
+Raising \texttt{num\_warps} shrinks per-thread state but increases total CTA registers, reducing simultaneous CTAs per SM and altering occupancy ($W_{\text{active}} / W_{\max}$, Chapter 1); \textbf{warp specialization} assigns dedicated copy vs.\ compute warps, fed by the hardware \textbf{Tensor Memory Accelerator (TMA)} (Chapter 8).
+
+\texttt{@triton.autotune} benchmarks each candidate \texttt{triton.Config} on the first call for a given \texttt{key} Tuple and caches the minimum-latency kernel; re-benchmarking recurs whenever a key value changes.
+Because autotune selects purely by runtime without checking numerical outputs, every candidate config must be mathematically equivalent—otherwise a truncated, wrong config wins on speed (Practice~\ref{ch10:p04}).
+\end{callout}
+
+\begin{lstlisting}[language=Python,title={autotune\_sketch.py · a sketch, the kernel body is left out}]
+import triton
+import triton.language as tl
+
+# A single-pass kernel (the RMSNorm of section 2) needs BLOCK >= D so that one program handles one row.
+# So BLOCK is not an autotune target. The launcher sets it from D: BLOCK = triton.next_power_of_2(D).
+# Autotune picks num_warps / num_stages, which do not depend on BLOCK.
+@triton.autotune(
+    configs=[
+        triton.Config({}, num_warps=4),
+        triton.Config({}, num_warps=8),
+        triton.Config({}, num_warps=16),
+    ],
+    key=["D"],            # benchmark again only when D changes: a key that is too fine pays the tuning cost every time
+)
+@triton.jit
+def kernel(X, Y, D, BLOCK: tl.constexpr):      # BLOCK is passed at the call as BLOCK=triton.next_power_of_2(D)
+    ...
+# Note 1) If you set the BLOCK candidates smaller than D (8192), for example 1024/2048/4096, this kernel computes only some
+#        columns of a row and returns 'a wrong result with no error'. If D is larger than BLOCK, you must change to a design
+#        that loops over several reads, and that design is the second pass of section 1.4(b).
+# Note 2) Autotune runs the kernel repeatedly on the same input, so a kernel that changes values in place must use the
+#        reset_to_zero / restore_value arguments (the Triton docs in section 12 describe them). The default of cache_results is False.
+\end{lstlisting}
+
+\subsection{Tile GEMM in Triton vs.\ CuTe Python: \texttt{tl.dot} vs.\ \texttt{cute.gemm}}\label{ch10:triton-matmul}
+
+To see how Triton’s block abstraction maps onto Tensor Core matrix multiplication, compare Chapter 7’s layout-partitioned CuTe Python CTA-tile $K$ loop (\texttt{zipped\_divide} + \texttt{cute.copy} + \texttt{cute.gemm}) directly against the equivalent \texttt{@triton.jit} kernel (\texttt{tl.load} + \texttt{tl.dot}):
+
+\begin{lstlisting}[language=Python,title={Python (Triton) · blocked Tensor Core matmul kernel (tl.load + tl.dot)}]
+# Same "CTA tile x K loop" as Chapter 7's cute.gemm kernel; Triton selects SMEM staging and Tensor Core MMA atoms.
+@triton.jit
+def matmul_kernel(a_ptr, b_ptr, c_ptr, M, N, K,
+                  stride_am, stride_ak, stride_bk, stride_bn, stride_cm, stride_cn,
+                  BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):
+    pid_m, pid_n = tl.program_id(0), tl.program_id(1)
+    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    offs_k = tl.arange(0, BLOCK_K)
+    a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak
+    b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)       # FP32 accumulator spread across thread registers
+    for k in range(0, tl.cdiv(K, BLOCK_K)):
+        a = tl.load(a_ptrs, mask=(offs_m[:, None] < M) & (offs_k[None, :] < K - k * BLOCK_K), other=0.0)
+        b = tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_K) & (offs_n[None, :] < N), other=0.0)
+        acc = tl.dot(a, b, acc)                                 # Tensor Core MMA when inputs are BF16/FP16
+        a_ptrs += BLOCK_K * stride_ak
+        b_ptrs += BLOCK_K * stride_bk
+    c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn
+    tl.store(c_ptrs, acc.to(tl.bfloat16), mask=(offs_m[:, None] < M) & (offs_n[None, :] < N))
+\end{lstlisting}
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Concept} & \textbf{Hand-Indexed CuTe Python (Ch 7 Step 5)} & \textbf{Layout-Partitioned CuTe Python (Ch 7–9)} & \textbf{Triton (\texttt{@triton.jit})} \\
+\midrule
+CTA tile & \texttt{row\_base, col\_base} + explicit index math & \texttt{zipped\_divide} / \texttt{local\_tile} (\xref{ch05:divide}{Chapter 2, section 9}) & \texttt{BLOCK\_M/N/K}, \texttt{tl.program\_id} \\
+GMEM → SMEM & Manual indexing + \texttt{arch.sync\_threads()} & \texttt{cute.copy(cp\_atom, ...)} or \texttt{make\_tiled\_tma\_atom} & Compiler-managed (\texttt{tl.load}) \\
+Accumulator tile & \texttt{acc[8, 8]} RMEM tensor & Partitioned \texttt{tCrC} (RMEM) or \texttt{tCtAcc} (TMEM) & \texttt{acc} block tensor (compiler-partitioned) \\
+MMA selection & Explicit FMA loop & \texttt{make\_tiled\_mma} + \texttt{cute.gemm} (\texttt{tcgen05} on B300) & \texttt{tl.dot} selects MMA by element dtype \\
+Tuning knob & Tile constants + manual search & Tile/Swizzle/Pipeline layouts & \texttt{@triton.autotune} configs \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Triton indexes 2D tiles via broadcast offsets (\texttt{offs\_m[:, None] * stride\_am + offs\_k[None, :] * stride\_ak}), steps across $\lceil K / \texttt{BLOCK\_K} \rceil$ via \texttt{tl.cdiv(K, BLOCK\_K)}, and masks both $(M, K)$ on $A$ and $(K, N)$ on $B$ with \texttt{other=0.0} so ragged shapes like $(M, N, K) = (100, 70, 45)$ never read out of bounds.
+Without autotuning or L2 swizzling (\texttt{GROUP\_SIZE\_M}), this fixed-config Triton kernel reaches \textbf{893.9 TFLOP/s} on NVIDIA B300 (58.7\% of cuBLAS’s 1,524.1 TFLOP/s at $4096^{3}$ BF16, \xref{ch04:compare}{Chapter 7, section 11}), whereas explicit 2-CTA TMA + \texttt{tcgen05} + TMEM pipelines in CuTe Python close the gap to cuBLAS (Chapters 7–9).
+
+\section{torch.compile: TorchDynamo → AOTAutograd → TorchInductor}\label{ch10:compile}
+
+\texttt{torch.compile} fuses unmodified PyTorch code through three stages (\href{https://docs.pytorch.org/docs/stable/torch.compiler.html}{torch.compiler overview}):
+\textbf{TorchDynamo} intercepts Python bytecode to capture PyTorch ops as an FX graph (operation nodes connected by tensor edges) alongside runtime \textbf{guards} (preconditions for reusing the compiled artifact).
+Next, \textbf{AOTAutograd} traces ahead-of-time forward and backward FX graphs, and \textbf{TorchInductor} lowers fused pointwise ops (elementwise maps) and reductions (row/axis aggregations) into generated Triton kernels on NVIDIA, AMD, and Intel GPUs—leaving any hand-written Triton kernels intact while fusing surrounding PyTorch ops.
+
+\begin{callout}{Bytecode capture, guard predicates, and FX fusion}
+During \texttt{add\_rmsnorm\_eager}, TorchDynamo intercepts Python bytecode to record the FX op sequence \texttt{add(x, r) → pow(h, 2) → mean → add(ms, eps) → rsqrt → mul(h, ·) → mul(·, w)}.
+Whereas eager mode dispatches each op immediately, TorchInductor analyzes the whole graph and fuses the leading pointwise \texttt{add}, middle \texttt{mean} reduction, and trailing pointwise multiplies into one Triton kernel.
+
+Because the captured graph specializes on properties like tensor shapes and dtype (e.g., BF16), Dynamo emits lightweight C++ guard predicates checked before every call: on a guard hit, PyTorch dispatches the cached binary; on a guard miss, Dynamo recaptures and recompiles from scratch (costing seconds to tens of seconds of tail latency).
+\end{callout}
+
+\dualfigure{ch10-fig03}{The \texttt{torch.compile} stack. The top row traces normal capture, ahead-of-time autograd splitting, and TorchInductor fusion; both slow-run paths—graph breaks on unsupported Python ops and recompilations on C++ guard misses—branch directly from TorchDynamo.}
+
+\subsection{Why speed suddenly drops: guards, graph breaks, and recompilation}\label{ch10:why-speed-suddenly-drops-guards-grap}
+
+Guards verify dtype, device, Python scalar arguments, \texttt{requires\_grad}, and static tensor shapes on every call (\href{https://docs.pytorch.org/docs/stable/generated/torch.compile.html}{torch.compile reference}).
+For example: call 1 with $x$ of shape \texttt{(8, 4096)} compiles and records guards \texttt{dtype=bf16, shape=(8, 4096), device=cuda}; call 2 at \texttt{(8, 4096)} hits the cache; call 3 at \texttt{(8, 2048)} misses the shape guard and triggers recompilation.
+Under default \texttt{dynamic=None}, Dynamo detects the varying dimension and generalizes to symbolic shapes so call 4 at \texttt{(8, 1024)} hits without recompiling—unless shape-dependent branches block symbolic tracing.
+
+In variable-length serving, repeated guard misses quickly exhaust \texttt{torch.\_dynamo.config.recompile\_limit} (default 8), after which Dynamo falls back to eager mode (\href{https://docs.pytorch.org/docs/stable/torch.compiler_faq.html}{torch.compiler FAQ}).
+Prefer \textbf{shape bucketing}—padding sequence lengths to a small set of fixed sizes (Practice~\ref{ch10:p05})—over forcing \texttt{dynamic=True} (not recommended as a blanket speedup), and inspect \texttt{TORCH\_LOGS=recompiles}.
+
+\dualfigureunnumbered{ch10-compile-guards}{Guards of \texttt{torch.compile} over four calls: (8, 4096) compiles, (8, 4096) hits, (8, 2048) fails the static shape guard and recompiles with a symbolic dimension, and (8, 1024) hits that entry. The HTML edition also shows the recompile limit and shape bucketing; the print edition shows calls 3 and 4.}
+
+A \textbf{graph break} occurs when Dynamo encounters untraceable Python—data-dependent control flow, unsupported calls, or host-GPU synchronization like \texttt{.item()}—splitting compilation into separate subgraphs run with eager Python in between and preventing fusion across the break:
+
+\begin{lstlisting}[language=Python,title={graph\_break\_demo.py · how a break appears · GPU-runnable}]
+@torch.compile
+def f(x):
+    s = x.sum().item()        # pulls a GPU value into a Python number (host sync): Dynamo cannot know the value
+    if s > 0:                 # a Python branch that depends on the value: one graph cannot hold it
+        return x * 2
+    return x - 1
+# This function compiles as two pieces: the part up to x.sum(), and the branch after .item().
+# Check:  TORCH_LOGS=graph_breaks python demo.py   /   To forbid breaks:  torch.compile(fullgraph=True)
+\end{lstlisting}
+
+Diagnose breaks early with \texttt{TORCH\_LOGS=graph\_breaks,recompiles} or enforce single-graph capture via \texttt{fullgraph=True}.
+
+\textbf{Graph-break byte cost:} Splitting section~\ref{ch10:rmsnorm-residual-count-the-operators}’s $M = D = 8192$ BF16 chain between step ③ (\texttt{n = h · rsqrt(ms+eps)}) and step ④ (\texttt{y = n · w}) forces tensor $n$ (134,217,728 B) to write and read HBM once: $2 \times 134,217,728\text{ B} = 268,435,456\text{ B}$.
+At B300’s 6221.7 GB/s ($6.2217 \times 10^{12}\text{ B/s}$) measured copy rate, that break adds \textbf{43.1 µs} (33.6 µs at 8 TB/s vendor peak; 100.2 µs at $2.68 \times 10^{12}\text{ B/s}$ on H100)—surrendering half of full fusion’s 536,870,912 B ($\approx 86.3\text{ µs}$) saving.
+
+\textbf{Compile modes} align directly with section~\ref{ch10:three-cases-where-the-gain-differs-f}’s three regimes: \texttt{default} balances compile time and fusion (memory-bound chains); \texttt{reduce-overhead} wraps execution in CUDA Graphs (launch-bound decode); and \texttt{max-autotune} benchmarks Triton and CUTLASS/cuBLAS GEMM templates with CUDA Graphs enabled by default, while \texttt{max-autotune-no-cudagraphs} autotunes without CUDA Graphs.
+
+\subsection{What fuses and what does not}\label{ch10:what-fuses-and-what-does-not}
+
+Optimize in order: verify library dispatch paths first, tune \texttt{torch.compile} fusion and memory layouts second, and write custom kernels last.
+\textbf{TorchInductor} excels at pointwise chains and row reductions—RMSNorm+Residual, SwiGLU, AdaLN modulation, and pointwise RoPE—because pointwise ops read matching coordinates independently while row reductions (\texttt{sum($h^{2}$)}) fuse across registers whenever one CTA owns the entire row.
+
+Hand-written CuTe Python or Triton wins when fusion crosses dynamic routing or custom data structures outside Inductor’s graph, or when explicit multi-tile state defines the algorithm (as in Chapter 11’s FlashAttention online softmax).
+Conversely, large GEMMs belong in cuBLAS/CUTLASS with only bias or activation fused into the epilogue (section~\ref{ch10:three-cases-where-the-gain-differs-f}(c)); unexpected Inductor splits almost always land on a reduction or GEMM boundary.
+
+\subsubsection*{Reading the TorchInductor output: a real B300 example}
+
+Below is the trimmed \texttt{TORCH\_LOGS=output\_code} dump on B300 for \texttt{add\_rmsnorm\_eager} at BF16, $M = D = 8192$ (PyTorch 2.13.0, Triton 3.7.1; exact symbol names vary across releases):
+
+\begin{lstlisting}[language=Python,title={TORCH\_LOGS=output\_code · B300 · add\_rmsnorm\_eager, BF16 8192 × 8192 · trimmed}]
+@triton.jit
+def triton_red_fused_add_mean_mul_pow_rsqrt_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr2, xnumel, r0_numel, XBLOCK : tl.constexpr, R0_BLOCK : tl.constexpr):
+    xnumel = 8192
+    r0_numel = 8192
+    rnumel = r0_numel
+    RBLOCK: tl.constexpr = R0_BLOCK
+    xoffset = tl.program_id(0) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
+    xmask = tl.full([XBLOCK], True, tl.int1)[:, None]
+    r0_base = tl.arange(0, R0_BLOCK)[None, :]
+    rbase = r0_base
+    x0 = xindex
+    _tmp6 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
+    for r0_offset in tl.range(0, r0_numel, R0_BLOCK):
+        r0_index = r0_offset + r0_base
+        r0_mask = r0_index < r0_numel
+        roffset = r0_offset
+        rindex = r0_index
+        r0_1 = r0_index
+        tmp0 = tl.load(in_ptr0 + (r0_1 + 8192*x0), r0_mask, eviction_policy='evict_first', other=0.0).to(tl.float32)
+        tmp1 = tl.load(in_ptr1 + (r0_1 + 8192*x0), r0_mask, eviction_policy='evict_first', other=0.0).to(tl.float32)
+        tmp2 = tmp0 + tmp1
+        tmp3 = tmp2 * tmp2
+        tmp4 = tmp3.to(tl.float32)
+        tmp5 = tl.broadcast_to(tmp4, [XBLOCK, R0_BLOCK])
+        tmp7 = _tmp6 + tmp5
+        _tmp6 = tl.where(r0_mask, tmp7, _tmp6)
+        tl.store(out_ptr0 + (r0_1 + 8192*x0), tmp2, r0_mask)
+    tmp6 = tl.sum(_tmp6, 1)[:, None]
+    for r0_offset in tl.range(0, r0_numel, R0_BLOCK):
+        r0_index = r0_offset + r0_base
+        r0_mask = r0_index < r0_numel
+        roffset = r0_offset
+        rindex = r0_index
+        r0_1 = r0_index
+        tmp8 = tl.load(out_ptr0 + (r0_1 + 8192*x0), r0_mask, eviction_policy='evict_first', other=0.0).to(tl.float32)
+        tmp16 = tl.load(in_ptr2 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+        tmp9 = tl.full([1, 1], 8192.0, tl.float32)
+        tmp10 = (tmp6 / tmp9)
+        tmp11 = tmp10.to(tl.float32)
+        tmp12 = tl.full([1, 1], 1e-06, tl.float32)
+        tmp13 = tmp11 + tmp12
+# ... the rest of the kernel and the call() wrapper are cut from this log excerpt
+\end{lstlisting}
+
+\begin{enumerate}
+\item \textbf{Kernel count:} A single \texttt{def triton\_} confirms \texttt{add}, \texttt{pow}, \texttt{mean}, \texttt{rsqrt}, and \texttt{mul} fused into one kernel (multiple \texttt{def triton\_} blocks indicate a break or boundary split).
+\item \textbf{Prefix:} \texttt{poi} denotes pointwise, \texttt{per} a persistent in-register reduction, and \texttt{red} a chunked two-loop reduction (shown here by the two \texttt{for r0\_offset in tl.range(...)} loops).
+\item \textbf{Loads and stores:} Loop 1 loads $x, r$ and stores $h$ to \texttt{out\_ptr0}; loop 2 reloads $h$ from \texttt{out\_ptr0}, incurring $5MD + D$ traffic (byte ratio $8 / 5 = 1.6$) vs.\ $4MD + D$ in section~\ref{ch10:triton}’s single-pass kernel—concrete evidence for climbing to rung 3 when L2 does not absorb the re-read.
+\end{enumerate}
+
+\begin{callout}{What compile leaves to you}
+\texttt{torch.compile} optimizes PyTorch ops surrounding a custom CuTe Python or Triton kernel but never synthesizes its backward pass.
+Wrap your custom kernel in \texttt{torch.library.custom\_op} (with a shape/dtype-only FakeTensor rule, section~\ref{ch10:custom-op}) when larger graphs hit graph breaks or FakeTensor tracing errors.
+\end{callout}
+
+\section{Custom ops and the autograd bridge: connecting the kernel to training}\label{ch10:custom-op}
+
+Calling a raw GPU kernel launcher—whether CuTe Python (\texttt{fn(from\_dlpack(x.detach()), ...)}) or Triton (\texttt{launch\_triton\_forward(q, k, v, …)})—bypasses PyTorch’s autograd tape, which normally records forward operations (for example, $y = 3x$ mapping upstream gradient $g$ to $3g$ under the chain rule) to backpropagate loss $L$ derivatives.
+Because either kernel is an opaque GPU binary, training and \texttt{torch.compile(fullgraph=True)} require registering it via \texttt{torch.library.custom\_op} + \texttt{register\_fake} and pairing it with \texttt{torch.autograd.Function}.
+The listing below wraps section~\ref{ch10:cute-fusion}’s CuTe Python single-pass kernel (\texttt{bible::fused\_add\_rmsnorm\_cute} in \texttt{labs/ch10\_cute\_fusion\_b300.py}), passing \texttt{from\_dlpack(t.detach(), assumed\_align=16)}—because PyTorch’s \texttt{\_\_dlpack\_\_()} rejects tensors with \texttt{requires\_grad=True}—and PyTorch’s current \texttt{CUstream} (swapping the launch body for the 1-line Triton call \texttt{\_fused\_add\_rmsnorm\_kernel[(M,)](...)} yields \texttt{bible::fused\_add\_rmsnorm} in \texttt{labs/ch10\_fused\_rmsnorm\_triton.py}):
+
+\begin{lstlisting}[language=Python,title={autograd\_bridge\_cute.py · CuTe Python custom\_op + autograd bridge (labs/ch10\_cute\_fusion\_b300.py) · GPU-runnable}]
+import torch
+import cuda.bindings.driver as cuda
+from cutlass.cute.runtime import from_dlpack
+from torch.autograd.function import once_differentiable
+
+@torch.library.custom_op("bible::fused_add_rmsnorm_cute", mutates_args=())
+def fused_add_rmsnorm_cute(x: torch.Tensor, r: torch.Tensor, w: torch.Tensor, eps: float
+                           ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:  # return annotation required
+    assert x.dim() == 2 and x.shape == r.shape and w.shape == (x.shape[1],)
+    assert x.is_contiguous() and r.is_contiguous() and w.is_contiguous()
+    assert x.device == r.device == w.device and x.dtype == r.dtype == w.dtype
+    M, D = x.shape
+    y, h = torch.empty_like(x), torch.empty_like(x)
+    rstd = torch.empty(M, device=x.device, dtype=torch.float32)
+    fn = _get_1pass_compiled(x, r, w, y, h, rstd, eps)          # cached cute.compile launcher from section 1.2
+    cur_stream = cuda.CUstream(torch.cuda.current_stream().cuda_stream)
+    fn(from_dlpack(x.detach(), assumed_align=16), from_dlpack(r.detach(), assumed_align=16),
+       from_dlpack(w.detach().view(1, D), assumed_align=16),
+       from_dlpack(y, assumed_align=16), from_dlpack(h, assumed_align=16),
+       from_dlpack(rstd), M, D, eps, cur_stream)
+    # Triton equivalent: _fused_add_rmsnorm_kernel[(M,)](x, r, w, y, h, rstd, D, eps, BLOCK=triton.next_power_of_2(D))
+    return y, h, rstd
+
+@fused_add_rmsnorm_cute.register_fake
+def _(x, r, w, eps):
+    # FakeTensor path: return only the right shape and dtype. No real computation (this is for torch.compile tracing).
+    return torch.empty_like(x), torch.empty_like(x), x.new_empty(x.shape[0], dtype=torch.float32)
+
+class FusedAddRMSNorm(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, r, w, eps=1e-6):
+        y, h, rstd = fused_add_rmsnorm_cute(x, r, w, eps)
+        ctx.save_for_backward(h, rstd, w)          # always save tensors with save_for_backward (never as plain attributes)
+        return y, h                                # two outputs (y: next op, h: residual stream)
+
+    @staticmethod
+    @once_differentiable                           # a double backward raises an error instead of silently going wrong
+    def backward(ctx, gy, gh):                     # one gradient arrives for each of the two outputs
+        h, rstd, w = ctx.saved_tensors
+        D = h.shape[-1]
+        hf, gyf = h.float(), gy.float()
+        gw_ = gyf * w.float()
+        dot = (gw_ * hf).sum(-1, keepdim=True)
+        dh = rstd[:, None] * gw_ - rstd[:, None] ** 3 * hf * dot / D   # closed-form RMSNorm backward
+        if gh is not None:
+            dh = dh + gh.float()                   # add the gradient that came through the residual stream
+        dw = (gyf * hf * rstd[:, None]).sum(0)
+        # The 4 forward inputs (x, r, w, eps) need 4 gradients in the same order. Since h = x + r, dh is the gradient of both x and r.
+        return dh.to(h.dtype), dh.to(h.dtype), dw.to(w.dtype), None
+
+def fused_add_rmsnorm_op(x, r, w, eps=1e-6):         # public API: training and inference paths are separate
+    assert x.is_contiguous() and r.is_contiguous() and w.is_contiguous()   # the kernel takes no strides (cost of .contiguous(): section 7)
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (x, r, w)):   # even if only w (a trained parameter) needs grad, use the Function
+        return FusedAddRMSNorm.apply(x, r, w, eps)
+    y, h, _ = fused_add_rmsnorm_cute(x, r, w, eps)    # inference: forward only, no save_for_backward
+    return y, h
+\end{lstlisting}
+
+Spot-checking row 1 with $h = [1.5, -1.5, 2, -3]$, $w = [1, 2, 0.5, 1.5]$, $g_y = [1, 0, -1, 2]$, and $g_h = [0.1, 0.2, 0.3, 0.4]$: $g_y \odot w = [1, 0, -0.5, 3]$, $\text{dot} = 1.5 - 1 - 9 = -8.5$, $\text{mean}(h^{2}) = 17.5 \div 4 = 4.375 \Rightarrow \text{rstd} = 0.4781$, and $\text{dh}[0] = 0.4781 \times 1 - 0.4781^{3} \times 1.5 \times (-8.5) \div 4 + 0.1 = 0.4781 + 0.3483 + 0.1 = 0.9264$.
+
+Five rules govern the bridge:
+\begin{enumerate}
+\item \textbf{Match forward input arity and order:} Four inputs \texttt{(x, r, w, eps)} require 4 backward returns, passing \texttt{None} for non-tensor scalars like \texttt{eps}.
+\item \textbf{Save tensors via \texttt{ctx.save\_for\_backward}:} Store scalars as \texttt{ctx} attributes, recompute large intermediates rather than saving them, and save compact statistics like $M$-float \texttt{rstd} alongside existing \texttt{h} and \texttt{w} (which stay live until backward completes).
+\item \textbf{Invoke via \texttt{.apply(...)}:} Calling \texttt{FusedAddRMSNorm.apply} inserts the custom node into the autograd graph.
+\item \textbf{Bypass autograd in inference:} Dispatch \texttt{.apply} only when \texttt{torch.is\_grad\_enabled() and any(t.requires\_grad for t in (x, r, w))} (checking \texttt{x} alone silently leaves \texttt{w.grad = None} when only \texttt{w} trains); otherwise call \texttt{fused\_add\_rmsnorm\_cute} directly without saving state.
+\item \textbf{Block double backward with \texttt{@once\_differentiable}:} Because \texttt{rstd} comes from an untraced kernel, higher-order derivatives (\texttt{create\_graph=True}) miss the path through \texttt{rstd} and silently miscompute unless blocked.
+\end{enumerate}
+
+\begin{callout}{Deep dive: where the backward formula comes from}
+From $y_j = w_j h_j s$ with $s = \bigl(\frac{1}{D}\sum_{k=0}^{D-1} h_k^2 + \varepsilon\bigr)^{-1/2}$, perturbing $h_i$ acts directly on $j = i$ (weight $w_i s$) and indirectly on every $y_j$ via $\frac{\partial s}{\partial h_i} = -\frac{1}{2} s^3 \cdot \frac{2 h_i}{D} = -\frac{s^3 h_i}{D}$.
+Setting \texttt{gw\_ = gy·w} and $\text{dot} = \sum_{j=0}^{D-1} g_{y,j} w_j h_j$ gives $\frac{\partial L}{\partial h_i} = s g_{y,i} w_i - \frac{s^3 h_i}{D} \sum_{j=0}^{D-1} g_{y,j} w_j h_j$, while shared weights accumulate across rows via $\frac{\partial L}{\partial w_j} = \sum_{m=0}^{M-1} g_{y,m,j} h_{m,j} s_m$ (\texttt{sum(0)}; verified numerically in Practice~\ref{ch10:p06}).
+
+\textbf{Two upstream gradients (\texttt{gy}, \texttt{gh}):} Because forward returns both $y$ and residual output $h = x + r$, backward receives \texttt{gh} from the downstream residual stream and must accumulate \texttt{dh + gh} as the common gradient for both $x$ and $r$.
+
+\textbf{\texttt{ctx.save\_for\_backward} and \texttt{rstd}:} \texttt{ctx} is the autograd node’s state container; \texttt{save\_for\_backward} registers tensor lifetimes and version counters to catch in-place mutation bugs (plain attributes skip version checks and suit only scalars).
+At $M = 8192$, saving FP32 \texttt{rstd} costs $4\text{ B} \times 8192 = 32,768\text{ B}$—$4096\times$ smaller than re-reading 134,217,728 B of $h$—whereas massive intermediates like attention’s $P$ are recomputed instead (Chapter 11).
+\end{callout}
+
+\texttt{torch.autograd.Function} defines backward differentiation, whereas \texttt{torch.library.custom\_op} registers an opaque operator with the PyTorch dispatcher for \texttt{torch.compile} and \texttt{torch.export}—requiring a metadata-only \texttt{register\_fake} rule so shape inference succeeds without touching GPU memory (\href{https://docs.pytorch.org/docs/stable/library.html}{torch.library reference}, \href{https://docs.pytorch.org/tutorials/advanced/python_custom_ops.html}{Python Custom Operators tutorial}).
+PyTorch also provides \texttt{torch.library.triton\_op}, \texttt{wrap\_triton}, \texttt{register\_autograd}, and \texttt{torch.library.opcheck} to validate custom op contracts.
+
+\subsection{Testing: a kernel that runs can still be wrong}\label{ch10:testing-a-kernel-that-runs-can-still}
+
+A custom CuTe Python or Triton kernel can execute cleanly while returning silent garbage.
+Verify every kernel against four checks:
+
+\begin{itemize}
+\item \textbf{Shapes:} Non-powers-of-two like \texttt{(7, 5000)} (leaving $8192 - 5000 = 3192$ masked columns at \texttt{BLOCK = 8192}), boundary \texttt{M = 1} (grid \texttt{(1,)}), multiple batch sizes, and non-contiguous strides (Practice~\ref{ch10:p04}).
+\item \textbf{Forward:} Compare against a \texttt{float64} reference (eliminating reference rounding noise), checking \texttt{isfinite} plus separate absolute and relative errors.
+\item \textbf{Backward:} Check \texttt{dx}, \texttt{dr}, and \texttt{dw} individually with nonzero \texttt{gh}, and validate the analytic derivative against central finite differences.
+\item \textbf{Tolerances:} Never loosen tolerances blindly; log max absolute error, relative error, and offending index separately.
+\end{itemize}
+
+For manual \texttt{gradcheck} in \texttt{float64}, define scalar loss $L = \sum g_y y + \sum g_h h$, perturb one element $a$ by $\pm\varepsilon$ ($\varepsilon = 10^{-6}$), and match $\frac{L(a+\varepsilon) - L(a-\varepsilon)}{2\varepsilon}$ against backward.
+\texttt{torch.testing.assert\_close(a, b, atol, rtol)} enforces $|a - b| \le \text{atol} + \text{rtol}\cdot |b|$ (at \texttt{atol = rtol = 5e-2}, $b = 100$ allows $0.05 + 0.05 \times 100 = 5.05$, while $b = 0.01$ allows $0.05 + 0.0005 = 0.0505$).
+Because each BF16 round adds up to $2^{-8} \approx 0.4\%$ relative error (1 ULP = 0.0625 for $|y| \in [8, 16]$), our tests use 5\% (\texttt{5e-2}), while the B300 lab bounds forward error at 2\% of $\max|y|$ (\texttt{2.85e-01}, measured \texttt{6.85e-02}; compiled path limit \texttt{0.1}):
+
+\begin{lstlisting}[language=Python,title={test\_fused\_rmsnorm.py · reference comparison skeleton · GPU-runnable}]
+import torch
+# Assume FusedAddRMSNorm is imported from autograd_bridge_cute.py of section 4 above (from autograd_bridge_cute import FusedAddRMSNorm)
+
+def rmsnorm_ref(x, r, w, eps=1e-6):                 # reference implementation computed in float64
+    h = x.double() + r.double()
+    rstd = torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + eps)
+    return (h * rstd * w.double()), h
+
+@torch.no_grad()
+def check_forward(M, D, dtype=torch.bfloat16):
+    x, r = (torch.randn(M, D, device="cuda", dtype=dtype) for _ in range(2))
+    w = torch.randn(D, device="cuda", dtype=dtype)
+    y, h = FusedAddRMSNorm.apply(x, r, w)
+    yr, hr = rmsnorm_ref(x, r, w)
+    torch.testing.assert_close(y.double(), yr, atol=5e-2, rtol=5e-2)   # bf16: write the tolerance down explicitly
+    torch.testing.assert_close(h.double(), hr, atol=5e-2, rtol=5e-2)   # check h with the same tolerance (use hr)
+    assert torch.isfinite(y).all()
+
+for M, D in [(1, 4096), (7, 5000), (4096, 4096), (3, 16384)]:   # M=1, D not a power of 2, large D
+    check_forward(M, D)
+# backward: feed the same inputs with requires_grad=True, call (y.float().sum() + h.float().sum()).backward(), then
+#           compare x.grad, r.grad, w.grad one by one with the autograd result of the float64 reference.
+\end{lstlisting}
+
+\section{Choosing a framework: climb the ladder one rung at a time}\label{ch10:strategy}
+
+\textbf{Optimize in order: verify library dispatch paths first, tune \texttt{torch.compile} fusion and layouts second, and write a custom kernel only for remaining bottleneck shapes.}
+Owning a custom kernel means owning backward differentiation, partial-tile tail masks, non-contiguous input strides, and activation checkpointing recomputation (Chapter 14, \xref{ch12:memory}{section 4}).
+Climbing the ladder trades development velocity, portability, and maintainability for hardware control and peak ceiling—advance only on measured evidence:
+\begin{itemize}
+\item \emph{Scene 1 (Rung 2):} Profiling shows add + RMSNorm split into 4 kernels with a 2× byte gap; apply \texttt{torch.compile}, verify single-kernel fusion via \texttt{TORCH\_LOGS=output\_code} (section~\ref{ch10:what-fuses-and-what-does-not}), and stop at rung 2 once runtime matches the byte model.
+\item \emph{Scene 2 (Rungs 3–4, memory-bound):} Compiled subgraphs split around an external boundary and spill an intermediate tensor to HBM; write a single Triton block kernel (rung 3, when cross-vendor portability matters) or a 128-bit vectorized CuTe Python kernel (rung 4, section~\ref{ch10:cute-fusion}), plus its backward pass and \texttt{custom\_op} registration.
+\item \emph{Scene 3 (Rung 4, compute-bound Blackwell):} A Triton \texttt{tl.dot} kernel trails cuBLAS and Nsight profiling (Chapter 5) pinpoints TMA, SMEM swizzle, or \texttt{tcgen05}/TMEM pipeline limits; move to \textbf{CuTe Python (CuTe DSL)} (rung 4, the primary full-control rung on Blackwell), dropping to C++ or inline PTX only for unwrapped driver ABIs or special-register probes.
+\end{itemize}
+
+\dualfigure{ch10-fig04}{Evidence-driven framework selection ladder on Blackwell. CuTe Python (CuTe DSL, rung 4) is the primary full-hardware-control rung; C++ / inline PTX sits to the side solely as an escape hatch for unwrapped ABIs or special-register instructions.}
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Tool} & \textbf{Strength} & \textbf{Cost / limit} \\
+\midrule
+\textbf{PyTorch eager + libraries} & Fast development, easy debugging, and portability. Library kernels such as cuBLAS and SDPA are already well tuned & One kernel per operation, so intermediate tensors make HBM round trips. Launch overhead adds up too (section~\ref{ch10:fusion} of this chapter) \\
+\textbf{torch.compile} & Fuses pointwise and reduction operations with no code change. It works with CUDA Graph through a compile mode & Graph breaks, guards and recompilations, compile time, and results that change between versions \\
+\textbf{Triton} & Tile-level Python for your own fusion and custom algorithms, with autotune & Limited low-level hardware control (warp specialization, TMA pipeline). You own the backward and the tests \\
+\textbf{CuTe Python (CuTe DSL)} & Primary full-control rung on Blackwell: \texttt{Layout}, 128-bit \texttt{TiledCopy}, swizzle, TMA, \texttt{tcgen05}, and TMEM directly in Python & Requires explicit hardware/layout reasoning per architecture family (Chapters 2, 6–9) plus custom backward and tests \\
+\textbf{C++ / inline PTX (escape hatch)} & Direct access to unwrapped C++ driver ABIs, special registers (\texttt{clock64}), or raw ISA probes & Highest build and maintenance cost; manage \texttt{nvcc} target suffixes (\texttt{sm\_103a}, Chapter 9) only where CuTe Python lacks a binding \\
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{A caution on comparing tools}
+\textbf{Benchmark on your exact shape and GPU:} Ratios like “Triton reaches X\% of CuTe Python or cuBLAS” shift sharply across kernel families, shapes, and architectures—compare only with matched warmup, synchronization, and CUDA event timing (Chapter 5).
+\end{callout}
+
+\begin{workedexample}{Stopping at Rung 2 on B300: 160 RMSNorm+Residual calls across an 80-layer step}
+Section~\ref{ch10:labs-ex10} (\hyperref[ch10:b300-measured]{Measured on NVIDIA B300}) logs BF16 $8192 \times 8192$ add + RMSNorm on B300 at $990.34\text{ µs}$ (unfused FP32-upcast eager), $118.02\text{ µs}$ (Rung 1: \texttt{add + F.rms\_norm}), $84.95\text{ µs}$ (Rung 2: \texttt{torch.compile}), and $84.05\text{ µs}$ (Rung 3: custom Triton).
+Across an 80-layer Transformer (2 chains/layer $= 160$ calls/step), Rung 1 cuts $160 \times 990.34\text{ µs} = 158.45\text{ ms}$ to $18.88\text{ ms}$ ($8.39\times$, saving $139.57\text{ ms}$), and Rung 2 cuts $18.88\text{ ms}$ to $13.59\text{ ms}$ ($1.39\times$, $-28.0\%$, saving $5.29\text{ ms}$).
+Climbing to Rung 3 reaches $13.45\text{ ms}$—saving just $0.14\text{ ms}$ ($144\text{ µs}$, $1.1\%$) while taking on custom backward and stride maintenance—so stop at Rung 2.
+\end{workedexample}
+
+\section{Interactive lab: fusion HBM-traffic calculator and framework selection matrix}\label{ch10:lab}
+
+Part \textbf{(A), the fusion calculator}, applies section~\ref{ch10:fusion}’s compulsory HBM model ($t = N_{\text{kernels}} t_{\text{launch}} + \text{Bytes} / (\eta B_{\text{peak}})$) to compute unfused vs.\ fused bytes and $t_{\text{unfused}} / t_{\text{fused}}$ across the launch-bound, register-overflow, and compute-bound regimes (ignoring L2 hits and overlap).
+Part \textbf{(B), the selection matrix}, scores the five frameworks against your weights and minimum ceiling following section~\ref{ch10:strategy}’s ladder; B300 (8 TB/s HBM, 2250 TFLOP/s BF16) is default alongside H100 and A100.
+
+\duallab{ch10-fig05}{Fusion HBM traffic calculator · Framework selection matrix}
+
+\textbf{Experiment ideas.}
+
+\begin{enumerate}
+\item Click “RMSNorm+Residual” at 0 µs launch (byte and time ratio 2.0×), then raise launch to 5 µs to observe the shift to $\approx 2.11\times$.
+\item Click “Decode M=1” (byte ratio 1.8× because $w$ matches $x$ in length) and verify the $\approx 4\times$ speedup.
+\item Click “D=32768” and raise the row register budget to 128 KiB.
+\item Select “GEMM + bias epilogue” at $8192^{3}$ (single-digit saving), then shrink $M = N = K = 256$ to flip the regime.
+\item Raise “Minimum performance ceiling you need” to 4 in the matrix and note which frameworks drop out.
+\item Toggle the questionnaire to trace a path through Figure~\ref{ch10-fig04}.
+\end{enumerate}
+
+\textbf{B300 verification for (1)–(4) at $8\text{ TB/s} \times 0.8 = 6.4\text{ TB/s}$:}
+(1) With 5 µs launch: unfused $167.78 + 4 \times 5 = 187.78\text{ µs}$ vs.\ fused $83.89 + 1 \times 5 = 88.89\text{ µs} \to 187.78 \div 88.89 = 2.112\times$.
+(2) Decode ($M=1, D=4096$): $73,732\text{ B} \div 40,960\text{ B} = 1.8$ ($36,866 \div 20,480$ elements; byte term 0.012 µs), giving $20.012\text{ µs} \div 5.006\text{ µs} = 3.997\times$.
+(3) At $D = 32768$ and a 128 KiB budget, $32768 \times 4\text{ B} = 131,072\text{ B} = 128\text{ KiB}$ fits in one pass, restoring $4MD + D$ and 2.0×.
+(4) A $256^{3}$ BF16 GEMM has AI $2 \times 256^{3} \div (3 \times 256^{2} \times 2\text{ B}) = 33,554,432 \div 393,216 = 85.3\text{ FLOP/B} < 281.25\text{ FLOP/B}$, flipping from compute-bound ($8192^{3}$) to memory-bound.
+
+\section{Common traps in practice}\label{ch10:pitfalls}
+
+\textbf{Hidden \texttt{.contiguous()} and transpose copies:} Requiring contiguous inputs or altered layouts before a fused kernel injects full-tensor HBM copies across the producer-consumer boundary.
+At $M = D = 8192$ BF16 on B300 (6.4 TB/s), one \texttt{.contiguous()} copy reads and writes 134,217,728 B = 268,435,456 B in 41.94 µs—turning an 83.89 µs fused win (down from 167.78 µs, 2.0×) into $83.89 + 41.94 = 125.83\text{ µs}$ ($167.78 \div 125.83 = 1.33\times$) and erasing half the gain. Always time the full step.
+
+\textbf{Microbenchmark illusions:} First-call Triton JIT/autotune and \texttt{torch.compile} warmup must be excluded, CUDA Graph replay cannot be compared fairly against eager serving, and looping over one small tensor artificially inflates L2 hit rates.
+
+\textbf{Serving tail-latency spikes and silent backward bugs:} Single-shape dev benchmarks miss variable-length guard misses (spiking 99th-percentile tail latency via recompiles) and graph breaks—check \texttt{TORCH\_LOGS=graph\_breaks,recompiles}.
+Likewise, a custom backward that omits \texttt{gh} degrades training convergence silently without raising an exception; catch it immediately via per-input reference checks and finite-difference \texttt{gradcheck} (section~\ref{ch10:testing-a-kernel-that-runs-can-still}).
+
+\section{Self-check}\label{ch10:quiz}
+
+\begin{quiz}{Q1.
+In RMSNorm+Residual with M = D = 8192 in BF16 (outputs y and h), the unfused version moves 8MD + 2M + D elements to and from HBM. The fused version moves 4MD + D elements.
+Ignore launch overhead and assume the operator is memory-bound.
+What speedup do you expect?}
+\correct{About 2.0×}{Bandwidth and efficiency cancel in the ratio, so the time ratio equals the byte ratio.
+(8MD + 2M + D) / (4MD + D) is about 2.00003.}
+\incorrect{About 4×}{4× is the kernel-count ratio (4:1) in decode (M = 1), where launch dominates.
+For large tensors the bytes dominate.}
+\incorrect{The FLOP count drops, so about 8×}{This operator does almost no FLOP, so the FLOP count explains nothing.
+The HBM bytes set the time.}
+\incorrect{There is almost no gain}{Fusion removes the round trips of the intermediate tensors h and n, so the bytes fall to about half.
+There is no reason for a gain of zero.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+Why does fusion help so much for RMSNorm+Residual in the decode step, with M = 1 and D = 4096?
+Assume a launch overhead of 5 µs/kernel.}
+\correct{Launch overhead dominates, not the bytes, and the kernel count falls from 4 to 1}{The operator moves only 73,732 B, about 0.012 µs of work on the B300.
+Time comes from kernels × launch.
+Going from 4 kernels to 1 cuts the time from about 20 µs to 5 µs, so the speedup is about the kernel-count ratio.}
+\incorrect{HBM bandwidth saturates}{The operator moves so few bytes that HBM bandwidth is not the limit.
+The bandwidth term is about 0.012 µs.}
+\incorrect{Register spills disappear}{Register spill only matters for rows that do not fit in registers.
+D = 4096 fits easily in the 64 KiB/CTA budget, which holds at most 16,384 elements per row.}
+\incorrect{The kernel starts to use Tensor Cores}{This operator does not use Tensor Cores.
+The chain has no matrix multiply.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+You fuse the row-reduction RMSNorm so that one program instance keeps one row in registers.
+D = 32768, and the row budget is 64 KiB/CTA (counted in FP32).
+What happens?}
+\correct{The row does not fit, so h from pass 1 is read once more and the byte ratio drops to about 1.6}{32768 × 4 B = 128 KiB, which is over the 64 KiB budget.
+The sum must finish before the normalization starts.
+So the second pass reads h again, which pass 1 wrote.
+The traffic becomes 5MD + D, and the byte ratio is 8/5 = 1.6.}
+\incorrect{The fused bytes are still always 4MD + D}{The re-read of h makes the fused bytes larger than 4MD. This is the usual case where the 4MD assumption fails.}
+\incorrect{The mask handles it, so there is no problem}{A mask only protects the partial tile at the end of a row.
+It cannot make a row fit.}
+\incorrect{The fusion gain disappears completely}{The byte ratio only falls to 8/5.
+The gain stays: 5MD against the unfused 8MD.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+You wrapped your own CuTe Python or Triton kernel in \texttt{torch.autograd.Function}.
+The forward takes 4 inputs (x, r, w, eps).
+What must backward return?}
+\correct{4 gradients (dx, dr, dw, None)}{Backward returns one value for each forward input, in the same order. eps is not a trained parameter, so its value is None.
+If the count is wrong, PyTorch raises an error at once.}
+\incorrect{Only 1 gradient (dx)}{Four inputs need four return values.
+The number of outputs and the math in backward do not change this count.}
+\incorrect{Nothing, torch.compile makes it}{torch.compile does not write the backward of your own CuTe Python or Triton kernel.
+You still need the custom backward.}
+\incorrect{As many values as saved tensors}{Saved tensors on ctx do not change the return count.
+The count must match the number of forward inputs.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+You fuse the bias-add after an M = N = K = 8192 BF16 GEMM into the GEMM epilogue (B300, efficiency 0.8, launch ignored).
+About how much total time do you save?}
+\correct{About 6.4\%}{The GEMM is compute-bound.
+Its arithmetic intensity of 2731 FLOP/B is far above the ridge of 281 FLOP/B, so its time stays at about 610.8 µs.
+Only the separate bias kernel goes away.
+That kernel reads and writes 268 MB (256 MiB) and takes 41.9 µs, and 41.9 / 652.8 is about 6.4\%.}
+\incorrect{About 2×}{A 2× gain belongs to a memory-bound pointwise chain.
+Fusion does not shorten the compute time of a compute-bound GEMM.}
+\incorrect{About 50\%}{The GEMM time stays.
+Only the separate pointwise time goes away, so 50\% is far too high.}
+\incorrect{Almost 0\%}{The separate bias kernel moves 268 MB (256 MiB) per call, which is a lot of traffic.
+About 42 µs/call go away, not 0.1 µs/call.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+In serving, the sequence length changes with every request.
+The tail latency of your \texttt{torch.compile} model jumps at random.
+What do you check first?}
+\correct{Recompiles caused by guard failures (the recompiles log), and graph breaks}{When the shape changes, a guard can fail, and PyTorch compiles again.
+Check this with TORCH\_LOGS=recompiles.
+Cut the number of distinct shapes with shape bucketing. dynamic=True is not recommended as a general speedup.}
+\incorrect{HBM bandwidth changes with every request}{HBM bandwidth stays the same from request to request.
+Recompilation is the usual cause of irregular latency.}
+\incorrect{Tensor Core utilization}{Tensor Core utilization is about average speed.
+It is not the first thing to check for rare latency spikes.}
+\incorrect{The kernel function name}{The kernel name does not affect latency.
+What matters is whether the compile cache hits.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch10:labs-ex10}
+
+\textbf{Labs (\texttt{labs/ch10\_cute\_fusion\_b300.py} and \texttt{labs/ch10\_fused\_rmsnorm\_triton.py}):} Run the CuTe Python single-pass fusion, RoPE Design B, two-pass \texttt{store\_h}, \texttt{custom\_op} + autograd bridge, and single-GPU \texttt{CUDAGraph} decode benchmark on B300, plus the CPU/Triton companion byte analyzer:
+
+\begin{lstlisting}[language=bash,title={shell}]
+python labs/ch10_fused_rmsnorm_triton.py
+python labs/ch10_cute_fusion_b300.py   # NVIDIA B300 (nvidia-cutlass-dsl 4.9.0)
+\end{lstlisting}
+
+\textbf{Exercise ex10 (\texttt{ex10\_fusion\_traffic.md}, \texttt{exercises.html\#ex10}):} Seven auto-graded problems covering byte ratios, runtime, the three non-ideal regimes, and programmatic traffic accounting:
+
+\begin{lstlisting}[language=bash,title={shell}]
+python -m pytest exercises/test_part2.py -k ex10 -q
+\end{lstlisting}
+
+\subsection*{Measured: this lab on NVIDIA B300}\label{ch10:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (CC 10.3, \texttt{sm\_103a}, 148 SMs, 275040 MiB = 268.6 GiB HBM3e), driver 580.178.04, CUDA 13.4 (\texttt{nvcc} 13.4.92, \texttt{-arch=sm\_103a}), PyTorch 2.13.0+cu130 (cuDNN 9.20), Triton 3.7.1, CuTe DSL (\texttt{nvidia-cutlass-dsl}) 4.8.0 / 4.9.0, Python 3.13.5, gcc 11.4.0, Ubuntu 22.04.5, Nsight Compute 2025.3.1.0; \texttt{labs/ch10\_fused\_rmsnorm\_triton.py} ran in BF16 with \texttt{eps=1e-6}.
+\end{callout}
+
+\textbf{Timing protocol:} CUDA events with 10 warm-up calls followed by 11 trials of 20 calls each; cells report the median [min, max] of the 11 trial means in µs for the lab kernel (which rounds $h$ to BF16 before computing statistics), vs.\ section~\ref{ch10:fusion}’s $8\text{ TB/s} \times 0.8$ model:
+
+\begin{tablewrap}
+\begin{tabular}{llllrr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Shape (M × D, BF16)} & \textbf{Lab fused kernel (µs/call)} & \textbf{Unfused eager (µs/call)} & \textbf{add + F.rms\_norm (µs/call)} & \textbf{Fused vs eager (×)} & \textbf{Fused vs F.rms\_norm (×)} & \textbf{Fused effective bandwidth (GB/s per GPU, bytes moved/call)} \\
+\midrule
+4096 × 4096 & 32.32 [31.75, 35.40] & 266.24 [265.64, 266.82] & 33.75 [33.47, 34.12] & 8.24 & 1.04 & 4152.9 (134.2 MB, 128.0 MiB) \\
+8192 × 8192 & 84.02 [83.73, 84.36] & 990.02 [987.65, 991.64] & 117.50 [117.11, 117.70] & 11.78 & 1.40 & 6390.7 (536.9 MB, 512.0 MiB) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Effective bandwidth divides total bytes (read $x, r, w$; write $y, h, \text{rstd}$, with $1\text{ GB} = 10^{9}\text{ B}$, $1\text{ MB} = 10^{6}\text{ B}$, $1\text{ MiB} = 2^{20}\text{ B}$) by median latency; max absolute error against \texttt{float64} is \texttt{6.637e-02} ($4096 \times 4096$) and \texttt{7.002e-02} ($8192 \times 8192$) for $y$, and \texttt{1.562e-02} for $h$ at both shapes.
+
+\textbf{\texttt{torch.compile} comparison:} \texttt{labs/ch10\_compile\_timing\_b300.py} benchmarks \texttt{torch.compile(add\_rmsnorm\_eager)} alongside the other three paths under the same harness (10 warmups, 11 × 20-call trials), reporting the median [min, max] across 3 session runs:
+
+\begin{tablewrap}
+\begin{tabular}{lllll}
+\toprule
+\textbf{Shape (M × D, BF16)} & \textbf{torch.compile (µs/call)} & \textbf{Unfused eager (µs/call)} & \textbf{add + F.rms\_norm (µs/call)} & \textbf{Lab fused kernel (µs/call)} \\
+\midrule
+4096 × 4096 & 27.12 [26.33, 29.81] & 267.32 [267.27, 267.38] & 33.44 [33.42, 34.11] & 38.17 [35.68, 45.78] \\
+8192 × 8192 & 84.95 [84.84, 85.04] & 990.34 [989.91, 990.67] & 118.02 [117.86, 118.15] & 84.05 [84.03, 84.22] \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At $8192 \times 8192$, \texttt{torch.compile} reaches 84.95 µs—28\% faster than \texttt{add + F.rms\_norm} (118.02 µs) and within 1\% of the hand-written Triton kernel (84.05 µs).
+At $4096 \times 4096$, \texttt{torch.compile} leads at 27.12 µs vs.\ 33.44 µs for \texttt{add + F.rms\_norm} (while the lab kernel shows 35.68–45.78 µs run-to-run variance, median 38.17 µs); compiled max $|y - \text{ref}_{64}|$ is \texttt{6.723e-02} at 4096 and \texttt{6.901e-02} at 8192.
+(An earlier 5-run session logged an unexplained 459.03 µs eager outlier at $8192 \times 8192$—roughly half of the 990 µs here—and was discarded; these 3 runs match the first table’s 990.02 µs within 0.1\%.)
+
+\begin{lstlisting}[title={raw log excerpt}]
+# device: NVIDIA B300 SXM6 PC cc (10, 3)
+# torch 2.13.0+cu130 cuda 13.0 triton 3.7.1
+# timing: warmup=10 trials=11 reps/trial=20 (cuda events, synchronize before/after)
+
+== ch10 fused_add_rmsnorm (lab kernel) vs unfused PyTorch (dtype bf16, eps=1e-6)
+M=4096 D=4096: max_abs_err y=6.637e-02 h=1.562e-02 (vs float64)
+   lab fused    : median     32.32 us  min     31.75  max     35.40  ->   4152.9 GB/s effective (134.2 MB moved)
+   unfused eager: median    266.24 us  min    265.64  max    266.82  speedup fused/unfused = 8.24x
+   add+F.rms_norm: median     33.75 us  min     33.47  max     34.12  speedup fused/F.rms_norm = 1.04x
+M=8192 D=8192: max_abs_err y=7.002e-02 h=1.562e-02 (vs float64)
+   lab fused    : median     84.02 us  min     83.73  max     84.36  ->   6390.7 GB/s effective (536.9 MB moved)
+   unfused eager: median    990.02 us  min    987.65  max    991.64  speedup fused/unfused = 11.78x
+   add+F.rms_norm: median    117.50 us  min    117.11  max    117.70  speedup fused/F.rms_norm = 1.40x
+\end{lstlisting}
+
+\textbf{Model vs.\ measurement and verification:} At $8192 \times 8192$, the 83.89 µs byte model matches the measured 84.02 µs/call: moving 536.9 MB (512.0 MiB) sustains 6390.7 GB/s = 79.9\% of B300’s 8000 GB/s vendor peak ($6390.7 \div 8000 = 0.799 \approx 0.8$).
+Under the same B300 harness (\texttt{nvidia-cutlass-dsl 4.9.0}, \texttt{labs/ch10\_cute\_fusion\_b300.py}, log in \texttt{labs/ch10\_cute\_fusion\_b300.log}), the CuTe Python kernels from this chapter measure: single-pass \texttt{fused\_add\_rmsnorm} at \textbf{27.56 [27.37, 28.04] µs} (4,870.3 GB/s, 128.0 MiB, \texttt{max|y-ref64| = 6.723e-02}) for $4096 \times 4096$ and \textbf{94.01 [93.51, 94.25] µs} (5,711.1 GB/s, 512.0 MiB, \texttt{max|y-ref64| = 6.808e-02}) for $8192 \times 8192$; fused RoPE Design B ($B=16, \text{SEQ}=512, D=4096, d_{\text{head}}=128$) at \textbf{77.20 [76.64, 77.55] µs} (1,741.9 GB/s, 128.2 MiB, \texttt{max\_abs\_err = 1.562e-02}); two-pass \texttt{store\_h} ($8192 \times 32768$) at \textbf{1037.29 [1036.84, 1037.61] µs} (2,587.9 GB/s, 2560.1 MiB, \texttt{max|y-ref64| = 7.499e-02}); \texttt{bible::fused\_add\_rmsnorm\_cute} inside \texttt{torch.compile(fullgraph=True)} plus autograd backward (\texttt{dx}/\texttt{dr}/\texttt{dw} relative errors \texttt{1.665e-03}, \texttt{1.665e-03}, \texttt{2.520e-03}); and 8 launch-bound $(M = 1, D = 4096)$ decode chains dropping from \textbf{500.74 [498.68, 505.34] µs} (unfused eager) to \textbf{134.47 [132.26, 135.81] µs} (CuTe fused, 3.72×) and \textbf{18.59 [18.55, 18.62] µs} (CuTe + \texttt{torch.cuda.CUDAGraph}, 7.23× vs.\ fused, 26.9× vs.\ eager; \texttt{ALL CHECKS PASSED}).
+Both \texttt{labs/ch10\_fused\_rmsnorm\_triton.py} (forward max error \texttt{6.85e-02} $\le$ \texttt{2.85e-01} = 2\% of $\max|y|$; backward relative errors \texttt{2.33e-03}, \texttt{2.33e-03}, \texttt{2.59e-03} $\le$ \texttt{1e-2}; \texttt{float64} \texttt{gradcheck} True; \texttt{custom\_op} under \texttt{torch.compile(fullgraph=True)}) and blocks B0–B13 of \texttt{labs/ch10\_chapter\_blocks\_b300.py} pass with \texttt{ALL CHECKS PASSED}:
+
+\begin{lstlisting}[title={\$ python labs/ch10\_chapter\_blocks\_b300.py · B300 (trimmed)}]
+[PASS] B1/B2 kernel vs float64, M=4096 D=4096 bf16 max|y-ref64|: kernel 6.723e-02 eager 1.019e-01; max|h-ref64| 1.562e-02
+[PASS] B3 torch.compile(add_rmsnorm_eager) M=D=4096 max|y-ref64| 7.437e-02
+[PASS] B5 graph break (.item() + Python branch) graph_break_count=1 graph_count=2
+[PASS] B6 inductor-generated kernel M=D=8192 max|y-ref64| 4.208e-02
+[PASS] B7 custom_op inside torch.compile(fullgraph=True) max|y-ref64| 6.257e-02
+[PASS] B8 torch.autograd.gradcheck float64 (3x8), eps=1e-2 atol=rtol=2e-3
+[PASS] B11 buggy autotune kernel D=4096 (expected to be WRONG for D != BLOCK) max|y-ref64| 3.436e-01  (picked BLOCK: 1024, num_warps: 4, ...)
+[PASS] B13 two-pass kernel M=8 D=5000 BLOCK=4096 max|y-ref64| 4.383e-02
+ALL CHECKS PASSED
+[exit=0]
+\end{lstlisting}
+
+\textbf{Why measured speedup is 8.2×–11.8× vs.\ the 2.0× model:} Unlike section~\ref{ch10:fusion}’s 4-stage all-BF16 chain, the benchmark’s “unfused eager” column executes PyTorch line by line and upcasts $h$ via \texttt{.float()}, materializing several 4 B FP32 intermediate tensors across separate full-tensor sweeps (Practice~\ref{ch10:p01}).
+Because that FP32-upcast baseline transfers far more HBM bytes, always quote both comparisons: our fused kernel runs 8.2×–11.8× faster than naive FP32-upcast eager, and 1.04×–1.40× faster than PyTorch’s already-fused library path (\texttt{add + F.rms\_norm})—confirming section~\ref{ch10:fusion}’s rule to check built-in library fusion first.
+
+\textbf{Extended B300 fusion measurements (\texttt{labs/ch10\_fusion\_bwd\_epilogue\_b300.py}, log \texttt{labs/pass\_c1\_evidence/ch10\_fusion\_bwd\_epilogue\_b300.log}):}
+Four additional B300 sweeps quantify backward fusion, multi-op chains, register-spill crossovers, and GEMM epilogue fusion (PyTorch 2.13.0+cu130, Triton 3.7.1, BF16):
+\begin{itemize}
+\item \textbf{Fused Add+RMSNorm Fwd vs.\ Fwd+Bwd (\texttt{torch.compile} vs.\ eager):} At $4096 \times 4096$, forward speeds up $4.47\times$ ($185.1 \to 41.4\text{ µs}$) and Fwd+Bwd speeds up $1.97\times$ ($505.5 \to 256.1\text{ µs}$); at $8192 \times 8192$, forward speeds up $4.05\times$ ($697.0 \to 171.9\text{ µs}$) and Fwd+Bwd speeds up $2.37\times$ ($1{,}837.0 \to 776.5\text{ µs}$).
+\item \textbf{Elementwise chains (\texttt{torch.compile} vs.\ eager):} RoPE $(4, 4096, 32, 128)$ drops $612.1 \to 103.6\text{ µs}$ ($5.91\times$), SwiGLU $(4096, 28672)$ drops $206.7 \to 137.5\text{ µs}$ ($1.50\times$, $5{,}126\text{ GB/s}$), and AdaLN $(4, 4096, 4096)$ drops $1{,}636.1 \to 80.6\text{ µs}$ (\textbf{20.30$\times$}).
+\item \textbf{1-pass vs.\ 2-pass Triton RMSNorm spill crossover ($M = 2{,}048$, BF16):} Up to $D = 16{,}384$ (32 KiB/row), 1-pass ($40.8\text{ µs}$, $3{,}287\text{ GB/s}$) and 2-pass ($36.5\text{ µs}$, $3{,}679\text{ GB/s}$) stay close; at $D = 32{,}768$ (64 KiB/row), 1-pass spills registers and collapses to \textbf{476.8 µs (563 GB/s)} while 2-pass holds \textbf{74.3 µs (3,613 GB/s, 6.4$\times$ faster)}—and at $D = 65{,}536$ (128 KiB/row), 1-pass exceeds resources while 2-pass sustains $3{,}633\text{ GB/s}$ ($147.8\text{ µs}$).
+\item \textbf{Linear + SiLU epilogue fusion ($K = N = 4{,}096$, \texttt{max-autotune-no-cudagraphs}):} Beats eager cuBLAS+SiLU at large batch $M = 8{,}192$ ($219.8 \to 207.3\text{ µs}$, $1.06\times$) but trails cuBLAS at small $M \in \{128, 512, 2048\}$ ($0.61\times$–$0.85\times$), showing why epilogue fusion must be benchmarked against cuBLASLt per shape.
+\end{itemize}
+
+\textbf{Recommended workflow:} (1) verify section~\ref{ch10:fusion}’s table on the six lab (A) presets; (2) run \texttt{labs/ch10\_chapter\_blocks\_b300.py}; (3) trace the 4-input/4-gradient autograd bridge in section~\ref{ch10:custom-op}; (4) compare your Triton kernel against \texttt{TORCH\_LOGS=output\_code} on GPU; and (5) complete \texttt{ex10}.
+
+\section{Practice problems}\label{ch10:practice}
+
+Having worked the three inline drills under section~\ref{ch10:fusion}, solve the four integrative autotune, shape-bucketing, custom-backward, and two-pass row-reduction problems below on paper before opening \texttt{Show solution}; every solution derives the physical motivation, intermediate values, units, and common pitfalls using standard Python/NumPy on synthetic profile logs.
+Unless noted otherwise, problems use B300’s 8 TB/s vendor HBM bandwidth at 0.8 assumed efficiency (6.4 TB/s effective) and 5 µs assumed launch overhead per kernel.
+
+\begin{callout}{How to run the checks}
+Run the CPU-only verification tests from the book root:
+
+\begin{lstlisting}[language=bash,title={Practice problem tests · run from the book root}]
+python -m pytest -q exercises/test_practice_ch10.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{3}{Bug hunt: the kernel autotune called “fastest”}
+\label{ch10:p04}
+A teammate added autotune to the single-pass RMSNorm kernel of section~\ref{ch10:triton}.
+Autotune is the Triton decorator that times candidate configs and keeps the fastest.
+(This problem stays in Triton because it specifically tests \texttt{@triton.autotune}’s config-selection behavior.)
+
+The unit test passes on a small test model with D = 1024.
+In production with D = 8192, the loss turns into NaN.
+
+As a quick fix, the launcher now sets BLOCK = next\_power\_of\_2(D).
+The NaN is gone.
+But another model with D = 5000 now returns outputs that are “a bit too big”.
+
+\begin{lstlisting}[language=Python,title={buggy\_rmsnorm.py · code to review}]
+@triton.autotune(
+    configs=[triton.Config({"BLOCK": b}, num_warps=w) for b in (1024, 2048, 4096) for w in (4, 8)],
+    key=["D"],
+)
+@triton.jit
+def rmsnorm_kernel(X, W, Y, D, eps, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    m = cols < D
+    x = tl.load(X + row * D + cols, mask=m, other=0.0).to(tl.float32)
+    w = tl.load(W + cols, mask=m, other=0.0).to(tl.float32)
+    rstd = 1.0 / tl.sqrt(tl.sum(x * x, axis=0) / BLOCK + eps)     # ← one suspicious line
+    tl.store(Y + row * D + cols, (x * rstd * w).to(Y.dtype.element_ty), mask=m)
+\end{lstlisting}
+
+(a) Find the two bugs.
+At D = 8192, what share of a row does each config handle?
+
+(b) Take a small input that you can solve by hand, with D = 8, h = 1…8 and BLOCK = 4.
+Compare the rstd of the buggy kernel with the correct rstd.
+
+(c) After the quick fix, use D = 5000 and BLOCK = 8192.
+Find the scale error caused by \texttt{/ BLOCK}.
+
+(d) Why did the D = 1024 test pass, and why does autotune pick a wrong config?
+Then write the fixed code and a regression test.
+
+\begin{solution}
+This kernel rests on one assumption: one program instance handles a whole row (section~\ref{ch10:triton}).
+That needs BLOCK ≥ D, and the mean must divide by the real column count D. Your task is to find where this assumption breaks.
+
+\textbf{(a) Compare each BLOCK with D.} A program instance reads only the first BLOCK columns, through \texttt{tl.arange(0, BLOCK)}.
+If BLOCK is smaller than D, no program instance handles the remaining columns.
+
+The candidate BLOCK values are 1024, 2048 and 4096.
+At D = 8192, they cover 1024 ÷ 8192 = \textbf{12.5 \%}, 2048 ÷ 8192 = \textbf{25 \%} and 4096 ÷ 8192 = \textbf{50 \%} of the row.
+The num\_warps setting does not change the range that a program instance covers.
+
+The output columns in Y that no program writes stay uninitialized.
+Uninitialized memory holds whatever bits were there before.
+Those bits can be NaN, Inf or a large random value, and a NaN or Inf makes the loss NaN.
+
+\textbf{Bug 1: nothing guarantees BLOCK ≥ D.} \textbf{Bug 2: the divisor is BLOCK, not D.} A mean must divide by the real element count D.
+
+This kernel divides by BLOCK instead, and BLOCK also counts the zero-filled columns that the mask adds.
+
+\textbf{(b) Check with a small input.} Take D = 8, h = 1…8, w = 1, eps = 0 and BLOCK = 4.
+
+The numbers are small enough to finish by hand.
+Test each bug alone, to see how much it moves rstd.
+
+The correct value comes first: $\sum h^{2} = 1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 = 204$, so the mean is $204 / 8 = 25.5$.
+Then $\text{rstd} = 1 / \sqrt{25.5} = \mathbf{0.19803}$.
+
+Bug 1 alone reads only the first 4 values, and it divides by D = 8.
+The sum is 1 + 4 + 9 + 16 = 30, and 30 ÷ 8 = 3.75.
+So $\text{rstd} = 1 / \sqrt{3.75} = \mathbf{0.51640}$, which is $0.51640 / 0.19803 = \mathbf{2.608}$ times the correct value.
+
+The kernel as printed divides by BLOCK = 4.
+Then $30 / 4 = 7.5$, so $\text{rstd} = 1 / \sqrt{7.5} = \mathbf{0.36515}$.
+That is 0.36515 ÷ 0.19803 = \textbf{1.844} times the correct value.
+
+In both cases, columns 4 to 7 are never read.
+The danger is that the statistics are wrong while the output still looks normal.
+
+\textbf{(c) The scale error after the quick fix.} Setting BLOCK = next\_power\_of\_2(D) hides bug 1.
+Bug 2 is still there.
+
+For D = 5000, next\_power\_of\_2(5000) = 8192.
+The 3192 extra columns (8192 − 5000) are zero, so they add nothing to the sum.
+But \texttt{/ BLOCK} divides the mean by 8192 instead of 5000.
+
+The mean shrinks by the factor 5000 ÷ 8192.
+If eps is negligible, $\text{rstd} = 1 / \sqrt{\text{mean} \times 5000/8192} = \sqrt{\texttt{BLOCK} / D} \times (\text{correct rstd}) = \sqrt{8192 / 5000} \times (\text{correct rstd}) =$ \textbf{1.280 times} the correct value.
+The output is \textbf{28 \% too large}.
+
+No NaN appears, so nobody notices the error.
+The tolerance atol = rtol = 5e-2 from section~\ref{ch10:testing-a-kernel-that-runs-can-still} catches a 28 \% error.
+But if someone raises the tolerance to 0.5 “until the NaN went away”, the test passes.
+
+\textbf{(d) Why autotune picks a wrong config.} Autotune compares only time.
+
+It knows nothing about accuracy.
+A config that does less work is faster.
+
+At D = 8192, the BLOCK = 1024 config reads and writes only 12.5 \% of the row, so it is likely the fastest.
+It is also the most wrong config.
+
+Which config was picked needs a measurement.
+The structure is clear, though: less work wins.
+
+The D = 1024 test passed by luck.
+Autotune tunes separately for each value of the key D. At D = 1024, the BLOCK = 1024 config has BLOCK = D, so neither bug shows, because \texttt{/ BLOCK} equals \texttt{/ D}.
+
+While that config wins, the test passes.
+\textbf{Lesson: put only configs that give the same result into the autotune list.} Also make sure the test shapes include a D that matches no BLOCK candidate.
+
+Here is the fixed code.
+The launcher sets BLOCK from D, and autotune picks only the num\_warps value.
+
+The launcher also asserts that BLOCK ≥ D. The regression test uses a D that is not a power of 2, plus a large D. It compares the results with a float64 reference.
+
+\begin{lstlisting}[language=Python,title={fixed\_rmsnorm.py}]
+@triton.autotune(configs=[triton.Config({}, num_warps=w) for w in (4, 8, 16)], key=["D"])
+@triton.jit
+def rmsnorm_kernel(X, W, Y, D, eps, BLOCK: tl.constexpr):
+    ...
+    rstd = 1.0 / tl.sqrt(tl.sum(x * x, axis=0) / D + eps)         # the divisor is the real column count D
+
+def rmsnorm(x, w, eps=1e-6):
+    M, D = x.shape
+    BLOCK = triton.next_power_of_2(D)
+    assert BLOCK >= D, "a single-pass kernel needs the whole row to fit in BLOCK"
+    y = torch.empty_like(x)
+    rmsnorm_kernel[(M,)](x, w, y, D, eps, BLOCK=BLOCK)
+    return y
+
+# Regression test: always include a D that is not a power of 2 and a large D, and compare with a float64 reference.
+for M, D in [(1, 4096), (7, 5000), (3, 8192), (2, 12288)]:
+    ...   # torch.testing.assert_close(y.double(), ref, atol=2e-2, rtol=2e-2) and torch.isfinite(y).all()
+\end{lstlisting}
+
+If D is so large that a row no longer fits in one program instance (the register budget), the design must change.
+Practice~\ref{ch10:p07} shows the two-pass kernel for that case.
+
+\textbf{Check.} The buggy kernel with BLOCK = 4 gives rstd 0.51640 when only the divisor is fixed to D. It gives 0.36515 as printed.
+
+In both cases, columns 4 to 7 are never read.
+
+The correct value, with BLOCK = 8 (the whole row), is 0.19803.
+The shares are 12.5 / 25 / 50 \%, and the scale error at D = 5000 is 1.28.
+
+On a real GPU, an uninitialized cell is not always NaN. It holds whatever bits were there before.
+
+\textbf{Common wrong turns.} ① Filling \texttt{out} with \texttt{torch.zeros} just to remove the NaN. The NaN turns into 0, and the result is wrong in a quieter way.
+
+② Raising the tolerance.
+
+③ Trusting a test shape when its D equals one of the BLOCK candidates (D = 1024).
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{Designing shape buckets inside recompile\_limit = 8}
+\label{ch10:p05}
+You serve a model compiled with \texttt{torch.compile}.
+Request sequence lengths run from 1 to 2048.
+
+The log repeats lines like these.
+The format differs by version, so treat them as an example.
+
+\begin{lstlisting}[title={TORCH\_LOGS=recompiles (example)}]
+Recompiling function forward in model.py:41
+    triggered by the following guard failure(s):
+    - tensor 'x' size mismatch at index 1. expected 1537, actual 1538
+...
+torch._dynamo hit config.recompile_limit (8)   → after this, this function runs in eager mode
+\end{lstlisting}
+
+You want fewer distinct shapes.
+So you round each length up to a shape bucket, which is an upper-bound length, and pad the input before the call.
+Assume that the byte count of a pointwise chain grows with the padded length.
+
+Define waste as $\text{waste} = \frac{\sum_i (b(n_i) - n_i)}{\sum_i n_i}$, the total padded length minus the total real length, divided by the total real length.
+Guards, which are runtime checks on dtype and batch, also use slots from the limit of 8.
+So use \textbf{at most 6 buckets}.
+
+Assume that each shape compiles separately, with \texttt{dynamic=False}.
+
+(a) Lengths are spread evenly from 1 to 2048.
+Find the bucket count and the waste of five candidates: powers of 2 from 16, powers of 2 from 64, and linear steps of 128, 256 and 512.
+Pick the candidates that follow the rule.
+
+(b) Requests now lean toward short lengths.
+The length is $\lfloor 2048 / k \rfloor$ for $k = 1, \dots, 2048$, with a total of 15,937 tokens.
+What is the waste of the same candidates?
+
+(c) If you know the distribution, write code that picks 6 buckets with the minimum waste.
+Then give the result.
+
+\begin{solution}
+More shapes mean more recompilations, and after 8 the compiler gives up.
+So round lengths up to a few shape buckets and pad them.
+Padding is waste, so balance the bucket count against the waste.
+
+This solution rests on one premise.
+Each shape compiles on its own, with \texttt{dynamic=False} and one specialization per shape.
+
+The default, dynamic=None, can switch to a dynamic-shape compile when a shape changes.
+So the bucket count and the compile count can differ.
+Check the real count with TORCH\_LOGS=recompiles.
+
+\textbf{(a) The waste formula.} Round each length n up to the smallest bucket that is at least n.
+The added length is the waste, so $\text{waste} = \frac{\sum (b(n) - n)}{\sum n}$.
+
+The byte count of a pointwise chain grows with length.
+So this ratio is the byte waste.
+
+Here are the five candidates for lengths spread evenly from 1 to 2048.
+“Buckets defined” counts the buckets that each candidate sets up.
+
+Check one candidate by hand, step 512.
+Each length from 1 to 2048 appears once, so the real total is the arithmetic series $\frac{n(n+1)}{2} = 2048 \times 2049 / 2 = 2,098,176$ tokens.
+
+The four ranges 1 to 512, 513 to 1024, 1025 to 1536 and 1537 to 2048 hold 512 requests each.
+Rounded up to each range limit, the total is 512 × (512 + 1024 + 1536 + 2048) = 512 × 5120 = 2,621,440 tokens.
+
+The waste is (2,621,440 − 2,098,176) ÷ 2,098,176 = \textbf{24.94 \%}.
+
+\begin{tablewrap}
+\begin{tabular}{llrrl}
+\toprule
+\textbf{Candidate} & \textbf{Buckets} & \textbf{Buckets defined} & \textbf{Waste} & \textbf{At most 6?} \\
+\midrule
+Powers of 2 from 16 & 16, 32, …, 2048 & 8 & 33.3 \% & No (8) \\
+Powers of 2 from 64 & 64, 128, …, 2048 & 6 & 33.3 \% & Yes \\
+Linear step 128 & 128, 256, …, 2048 & 16 & 6.2 \% & No (over the limit of 8) \\
+Linear step 256 & 256, 512, …, 2048 & 8 & 12.4 \% & No (8) \\
+Linear step 512 & 512, 1024, 1536, 2048 & 4 & 24.9 \% & Yes \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Only the powers of 2 from 64 and \textbf{step 512} follow the rule of at most 6 buckets.
+For an even spread, step 512 is the better choice, with 4 buckets and 24.9 \% waste.
+
+Step 128 has the least waste, 6.2 \%.
+But its 16 buckets go over the limit of 8, and the compiler gives up.
+Step 256 uses exactly 8 buckets, so it leaves no room for other guards.
+
+The limit of 6 is a design rule, not a guarantee.
+Guard combinations such as dtype or batch can use more of the limit of 8, and no value is guaranteed.
+Read the rule only as “keep 2 slots free.”
+
+\textbf{(b) A distribution that leans short.} Check whether the same candidates work on another distribution.
+If the length is ⌊2048 ÷ k⌋ for k = 1…2048 (total 15,937 tokens), short requests are far more common.
+
+Short requests rounded up to a large bucket create a lot of padding.
+Step 128 already went far over the limit of 8 in (a), so drop it.
+
+Compare the other four.
+The table shows the buckets used and the waste on this distribution.
+
+\begin{tablewrap}
+\begin{tabular}{lrl}
+\toprule
+\textbf{Candidate} & \textbf{Buckets used} & \textbf{Waste} \\
+\midrule
+Powers of 2 from 16 & 8 & \textbf{182 \%} \\
+Powers of 2 from 64 & 6 & \textbf{774 \%} \\
+Linear step 256 & 5 & 3215 \% \\
+Linear step 512 & 3 & \textbf{6496 \%} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Why does step 512 use only 3 buckets?
+Look at the first three values of k.
+For k = 1, 2 and 3, the lengths are ⌊2048 ÷ 1⌋ = 2048, ⌊2048 ÷ 2⌋ = 1024 and ⌊2048 ÷ 3⌋ = 682.
+
+Length 682 rounds up to bucket 1024, and length 1024 uses bucket 1024.
+Every length for k ≥ 4 is 512 or less, so each one uses bucket 512.
+
+No length falls between 1025 and 1536, so bucket 1536 is never used.
+The buckets in use are 512, 1024 and 2048.
+
+Step 512 was the best for an even spread, and here it is the worst.
+Most requests are 512 or shorter, and each one rounds up to 512.
+Under the same rule, the best bucket set changes with the distribution.
+
+\textbf{(c) Pick with dynamic programming.} Trying every placement of the bucket edges takes too long.
+Dynamic programming, which reuses the best answer for an earlier part of the list, solves it faster.
+
+The idea is to sort the distinct lengths and cut them into k consecutive ranges.
+The largest length in each range becomes that range’s bucket.
+
+The waste of a range is the total length added when every length rounds up to the range maximum.
+Here are the names the code uses.
+
+\begin{itemize}
+\item \texttt{v}: the distinct lengths in ascending order (n of them).
+\item \texttt{pc[j]}: the number of requests with the first j lengths of v.
+\texttt{pw[j]}: the sum of count × length over the same lengths.
+\item \texttt{cost(i, j)}: the waste of rounding all of v[i..j] up to v[j] = (sum of counts) × v[j] − (sum of count × length), i.e.\ $\operatorname{cost}(i, j) = (\text{pc}_{j+1} - \text{pc}_i) v_j - (\text{pw}_{j+1} - \text{pw}_i)$.
+\item \texttt{best[g][j]}: the least waste to cover the first j lengths with g buckets ($\text{best}[g][j] = \min_{g-1 \le i < j} \bigl(\text{best}[g-1][i] + \operatorname{cost}(i, j-1)\bigr)$).
+It starts at best[0][0] = 0.
+Every other entry starts at infinity.
+\item \texttt{cut[g][j]}: the position where the last bucket starts in that best answer.
+\end{itemize}
+
+\begin{lstlisting}[language=Python,title={Pick the buckets (pure Python)}]
+from collections import Counter
+
+def best_buckets(lengths, k):
+    cnt = Counter(lengths)
+    v = sorted(cnt)                              # distinct lengths, ascending (n of them)
+    n = len(v)
+    pc = [0] * (n + 1)                           # pc[j] = number of requests with lengths v[0..j-1]
+    pw = [0] * (n + 1)                           # pw[j] = sum of (count × length) over v[0..j-1]
+    for i in range(n):
+        pc[i + 1] = pc[i] + cnt[v[i]]
+        pw[i + 1] = pw[i] + cnt[v[i]] * v[i]
+
+    def cost(i, j):                              # waste of padding all of v[i..j] up to v[j]
+        return (pc[j + 1] - pc[i]) * v[j] - (pw[j + 1] - pw[i])
+
+    INF = float("inf")
+    best = [[INF] * (n + 1) for _ in range(k + 1)]
+    cut = [[0] * (n + 1) for _ in range(k + 1)]
+    best[0][0] = 0
+    for g in range(1, k + 1):                    # least waste to cover the first j lengths with g ranges
+        for j in range(1, n + 1):
+            for i in range(g - 1, j):            # the last range is v[i..j-1]
+                val = best[g - 1][i] + cost(i, j - 1)
+                if val < best[g][j]:
+                    best[g][j], cut[g][j] = val, i
+
+    buckets, j = [], n                           # trace back: start from best[k][n]
+    for g in range(k, 0, -1):
+        buckets.append(v[j - 1])                 # the maximum of this range is the bucket
+        j = cut[g][j]                            # move to the end of the previous range
+    return sorted(buckets)
+\end{lstlisting}
+
+The time is $\mathcal{O}(k n^2)$, and the memory is $\mathcal{O}(k n)$.
+Here n is the number of distinct lengths.
+
+For the short-leaning distribution with k = 6, the buckets are [2, 10, 40, 146, 512, 2048].
+The waste is \textbf{86.3 \%}, which is about 1/9 of the 774 \% from powers of 2 from 64.
+
+For the even spread with k = 6, the buckets are [341, 682, 1023, 1364, 1706, 2048].
+The waste is \textbf{16.6 \%}, lower than the 24.9 \% of step 512.
+With the same bucket count, using the real distribution cuts the waste a lot.
+
+Operating note: rebuild the distribution regularly from the length histogram in your serving log.
+Under dynamic=False, every bucket is its own shape, so each new bucket can trigger one compile.
+Warm each new bucket before you switch traffic to it.
+Before you switch to \texttt{dynamic=True} (section~\ref{ch10:why-speed-suddenly-drops-guards-grap}), check this log first.
+
+\textbf{Check.} For the even spread, the (bucket count, waste) pairs are (6, 0.3333), (4, 0.2494), (16, 0.0620) and (8, 0.1245).
+The short-leaning distribution totals 15,937 tokens.
+
+Its best 6 buckets are [2, 10, 40, 146, 512, 2048], and the waste is 0.8631.
+
+\textbf{Common wrong turns.} ① Choosing buckets for an even spread, then using them on real traffic without a check.
+
+② Saying “fewer buckets is always better” from the bucket count alone.
+Fewer buckets usually mean more waste.
+
+③ Computing waste as a ratio of bucket counts instead of a ratio of padded lengths.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Training quietly gets worse: catch two backward bugs with gradcheck}
+\label{ch10:p06}
+A teammate took over the \texttt{FusedAddRMSNorm} of section~\ref{ch10:custom-op} and sent a pull request.
+The forward test passes, but the training curve falls more slowly than the reference.
+The backward code was changed to this:
+
+\begin{lstlisting}[language=Python,title={pr\_backward.py · code to review (it also runs on CPU)}]
+def backward(ctx, gy, gh):
+    h, rstd, w = ctx.saved_tensors
+    gw_ = gy.float() * w.float()
+    dot = (gw_ * h.float()).sum(-1, keepdim=True)
+    dh = rstd[:, None] * gw_ - rstd[:, None] ** 3 * h.float() * dot        # ← A
+    dw = (gy.float() * h.float() * rstd[:, None]).sum(0)                    # (gh is not added) ← B
+    return dh.to(h.dtype), dh.to(h.dtype), dw.to(w.dtype), None
+\end{lstlisting}
+
+(a) Explain how to use \texttt{gradcheck} with float64 NumPy and a central difference.
+Here \texttt{gradcheck} is a test that compares backward with a numerical derivative.
+The central difference is one way to compute that derivative, from points on both sides of the input.
+
+Then take the fixed input M = 2, D = 4, whose values are given in the solution.
+Find the error of the correct backward.
+
+(b) Find how much error each of bugs A and B makes.
+Say which bug slows training “quietly”.
+
+(c) Compute the first element \texttt{dx[0][0]} of the correct formula by hand.
+Match it with the code.
+
+(d) How does the wrong return count show up?
+
+\begin{solution}
+Even when forward is right, a wrong backward formula makes training quietly worse.
+The only way to know that backward is right is to compare it with the gradient taken straight from the definition.
+That comparison is gradcheck.
+
+\textbf{(a) Numerical derivative and comparison.} A numerical derivative needs no formula.
+It uses only the definition of a derivative, so it catches mistakes in the formula itself.
+
+Build the scalar loss $L = \sum g_y y + \sum g_h h$.
+Then the gy and gh that go into backward are the derivatives of L with respect to y and h.
+
+Move one input element a by $\pm\varepsilon$ (with $\varepsilon = 10^{-6}$).
+Compute $\frac{L(a+\varepsilon) - L(a-\varepsilon)}{2\varepsilon}$, which is the central-difference gradient.
+Compare it with the backward output, element by element.
+
+Use float64, so that rounding error does not hide a small $\varepsilon$.
+
+Use this fixed input.
+
+x = [[1, −2, 3, −4], [0.5, 1.5, −1, 2]], r = [[0.5, 0.5, −1, 1], [1, −1, 0.5, 0.5]], w = [1, 2, 0.5, 1.5], gy = [[1, 0, −1, 2], [0.5, 0.5, 0.5, −1]], gh = [[0.1, 0.2, 0.3, 0.4], [−0.1, 0, 0.1, 0.2]].
+
+Then h = x + r = [[1.5, −1.5, 2, −3], [1.5, 0.5, −0.5, 2.5]], and rstd = [0.47809, 0.66667].
+
+For row 2, h = [1.5, 0.5, −0.5, 2.5].
+The sum of squares is 2.25 + 0.25 + 0.25 + 6.25 = 9.
+The mean is 9 ÷ 4 = 2.25, so rstd = 1 ÷ √2.25 = 0.66667.
+
+The errors of the correct formula are 9.1×$10^{-10}$ for dx, 1.4×$10^{-9}$ for dr and 3.6×$10^{-10}$ for dw.
+They agree within the accuracy limit of numerical differentiation (≈ $10^{-9}$).
+\textbf{This is the “pass” level.}
+
+\textbf{(b) Look at each bug.} The two bugs differ in size, and the smaller one is found later.
+
+\textbf{Bug A: the \texttt{/ D} is missing.} The second term is D = 4 times too big.
+For the first element, the error is 3 × 0.3483 = 1.045.
+
+The largest error over all elements reaches \textbf{2.09}.
+An error this large shows up in one step, because the gradient clearly differs from the reference.
+
+\textbf{Bug B: gh is not added.} The error equals gh exactly, so the maximum error is \textbf{0.4}, which is max|gh|.
+
+Here gh is the gradient from the next layer, and it reaches h through the residual stream.
+
+Without this path, the residual shortcut is cut.
+The error is small, and the values look plausible.
+
+So the loss still falls, but it falls slowly.
+This bug is the “quietly worse training” of section~\ref{ch10:pitfalls}.
+
+With this input, both bugs are easy to see.
+In real training, a layer with a small gh shows the bug later.
+So compare on \emph{many inputs}, and feed in a nonzero gh on purpose.
+
+\textbf{(c) The first element by hand.} Walking through the formula shows what each line of code does.
+Use row 1, with h = [1.5, −1.5, 2, −3] and D = 4.
+
+First, gw = gy × w = [1, 0, −0.5, 3].
+Then dot = Σ gw·h = 1 × 1.5 + 0 × (−1.5) + (−0.5) × 2 + 3 × (−3) = 1.5 − 1 − 9 = \textbf{−8.5}.
+
+For row 1, Σ$h^{2}$ = 2.25 + 2.25 + 4 + 9 = 17.5.
+The mean is 17.5 ÷ 4 = 4.375, so rstd = 1 ÷ √4.375 = 0.4781.
+Then $rstd^{3}$ = 0.10928.
+
+The formula comes from $y_j = w_j h_j s$, where $s = (\frac{1}{D}\sum_{k=0}^{D-1} h_k^2 + \varepsilon)^{-1/2}$. The chain rule gives the derivative of s with respect to $h_i$ as $-\tfrac{1}{2} s^3 \cdot \frac{2 h_i}{D} = -\frac{s^3 h_i}{D}$, that is $\frac{\partial s}{\partial h_i} = -\frac{s^3 h_i}{D}$.
+
+So $\frac{\partial L}{\partial h_i} = s g_{w,i} - \frac{s^3 h_i}{D}\sum_{j=0}^{D-1} g_{w,j} h_j$. \emph{The D in the second term} is what bug A dropped.
+
+Put the first element into the formula. dh[0] = rstd × gw[0] − $rstd^{3}$ × h[0] × dot ÷ D = 0.4781 × 1 − 0.10928 × 1.5 × (−8.5) ÷ 4 = 0.4781 + 0.3483 = 0.8264.
+
+Because dot is −8.5, the minus sign in front turns into an addition.
+Add gh[0] = 0.1, and you get \textbf{0.9264}.
+That matches the code output of 0.926415.
+
+The same method gives dw. dw[0] = 1 × 1.5 × 0.4781 + 0.5 × 1.5 × 0.6667 = 0.7171 + 0.5 = \textbf{1.2171}, and the code gives 1.217137.
+
+\textbf{(d) The return count problem.} A bug that fails quietly is riskier than one that fails loudly.
+
+The forward inputs are (x, r, w, eps), which is four values, so backward must return four values.
+If it returns only three, PyTorch raises an error at once (rule 1 of section~\ref{ch10:custom-op}).
+
+That failure is loud, so it is easy to catch.
+The dangerous case is the right count with wrong values, as in bugs A and B.
+
+Another trap is a branch that checks only \texttt{x.requires\_grad}.
+The correct check is \texttt{any(t.requires\_grad for t in (x, r, w))}.
+In a layer where only w trains, w.grad stays None.
+
+\textbf{Check.} The errors of the correct formula are 9.1e-10 for dx, 1.4e-9 for dr and 3.6e-10 for dw.
+
+The error from the missing gh is 0.4000, which is max|gh|. The error from the missing \texttt{/D} is 2.09.
+
+The first row of dx is [0.9264, −0.1483, 0.5254, 1.1376], and dw = [1.2171, 0.1667, −1.1228, −4.5352].
+
+\textbf{Common wrong turns.} ① Comparing only the forward output y with the reference, and never checking the gradient.
+
+② Testing only with gh = 0, so bug B is missed.
+
+③ Running gradcheck in FP32, where $\varepsilon$ = $10^{-6}$ drowns in rounding noise.
+Use float64 instead.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Coding: a two-pass kernel for when a row does not fit at D = 32768}
+\label{ch10:p07}
+You need RMSNorm with a residual add, where M = 8192 and D = 32768, in BF16.
+If one CTA keeps the whole row in registers, the row takes 128 KiB in FP32.
+That is over the 64 KiB budget in section~\ref{ch10:three-cases-where-the-gain-differs-f}(b).
+
+Write a two-pass CuTe Python kernel where each CTA streams across the \texttt{D} columns of its row in $O(1)$ registers per thread.
+
+(a) Find the HBM element count and the time of two strategies.
+In \textbf{store\_h}, pass 1 writes h to HBM, and pass 2 reads h back.
+In \textbf{recompute}, pass 2 rereads x and r and recomputes h, while pass 1 still writes h.
+
+(b) Which strategy is better, and what is its ratio against the unfused version?
+(c) Write the complete CuTe Python (\texttt{@cute.kernel} / \texttt{@cute.jit}) two-pass \texttt{store\_h} kernel for B300.
+(d) Simulate the chunked two-pass structure (\texttt{BLOCK = 4096}) with NumPy, and check the values and the byte count.
+
+\begin{solution}
+Because RMSNorm requires the complete row reduction $\sum_{j=0}^{D-1} h_j^2$ before scaling any element, exceeding the per-CTA register file forces a two-pass kernel: pass 1 streams chunks through registers to compute and store $h$ while accumulating $\sum h_j^2$, and pass 2 streams $h$ back to normalize.
+
+The numbers in this problem are M = 8192, D = 32768, and BF16 at 2 B per element.
+In FP32, one row is 32768 × 4 B = 131,072 B = 128 KiB. That is over the 64 KiB (65,536 B) budget in section~\ref{ch10:three-cases-where-the-gain-differs-f}(b).
+
+MD = 8192 × 32768 = 268,435,456 elements.
+
+\textbf{(a) Elements and time.} The byte count is the element count × 2 B, and time follows the byte count.
+
+For each strategy, list what is read and what is written, then add up the totals.
+The effective bandwidth is 0.8 × 8 TB/s = 6.4×$10^{12}$ B/s.
+
+\begin{itemize}
+\item Unfused: 8MD + 2M + D = 2,147,483,648 + 16,384 + 32,768 = \textbf{2,147,532,800} elements → 4,295,065,600 B ÷ 6.4×$10^{12}$ B/s = \textbf{671.10 µs}.
+\item store\_h: pass 1 reads x and r (2MD) and writes h (MD).
+Pass 2 reads h (MD), writes y (MD) and reads w (D).
+The total is 5MD + D = \textbf{1,342,210,048} elements → 2,684,420,096 B ÷ 6.4×$10^{12}$ B/s = \textbf{419.44 µs}.
+\item recompute: pass 2 rereads x and r instead of h, so it reads 2MD, not MD. The total is 6MD + D = \textbf{1,610,645,504} elements, which is 3,221,291,008 B. Time = 3,221,291,008 B ÷ 6.4×$10^{12}$ B/s = \textbf{503.33 µs}.
+\end{itemize}
+
+Every row rereads w.
+But all program instances read the same D elements, so w stays in L2.
+The model counts w once, as D, which is the same assumption as the 5MD + D of the main text.
+
+\textbf{(b) store\_h is better.} The two strategies differ in what pass 2 reads.
+Compare the two totals to see which one reads less.
+
+store\_h wins.
+The next residual needs h anyway, so h is an output, and writing it in pass 1 costs nothing extra.
+Only the read of h, which is MD, is new.
+
+recompute rereads two inputs, so it pays MD more.
+
+Compared with unfused, store\_h gives 2,147,532,800 ÷ 1,342,210,048 = \textbf{1.600}. recompute gives 2,147,532,800 ÷ 1,610,645,504 = \textbf{1.333}.
+
+The 8/5 ratio in section~\ref{ch10:three-cases-where-the-gain-differs-f}(b) comes from this same structure.
+
+\textbf{(c) The structure and the code.} Each thread streams across columns in a grid-stride loop holding only $O(1)$ scalar registers regardless of $D$, avoiding register spills at $D = 32,768$.
+The sum is complete only when pass 1 ends.
+
+\begin{lstlisting}[language=Python,title={add\_rmsnorm\_two\_pass\_cute.py · CuTe Python two-pass store\_h (labs/ch10\_cute\_fusion\_b300.py)}]
+@cute.kernel
+def _add_rmsnorm_2pass_kernel(
+    mX: cute.Tensor, mR: cute.Tensor, mW: cute.Tensor,
+    mY: cute.Tensor, mH: cute.Tensor, mRstd: cute.Tensor,
+    D: cutlass.Int32, eps: cutlass.Float32,
+):
+    tid, _, _ = cute.arch.thread_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    row, _, _ = cute.arch.block_idx()
+    lane, warp = cute.arch.lane_idx(), cute.arch.warp_idx()
+    smem = cutlass.memory.SmemAllocator()
+    sWarp = smem.allocate_tensor(cutlass.Float32, cute.make_layout((8,)), byte_alignment=16)
+
+    acc = cutlass.Float32(0.0)                           # O(1) scalar accumulator per thread
+    col = tid
+    while col < D:                                       # pass 1: read x, r; store rounded h; sum h^2
+        hq = cutlass.BFloat16(cutlass.Float32(mX[row, col]) + cutlass.Float32(mR[row, col]))
+        mH[row, col] = hq
+        hf = cutlass.Float32(hq)                         # statistics from the exact BF16 value pass 2 reads
+        acc = acc + hf * hf
+        col = col + bdim
+
+    warp_sq = cute.arch.warp_reduction_sum(acc)          # reduce only after pass 1 finishes
+    if lane == 0:
+        sWarp[warp] = warp_sq
+    cute.arch.sync_threads()
+    if warp == 0:
+        v = sWarp[lane] if lane < 8 else cutlass.Float32(0.0)
+        row_sq = cute.arch.warp_reduction_sum(v)
+        if lane == 0:
+            rstd = cute.math.rsqrt(row_sq / cutlass.Float32(D) + eps)
+            sWarp[0], mRstd[row] = rstd, rstd
+    cute.arch.sync_threads()
+
+    rstd = sWarp[0]
+    col = tid
+    while col < D:                                       # pass 2: read h (store_h), read w, write y
+        mY[row, col] = cutlass.BFloat16(cutlass.Float32(mH[row, col]) * rstd * cutlass.Float32(mW[col]))
+        col = col + bdim
+
+@cute.jit
+def _add_rmsnorm_2pass_jit(mX, mR, mW, mY, mH, mRstd, M: cutlass.Int32, D: cutlass.Int32, eps: cutlass.Float32):
+    _add_rmsnorm_2pass_kernel(mX, mR, mW, mY, mH, mRstd, D, eps).launch(grid=(M, 1, 1), block=(256, 1, 1))
+\end{lstlisting}
+
+Three lines matter. ① The rounded value \texttt{hq} also feeds the statistics.
+If pass 1 summed the FP32 h, but pass 2 read the rounded h, the statistics and the normalized data do not match.
+
+② The warp and block reduction (\texttt{warp\_reduction\_sum} + \texttt{sync\_threads()}) runs only after pass 1 finishes.
+
+③ Pass 2 does not read x and r, which is the store\_h strategy.
+On B300 ($M=8192, D=32768$, BF16, \texttt{labs/ch10\_cute\_fusion\_b300.log}), this CuTe Python kernel matches \texttt{float64} (\texttt{max|y-ref64| = 7.499e-02}) in 1037.29 µs/call (2,587.9 GB/s effective).
+
+\textbf{(d) Check by simulation.} Without a GPU, you can check the values and the byte formula together.
+Build the same two-pass structure in NumPy, with the last partial chunk included.
+
+Record the traffic in B at every array read and write.
+
+Run a small case first.
+With M = 6, D = 40 and BLOCK = 16, the chunks split as 16 + 16 + 8, so a last partial chunk appears.
+
+In FP32 (4 B per element), y and h match a float64 reference.
+The model count is 4 × (5MD + D) B. It leaves out the RSTD store (M × 4 B, which is 24 B here) and counts w once, because w stays in cache.
+Adding the RSTD store gives 4,984 B under ideal weight-cache reuse.
+
+So this test confirms the masking of the last chunk and the byte formula together.
+
+One detail matters here.
+The h that pass 2 reads is the BF16 value that pass 1 just wrote to HBM. The FP32 row in registers takes 128 KiB, while the BF16 row in HBM takes 32,768 elements × 2 B/element = 65,536 B = 64 KiB.
+
+So in practice the row can come straight from the L2 cache.
+This chapter counts every read as HBM traffic, so its numbers are an upper bound.
+Confirm with the DRAM byte count in ncu (Chapter 5).
+
+\textbf{Check.} The element counts are 2,147,532,800 (unfused), 1,342,210,048 (store\_h) and 1,610,645,504 (recompute).
+The ratios are 1.6000 and 1.3333.
+
+The times are 671.10 µs, 419.44 µs and 503.33 µs, for unfused, store\_h and recompute.
+The simulated byte count is 4(5MD + D).
+
+\textbf{Common wrong turns.} ① Writing y in pass 1 and fixing it in pass 2.
+You cannot compute y before you know rstd.
+
+② Rereading x and r in pass 2, which raises the cost to 6MD + D.
+
+③ Reading the last chunk without a mask.
+Then a D that is not a multiple of BLOCK reads past the end of the row.
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch10:summary}
+
+For memory-bound operators, HBM byte traffic sets runtime, so eliminating intermediate tensor round trips yields the byte-ratio speedup: on B300, RMSNorm+Residual gains 2.0× (1.074 GB = 1024 MiB $\to$ 0.537 GB = 512 MiB; 167.8 $\to$ 83.9 µs/call), RoPE 2.75×, SwiGLU 2.67×, AdaLN 2.5×, and Norm$\to$+Residual$\to$SiLU 7/3 ≈ 2.33×.
+Three regimes break that rule—launch-bound $M = 1$ decode ($\approx 4\times$ from kernel fusion alone, and $26.9\times$ on B300 when paired with \texttt{torch.cuda.CUDAGraph}), register-overflowing rows at $D = 32768$ (1.6× from pass-2 \texttt{store\_h}), and compute-bound $8192^{3}$ GEMM epilogues (6.4\% saving)—and you climb PyTorch → \texttt{torch.compile} → Triton → CuTe Python (CuTe DSL) only when measured B300 profiling proves the lower rung falls short.
+
+\begin{callout}{Bridge to the next chapter}
+\textbf{Chapter 11} applies HBM-elision fusion to the hardest multi-operator chain in a Transformer: scaled dot-product attention ($S = Q K^{\mathsf{T}} / \sqrt{d}$, $P = \operatorname{softmax}(S)$, $O = P V$), deriving online softmax so the $N \times N$ score matrix never touches HBM and tracing FlashAttention-1 through FlashAttention-4 onto Hopper TMA warpgroups and Blackwell \texttt{tcgen05}, TMEM, and 2-CTA clusters.
+\end{callout}
+
+\section{Further reading}\label{ch10:further}
+
+\begin{refcards}
+\refcard{https://triton-lang.org/main/index.html}{Triton}{Triton Documentation}{The official docs for Triton’s programming model and API. This chapter follows them for tl.load, tl.store, constexpr and autotune.}
+\refcard{https://triton-lang.org/main/getting-started/tutorials/index.html}{Triton}{Triton Tutorials}{Official step-by-step tutorials on fused softmax, GEMM and attention.
+The lab code in this chapter follows their style.}
+\refcard{https://www.eecs.harvard.edu/~htk/publication/2019-mapl-tillet-kung-cox.pdf}{Tillet, Kung, Cox (MAPL 2019)}{Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations}{The paper that explains why tile-based programming was created, and what the original design aimed for.}
+\refcard{https://docs.pytorch.org/docs/stable/generated/torch.compile.html}{PyTorch}{torch.compile}{The official reference for the mode, fullgraph and dynamic arguments.
+Use it to make your experiment settings reproducible.}
+\refcard{https://docs.pytorch.org/docs/stable/torch.compiler.html}{PyTorch}{torch.compiler Overview}{The official summary of how TorchDynamo (graph capture) and TorchInductor (code generation) divide the work.}
+\refcard{https://docs.pytorch.org/docs/stable/torch.compiler_faq.html}{PyTorch}{torch.compiler FAQ}{Lists the causes of graph breaks and how to fix them.
+Use it to find real cases where fusion breaks.}
+\refcard{https://docs.pytorch.org/docs/stable/library.html}{PyTorch}{torch.library}{The official rules for registering custom\_op and autograd.
+Use them to write a custom op wrapper correctly.}
+\refcard{https://docs.pytorch.org/tutorials/advanced/python_custom_ops.html}{PyTorch}{Python Custom Operators}{Shows with examples what a fake (meta) implementation must do for a custom op used with torch.compile.}
+\refcard{https://horace.io/brrr_intro.html}{Horace He}{Making Deep Learning Go Brrrr From First Principles}{A way to think about compute-bound, memory-bound and launch-bound work.
+It shows why fusion pays off, in an intuitive way.}
+\refcard{https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html}{NVIDIA CUTLASS}{CUTLASS Python DSL Overview}{The official overview of writing kernels with the CuTe DSL in Python.
+It shows which API layer is stage 4 of the selection ladder.}
+\end{refcards}
+

@@ -1,0 +1,11 @@
+$ $T/v/bin/python kernels/k3_gemm_helion_tuned.py --mode full
+$T/v/lib/python3.13/site-packages/helion/_compiler/backend_registry.py:249: UserWarning: For better performance on NVIDIA B200/B300 GPUs, set HELION_BACKEND=cute (or @helion.kernel(backend='cute')). The CuTe backend requires PyTorch built with CUDA 13 or later and Helion's CuTe dependencies; see https://helionlang.com/backends.html.
+  warn_once(recommendation)
+$T/v/lib/python3.13/site-packages/torch/fx/graph.py:1910: UserWarning: Raw SymInt value (u0) passed as argument to Graph.create_node(op='call_function', target=aten.view.default). Use create_*_node() helpers for tensor metadata queries or materialize_symints() for general symbolic expressions.
+  return self.create_node(
+helion config applied: Config(block_sizes=[256, 256, 32], epilogue_subtile=2, host_tensor_descriptors=True, indexing=['tensor_descriptor', 'tensor_descriptor', 'tensor_descriptor'], l2_groupings=[64], load_eviction_policies=['first', ''], loop_orders=[[1, 0]], num_stages=5, num_warps=8, pid_type='flat', range_flattens=[None, True], range_multi_buffers=[None, None], range_num_stages=[0, 0], range_unroll_factors=[0, 0], range_warp_specializes=[None, False])
+k3_gemm_helion_tuned: M=N=K=4096 torch.bfloat16 (inputs randn), FLOP = 2MNK = 137.4 GFLOP, minimum traffic 100.7 MB -> arithmetic intensity 1365 FLOP/B
+check vs float64 matmul: max abs 9.981e-01, rel(max|ref|) 2.630e-03
+time: median 93.195 us [min 93.030, max 93.794] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1474.7 TFLOP/s (median), 1465.3..1477.4 TFLOP/s (min..max time)
+torch.matmul (cuBLAS) same shape: median 80.206 us [min 79.789, max 80.280] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1713.6 TFLOP/s; this kernel = 86 % of torch.matmul
+[exit=0]

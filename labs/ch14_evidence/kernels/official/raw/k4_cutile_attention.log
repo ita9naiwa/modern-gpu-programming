@@ -1,0 +1,6 @@
+$ python cutile_AttentionFMHA.py
+Traceback (most recent call last):
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/official/cutile_AttentionFMHA.py", line 13, in <module>
+    from utils.benchmark import report_benchmark
+ModuleNotFoundError: No module named 'utils'
+[exit=1]

@@ -1,0 +1,2156 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch07_hopper_tma_mbarrier_pipeline.html; hand-edited afterwards.
+\chapter{Hopper/Blackwell Asynchronous Pipelines: cp.async, 3D TMA, mbarrier Phase-Flip, Circular Buffer, Persistent Kernels \& Warp Specialization}\label{ch07}
+
+\begin{chapterlead}
+Chapter 6 designed bank-conflict-free swizzled tiles in shared memory and Chapter 7 built the GEMM ladder up to Tensor Cores; the next question is whether the next tile has already arrived in shared memory when the current Tensor Core math finishes.
+Because B300 Tensor Cores retire tiles far faster than HBM delivers them, overlapping copies with math sets kernel throughput—built here in CuTe Python from TMA, \texttt{mbarrier} phase-flip synchronization, circular buffers, warp specialization, and persistent kernels so you can derive \texttt{PipelineTmaAsync} and diagnose parity deadlocks by hand.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Contrast Ampere \texttt{cp.async} double buffering (\texttt{arch.cp\_async\_commit\_group} / \texttt{cp\_async\_wait\_group}, per-thread addressing and completion) against Hopper/Blackwell TMA (\texttt{cpasync.make\_tiled\_tma\_atom}, single elected thread, byte-counted completion).
+\item Build 2D–5D TMA atoms in CuTe Python (\texttt{make\_tiled\_tma\_atom} + \texttt{tma\_partition}), check the hardware 64-byte descriptor rules (16 B non-inner stride alignment, $\le 256$ box elements/dim, inner box $\le$ swizzle span), and compute per-stage \texttt{tx\_count} (\texttt{expect\_tx}) bytes.
+\item Trace \texttt{mbarrier} state (expected/pending arrivals, \texttt{tx-count}, phase bit) across \texttt{mbarrier\_init}, \texttt{mbarrier\_arrive\_and\_expect\_tx}, TMA \texttt{complete\_tx}, phase flip, and \texttt{mbarrier\_try\_wait}, proving why the producer starts at phase 1.
+\item Construct the stage and parity schedule of an $S$-stage full/empty circular buffer, derive $S_{\min} = \lceil (t_{\text{load}} + t_{\text{mma}}) / \max(t_{\text{mma}}, t_{\text{xfer}}) \rceil$ from Little’s law, and fit it inside the SMEM budget.
+\item Size warp-specialized producer/consumer roles, \texttt{arch.warpgroup\_reg\_dealloc}/\texttt{alloc} (\texttt{setmaxnreg}) splits (40/232 or 24/240 registers/thread), persistent wave quantization, and cluster multicast arrival counts.
+\item Diagnose five pipeline failure modes directly from symptoms: wrong parity, \texttt{expect\_tx} mismatch, arrival-count mismatch, missing proxy/init fence, and early cluster exit.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Sources and time units}
+This chapter pairs CuTe Python (\texttt{cutlass.cute}, \texttt{cutlass.pipeline.PipelineTmaAsync}) with the PTX instructions it lowers to (PTX ISA 9.5, CUDA Programming Guide v13.5, Hopper Tuning Guide, Colfax tutorials, and FlashAttention-3).
+Hand traces and simulator runs use abstract time “units” (not cycles or ns); every kernel in \texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py}—\texttt{cp.async} double buffering, 2D/3D TMA loads and TMA stores, \texttt{PipelineState} phase flips, warp-specialized \texttt{PipelineTmaAsync}, 2-CTA cluster remote-arrive, and persistent $S$-stage rings—was compiled and verified on NVIDIA B300 (\texttt{sm\_103a}, \texttt{nvidia-cutlass-dsl 4.9.0}).
+\end{callout}
+
+\begin{callout}{Earlier chapters this one uses}
+Prerequisites: Little’s law (\xref{ch01:latency-hiding}{Chapter 1, section 5}); CuTe layouts (\xref{ch05}{Chapter 2}); \texttt{cp.async}, memory proxies, and \texttt{mbarrier} basics (\xref{ch03:cp-async}{Chapter 4, sections 6–8}); TMA XOR swizzle modes (\xref{ch06:tma-modes}{Chapter 6, section 8}); and double buffering plus \texttt{make\_tiled\_mma} Tensor Cores (\xref{ch04:step8}{Chapter 7, sections 8–9}).
+\end{callout}
+
+\section{Intuition: why do we need an asynchronous pipeline?}\label{ch07:intuition}
+
+Each K-step of a GEMM mainloop performs two operations on a $b_M \times b_K$ tile of $A$ and a $b_N \times b_K$ tile of $B$: \textbf{load} copies the next tile from GMEM into SMEM, and \textbf{MMA} (matrix multiply-accumulate) multiplies the resident SMEM tile on Tensor Cores.
+Suppose each load takes 300 abstract units, each MMA takes 500 units, and the loop runs 64 K-steps.
+Executing load then MMA serially costs $t_{\text{load}} + t_{\text{mma}}$ per step, or $(300 + 500) \times 64 = \textbf{51,200 units}$, leaving Tensor Cores idle during DRAM latency and memory idle during compute.
+
+Allocating $S$ tile slots (\textbf{stages}) in CTA-shared SMEM overlaps the two engines: while the \textbf{consumer} computes on tile $k$, the \textbf{producer} prefetches tile $k + 1$ into another stage so each steady-state step takes $\max(t_{\text{load}}, t_{\text{mma}})$.
+Only tile 0’s 300-unit load remains exposed, cutting runtime to $500 \times 64 + 300 = \textbf{32,300 units}$—$1.59\times$ faster ($51,200 \div 32,300$; overlap yields at most $2\times$ when $t_{\text{load}} = t_{\text{mma}}$ and less when one dominates).
+
+Ampere (\texttt{sm\_80}) already overlapped GMEM-to-SMEM loads via \texttt{cp.async}, where all 128 consumer threads compute per-thread 16 B element addresses, track per-thread completion, and synchronize at \texttt{arch.sync\_threads()} (\texttt{bar.sync}).
+Hopper and Blackwell offload copy mechanics to dedicated hardware: a single thread passes coordinates and a host-built \textbf{tensor map} descriptor to the \textbf{Tensor Memory Accelerator (TMA)}, which transfers a multidimensional rectangular box into SMEM and decrements a shared-memory \textbf{mbarrier} byte counter (\textbf{full barrier}), while consumers signal stage reuse on a companion \textbf{empty barrier}.
+Thus the producer can advance across stages 1, 2, and 3 while consumers compute stage 0:
+\begin{itemize}
+\item Section~\ref{ch07:cp-async} quantifies \texttt{cp.async}’s per-thread address, register, and barrier overhead.
+\item Sections~\ref{ch07:mbarrier}--\ref{ch07:tma} detail the \texttt{mbarrier} arrival/byte/parity state machine and CuTe Python’s \texttt{make\_tiled\_tma\_atom} / hardware TMA engine.
+\item Sections 5–6 build the $S$-stage full/empty circular buffer and derive minimum stage depth vs.\ SMEM capacity.
+\item Sections 7–9 split producer and consumer warpgroups (\texttt{warpgroup\_reg\_dealloc}/\texttt{alloc}), amortize prologues via persistent scheduling, and share tiles across DSMEM clusters.
+\end{itemize}
+
+\begin{callout}{Little’s law: how many buffers do we need?}
+A stage stays occupied from TMA issue until consumer release for $t_{\text{load}} + t_{\text{mma}}$ units, while steady-state execution retires one tile every $\max(t_{\text{mma}}, t_{\text{xfer}})$ units (where $t_{\text{xfer}}$ is minimum inter-tile transfer time).
+By Little’s law ($L = \lambda W$: average items in flight equal throughput times residence time), hiding latency requires $\lceil (t_{\text{load}} + t_{\text{mma}}) / \max(t_{\text{mma}}, t_{\text{xfer}}) \rceil$ stages—derived in section~\ref{ch07:stages} and verified in the interactive lab.
+\end{callout}
+
+\section{Starting point: Ampere cp.async double buffering and its limits}\label{ch07:cp-async}
+
+Ampere (\texttt{sm\_80}) introduced \texttt{cp.async} (SASS \texttt{LDGSTS}) to copy 4, 8, or 16 B directly from GMEM to SMEM without staging through registers (fastest at 128 B alignment; 16 B supports L1-cached \texttt{.ca} or L1-bypassing \texttt{.cg}, whereas 4 B and 8 B support only \texttt{.ca}).
+Even so, moving one $128 \times 64$ BF16 tile (16,384 B) in 16 B chunks requires 1,024 instructions—8 address calculations per thread across 128 threads.
+Below is a 2-stage double buffer in CuTe Python using \texttt{cpasync.CopyG2SOp()}, \texttt{arch.cp\_async\_commit\_group()}, and \texttt{arch.cp\_async\_wait\_group(1)} (Chapter 4; callers pass \texttt{from\_dlpack(..., assumed\_align=16)}), verified on B300 (\texttt{sm\_103a}):
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · cp.async 2-stage double buffer · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]
+@cute.kernel
+def stream_tiles_kernel(gIn: cute.Tensor, gOut: cute.Tensor, ntiles: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    bidx, _, _ = arch.block_idx()
+    smem = cmem.SmemAllocator()
+    # 2 stages x TILE x 4 floats (16 B per thread, 128 B aligned)
+    sBuf = smem.allocate_tensor(
+        cutlass.Float32, cute.make_layout((2, TILE, 4), stride=(TILE * 4, 4, 1)), 128
+    )
+    atom = cute.make_copy_atom(cpasync.CopyG2SOp(), cutlass.Float32, num_bits_per_copy=128)
+    tc = cute.make_tiled_copy_tv(
+        atom, cute.make_layout((TILE, 1), stride=(1, 1)), cute.make_layout((1, 4), stride=(4, 1))
+    ).get_slice(tidx)
+
+    # Prologue: issue tile 0 into stage 0 and commit group #1
+    if ntiles > 0:
+        cute.copy(atom, tc.partition_S(gIn[(0, None, None)]), tc.partition_D(sBuf[(0, None, None)]))
+    arch.cp_async_commit_group()
+
+    acc = cutlass.Float32(0.0)
+    k = cutlass.Int32(0)
+    while k < ntiles:
+        nxt = k + 1
+        if nxt < ntiles:                                # send the next tile to the other buffer
+            cute.copy(atom, tc.partition_S(gIn[(nxt, None, None)]), tc.partition_D(sBuf[(nxt & 1, None, None)]))
+        arch.cp_async_commit_group()                    # commit even when nxt == ntiles (keeps group count)
+        arch.cp_async_wait_group(1)                     # at most 1 group in flight -> tile k has arrived
+        arch.sync_threads()                             # cross-thread visibility before reading peer data
+        peer = (tidx * 7) % TILE
+        for j in cutlass.range_constexpr(4):
+            acc = acc + sBuf[(k & 1, peer, j)]
+        arch.sync_threads()                             # all threads finish reading before stage is reused
+        k = k + 1
+    gOut[bidx * TILE + tidx] = acc
+\end{lstlisting}
+
+\begin{lstlisting}[title={output on B300 · labs/ch07\_tma\_pipeline\_cute\_b300.py}]
+[01_cp_async_double_buffer]
+PASS: cp.async 2-stage double buffer, max_err=3.81e-06 (of 256 threads)
+\end{lstlisting}
+
+On B300 (\texttt{sm\_103a}), all 256 output elements match the PyTorch reference (max abs error $3.81 \times 10^{-6}$).
+Here each \texttt{commit} closes prior in-flight copies into a \textbf{commit group}, and the \textbf{prologue} primes stage 0 before the loop:
+\begin{itemize}
+\item At $k = 0$, prologue tile 0 (group 1) plus loop tile 1 (group 2) give \texttt{committed = 2}; \texttt{arch.cp\_async\_wait\_group(1)} leaves at most 1 group in flight, guaranteeing $2 - 1 = 1$ completed group (tile 0).
+\item At $k = 1$, committing tile 2 raises \texttt{committed = 3}, guaranteeing $3 - 1 = 2$ completed groups (tiles 0 and 1); at final step $k = 3$ of 4 tiles, committing an empty group raises \texttt{committed = 5} so $5 - 1 = 4$ groups (tiles 0–3) are complete.
+\end{itemize}
+In an $S$-stage loop whose prologue commits $S - 1$ groups, \texttt{wait\_group N} is safe up to $N \le S - 1$ when committing before waiting, vs.\ $N \le S - 2$ when waiting before committing.
+\textbf{Note:} \texttt{arch.cp\_async\_wait\_group(N)} waits for all groups \emph{older} than the $N$ newest—raising $N$ waits \emph{less} and risks reading unarrived data, while the two \texttt{arch.sync\_threads()} calls enforce cross-thread visibility before reading and prevent overwrites before all threads finish reading.
+
+Three bottlenecks limit \texttt{cp.async} on Hopper/Blackwell Tensor Cores:
+(1) \textbf{Register and instruction pressure} from per-copy addresses, loop counters, and 1-bit boundary predicates;
+(2) \textbf{Per-thread completion tracking}, requiring \texttt{arch.sync\_threads()} (or per-thread \texttt{cp.async.mbarrier.arrive}) before cross-thread reads; and
+(3) \textbf{Software swizzle and boundary predication} (\xref{ch06}{Chapter 6}).
+TMA offloads address generation, XOR swizzling, out-of-bounds zero-fill, and byte-level completion to hardware.
+(Because bulk TMA and \texttt{cp.async} use distinct async groups—\texttt{cp.async.bulk.wait\_group} vs.\ \texttt{cp.async.wait\_group}—waiting on one never orders the other.)
+
+\begin{practice}{2}{A wait\_group value raised for more overlap: checking the numbers of a 4-stage cp.async loop}
+\label{ch07:p01}
+
+A teammate turned the double-buffer loop from section~\ref{ch07:cp-async} into a 4-stage loop.
+A stage is one buffer slot in the pipeline, and each stage holds one tile.
+A tile is one block of data that the loop copies and then uses.
+
+A commit group is the set of copies that one commit call closes.
+Before the loop starts, the prologue (the setup code that runs first) issues tiles 0, 1, and 2 with one commit group each.
+That makes 3 groups.
+
+Each loop step runs three actions in order:
+
+\begin{enumerate}
+\item It calls \texttt{arch.cp\_async\_wait\_group(N)}, which lowers to \texttt{cp.async.wait\_group N} from section~\ref{ch07:cp-async}.
+\item It reads tile k.
+\item It issues and commits tile k + 3 (\texttt{arch.cp\_async\_commit\_group()}).
+\end{enumerate}
+
+When no tiles are left, the step still commits a group, but that group is empty.
+Tile t sits in group t + 1.
+
+The teammate then raises N from 2 to 3 to get more overlap.
+Overlap means that a copy runs while the math works on an earlier tile.
+After this change, the results are wrong from time to time.
+
+Answer these four questions.
+
+\begin{itemize}
+\item (a) At the wait of iteration k, how many groups are committed?
+Which groups are guaranteed complete for N = 2 and for N = 3?
+\item (b) Which value of N guarantees tile k?
+\item (c) For a stage count S, find the largest safe N for two orders: “wait, then issue, then commit” and “issue, then commit, then wait” (section~\ref{ch07:cp-async}).
+\item (d) Write a function that checks the safety.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Start with iteration k = 0.
+Before its wait, only the prologue has committed groups, so 3 groups are committed.
+The wait guarantees that the committed groups minus N are complete (section~\ref{ch07:cp-async}), so you count the commits first.
+
+Take k = 3 next, the fourth trip through the loop.
+Each of the k earlier iterations committed one more group, so the commit count is 3 + k = 6 groups.
+
+Subtract N from that count.
+With N = 2, 6 - 2 = 4, so the first 4 groups are guaranteed complete.
+With N = 3, 6 - 3 = 3, so only the first 3 are.
+
+The table gives the same values for every k from 0 to 3.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Iteration k} & \textbf{Committed groups (3 + k)} & \textbf{Guaranteed with N = 2} & \textbf{Guaranteed with N = 3} & \textbf{Group that holds tile k (k + 1)} \\
+\midrule
+0 & 3 & 1 & 0 & 1 \\
+1 & 4 & 2 & 1 & 2 \\
+2 & 5 & 3 & 2 & 3 \\
+3 & 6 & 4 & 3 & 4 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{(b)} Take k = 0.
+Tile 0 is in group 1, so the wait must guarantee that group 1 is complete.
+
+A wait\_group N call leaves the newest N groups pending.
+It completes all older groups, starting from the oldest.
+So tile k is safe to read only when the guaranteed count is at least k + 1.
+
+Start with N = 3.
+At k = 3 the check is 3 < 4, so tile 3 is not guaranteed.
+The same check fails at every k, each time by 1.
+
+With N = 2, the check is an equal count at every k, such as 4 ≥ 4 at k = 3.
+It passes for every k.
+
+\textbf{Only N = 2 guarantees tile k.}
+
+Why does N = 3 look right some of the time?
+If the copy of tile k finishes early, the data is already in place.
+The read then returns the right value by luck, but the guarantee is still missing.
+
+\textbf{(c)} Start with S = 4 and the order “wait, then issue, then commit”. The prologue commits S - 1 = 3 groups, and each earlier iteration commits one more.
+So at iteration k the commit count is (S - 1) + k.
+
+The guaranteed count is the commit count minus N, so the test from (b) becomes $(S - 1) + k - N \ge k + 1$.
+This simplifies to $N \le S - 2$.
+
+For S = 4, the largest safe N is \textbf{2}.
+For S = 2, it is \textbf{0}.
+
+\textbf{Order “issue, then commit, then wait” (section~\ref{ch07:cp-async}):} The commit of the current iteration now comes before the wait.
+So the commit count is (S - 1) + k + 1 = S + k.
+
+The test $S + k - N \ge k + 1$ gives $N \le S - 1$.
+For S = 4, the largest safe N is \textbf{3}.
+For S = 2, it is \textbf{1}.
+
+The same N can be safe in one order and unsafe in the other.
+The two-stage code in section~\ref{ch07:cp-async} commits first and then waits with N = 1, so it is correct.
+Do not copy that 1 into a four-stage loop that waits first.
+
+\textbf{(d)} The code repeats the steps from (a) to (c) for each k.
+It counts the committed groups, subtracts N but never goes below 0, and checks that the result is at least k + 1.
+
+Set \texttt{wait\_before\_commit} to True for the “wait, then commit” order.
+With S = 4 and N = 2, the function returns true for every k.
+With S = 4 and N = 3 in the “commit, then wait” order, it also returns true for every k.
+
+With N = 3 in the “wait, then commit” order, all of k = 0 to 3 fail the check.
+That matches (b) and (c).
+
+\begin{lstlisting}[language=Python,title={Reference code (excerpt)}]
+def guaranteed_complete(committed, wait_n):
+    return max(0, committed - wait_n)
+
+def multistage_tile_ready(k, stages, wait_n, wait_before_commit):
+    # The prologue commits groups 1 to S-1. Iteration k commits one more group.
+    committed = (stages - 1) + k + (0 if wait_before_commit else 1)
+    return guaranteed_complete(committed, wait_n) >= k + 1   # tile k is in group k+1
+\end{lstlisting}
+
+\textbf{Common wrong path.} A larger N does not give more overlap.
+
+Some readers expect it to, but a larger N lets the wait return sooner.
+The time it saves comes from data that has not arrived yet.
+
+Overlap comes from the stage count, which is the number of groups in flight.
+N only sets how many of those groups can stay pending at a wait.
+
+\end{solution}
+\end{practice}
+
+\section{mbarrier anatomy: arrivals, bytes, and the phase bit}\label{ch07:mbarrier}
+
+Building on Chapter 4’s low-level \texttt{arch.mbarrier\_*} phase and byte tracking, CuTe Python’s \texttt{with arch.elect\_one():} context manager elects a single warp lane (\texttt{elect.sync}) so one producer thread signals 1 arrival plus the expected byte count (e.g., 16,384 B for 8,192 B $A$ + 8,192 B $B$), and an \texttt{mbarrier} completes its phase only when \emph{both} counts reach zero.
+
+\subsection{State: four numbers}\label{ch07:state-four-numbers}
+
+PTX ISA §9.7.15.16 defines an \texttt{mbarrier} as an opaque 8 B-aligned 64-bit (\texttt{.b64}) SMEM object tracking four fields:
+(1) \textbf{expected arrival count} (set at \texttt{init}, range $1..2^{20}-1$ in default \texttt{.layout::v0});
+(2) \textbf{pending arrival count} (remaining arrivals in the current phase);
+(3) \textbf{tx-count} (remaining bytes in flight, added on Hopper \texttt{sm\_9x}, signed range $-(2^{20}-1)..2^{20}-1\text{ B}$ per PTX ISA Table 43); and
+(4) \textbf{phase} (completed generation counter).
+The table pairs each CuTe Python \texttt{cute.arch} call with its hardware PTX instruction because PTX defines the exact atomic state-machine transition executed by the SM:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.20\linewidth}}
+\toprule
+\textbf{CuTe Python (\& PTX opcode)} & \textbf{State change [PTX]} & \textbf{Who calls it} \\
+\midrule
+\texttt{arch.mbarrier\_init(bar, count)} (\texttt{mbarrier.init.shared::cta.b64}) & phase = 0, expected = pending = count, tx = 0 & One thread, at kernel start \\
+\texttt{arch.mbarrier\_arrive(bar)} (\texttt{mbarrier.arrive.shared::cta.b64}) & pending $-=$ 1 & Consumer signaling lane (release) \\
+\texttt{arch.mbarrier\_arrive\_and\_expect\_tx(bar, tx)} (\texttt{mbarrier.arrive.expect\_tx}) & tx-count $+=$ tx (first), then pending $-=$ 1 & Elected producer lane (\texttt{arch.elect\_one()}), before TMA issue \\
+\texttt{arch.mbarrier\_expect\_tx(bar, tx)} (\texttt{mbarrier.expect\_tx}) & tx $+=$ tx (no arrival) & Registers extra bytes \\
+\texttt{cute.copy(tma\_atom, ..., tma\_bar\_ptr=bar)} (\texttt{.mbarrier::complete\_tx::bytes}) & tx $-=$ bytes written to SMEM & Hardware TMA engine \\
+\texttt{arch.mbarrier\_try\_wait(bar, parity)} (\texttt{mbarrier.try\_wait.parity.shared::cta.b64}) & No state change; returns whether the phase with that parity has ended (may suspend warp) & Every waiting thread (\texttt{mbarrier\_wait} spins until true) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In \texttt{.layout::v0}, a phase completes if and only if \texttt{pending} reaches 0 and \texttt{tx} equals 0 simultaneously ($\text{pending} = 0 \land \text{tx} = 0$), upon which the barrier atomically increments \texttt{phase} (flipping its parity bit) and reloads \texttt{pending = expected}.
+If an 8,192 B $A$ tile lands before \texttt{arrive.expect\_tx(16384)} on an \texttt{init(1)} barrier, \texttt{complete\_tx(8192)} drives $\text{tx}: 0 \to \textbf{-8,192 B}$ while $\text{pending} = 1$ keeps the phase open; \texttt{arrive.expect\_tx(16384)} then moves $(\text{pending}, \text{tx}) \to (0, 8,192)$, and $B$’s 8,192 B brings $\text{tx} \to 0$ to complete the phase (a negative \texttt{tx} never completes a phase even when $\text{pending} = 0$).
+Tracing the normal order for 8,192 B $A$ + 8,192 B $B$:
+
+\begin{tablewrap}
+\begin{tabular}{lllrll}
+\toprule
+\textbf{\#} & \textbf{Event} & \textbf{Pending (arrivals)} & \textbf{tx (B)} & \textbf{Phase bit} & \textbf{try\_wait.parity(0)} \\
+\midrule
+0 & init(1) & 1 & 0 & 0 & false (phase 0 is in progress) \\
+1 & arrive.expect\_tx(16384) & 0 & 16,384 & 0 & false (bytes still pending) \\
+2 & complete\_tx(8192): A arrives & 0 & 8,192 & 0 & false \\
+3 & complete\_tx(8192): B arrives & 0 → 1 (re-armed) & 0 & \textbf{1} & \textbf{true} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At event 1, $\text{pending} = 0$ alone does not flip the phase because $\text{tx} = 16,384 > 0$—without \texttt{expect\_tx}, a plain \texttt{arrive} would flip the phase immediately and let consumers read an empty stage (Figure~\ref{ch07-fig02}).
+
+\dualfigure{ch07-fig02}{The mbarrier state machine.
+\texttt{arch.mbarrier\_arrive\_and\_expect\_tx} registers 1 arrival and 16,384 B; when TMA \texttt{complete\_tx} drains \texttt{tx\_count} to 0, \texttt{phase} flips $0 \to 1$, \texttt{pending} re-arms $0 \to 1$, and \texttt{mbarrier\_try\_wait(bar, 0)} passes.}
+
+\begin{practice}{3}{Keep the mbarrier ledger by hand: an expect that counts only A, and a hang}
+\label{ch07:p03}
+
+A full barrier is an mbarrier, which is a barrier in shared memory that counts arrivals and bytes.
+It tells the consumer that a stage has its data.
+
+This barrier has init count 1, so each phase needs one arrival.
+A phase is one full cycle of the barrier.
+A TMA stage uses it, and two 8,192 B transfers land on it: A and B.
+
+Each transfer reports its bytes through \texttt{complete\_tx}, which subtracts them from the barrier’s byte count.
+
+There are three producer versions.
+
+\begin{itemize}
+\item Version 1 calls \texttt{arrive.expect\_tx(16384)}.
+\item Version 2 registers only A with \texttt{arrive.expect\_tx(8192)}.
+\item Version 3 counts the multicast share twice, with \texttt{arrive.expect\_tx(32768)}.
+Multicast means that one copy goes to more than one SM.
+\end{itemize}
+
+The consumer waits for phase 0 with \texttt{try\_wait.parity(0)}.
+Here the parity is the phase bit that the wait compares against.
+
+Answer these five parts.
+
+\begin{itemize}
+\item (a) For version 1, list the pending count, the tx-count, the phase bit, and the value of try\_wait(0) after each event.
+\item (b) For version 2, how many bytes has the consumer read when it passes phase 0?
+What happens with the late B arrival and with the next iteration (the same barrier, parity 1)?
+\item (c) What symptom does version 3 show?
+\item (d) What is the state trace when the data arrives before the expect call (A, then expect, then B)?
+\item (e) Write a tracking function.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Start with version 1.
+It registers 16,384 B first, then two arrivals of 8,192 B each.
+After each event, track three values: the pending count (arrivals still missing), the tx-count (bytes still expected), and the phase bit.
+
+The barrier state follows three rules from section~\ref{ch07:mbarrier}.
+
+\begin{itemize}
+\item Rule 1: \texttt{expect\_tx} adds its value to tx and lowers pending by 1.
+\item Rule 2: when data arrives (\texttt{complete\_tx}), its bytes are subtracted from tx.
+\item Rule 3: when pending is 0 and tx is also 0, the phase ends.
+Then the phase bit flips and pending is filled again with its init value of 1.
+\end{itemize}
+
+\texttt{try\_wait(0)} returns true only when the phase bit is \emph{not} 0.
+So it returns true only after the bit has become 1.
+
+The table lists the barrier state after each event.
+
+\begin{tablewrap}
+\begin{tabular}{lllrrl}
+\toprule
+\textbf{\#} & \textbf{Event} & \textbf{Pending (count)} & \textbf{tx (B)} & \textbf{Phase bit} & \textbf{try\_wait(0)} \\
+\midrule
+0 & init(1) & 1 & 0 & 0 & false \\
+1 & expect\_tx(16384) & 0 & 16,384 & 0 & false (tx is not 0) \\
+2 & A arrives: 16,384 - 8,192 & 0 & 8,192 & 0 & false \\
+3 & B arrives: 8,192 - 8,192 & 0 becomes 1 (re-armed) & 0 & 1 & true \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Only the last row has \texttt{try\_wait(0)} true, which matches the table in section~\ref{ch07:mbarrier}.
+
+\textbf{(b)} Version 2 registers only the 8,192 B of A. Right after \texttt{expect\_tx(8192)}, the state is (pending 0, tx 8,192).
+
+When A arrives, tx = 8,192 - 8,192 = 0.
+Pending is already 0, so the phase ends.
+The bit becomes 1, and the consumer passes parity 0.
+
+At that moment only A’s 8,192 B have arrived.
+B’s 8,192 B are still on the way.
+
+B arrives late, after the barrier has re-armed itself.
+Pending is 1, so the phase does not end. tx = 0 - 8,192 = -8,192, and the state is (pending 1, tx -8,192, bit 1).
+
+The next iteration waits for parity 1.
+The producer calls \texttt{expect\_tx(8192)} again, so tx = -8,192 + 8,192 = 0 and pending = 0.
+The phase ends (bit 0) before any byte of the new data arrives.
+
+The consumer passes after reading 0 bytes.
+When this iteration’s A and B arrive late, tx = 0 - 8,192 - 8,192 = -16,384.
+The final state is (pending 1, tx -16,384, bit 0).
+
+The result: the consumer read \textbf{8,192 B in the first iteration and 0 B in the second}.
+The tx-count deficit keeps growing across phases.
+
+\textbf{(c)} Start with the end state.
+Version 3 registers 32,768 B, but only 16,384 B arrive, so tx stops at 16,384 B and never reaches 0.
+
+Trace the state from the start.
+After \texttt{expect\_tx(32768)}, the state is (0, 32,768, 0).
+After A, tx = 24,576, and after B, tx = 16,384.
+
+\texttt{try\_wait(0)} stays false, because no more data is coming.
+The symptom is a \textbf{hang}, a kernel that never finishes.
+The 16,384 B left in tx point to the cause.
+
+Parts (b) and (c) show errors in opposite directions.
+Registering too many bytes causes a hang.
+Registering too few bytes can cause a read that is too early (section~\ref{ch07:failures}).
+
+\textbf{(d)} In this case the data arrives first.
+Suppose A arrives first.
+Then tx = 0 - 8,192 = -8,192, and pending is still 1, so the phase does not end.
+
+The state is (1, -8,192, 0), and the wait returns false.
+
+Next, \texttt{expect\_tx(16384)} gives tx = -8,192 + 16,384 = 8,192 and pending = 0.
+The state is (0, 8,192, 0).
+
+When B arrives, tx = 8,192 - 8,192 = 0, and the phase ends.
+The state is (1, 0, 1), and the wait returns true.
+
+The three amounts add up to -8,192 + 16,384 - 8,192 = 0.
+The arrival order can change, and the result is still correct when the sum is 0.
+A transient negative tx-count is normal in mbarrier byte accounting.
+
+\textbf{(e)} The code is a class that applies the three rules from (a).
+
+\texttt{expect\_tx} and \texttt{complete\_tx} change tx and pending.
+Then they check whether both pending and tx are 0.
+If they are, they add 1 to the phase and fill pending again with its init value.
+
+\texttt{try\_wait} returns true when the phase bit differs from the parity.
+
+\begin{lstlisting}[language=Python,title={Reference code (excerpt)}]
+class MBarrier:
+    def __init__(self, count):
+        self.expected = self.pending = count; self.tx = 0; self.phase = 0
+    def _maybe_complete(self):
+        if self.pending == 0 and self.tx == 0:     # thread condition AND byte condition
+            self.phase += 1; self.pending = self.expected   # automatic re-arm
+    def arrive_expect_tx(self, n): self.tx += n; self.pending -= 1; self._maybe_complete()
+    def complete_tx(self, n):      self.tx -= n;  self._maybe_complete()
+    def try_wait_parity(self, p):  return (self.phase & 1) != p
+\end{lstlisting}
+
+\textbf{Common wrong path.} Some readers think registering the bytes in pieces is cleaner, because B will arrive soon anyway.
+But the phase ends the instant both pending and tx-count reach 0.
+
+Any B bytes that arrive after that point count toward the next phase and corrupt its tx-count.
+
+\textbf{Note.} Registering too few bytes does not always cause an early read.
+Suppose A and B are 8,192 B each, and you register only 4,096 B.
+
+The expect call sets tx to 4,096.
+After A, tx is -4,096, and after B, tx is -12,288.
+It never reaches 0, so the kernel hangs.
+
+\end{solution}
+\end{practice}
+
+\subsection{Parity: why we ask whether a phase ended by its parity}\label{ch07:parity-why-we-ask-whether-a-phase-en}
+
+A newly initialized barrier starts with phase bit 0 (even phases have parity 0; odd phases have parity 1), and \textbf{try\_wait.parity(P) returns true iff the barrier’s current phase bit differs from P} ($(\text{phase} \bmod 2) \neq P$):
+\begin{itemize}
+\item After \texttt{init} (phase bit 0): \texttt{parity(0)} is false (phase 0 still running), whereas \texttt{parity(1)} is immediately \textbf{true} (virtual prior phase $-1$ already ended, enabling producer phase-1 start in section~\ref{ch07:pipelinestate-and-why-the-producer-s}).
+\item After phase 0 completes (phase bit 1): \texttt{parity(0)} becomes true and \texttt{parity(1)} becomes false; after phase 1 completes (phase bit 0), \texttt{parity(0)} returns to false and \texttt{parity(1)} becomes true.
+\end{itemize}
+
+\begin{tablewrap}
+\begin{tabular}{lrl>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Completed phases} & \textbf{Phase bit} & \textbf{parity(0) query} & \textbf{parity(1) query} \\
+\midrule
+0 (just after init) & 0 & false & \textbf{true} (read as the previous phase) \\
+1 & 1 & \textbf{true} & false \\
+2 & 0 & false & \textbf{true} \\
+3 & 1 & \textbf{true} & false \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Polling \texttt{pending == 0} fails under barrier reuse because automatic re-arming immediately refills \texttt{pending = expected}, whereas an unbounded generation counter wastes bits.
+Because the full/empty ring keeps every waiting thread at most one generation behind (waiting either on active generation $g$ or just-completed $g - 1$), a 1-bit parity suffices—PTX ISA permits parity queries only on the current or immediately preceding phase, and falling two or more generations behind aliases parities.
+
+\begin{callout}{One more reuse rule}
+PTX ISA §9.7.15.16.5.1 (Primary phase) requires at least one non-blocking \texttt{mbarrier.test\_wait} or potentially blocking \texttt{mbarrier.try\_wait} (which accepts an optional nanosecond \texttt{timeHint}) to return \texttt{True} for \texttt{waitComplete} in each primary phase before any \texttt{arrive-on} in the subsequent primary phase.
+Full/empty barrier pairs satisfy this automatically: consumers observe \texttt{full} complete before arriving on \texttt{empty}, and producers observe \texttt{empty} complete before arriving on \texttt{full}.
+\end{callout}
+
+\subsection{How to wait, and fences}\label{ch07:how-to-wait-and-fences}
+
+CuTe Python’s \texttt{arch.mbarrier\_wait(bar, phase)} spins on \texttt{arch.mbarrier\_try\_wait(bar, phase, ticks=0x989680)} ($10,000,000\text{ ns} = 10\text{ ms}$ timeout hint on \texttt{mbarrier.try\_wait.parity.shared::cta.b64}).
+Because \texttt{try\_wait} defaults to \texttt{.acquire} memory ordering (\xref{ch03}{Chapter 4}), a \texttt{true} return guarantees all TMA load bytes for that phase are visible in SMEM without an extra fence.
+Explicit fences are required in two places:
+(1) \textbf{Barrier initialization:} \texttt{arch.mbarrier\_init\_fence()} (\texttt{fence.mbarrier\_init.release.cluster}) followed by \texttt{arch.sync\_threads()} (or \texttt{arch.cluster\_arrive()}/\texttt{cluster\_wait()}) ensures no thread or peer CTA arrives before \texttt{mbarrier\_init} is visible; and
+(2) \textbf{Epilogue TMA stores:} thread stores write SMEM via the \emph{generic proxy} whereas TMA reads SMEM via the \emph{async proxy} (\xref{ch03}{Chapter 4}), requiring \texttt{arch.fence\_proxy("async.shared", space="cta")} (\texttt{fence.proxy.async.shared::cta}) after thread SMEM writes and before issuing a TMA S2G store (\texttt{CopyBulkTensorTileS2GOp}).
+Each CuTe Python call below is paired with its single-line PTX opcode because PTX defines the hardware memory-proxy and cluster-addressing (\texttt{mapa.shared::cluster}) semantics:
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · CuTe Python mbarrier, remote arrive \& proxy fences (+ PTX lowering)}]
+# 1. Initialize barrier and publish across generic -> async/cluster proxies
+if tidx == 0:
+    arch.mbarrier_init(bar_ptr, arrive_count)                 # PTX: mbarrier.init.shared::cta.b64 [bar], count;
+    arch.mbarrier_init_fence()                                # PTX: fence.mbarrier_init.release.cluster;
+arch.sync_threads()                                           # PTX: bar.sync 0; (use cluster_arrive/wait in clusters)
+
+# 2. Elected producer lane registers 1 arrival + transaction_bytes in one atomic step
+with arch.elect_one():                                        # PTX: elect.sync _|P0, 0xffffffff;
+    arch.mbarrier_arrive_and_expect_tx(bar_ptr, tx_bytes)     # PTX: mbarrier.arrive.expect_tx.shared::cta.b64 _, [bar], tx;
+
+# 3. Wait until phase with parity 'phase' completes (.acquire visibility on TMA bytes)
+arch.mbarrier_wait(bar_ptr, phase)                            # PTX: mbarrier.try_wait.parity.shared::cta.b64 P1, [bar], phase, 0x989680;
+
+# 4. Remote arrive on peer CTA's mbarrier inside a cluster ([04b_cluster_remote_arrive] on B300)
+arch.mbarrier_arrive(bar_ptr, peer_cta_rank_in_cluster=peer)  # PTX: mapa.shared::cluster.u32 r, bar, peer; mbarrier.arrive.shared::cluster.b64 _, [r];
+
+# 5. Epilogue generic SMEM write -> TMA S2G store (CopyBulkTensorTileS2GOp)
+arch.fence_proxy("async.shared", space="cta")                 # PTX: fence.proxy.async.shared::cta;
+arch.sync_threads()                                           # all threads finish SMEM writes before elected thread issues TMA store
+\end{lstlisting}
+
+\begin{itemize}
+\item \textbf{TMA load (async proxy write $\to$ generic SMEM read):} \texttt{try\_wait.parity} defaults to \texttt{.acquire} $\to$ \textbf{0 extra fences} needed before reading SMEM.
+\item \textbf{TMA epilogue store (generic SMEM write $\to$ async proxy read):} requires \textbf{1 \texttt{arch.fence\_proxy("async.shared", space="cta")}} (\texttt{fence.proxy.async.shared::cta}) + \texttt{arch.sync\_threads()} before issuing \texttt{CopyBulkTensorTileS2GOp} (a plain thread fence leaves stale SMEM visible to TMA).
+\item \textbf{2-CTA cluster \texttt{mbarrier\_init}:} requires \textbf{1 \texttt{arch.mbarrier\_init\_fence()}} (\texttt{fence.mbarrier\_init.release.cluster}) + \texttt{cluster\_arrive()}/\texttt{cluster\_wait()} before any peer remote \texttt{mbarrier\_arrive} (0 fences races against uninitialized barrier state).
+\end{itemize}
+
+\section{TMA: coordinates instead of addresses, and a descriptor instead of threads}\label{ch07:tma}
+
+Instead of 32 warp lanes computing per-element pointers, \texttt{cpasync.make\_tiled\_tma\_atom} (\texttt{CopyBulkTensorTileG2SOp} for loads, \texttt{CopyBulkTensorTileS2GOp} for stores) and \texttt{cpasync.tma\_partition} let one elected thread (\texttt{with arch.elect\_one():}) issue bulk 2D–5D TMA tile transfers between GMEM and SMEM (or peer DSMEM in a cluster, plus atomic store reductions \texttt{add}, \texttt{min}, \texttt{max}, bitwise \texttt{AND}/\texttt{OR}; Hopper Tuning Guide).
+
+\subsection{Tensor map: a 64-byte descriptor encoded once on the host}\label{ch07:tensor-map-an-order-sheet-that-the-h}
+
+When a CuTe Python \texttt{@cute.jit} launcher calls \texttt{cpasync.make\_tiled\_tma\_atom(cpasync.CopyBulkTensorTileG2SOp(), mX, smem\_layout, tiler)}, it encodes tensor base address, dimensions, byte strides, swizzle mode, and tile box sizes into a 64 B constant-memory hardware \textbf{tensor map} descriptor (under the hood, the CUDA Driver ABI \texttt{cuTensorMapEncodeTiled} populates a 64 B \texttt{CUtensorMap} struct in fastest-dimension-first order so all threads share one read-only constant-memory descriptor).
+Hardware non-innermost byte strides must be multiples of 16 B (e.g., row-major FP32 requires width $N \bmod 4 = 0$): a BF16 tensor of width $K = 4100$ has row stride $4100 \times 2 = 8,200\text{ B}$ ($8,200 \bmod 16 \neq 0$) and fails descriptor encoding until its contiguous dimension is padded to a multiple of 8 elements (16 B).
+
+\textbf{Worked example: a valid 3D BF16 TMA atom.} For a row-major PyTorch/CuTe tensor \texttt{mX} of outer-first shape \texttt{(batch=8, M=4096, K=4096)} (2 B/element, $K$ contiguous) and CuTe tiler \texttt{(1, 128, 64)}, the hardware descriptor records fastest-first \texttt{globalDim = [4096 (K), 4096 (M), 8 (batch)]} and non-inner byte strides \texttt{globalStrides = [4096 * 2 = 8,192 B, 4096 * 4096 * 2 = 33,554,432 B]} (both multiples of 16 B and $< 2^{40}\text{ B}$).
+Tiler \texttt{(1, 128, 64)} maps to fastest-first \texttt{boxDim = [64, 128, 1]}, giving inner contiguous width $64 \times 2 = \textbf{128 B}$—matching \texttt{make\_swizzle(3, 4, 3)} (128 B swizzle, \xref{ch06:tma-modes}{Chapter 6, section 8})—and per-stage transfer size $1 \times 128 \times 64 \times 2 = \textbf{16,384 B}$ (\texttt{tx\_count}).
+The table summarizes the hardware TMA descriptor constraints enforced when \texttt{make\_tiled\_tma\_atom} encodes the 64 B descriptor:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Field} & \textbf{Meaning} & \textbf{Rule (Driver API, Programming Guide)} \\
+\midrule
+\texttt{tensorRank} & Number of dimensions & 1 or more, and at most 5. If you use interleave, at least 3. Interleave is a tensor map option for layouts such as NC/8HWC8, which pack channels in small groups (Driver API). \\
+\texttt{globalAddress} & Start address of the tensor & 16 B aligned. Some formats, such as 32B interleave, need 32 B. \\
+\texttt{globalDim[rank]} & Element count of each dimension, \textbf{fastest-changing dimension first} & 1 to $2^{32}$ elements per dimension \\
+\texttt{globalStrides[rank-1]} & Strides of dimensions 1 to $\text{rank} - 1$, \textbf{in bytes}. The hardware computes the stride of dimension 0 from the element size. & Multiple of 16 B, less than $2^{40}$ B \\
+\texttt{boxDim[rank]} & Element count of each dimension of one box moved at once & 1 to 256 elements per dimension. \texttt{boxDim[0]} × element size must be a multiple of 16 B. \\
+\texttt{elementStrides[rank]} & Number of elements to skip inside the box & 1 to 8 elements. The value for dimension 0 is ignored. \\
+\texttt{swizzle} & NONE, 32B, 64B or 128B & The inner box dimension (\texttt{boxDim[0]} × element size) must not exceed the swizzle width. For 128B swizzle, the limit is 128 B. The swizzle unit is fixed at 16 B. \\
+SMEM destination & Shared address that the copy writes to & Bulk tensor copies need 128 B alignment, and 1D bulk copies need 16 B. With swizzle, the Programming Guide advises aligning to the repeat size of the pattern, which is 1024 B for 128B swizzle. A smaller alignment leaves the swizzle pattern out of line with the buffer start. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch07-fig01}{\texttt{cpasync.make\_tiled\_tma\_atom} and \texttt{tma\_partition} select each 3D tile by logical coordinates \texttt{(b\_idx, m\_idx, k\_idx)} with tiler \texttt{(1, 128, 64)} rather than per-thread pointers, streaming 16,384 B into \texttt{make\_swizzle(3, 4, 3)} SMEM while zero-filling out-of-bounds elements in hardware.}
+
+Hardware out-of-bounds handling in Figure~\ref{ch07-fig01} eliminates per-element software predicates.
+
+\begin{practice}{3}{A tensor map that fails at K = 4100: check the stride, the box, and expect\_tx}
+\label{ch07:p02}
+
+A CuTe Python launcher builds a 3D TMA atom with \texttt{cpasync.make\_tiled\_tma\_atom(cpasync.CopyBulkTensorTileG2SOp(), mX, smem\_layout, (1, 128, 64))} over an activation tensor \texttt{X} of shape \texttt{(batch = 8, M = 4096, K = 4100)} (BF16, row-major).
+Under the hood, the hardware 64-byte TMA descriptor (\texttt{cuTensorMapEncodeTiled}, fastest-first \texttt{globalDim = [4100, 4096, 8]}, \texttt{boxDim = [64, 128, 1]}) rejects the tensor with an alignment error.
+
+The tiler is \texttt{(1, 128, 64)} in outer-first CuTe order (64 along contiguous $K$, 128 along $M$, and 1 along \texttt{batch}), using 128 B swizzle (\texttt{make\_swizzle(3, 4, 3)}, swizzle span 128 B).
+
+Answer these five parts.
+
+\begin{itemize}
+\item (a) Compute the non-innermost byte strides (\texttt{globalStrides} for $M$ and \texttt{batch}) and find the hardware TMA rule that is broken.
+\item (b) How do you fix it?
+Give the fixed stride.
+\item (c) On a 2D \texttt{(M = 4096, K = 4096)} tensor, a teammate tries tiler \texttt{(128, 128)} (\texttt{boxDim = [128, 128]}) and tiler \texttt{(300, 64)} (\texttt{boxDim = [64, 300]}).
+What rule does each one break?
+\item (d) One stage loads an $A$ tile of $128 \times 64$ and a $B$ tile of $256 \times 64$ (BF16) onto the same \texttt{mbarrier}.
+What is the \texttt{expect\_tx} value?
+\item (e) Write a checking function.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} The call fails because one rule from the table in section~\ref{ch07:tensor-map-an-order-sheet-that-the-h} is broken.
+The stride rule says each stride is in bytes and must be a multiple of 16.
+So first convert each stride to bytes.
+
+A tensor map lists the fastest dimension first.
+So \texttt{globalDim = \{4100, 4096, 8\}} means K, M, and batch.
+K is the fastest dimension because its values sit next to each other in memory.
+
+Dimension 0 (K) has no stride in the list.
+Its element size, BF16 = 2 B, sets its spacing.
+
+The stride of dimension 1 (M) is the distance from one row to the next.
+A row has 4,100 elements of 2 B, so the stride is 4,100 x 2 B = \textbf{8,200 B}.
+
+The stride of dimension 2 (batch) is the distance from one batch to the next.
+A batch has 4,096 rows of 8,200 B, so the stride is 4,096 x 8,200 B = \textbf{33,587,200 B}.
+
+Divide each stride by 16 to test the rule.
+Start with the batch stride: 33,587,200 / 16 = 2,099,200, which is a whole number.
+The row stride fails: 8,200 / 16 = 512.5, which is not a whole number.
+
+So the one broken rule is the \textbf{dimension 1 stride, 8,200 B}.
+
+The box passes the checks.
+The inner box is 64 x 2 B = 128 B, which is a multiple of 16 B and no more than the 128 B swizzle span.
+The box values 64, 128, and 1 each lie between 1 and 256.
+
+\textbf{(b)} Pad the K width to \textbf{4,104} elements.
+Then the row stride is \textbf{8,208 B}, and the batch stride is \textbf{33,619,968 B}.
+Both are multiples of 16.
+
+Why 4,104?
+One element is 2 B, so 16 B is 8 elements.
+The width must be a multiple of 8.
+
+Since 4,100 / 8 = 512.5, the next multiple is 513 x 8 = 4,104.
+
+Check the new row stride: 4,104 x 2 B = 8,208 B, which is 16 x 513.
+Check the batch stride: 4,096 x 8,208 B = 33,619,968 B.
+
+Store the data with a row width of 4,104 elements.
+The extra elements are padding.
+Keep \texttt{globalDim[0]} = 4,100, the real column count, because the edge handling uses it.
+
+If you cannot change the tensor width, fall back to the \texttt{cp.async} path from section~\ref{ch07:cp-async}.
+
+\textbf{(c)} Take \texttt{\{128, 128\}} first.
+Each value is 128, which is within the limit of 256, so the first rule passes.
+
+But the inner box is 128 x 2 B = \textbf{256 B}.
+
+The inner box, in bytes, must not be more than the swizzle span.
+The 128B swizzle span is 128 B, so this box fails.
+The fix is an inner size of 64, with K loaded in two steps.
+
+Now take \texttt{\{64, 300\}}.
+The inner box is 64 x 2 B = 128 B, which passes.
+But \texttt{boxDim[1]} = \textbf{300} is more than the limit of 256, so this box fails.
+
+\textbf{(d)} The A box is 64 x 128 x 2 B = \textbf{16,384 B}.
+The B box is 64 x 256 x 2 B = \textbf{32,768 B}.
+
+\texttt{expect\_tx} is the total byte count that the barrier waits for.
+So add the bytes of every box that the stage loads: 16,384 + 32,768 = \textbf{49,152 B}.
+
+Register that total with one \texttt{arrive.expect\_tx}.
+If you register it in two calls, the first arrival can end the phase too early (see Quick Drill~\ref{ch07:p03}).
+
+\textbf{(e)} The code runs the checks from (a) to (c) in order.
+It computes the stride of each dimension in bytes and takes the remainder mod 16.
+Mod 16 means the remainder after division by 16.
+
+It then checks that each box value is from 1 to 256.
+Last, it checks that the inner box, in bytes, is a multiple of 16 and not more than the swizzle span.
+
+With the setup from (a), it reports one violation: the stride.
+With the fix from (b), it reports none.
+With the boxes from (c), it reports the 256 B inner box and the \texttt{boxDim[1] = 300} value.
+
+\begin{lstlisting}[language=Python,title={Reference code (excerpt)}]
+def tensor_map_strides(dims_inner_first, elem_bytes):
+    out, acc = [], dims_inner_first[0] * elem_bytes
+    for d in dims_inner_first[1:]:
+        out.append(acc)            # stride of dimension i = product of the inner sizes x element bytes
+        acc *= d
+    return out
+
+def tensor_map_violations(dims_inner_first, elem_bytes, box, swizzle_bytes=128):
+    v = []
+    for i, s in enumerate(tensor_map_strides(dims_inner_first, elem_bytes), start=1):
+        if s % 16: v.append(f"globalStrides[{i-1}]={s} is not a multiple of 16")
+    for i, b in enumerate(box):
+        if b < 1 or b > 256: v.append(f"boxDim[{i}]={b} must be in 1..256")
+    inner = box[0] * elem_bytes
+    if inner % 16: v.append(f"boxDim[0]*elem={inner} is not a multiple of 16")
+    if swizzle_bytes and inner > swizzle_bytes: v.append(f"inner box {inner} B exceeds swizzle span {swizzle_bytes} B")
+    return v
+\end{lstlisting}
+
+\textbf{Common wrong path.} Some readers think the stride is in elements, so they check 4,100 directly.
+
+But \texttt{globalStrides} is in bytes, and the stride of dimension 0 is not listed.
+
+Another wrong idea is that a box of 256 or less never needs a swizzle check.
+The inner box, in bytes, must still fit the swizzle span.
+
+\end{solution}
+\end{practice}
+
+\subsection{Device: one thread issues the copy, and completion is counted in bytes}\label{ch07:device-one-thread-issues-the-copy-an}
+
+On device, CuTe Python lowers \texttt{cute.copy(tma\_atom, ...)} to the PTX instruction \texttt{cp.async.bulk.tensor.\{1d..5d\}.shared::cluster.global.tile.mbarrier::complete\_tx::bytes [dst], [tensorMap, \{coords\}], [mbar]} (shown in PTX so you can read the hardware \texttt{complete\_tx::bytes} modifier in \texttt{CUTE\_DSL\_KEEP=ptx} dumps), streaming the box into SMEM while the TMA engine decrements \texttt{[mbar]}’s \texttt{tx-count} by bytes written rather than counting threads.
+
+In CuTe Python, \texttt{cpasync.make\_tiled\_tma\_atom} (with \texttt{cpasync.CopyBulkTensorTileG2SOp()}) builds a hardware TMA tensor-map descriptor on the host, and \texttt{cpasync.tma\_partition} slices SMEM and GMEM tensors (grouping SMEM box dimensions via \texttt{cute.group\_modes(sTile, 0, 3)} so stage sits in mode 1, and returning \texttt{(smem\_view, gmem\_view)} with SMEM first) so a single thread can launch a bulk 2D/3D tile transfer via \texttt{cute.copy}.
+Alongside it, \texttt{cutlass.pipeline.PipelineTmaAsync} (configured with \texttt{CooperativeGroup} participant counts and \texttt{make\_pipeline\_state} stage/phase cursors, unpacked in section~\ref{ch07:ring}; \xref{ch08}{Chapter 9} uses \texttt{PipelineTmaUmma} for \texttt{tcgen05}) wraps an $S$-stage circular buffer of hardware \texttt{mbarrier} objects and phase bits, tracking producer byte-counts (\texttt{tx\_count}) and consumer releases so TMA loads overlap cleanly with compute.
+Because \texttt{PipelineTmaAsync.producer\_acquire} and \texttt{cute.copy(tma\_atom, ...)} already emit \texttt{elect.sync} internally across the warp, all 32 lanes of the producer warp enter them (for custom single-lane work, CuTe Python provides the context manager \texttt{with arch.elect\_one():} and low-level \texttt{arch.mbarrier\_*} ops):
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · TMA 3D box load + PipelineTmaAsync · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]
+@cute.kernel
+def load_one_box_3d(tma_atom: cute.CopyAtom, tma_gmem: cute.Tensor, gOut: cute.Tensor,
+                    m_idx: cutlass.Int32, k_idx: cutlass.Int32, b_idx: cutlass.Int32):
+    tidx, _, _ = arch.thread_idx()
+    smem = cmem.SmemAllocator()
+    # 1-stage SMEM box: (1, 128, 64, 1) -> 16,384 B, 1024 B aligned for 128B swizzle
+    sTile = smem.allocate_tensor(
+        cutlass.BFloat16,
+        cute.make_layout((1, 128, 64, 1), stride=(128 * 64, 64, 1, 128 * 64)), 1024,
+    )
+    tma_pipe = pipeline.PipelineTmaAsync.create(
+        num_stages=1,
+        producer_group=pipeline.CooperativeGroup(pipeline.Agent.Thread),
+        consumer_group=pipeline.CooperativeGroup(pipeline.Agent.Thread, 4),  # 4 warps (1 signaling lane/warp)
+        tx_count=128 * 64 * 2,                                               # 16,384 B
+    )
+    prod_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Producer, 1)
+    cons_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Consumer, 1)
+
+    g_tiled = cute.zipped_divide(tma_gmem, (1, 128, 64))
+    tAsA, tAgA = cpasync.tma_partition(                   # returns (smem_view, gmem_view)
+        tma_atom, 0, cute.make_layout(1), cute.group_modes(sTile, 0, 3), g_tiled,
+    )
+    if arch.warp_idx() == 0:                              # producer warp: elect.sync selects 1 lane internally
+        tma_pipe.producer_acquire(prod_state)             # empty[0].wait(1); full[0].arrive_and_expect_tx(16384)
+        cute.copy(tma_atom, tAgA[(None, (b_idx, m_idx, k_idx))], tAsA[(None, 0)],
+                  tma_bar_ptr=tma_pipe.producer_get_barrier(prod_state))
+    tma_pipe.consumer_wait(cons_state)                    # try_wait.parity 0 -> all 16,384 B visible (.acquire)
+    c = cutlass.Int32(0)
+    while c < 64:
+        gOut[(tidx, c)] = sTile[(0, tidx, c, 0)]
+        c = c + 1
+    tma_pipe.consumer_release(cons_state)
+
+@cute.jit
+def launch_3d(mIn: cute.Tensor, mOut: cute.Tensor, m_idx: cutlass.Int32, k_idx: cutlass.Int32, b_idx: cutlass.Int32):
+    smem_box = cute.make_layout((1, 128, 64), stride=(128 * 64, 64, 1))
+    tma_atom, tma_tensor = cpasync.make_tiled_tma_atom(
+        cpasync.CopyBulkTensorTileG2SOp(), mIn, smem_box, (1, 128, 64)
+    )
+    load_one_box_3d(tma_atom, tma_tensor, mOut, m_idx, k_idx, b_idx).launch(grid=(1, 1, 1), block=(128, 1, 1))
+\end{lstlisting}
+
+\begin{lstlisting}[title={output on B300 · labs/ch07\_tma\_pipeline\_cute\_b300.py}]
+[02_tma_load_3d]
+PASS: TMA 3D box load + PipelineTmaAsync, mismatches=0 (of 8192)
+\end{lstlisting}
+
+For the common 2D single-stage tile pattern, the same \texttt{make\_tiled\_tma\_atom} + \texttt{tma\_partition} + \texttt{PipelineTmaAsync} idiom compiles directly to \texttt{cp.async.bulk.tensor.2d} and passes on B300 with 0 / 4,096 mismatches:
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · 2D single-stage TMA · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]
+@cute.jit
+def launch_2d(mA: cute.Tensor, mOut: cute.Tensor):
+    smem_layout = cute.make_layout((CTA_M, CTA_N), stride=(CTA_N, 1))
+    tma_atom, tma_tensor = cpasync.make_tiled_tma_atom(
+        cpasync.CopyBulkTensorTileG2SOp(), mA, smem_layout, (CTA_M, CTA_N)
+    )
+    tma_2d_kernel(tma_atom, tma_tensor, mOut).launch(grid=(1, 1, 1), block=(64, 1, 1))
+
+# inside @cute.kernel tma_2d_kernel:
+tAsA, tAgA = cpasync.tma_partition(tma_atom, 0, cute.make_layout(1), cute.group_modes(sA, 0, 2), g_tiled)
+if arch.warp_idx() == 0:
+    tma_pipe.producer_acquire(prod_state)
+    cute.copy(tma_atom, tAgA[(None, 0)], tAsA[(None, 0)], tma_bar_ptr=tma_pipe.producer_get_barrier(prod_state))
+tma_pipe.consumer_wait(cons_state)     # try_wait.parity 0; reuse in a loop flips parity via cons_state.advance()
+\end{lstlisting}
+
+On B300, all 8,192 elements of the 3D box (and all 4,096 elements of the 2D box) match bit-for-bit:
+\begin{itemize}
+\item \texttt{PipelineTmaAsync.create} allocates 8 B-aligned \texttt{mbarrier} objects in reserved SMEM, runs \texttt{mbarrier.init} with producer arrival count 1 and consumer arrival count equal to the number of signaling consumer warps, and publishes the init via \texttt{fence.mbarrier\_init.release.cluster} + \texttt{bar.sync}.
+\item \texttt{producer\_acquire} waits on \texttt{empty[0]} (parity 1 passes immediately on lap 0) and calls \texttt{arrive.expect\_tx … 16384}, atomically decrementing \texttt{pending} ($1 \to 0$) and adding 16,384 B to \texttt{tx} ($0 \to 16,384$); hardware also permits bytes to arrive first via transient negative \texttt{tx} (section~\ref{ch07:state-four-numbers}).
+\item Issuing TMA is non-blocking; threads spin only in \texttt{consumer\_wait} (\texttt{try\_wait.parity … 0}) until phase 0 completes (making all 16,384 B visible via \texttt{.acquire}), and reusing the barrier in a loop requires flipping the wait parity—otherwise waiting on parity 0 again passes immediately on already-completed phase 0.
+\end{itemize}
+
+\section{S-stage circular buffer: full and empty barrier pairs and PipelineState}\label{ch07:ring}
+
+\subsection{Why we need two barriers}\label{ch07:why-we-need-two-barriers}
+
+In an $S = 4$ circular buffer where iteration $k$ maps tile $k$ ($A$ and $B$ blocks) to stage $k \bmod S$, tile 4 reuses stage 0 and must not overwrite tile 0 before consumers finish reading it.
+\texttt{cutlass.pipeline.PipelineTmaAsync} manages an $S$-stage ring of \texttt{full} and \texttt{empty} \texttt{mbarrier} pairs and \texttt{PipelineState} phase bits: \texttt{full[s]} (counting 1 producer arrival + \texttt{tx\_count} bytes) signals data readiness to consumers, while \texttt{empty[s]} (counting consumer release arrivals) signals slot release back to the producer:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.34\linewidth}>{\raggedright\arraybackslash}p{0.18\linewidth}}
+\toprule
+\textbf{CuTe Python API (\texttt{PipelineTmaAsync})} & \textbf{What it does} & \textbf{Barrier} \\
+\midrule
+\texttt{tma\_pipe.producer\_acquire(prod\_state)} & Waits on \texttt{empty[prod\_state.index]} at \texttt{prod\_state.phase}, then one elected lane runs \texttt{mbarrier\_arrive\_and\_expect\_tx(full[idx], tx\_count)}. & Wait on empty, arrive + expect\_tx on full \\
+\texttt{cute.copy(tma\_atom, ..., tma\_bar\_ptr=tma\_pipe.producer\_get\_barrier(prod\_state))} & Issues TMA load; hardware TMA engine writes SMEM and decrements \texttt{tx\_count} (\texttt{complete\_tx}) on \texttt{full[idx]}. & Full \\
+\texttt{tma\_pipe.producer\_commit(prod\_state)} & \textbf{No-op} in TMA hardware mainloops (hardware \texttt{complete\_tx} closes the transaction). & None \\
+\texttt{tma\_pipe.consumer\_wait(cons\_state)} & Waits on \texttt{full[cons\_state.index]} at \texttt{cons\_state.phase} (\texttt{.acquire} visibility). & Wait on full \\
+\texttt{tma\_pipe.consumer\_release(cons\_state)} & Signals \texttt{empty[cons\_state.index]} from each signaling consumer lane/warp (including remote arrives across cluster row/column peers). & Arrive on empty \\
+\texttt{tma\_pipe.producer\_tail(prod\_state)} & Drains final \texttt{empty} arrivals across \texttt{num\_stages} slots so no CTA exits early while peers still multicast or arrive. & Empty \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\texttt{PipelineTmaAsync.create} sets \texttt{full}’s expected count from \texttt{producer\_group} (1 elected producer thread) and \texttt{empty}’s count from \texttt{consumer\_group = CooperativeGroup(Agent.Thread, count)} (e.g., $N_{\text{cons}}$ signaling warps in warp-leader mode or $128 \cdot N_{\text{cons,WG}}$ threads when every consumer thread arrives in a $1 \times 1$ CTA, scaling to $(C_x + C_y - 1) \cdot N_{\text{cons,WG}}$ warpgroup-leader arrivals across a $(C_x, C_y)$ cluster in section~\ref{ch07:cluster})—any mismatch of even 1 triggers the hangs or races in section~\ref{ch07:failures}.
+
+\begin{itemize}
+\item \textbf{Single CTA ($1 \times 1$ cluster, $N_{\text{cons,WG}} = 2$):} thread-granularity release $\to N_{\text{empty}} = 128 \times 2 = \textbf{256 arrivals}$ (passing warpgroup count 2 hangs or races).
+\item \textbf{1D multicast ($2 \times 1$ cluster, $N_{\text{cons,WG}} = 2$):} warpgroup-leader release $\to N_{\text{empty}} = (2 + 1 - 1) \times 2 = \textbf{4 arrivals}$.
+\item \textbf{2D multicast ($2 \times 2$ cluster, $N_{\text{cons,WG}} = 2$):} row + column peers minus self $\to N_{\text{empty}} = (2 + 2 - 1) \times 2 = \textbf{6 arrivals}$ (diagonal CTA excluded).
+\end{itemize}
+
+\subsection{PipelineState and why the producer starts at phase 1}\label{ch07:pipelinestate-and-why-the-producer-s}
+
+Because all $S$ stages begin empty with \texttt{empty[s]} in phase 0 (bit 0), waiting on parity 0 at $k = 0$ would deadlock; instead, \texttt{pipeline.make\_pipeline\_state(PipelineUserType.Producer, STAGES)} initializes the producer \texttt{PipelineState} (\texttt{index}, \texttt{phase}, \texttt{count}) at \texttt{phase = 1} so \texttt{try\_wait.parity(1)} succeeds immediately on lap 0 ($0 \neq 1$), whereas \texttt{PipelineUserType.Consumer} starts at \texttt{(0, 0, 0)} to wait for \texttt{full[0]} phase 0 to finish, and \texttt{.advance()} increments \texttt{index}/\texttt{count} and flips \texttt{phase \textasciicircum= 1} whenever \texttt{index} wraps from \texttt{STAGES - 1} to \texttt{0}:
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · PipelineState Producer/Consumer trace · CuTe Python (4.9.0) · ran on B300}]
+@cute.kernel
+def trace_state_kernel(gIdx: cute.Tensor, gProdP: cute.Tensor, gConsP: cute.Tensor):
+    tidx, _, _ = arch.thread_idx()
+    if tidx == 0:
+        prod = pipeline.make_pipeline_state(pipeline.PipelineUserType.Producer, 4)  # (index=0, phase=1, count=0)
+        cons = pipeline.make_pipeline_state(pipeline.PipelineUserType.Consumer, 4)  # (index=0, phase=0, count=0)
+        for k in cutlass.range_constexpr(10):
+            gIdx[k] = prod.index; gProdP[k] = prod.phase; gConsP[k] = cons.phase
+            prod.advance()       # index += 1, count += 1; on wrap to 0, phase ^= 1
+            cons.advance()
+# B300 output: PASS: PipelineState S=4 k=0..9 idx=[0,1,2,3,0,1,2,3,0,1] cons_p=[0,0,0,0,1,1,1,1,0,0] prod_p=[1,1,1,1,0,0,0,0,1,1]
+\end{lstlisting}
+
+Tracing $S = 2$ (all barriers initialized to bit 0):
+at $k = 0$, the producer passes \texttt{empty[0]} with parity 1 ($0 \neq 1$), TMA flips \texttt{full[0]} to bit 1, the consumer passes \texttt{full[0]} with parity 0 ($1 \neq 0$), and consumer release flips \texttt{empty[0]} to bit 1 (similarly on stage 1 at $k = 1$).
+Wrapping to $k = 2$ (stage 0, lap 2), \texttt{state.advance()} flips producer parity to 0—passing \texttt{empty[0]} iff consumer release flipped its bit to 1—and flips consumer parity to 1, which blocks against \texttt{full[0]}’s stale bit 1 ($1 = 1$) until tile 2’s TMA flips \texttt{full[0]} back to bit 0 ($0 \neq 1$).
+In closed form at iteration $k$:
+\begin{itemize}
+\item \textbf{stage:} $\text{stage}_k = k \bmod S$
+\item \textbf{consumer parity:} $p_{\text{cons}}(k) = \lfloor k / S \rfloor \bmod 2$
+\item \textbf{producer parity:} $p_{\text{prod}}(k) = p_{\text{cons}}(k) \oplus 1$ (opposite bit of consumer parity, where $\oplus$ is XOR).
+\end{itemize}
+
+\begin{itemize}
+\item \textbf{First tile ($S = 4,\; k = 0$):} $\text{stage}_0 = 0,\; p_{\text{cons}} = 0,\; p_{\text{prod}} = 1$ (producer parity 1 passes fresh \texttt{empty[0]} at bit 0 immediately).
+\item \textbf{First wrap ($S = 4,\; k = 4$):} $\text{stage}_4 = 0,\; p_{\text{cons}} = 1,\; p_{\text{prod}} = 0$ (both parities flip vs.\ $k = 0$ on lap 1).
+\item \textbf{Mid-lap 2 ($S = 4,\; k = 11$):} $11 = 2 \cdot 4 + 3 \to \text{stage}_{11} = 3,\; p_{\text{cons}} = 2 \bmod 2 = 0,\; p_{\text{prod}} = 1$.
+\end{itemize}
+For $S = 4$ across $k = 0..9$:
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrrrrrr}
+\toprule
+\textbf{k} & \textbf{0} & \textbf{1} & \textbf{2} & \textbf{3} & \textbf{4} & \textbf{5} & \textbf{6} & \textbf{7} & \textbf{8} & \textbf{9} \\
+\midrule
+stage & 0 & 1 & 2 & 3 & 0 & 1 & 2 & 3 & 0 & 1 \\
+consumer: full parity & 0 & 0 & 0 & 0 & 1 & 1 & 1 & 1 & 0 & 0 \\
+producer: empty parity & 1 & 1 & 1 & 1 & 0 & 0 & 0 & 0 & 1 & 1 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At $k = 4$, stage 0 re-enters with producer parity 0 on \texttt{empty[0]} and consumer parity 1 on \texttt{full[0]}, separating $k = 4$ from $k = 0$; although $k = 0$ and $k = 8$ share identical table entries, \texttt{empty[0]} keeps the producer at most $S = 4$ tiles ahead so they are never live simultaneously (Figures~\ref{ch07-fig03} and~\ref{ch07-fig04}).
+
+\dualfigure{ch07-fig03}{Snapshot of an $S = 4$ \texttt{PipelineTmaAsync} circular buffer while tile 4 runs MMA on stage 0: \texttt{producer\_acquire} for tile 8 blocks on \texttt{empty[0]} (\texttt{bit=1 == parity 1}) until \texttt{consumer\_release} completes \texttt{empty[0]}’s second phase, while \texttt{cons\_state} advances to stage 1 (\texttt{full[1] bit=0 != parity 1}).}
+
+\dualfigure{ch07-fig04}{Discrete-event trace of an $S = 3$ \texttt{PipelineTmaAsync} ring across 8 tiles ($b_M \times b_N \times b_K = 128 \times 256 \times 64$ BF16 $= 48\text{ KiB/stage}$, $t_{\text{load}} = 4$, $t_{\text{mma}} = 2$, matching the “Same setup as the GIF” preset in section~\ref{ch07:lab}): $S = 3 = \lceil (4 + 2)/2 \rceil$ hides TMA latency after tile 0 and finishes in 20 units vs.\ 48 sequential.}
+
+\section{How many stages do we need? The recurrence, Little’s law, and the SMEM budget}\label{ch07:stages}
+
+\subsection{Timing model}\label{ch07:timing-model}
+
+Using the timing model shared with \texttt{ex07} and the lab—zero-cost TMA issue, load latency $t_{\text{load}}$, Tensor Core compute $t_{\text{mma}}$, and minimum bandwidth gap $t_{\text{xfer}}$ (0 when unconstrained)—trace 6 tiles at $t_{\text{load}} = 8$, $t_{\text{mma}} = 2$, $t_{\text{xfer}} = 0$, and $S = 2$ stages:
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{k} & \textbf{Stage} & \textbf{Start (issue, units)} & \textbf{Arrive (units)} & \textbf{MMA (units)} & \textbf{Note} \\
+\midrule
+0 & 0 & 0 & 8 & 8–10 & First lap: the empty wait on parity 1 passes at once \\
+1 & 1 & 0 & 8 & 10–12 & Issued at the same time as k = 0, but its MMA waits for k = 0 \\
+2 & 0 & 10 & 18 & 18–20 & Stage 0 empties only at t = 10, when the MMA of k = 0 ends. The consumer waits 6 units. \\
+3 & 1 & 12 & 20 & 20–22 &  \\
+4 & 0 & 20 & 28 & 28–30 & The consumer waits 6 units again. \\
+5 & 1 & 22 & 30 & 30–32 & \textbf{Total 32 units} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Whereas $S = 1$ serializes to $6 \times (8 + 2) = \textbf{60 units}$ and the infinite-stage lower bound is $t_{\text{load}} + 6 t_{\text{mma}} = 8 + 12 = \textbf{20 units}$, double buffering ($S = 2$) takes \textbf{32 units}—capping Tensor Core utilization at $12 / 32 = \textbf{37.5\%}$ because $t_{\text{load}} = 4 t_{\text{mma}}$ exceeds two tiles in flight.
+Every row follows one three-line recurrence:
+
+\begin{formula}
+$\text{start}_{k} = \max(\text{start}_{k-1},\, \text{mmaDone}_{k-S})$\quad (issue only when the slot is empty; $\text{start}_{k} = 0$ if $k < S$)\\
+$\text{arrive}_{k} = \max(\text{start}_{k} + t_{\text{load}},\, \text{arrive}_{k-1} + t_{\text{xfer}})$\quad (the time when the phase of full ends)\\
+$\text{mmaStart}_{k} = \max(\text{arrive}_{k},\, \text{mmaDone}_{k-1}),\quad \text{mmaDone}_{k} = \text{mmaStart}_{k} + t_{\text{mma}}$\quad (release = the empty arrive)
+\end{formula}
+
+Here $\text{start}_k$ waits for prior issue $\text{start}_{k-1}$ and slot release $\text{mmaDone}_{k-S}$, $\text{arrive}_k$ enforces both latency $t_{\text{load}}$ and bandwidth spacing $t_{\text{xfer}}$, and $\text{mmaStart}_k$ waits for both data arrival and the preceding MMA (for $k = 2$: $\text{start}_2 = \max(0, 10) = 10$, $\text{arrive}_2 = \max(18, 8) = 18$, $\text{mmaStart}_2 = \max(18, 12) = 18$, $\text{mmaDone}_2 = 20$).
+
+\subsection{Derivation of the minimum stage count}\label{ch07:derivation-of-the-minimum-stage-coun}
+
+When compute limits throughput ($t_{\text{xfer}} \le t_{\text{mma}}$), zero-stall execution requires $\text{mmaStart}_k = t_{\text{load}} + k t_{\text{mma}}$, so tile $k$ must issue by $\text{start}_k \le \text{mmaStart}_k - t_{\text{load}} = k t_{\text{mma}}$ while its stage frees at $\text{mmaDone}_{k-S} = t_{\text{load}} + (k - S + 1) t_{\text{mma}}$, giving $t_{\text{load}} + t_{\text{mma}} \le S t_{\text{mma}}$; when bandwidth limits throughput ($t_{\text{xfer}} > t_{\text{mma}}$), tiles arrive every $t_{\text{xfer}}$ and require $t_{\text{load}} + t_{\text{mma}} \le S t_{\text{xfer}}$.
+Combining both regimes yields \textbf{Little’s law}:
+
+\begin{formula}
+$S_{\min} = \left\lceil \dfrac{t_{\text{load}} + t_{\text{mma}}}{\max(t_{\text{mma}},\, t_{\text{xfer}})} \right\rceil \quad\Big|\quad T_{\min} = t_{\text{load}} + t_{\text{mma}} + (N - 1)\max(t_{\text{mma}},\, t_{\text{xfer}})$
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Compute-paced ($t_{\text{load}} = 8,\; t_{\text{mma}} = 2,\; t_{\text{xfer}} = 0,\; N = 6$):} $S_{\min} = \lceil 10 / 2 \rceil = \textbf{5 stages},\; T_{\min} = 8 + 2 + 5 \cdot 2 = \textbf{20 units}$.
+\item \textbf{Bandwidth-paced ($t_{\text{load}} = 8,\; t_{\text{mma}} = 2,\; t_{\text{xfer}} = 4,\; N = 6$):} $S_{\min} = \lceil 10 / 4 \rceil = \textbf{3 stages},\; T_{\min} = 8 + 2 + 5 \cdot 4 = \textbf{30 units}$.
+\item \textbf{Off-by-one trap ($t_{\text{load}} = 12,\; t_{\text{mma}} = 3,\; t_{\text{xfer}} = 0,\; N = 50$):} $S_{\min} = \lceil 15 / 3 \rceil = \textbf{5 stages},\; T_{\min} = 12 + 3 + 49 \cdot 3 = \textbf{162 units}$ ($\lceil 12 / 3 \rceil = 4$ forgets the $+1$ active stage).
+\end{itemize}
+
+Dividing stage residence time $t_{\text{load}} + t_{\text{mma}}$ by steady-state inter-tile interval $\max(t_{\text{mma}}, t_{\text{xfer}})$ gives $S_{\min} = \lceil (8 + 2) / 2 \rceil = \textbf{5 stages}$ (reducing at $t_{\text{xfer}} = 0$ to $\lceil t_{\text{load}} / t_{\text{mma}} \rceil + 1$: load latency in MMA steps plus 1 active tile).
+Across $S = 1..6$ on 6 tiles, the recurrence yields \textbf{60, 32, 24, 22, 20, and 20 units}, hitting the 20-unit bound first at $S = 5$ (the steady-state formula is exact for $N \ge S_{\min} + 1$; at $N = 1, t_{\text{load}} = t_{\text{mma}} = 1$, 1 stage suffices though the formula gives 2).
+
+\dualfigureunnumbered{ch07-stage-timeline}{The timing model of this section for 6 tiles with \texttt{tload} = 8 and \texttt{tmma} = 2 units. Each row is one stage (slot), and the bottom row is the MMA unit. S = 1 takes 60 units, S = 2 takes 32 units (37.5\% Tensor Core utilization), and S = 5 reaches the lower bound of 20 units. The HTML edition animates the time cursor; the print edition shows S = 2 and S = 5.}
+
+\begin{callout}{Using real hardware numbers}
+Profile barrier and MMA-pipe stalls in Nsight Compute and add stages one by one \textbf{only when latency stalls leave execution units idle}—extra stages consume SMEM and registers, lengthen prologue/drain tails, and can cut CTA/cluster occupancy.
+\end{callout}
+
+\subsection{Fitting the SMEM budget}\label{ch07:fitting-the-smem-budget}
+
+At $b_M = 128, b_N = 256, b_K = 64$ in BF16 (2 B/element), one $A$ tile is $128 \times 64 \times 2 = 16,384\text{ B}$ ($b_M b_K \cdot 2$) and one $B$ tile is $256 \times 64 \times 2 = 32,768\text{ B}$ ($b_N b_K \cdot 2$), totaling $B_{\text{stage}} = (b_M + b_N) b_K \cdot \text{sizeof}(T) = \textbf{49,152 B}$ (\texttt{transaction\_bytes}).
+B300 (SM103, CUDA Device Query) and H100 (CC 9.0, Hopper Tuning Guide) provide 228 KiB/SM of SMEM; subtracting the 1 KiB runtime reservation leaves \textbf{227 KiB = 232,448 B/CTA} opt-in (measured on B300), and reserving 32,768 B for the epilogue caps depth at $S_{\max} = \lfloor (B_{\text{SMEM,CTA}} - B_{\text{epilogue}}) / B_{\text{stage}} \rfloor = \lfloor (232,448\text{ B} - 32,768\text{ B}) / 49,152\text{ B} \rfloor = \lfloor 4.06 \rfloor = \textbf{4 stages}$.
+When $S_{\max} = 4 < S_{\min} = 5$, either shrink $b_K$ to 32 (24 KiB/stage), shrink epilogue SMEM, or widen $b_M, b_N$ to raise arithmetic intensity (FLOP/B) and $t_{\text{mma}}$ while re-checking SMEM, registers, and occupancy.
+
+In section~\ref{ch07:labs-drills}’s CuTe Python B300 TMA ring benchmark (\texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py}, $64 \times 64$ BF16 = 8 KiB/tile with 128 B swizzle), sweeping $S = 1, 2, 4, 8$ achieves \textbf{2,056.5, 3,088.6, 4,181.8, and 5,020.1 GB/s} against \textbf{5,573.8 GB/s} for \texttt{torch.copy\_} D2D—reaching 36.9\% ($S=1$), 75.0\% ($S=4$, $2.03\times$), and 90.1\% ($S=8$, $2.44\times$) of \texttt{torch.copy\_}, where $S: 4 \to 8$ adds 20.0\% ($5,020.1 / 4,181.8 = 1.200$) as latency hiding saturates.
+Below is the 4-stage 232,448 B CTA SMEM map (with 64 B of mbarriers leaving 3,008 B of the 3,072 B margin free):
+
+\begin{tablewrap}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Region} & \textbf{Offset (B)} & \textbf{Size (B)} \\
+\midrule
+A tiles, 4 stages × 16,384 B & 0 & 65,536 \\
+B tiles, 4 stages × 32,768 B & 65,536 & 131,072 \\
+Epilogue buffer & 196,608 & 32,768 \\
+Full and empty mbarriers, 8 × 8 B & 229,376 & 64 \\
+Free margin & 229,440 & 3,008 \\
+Limit per CTA (227 KiB opt-in) &  & 232,448 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\section{Warp specialization and \texttt{setmaxnreg} register reallocation}\label{ch07:warp-spec}
+
+\subsection{Why split the roles?}\label{ch07:why-split-the-roles}
+
+\textbf{Warp specialization} assigns dedicated producer vs.\ consumer warpgroups inside one CTA—enabled on Hopper and Blackwell because (1) TMA eliminates producer address registers (a single lane elected via \texttt{with arch.elect\_one():} issues TMA), (2) Tensor Cores read $A/B$ directly from SMEM, and (3) \texttt{arch.warpgroup\_reg\_dealloc}/\texttt{alloc} (\texttt{setmaxnreg}) shifts registers from producer warps to consumer MMA warps at runtime.
+Unlike single-role warps with compiler-fixed load-to-wait instruction distances, specialized producer warps run ahead up to \texttt{empty} while hardware warp schedulers dynamically issue ready consumer warps as soon as \texttt{full} flips; a 3-warpgroup ping-pong CTA launches 1 load + 2 MMA warpgroups ($128 \times 1 + 128 \times 2 = 384\text{ threads}$).
+
+\begin{itemize}
+\item \textbf{1 load + 1 MMA warpgroup:} $128 \times (1 + 1) = \textbf{256 threads/CTA}$ (8 warps: warps 0–3 load, warps 4–7 MMA).
+\item \textbf{1 load + 2 MMA warpgroups (CUTLASS cooperative / ping-pong):} $128 \times (1 + 2) = \textbf{384 threads/CTA}$ (12 warps).
+\item \textbf{1 load + 3 MMA warpgroups:} $128 \times (1 + 3) = \textbf{512 threads/CTA}$ (16 warps, tighter per-thread register cap).
+\end{itemize}
+
+\begin{callout}{B300 note: WGMMA and the Hopper kernels}
+Sections 7–8 contrast Hopper (\texttt{sm\_90a}) WGMMA register pressure against B300 (\texttt{sm\_103a}), which replaces WGMMA with \xref{ch08}{Chapter 9}’s \texttt{tcgen05} TMEM consumer while keeping the identical \texttt{PipelineTmaAsync}, \texttt{warpgroup\_reg\_dealloc}/\texttt{alloc}, and 148-SM persistent scheduling mechanics.
+\end{callout}
+
+\subsection{The warp-specialized mainloop on one page}\label{ch07:the-warp-specialized-mainloop-on-one}
+
+Below is the complete warp-specialized producer/consumer \texttt{PipelineTmaAsync} mainloop in CuTe Python (verified on B300 with $S = 3$ stages and $K = 8$ tiles, max abs error $1.91 \times 10^{-6}$); in full Tensor Core GEMMs, consumer warps are grouped into 4-warp (128-thread) \textbf{warpgroups}:
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · Warp-specialized PipelineTmaAsync mainloop · CuTe Python (4.9.0) · ran on B300}]
+if widx == 0:
+    # ---------------- Producer warp (elect.sync picks 1 lane inside acquire & copy) ----------------
+    prod_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Producer, STAGES)  # {0, phase 1, 0}
+    k = cutlass.Int32(0)
+    while k < k_tiles:
+        tma_pipe.producer_acquire(prod_state)          # empty[idx].wait(phase); full[idx].arrive_and_expect_tx(bytes)
+        cute.copy(
+            tma_atom,
+            tAgA[(None, (0, k))],
+            tAsA[(None, prod_state.index)],
+            tma_bar_ptr=tma_pipe.producer_get_barrier(prod_state),
+        )
+        prod_state.advance()                           # index += 1, phase ^= 1 on wrap (producer_commit is a no-op)
+        k = k + 1
+    tma_pipe.producer_tail(prod_state)                 # wait on empty STAGES times before CTA exits
+else:
+    # ---------------- Consumer warps (warps 1..2 = 64 threads) ----------------
+    cons_lane = tidx - 32
+    cons_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Consumer, STAGES)  # (index=0, phase=0, count=0)
+    acc = cutlass.Float32(0.0)
+    k = cutlass.Int32(0)
+    while k < k_tiles:
+        tma_pipe.consumer_wait(cons_state)             # full[idx].wait(phase): all TMA bytes have arrived
+        stage = cons_state.index
+        c = cutlass.Int32(0)
+        while c < TILE_K:
+            acc = acc + cutlass.Float32(sA[(cons_lane, c, stage)])
+            c = c + 1
+        tma_pipe.consumer_release(cons_state)          # empty[idx].arrive: producer may overwrite this stage
+        cons_state.advance()
+        k = k + 1
+    gOut[cons_lane] = acc
+\end{lstlisting}
+
+In a full Tensor Core GEMM mainloop, the elected producer leader calls \texttt{arrive\_and\_expect\_tx} for $A + B$ and issues both TMA loads onto \texttt{full[write\_stage]}.
+Once \texttt{consumer\_wait} passes, a Hopper (\texttt{sm\_90a}) consumer warpgroup issues asynchronous \textbf{WGMMA} in CuTe Python via \texttt{cute.nvgpu.warpgroup.fence()} (exposing register accumulators), \texttt{cute.gemm}, \texttt{warpgroup.commit\_group()} (grouping issued MMAs), and \texttt{warpgroup.wait\_group(K\_PIPE\_MMAS)} (blocking until $\le \texttt{K\_PIPE\_MMAS}$ batches remain in flight).
+Because WGMMA reads SMEM asynchronously after issue, releasing immediately would let TMA overwrite active operands; the prologue therefore issues \texttt{K\_PIPE\_MMAS} batches without releasing so \texttt{release\_state} trails \texttt{cons\_state} by \texttt{K\_PIPE\_MMAS} stages (at \texttt{K\_PIPE\_MMAS = 1}, passing \texttt{warpgroup.wait\_group(1)} after issuing tile $k$ guarantees tile $k - 1$ finished reading SMEM), and \texttt{warpgroup.wait\_group(0)} drains remaining batches at loop end.
+B300 (\texttt{sm\_103a}) replaces Hopper’s WGMMA consumer with Blackwell’s \texttt{tcgen05.mma} (\xref{ch08}{Chapter 9}, sections 2–5):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.27\linewidth}}
+\toprule
+\textbf{Step} & \textbf{Hopper consumer (WGMMA)} & \textbf{Blackwell consumer (tcgen05.mma)} \\
+\midrule
+Who issues the MMA & Each warpgroup (128 threads) calls \texttt{cute.gemm} & One elected thread (\texttt{arch.elect\_one()}) issues \texttt{cute.gemm} (\texttt{tcgen05.mma}) \\
+Where the accumulator lives & In the registers of the 128 threads & In Tensor Memory (TMEM), read with \texttt{tcgen05.ld} \\
+Start of an MMA & \texttt{warpgroup.fence()}, then \texttt{cute.gemm} & \texttt{cute.gemm} over \texttt{tCtAcc} (TMEM) and \texttt{tCrA}/\texttt{tCrB} (SMEM descriptors) \\
+Batch closing & \texttt{warpgroup.commit\_group()} & \texttt{tcgen05.commit} arrives on an \texttt{mbarrier} when the MMAs finish \\
+Stage release & \texttt{warpgroup.wait\_group(K\_PIPE\_MMAS)}, then \texttt{consumer\_release} & \texttt{PipelineTmaUmma} / \texttt{tcgen05.commit} arrives on \texttt{empty[s]} without warpgroup stalls \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{itemize}
+\item \textbf{Prologue step ($S = 4,\; \texttt{K\_PIPE\_MMAS} = 1,\; k = 0$):} issues WGMMA on stage 0 with \textbf{no \texttt{empty} release} (\texttt{release\_state} stays at stage 0, phase 0).
+\item \textbf{First steady-state release ($S = 4,\; \texttt{K\_PIPE\_MMAS} = 1,\; k = 1$):} \texttt{warpgroup.wait\_group(1)} drains $k = 0$, releasing \textbf{stage 0 (phase 0)} while $k = 1$ stays in flight on stage 1.
+\item \textbf{Deeper WGMMA pipe ($S = 4,\; \texttt{K\_PIPE\_MMAS} = 2,\; k = 4$):} \texttt{warpgroup.wait\_group(2)} drains tile $4 - 2 = 2$, releasing \textbf{stage 2 (phase 0)}—not stage 0!
+\end{itemize}
+
+\subsection{\texttt{setmaxnreg}: move registers to the warps that do the work}\label{ch07:setmaxnreg-move-registers-to-the-war}
+
+Splitting a $128 \times 256$ FP32 accumulator across two 128-thread MMA warpgroups ($64 \times 256 = 16,384$ values/WG) consumes 128 registers/thread before $A$ fragments, descriptors, and loop state push MMA demand past 200 registers/thread, whereas producers need $< 40$.
+On B300’s 65,536-register/SM file (256 KiB/SM, max 255 registers/thread; Hopper Tuning Guide), an even split across 384 threads yields $65,536 \div 384 = 170.67 \to \textbf{168 registers/thread}$ (8-register allocation granularity)—starving consumers while wasting producer registers.
+Under $128 (N_{\text{prod,WG}} R_{\text{prod}} + N_{\text{cons,WG}} R_{\text{cons}}) \le 65,536$, warp-specialized schedules pair 40/232 registers/thread (or 24/240 under heavy pressure; $R_{\text{cons}} = 8 \lfloor (65,536 - 128 N_{\text{prod,WG}} R_{\text{prod}}) / (128 N_{\text{cons,WG}} \cdot 8) \rfloor$).
+
+At runtime, CuTe Python’s \texttt{arch.warpgroup\_reg\_dealloc(N)} (\texttt{arch.setmaxregister\_decrease(N)}) and \texttt{arch.warpgroup\_reg\_alloc(N)} (\texttt{arch.setmaxregister\_increase(N)}) emit PTX \texttt{setmaxnreg.\{dec,inc\}.sync.aligned.u32 N} ($N \in [24, 256]$ in multiples of 8, shown in PTX because \texttt{ptxas} register caps govern hardware pool legality; PTX ISA, Colfax Research): producer warpgroups return excess registers to the CTA pool, and consumer warpgroups claim them (stalling or aborting if total demand exceeds 65,536):
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}p{0.18\linewidth}}
+\toprule
+\textbf{Setup} & \textbf{Source} & \textbf{Calculation (threads/CTA × registers/thread)} & \textbf{Total (registers/CTA, limit 65,536 registers per SM)} \\
+\midrule
+Ping-pong default: load 40, MMA 232 × 2 & CUTLASS \texttt{LoadRegisterRequirement} / \texttt{MmaRegisterRequirement} & 128×40 + 2×128×232 = 5,120 + 59,392 & 64,512 $\checkmark$ \\
+Ping-pong, high register pressure (\texttt{RegsPerThread >= 208}): 24, 240 × 2 & CUTLASS \texttt{HeavyRegisterPressure} & 128×24 + 2×128×240 = 3,072 + 61,440 & 64,512 $\checkmark$ \\
+1 producer + 3 consumer: 32/160/160/160 & Colfax Research & 128×32 + 3×128×160 = 4,096 + 61,440 & 65,536 $\checkmark$ (full) \\
+Wrong example: 40, 256 × 2 & None & 5,120 + 65,536 & 70,656 $\times$ \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Summing per-warpgroup thread quotas gives $(32 + 160 + 160 + 160) \times 128 = 512 \times 128 = 65,536$ in row 3 and $(24 + 240 + 240) \times 128 = 504 \times 128 = 64,512$ in row 2, while row 1’s $(40, 232, 232)$ split is illustrated in Figure~\ref{ch07-fig05} (leaving $1,024 = 8 \times 128$ registers spare).
+
+\dualfigure{ch07-fig05}{Register budget of a 384-thread warp-specialized CTA on B300 (65,536 × 32-bit registers/SM = 256 KiB/SM): \texttt{arch.warpgroup\_reg\_dealloc(40)} shrinks WG0 to 5,120 registers so \texttt{arch.warpgroup\_reg\_alloc(232)} grants 29,696 registers to each of WG1 and WG2 (64,512 total, 1,024 free).}
+
+\begin{practice}{4}{Read a spill report: find a setmaxnreg value that fits the register file}
+\label{ch07:p06}
+
+You launch a cooperative warp-specialized kernel with 384 threads.
+It has one producer warpgroup and two consumer warpgroups.
+A warpgroup is 4 warps, which is 128 threads.
+
+Warp specialization means that the producer and the consumers do different jobs.
+In a cooperative kernel, both consumer warpgroups work on one tile together.
+
+The tile is 128 x 256 with an FP32 accumulator (a 32-bit floating-point number per value).
+The accumulator is the register storage for the partial results of the matrix multiply.
+
+The build log shows spill stores.
+A spill store moves register values to local memory, because the registers ran out.
+(Example log.)
+
+\begin{lstlisting}[title={ptxas -v excerpt (example log)}]
+ptxas info : Used 168 registers  (no setmaxnreg, 384 threads/CTA)
+ptxas info : 3912 bytes spill stores, 3720 bytes spill loads
+\end{lstlisting}
+
+Answer these five parts. setmaxnreg changes how many registers each warpgroup can use while the kernel runs.
+
+\begin{itemize}
+\item (a) With an even split, how many registers does each thread get?
+How many registers does the accumulator need per thread, when the two consumer warpgroups share the tile?
+\item (b) With 40 registers for the producer, what is the largest \texttt{setmaxnreg} value that the consumers can get (a multiple of 8)?
+What about 24 registers for the producer?
+What is the total?
+\item (c) A teammate proposes 256 for the consumers and 40 for the producer.
+What is wrong?
+\item (d) Take one producer warpgroup and three consumer warpgroups with the values 32/160/160/160.
+What is the total?
+(This assumes the CTA grows to 128 x 4 = 512 threads.)
+\item (e) Write the code.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} This part asks whether the kernel fits in the register file.
+A spill happens when the registers run out.
+So compare the registers that exist with the registers that the kernel needs.
+
+First, count the registers that exist.
+One B300 SM has a register file of 65,536 32-bit registers (256 KiB/SM, see section~\ref{ch07:setmaxnreg-move-registers-to-the-war}).
+That file holds the registers of all threads on one SM.
+
+The CTA has 384 threads.
+An even split gives 65,536 registers per SM / 384 threads per CTA = 170.67 registers per thread.
+
+Registers are allocated in steps of 8 per thread, because a warp gets 256 registers (256 / 32 threads = 8 per thread).
+Rounded down to a multiple of 8, the value is \textbf{168 registers per thread}.
+This matches “Used 168 registers” in the log.
+
+Next, count the registers that the kernel needs.
+The accumulator is 128 x 256 = 32,768 FP32 values, and each value uses one 32-bit register.
+The two consumer warpgroups have 2 x 128 = 256 threads.
+
+So each consumer thread holds 32,768 / 256 = \textbf{128 values}.
+The accumulator takes 128 registers per thread.
+
+Addresses, loop variables, predicates (true or false flags), and the A fragments (the slices of the A tile that each thread holds) take about 50 to 60 more registers.
+
+The total is about 180 registers per thread, which is more than 168.
+The extra values spill to local memory as spill stores.
+
+\textbf{(b)} This part asks for the largest consumer value that keeps the total within 65,536 registers.
+Subtract the producer’s share first, then divide the rest by the number of consumer threads.
+The producer warpgroup has 128 threads.
+
+\textbf{Producer with 40 registers:} the producer uses 128 threads x 40 registers per thread = 5,120 registers per CTA. The rest is 65,536 - 5,120 = 60,416 registers.
+
+The consumers have 256 threads, so 60,416 / 256 = 236 registers per thread.
+Round down to a multiple of 8. 236 becomes \textbf{232 registers per thread}, because 236 / 8 = 29.5 and 29 x 8 = 232.
+
+The total is 5,120 + 256 threads x 232 = 5,120 + 59,392 = \textbf{64,512 registers per CTA}.
+This is at most 65,536, with 1,024 registers left over.
+
+\textbf{Producer with 24 registers:} the producer uses 128 x 24 = 3,072 registers.
+The rest is 65,536 - 3,072 = 62,464 registers.
+
+62,464 / 256 threads = 244 registers per thread, which rounds down to \textbf{240 registers per thread}.
+The total is 3,072 + 256 threads x 240 = 3,072 + 61,440 = \textbf{64,512 registers per CTA}.
+
+Both settings give the same total, 64,512 registers.
+Add one thread from each warpgroup: 40 + 2 x 232 = 504 and 24 + 2 x 240 = 504.
+Then 504 x 128 = 64,512.
+
+\textbf{(c)} This part uses the same method to total the proposal.
+A teammate proposes 256 for the consumers and 40 for the producer.
+The producer uses 128 x 40 = 5,120 registers, and the consumers use 256 x 256 = 65,536 registers.
+
+The total is 5,120 + 65,536 = \textbf{70,656 registers}.
+That is 5,120 more than the 65,536 registers of one SM.
+
+The kernel asks for more registers than the register file has.
+The \texttt{setmaxnreg.inc} call asks for more registers from the pool that setmaxnreg moves between warpgroups.
+That call then waits forever for registers to appear in the pool, or the launch fails.
+
+The value 256 is legal for one thread, because it is the largest value a thread can get.
+The problem is the total.
+
+\textbf{(d)} This part uses one producer warpgroup and three consumer warpgroups.
+The CTA has 4 warpgroups, so it has 512 threads.
+The producer has 128 threads, and the three consumers have 3 x 128 = 384 threads.
+
+The producer uses 128 x 32 = 4,096 registers, and the consumers use 384 x 160 = 61,440 registers.
+The total is 4,096 + 61,440 = \textbf{65,536 registers}.
+The register file is completely full.
+
+You can also find the largest consumer value here.
+The rest after the producer is 65,536 - 4,096 = 61,440 registers.
+Divided by 384 threads, that is exactly 160.
+
+All three consumer warpgroups cannot increase their equal quota unless another role gives up registers.
+A redistribution still fits: 168, 160, and 152 registers per thread for the three consumers keep the total at 4,096 + 128 × (168 + 160 + 152) = 4,096 + 61,440 = 65,536 registers, and each value is a multiple of 8.
+
+\textbf{(e)} This part follows the steps of (b).
+First it subtracts the producer’s share, which is the number of producer warpgroups x 128 x the producer value.
+Then it divides the rest by the number of consumer threads.
+
+Next it rounds down to a multiple of 8 and caps the result at 256.
+With 40 and 2 consumer warpgroups, the function returns 232.
+With 24 and 2, it returns 240, and with 32 and 3, it returns 160.
+
+The total 70,656 in (c) uses the same multiplication and addition.
+
+\begin{lstlisting}[language=Python,title={Reference code (excerpt)}]
+REGFILE = 65536
+def max_consumer_regs(producer_regs, consumer_wgs, producer_wgs=1):
+    left = REGFILE - producer_wgs * 128 * producer_regs        # registers left after the producer share
+    per = left // (consumer_wgs * 128)                         # per consumer thread
+    return min(256, per - per % 8)                             # setmaxnreg needs a multiple of 8, at most 256
+\end{lstlisting}
+
+\textbf{Common wrong path.} A common mistake is to give the consumers 255 registers without checking the total. setmaxnreg takes only multiples of 8, so 255 is invalid.
+
+Another mistake is to cut the producer to 0 registers, because it only issues one TMA copy.
+But \texttt{setmaxnreg} needs at least 24 registers.
+For this log, the fix is the reallocation to 40 and 232, and reducing the tile is the next option.
+
+\end{solution}
+\end{practice}
+
+\subsection{Cooperative vs ping-pong, and FlashAttention-3}\label{ch07:cooperative-vs-ping-pong-and-flashat}
+
+Two MMA warpgroups can collaborate in two schedules: \textbf{cooperative} splits one output tile across both warpgroups (both arriving on \texttt{empty}), whereas \textbf{ping-pong} assigns alternating output tiles so one warpgroup’s epilogue hides behind the other’s MMA—advancing \texttt{cons\_state} across \texttt{k\_tile\_count} steps (flipping \texttt{cons\_state.phase} whenever $n$ crosses an odd number of $S$-stage laps) to step over the partner’s stages.
+FlashAttention-3 (\xref{ch09:memory-bound}{Chapter 11, sections 1–2}) combines \texttt{setmaxnreg} register reallocation with \texttt{bar.sync} ping-pong scheduling to overlap one warpgroup’s row-wise softmax ($\text{softmax}(Q K^{T}) V$ at head dim $d$ and sequence length $\text{seq}$) behind the other’s GEMM:
+
+\begin{itemize}
+\item \textbf{Even laps ($S = 4,\; \texttt{k\_tiles} = 64$):} advancing 64 steps from \texttt{(index=0, phase=0)} lands on $\text{stage} = 64 \bmod 4 = \textbf{0},\; \text{phase} = \lfloor 64 / 4 \rfloor \bmod 2 = \textbf{0}$ (16 full laps).
+\item \textbf{Odd laps ($S = 4,\; \texttt{k\_tiles} = 12$):} advancing 12 steps from \texttt{(index=0, phase=0)} lands on $\text{stage} = \textbf{0},\; \text{phase} = 3 \bmod 2 = \textbf{1}$ (parity flips across 3 laps).
+\item \textbf{Partial lap ($S = 4,\; \texttt{k\_tiles} = 10$):} advancing 10 steps from \texttt{(index=0, phase=0)} lands mid-ring at $\text{stage} = 10 \bmod 4 = \textbf{2},\; \text{phase} = \lfloor 10 / 4 \rfloor \bmod 2 = \textbf{0}$.
+\end{itemize}
+
+\begin{callout}{Hopper results (H100), for comparison}
+In FlashAttention-3’s H100 ablation (batch 4, seq 8,448, 16 heads, $d = 128$; \href{https://arxiv.org/abs/2407.08608}{FA3 paper}), full optimization reaches \textbf{661 TFLOP/s} vs.\ \textbf{582 TFLOP/s} without GEMM-softmax pipelining and \textbf{570 TFLOP/s} without warp specialization ($661 / 570 = 1.16$, $+16\%$), while ping-pong scheduling lifts FP16 forward ($d = 128$, seq 8192) from 570 to \textbf{620–640 TFLOP/s}.
+On B300, section~\ref{ch07:labs-drills}’s CuTe Python TMA ring scales $2.44\times$ from 1 to 8 stages (2,056.5 to 5,020.1 GB/s, and $2.45\times$ with TMA S2G stores), \xref{ch08}{Chapter 9}’s 2-CTA \texttt{tcgen05} CuTe Python GEMM reaches 1,823.2 TFLOP/s ($8192^{3}$ BF16), and \xref{ch13}{Chapter 12}’s CuTe DSL GEMM reaches 1,191.7 TFLOP/s ($4096^{3}$).
+\end{callout}
+
+\begin{callout}{Field case: one register spill makes the kernel more than 20 times slower}
+In Colfax’s H100 pipelining tutorial, compiling a 3-warpgroup (384-thread) FP32-accumulator GEMM without \texttt{setmaxnreg} capped threads at the even 168-register share ($168 \times 384 = 64,512$, $168 \times 3 = 504$), triggering \texttt{"4764 bytes spill stores"} under \texttt{-Xptxas=--verbose} and collapsing throughput from \textbf{460 TFLOP/s} to \textbf{21 TFLOP/s} ($>20\times$ slower)—always inspect \texttt{ptxas} spill counts first.
+\end{callout}
+
+\section{Persistent kernel and tile scheduler}\label{ch07:persistent}
+
+Launching one CTA per output tile on B300 (148 SMs) maps $4096 \times 4096$ with $128 \times 256$ tiles to $32 \times 16 = 512$ CTAs across $N_{\text{waves}} = \lceil N_{\text{tiles}} / N_{\text{SM}} \rceil = \lceil 512 / 148 \rceil = 4$ \textbf{waves}, leaving the last wave with $512 - 3 \times 148 = 68$ tiles and \textbf{wave quantization} efficiency $\eta_{\text{wave}} = N_{\text{tiles}} / (N_{\text{waves}} N_{\text{SM}}) = 512 / (4 \times 148) = 512 / 592 = \textbf{86.5\%}$ (vs.\ $64 \times 32 = 2,048$ tiles at $8192^{2} \to \lceil 2,048 / 148 \rceil = 14$ waves, $2,048 / 2,072 = \textbf{98.8\%}$, or 149 tiles $\to 2$ waves $= 296$ slots, $149 / 296 = \textbf{50.3\%}$; Colfax persistent tutorial).
+Non-persistent launches also repeat barrier init, tensor-map prefetch, and pipeline prologues per tile without overlapping one tile’s epilogue with the next tile’s mainloop.
+
+\dualfigureunnumbered{ch07-persistent-waves}{Wave quantization on 148 SMs. 512 tiles need 4 waves and the last one holds 68 tiles (86.5\% efficiency); 149 tiles need 2 waves and the second holds one tile (50.3\%). A persistent loop does not change this. The HTML edition animates the waves; the print edition shows wave 4 and the 149-tile case.}
+
+A \textbf{persistent kernel} queries \texttt{torch.cuda.get\_device\_properties(0).multi\_processor\_count} (148 SMs on B300), launches 148 CTAs once, and loops over tiles via a \textbf{tile scheduler} (\texttt{bidx, \_, \_ = arch.block\_idx()}, \texttt{gdim, \_, \_ = arch.grid\_dim()}, stepping \texttt{tile = tile + gdim})—amortizing barrier/prologue setup and hiding epilogues behind the next tile’s K-loop, while \textbf{Stream-K} (\xref{ch16}{Chapter 16}) additionally splits the $K$ dimension to eliminate partial-wave tail SMs:
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · Persistent 148-CTA TMA pipeline · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]
+# grid = (NUM_SMS, 1, 1) = (148, 1, 1); PipelineTmaAsync and PipelineState initialize ONCE at kernel start
+bidx, _, _ = arch.block_idx()
+gdim, _, _ = arch.grid_dim()
+if widx == 0:
+    prod_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Producer, STAGES)
+    tile = bidx
+    while tile < num_tiles:                                 # linear grid-stride tile scheduler
+        tm = tile // tiles_n; tn = tile % tiles_n
+        tma_pipe.producer_acquire(prod_state)
+        cute.copy(tma_atom, tAgA[(None, (tm, tn))], tAsA[(None, prod_state.index)],
+                  tma_bar_ptr=tma_pipe.producer_get_barrier(prod_state))
+        prod_state.advance()                                # ★ do not reset per tile: phase carries over
+        tile = tile + gdim
+    tma_pipe.producer_tail(prod_state)                      # do not exit before consumers finish
+else:
+    cons_state = pipeline.make_pipeline_state(pipeline.PipelineUserType.Consumer, STAGES)
+    tile = bidx
+    while tile < num_tiles:
+        tm = tile // tiles_n; tn = tile % tiles_n
+        tma_pipe.consumer_wait(cons_state)
+        tSrc = tc.partition_S(sTile[(None, None, cons_state.index)])
+        tDst = tc.partition_D(cute.local_tile(gDst, (TILE, TILE), (tm, tn)))
+        cute.copy(copy_atom, tSrc, tDst)                    # 128-bit vectorized SMEM -> GMEM store
+        tma_pipe.consumer_release(cons_state)
+        cons_state.advance()
+        tile = tile + gdim
+\end{lstlisting}
+
+\textbf{Critical invariant (★): never reset \texttt{PipelineState} across output tiles.} Because \texttt{mbarrier} phase bits persist across tiles, resetting producer/consumer states to parity 1/0 desynchronizes parities whenever \texttt{k\_tiles} is not a multiple of $2S$: for $S = 2, \texttt{k\_tiles} = 3$, tile 0 flips \texttt{full[0]} twice ($k = 0$ and $k = 2 \to$ bit 0) and \texttt{full[1]} once ($k=1 \to$ bit 1), so a reset consumer waiting on \texttt{full[1]} with parity 0 at tile 1’s $k = 1$ sees $1 \neq 0$ and races ahead before TMA arrives (an odd multiple like $S = 2, \texttt{k\_tiles} = 2$ also races, whereas $S = 2, \texttt{k\_tiles} = 4 = 2S$ masks the bug).
+
+\dualfigureunnumbered{ch07-pipelinestate-carry}{Why \texttt{PipelineState} must not be reset per output tile (S = 2, \texttt{k\_tiles} = 3). After tile 0, \texttt{full[0]} has completed 2 phases and \texttt{full[1]} has completed 1. A reset consumer then waits on \texttt{full[1]} with parity 0 while its bit is 1, so the wait passes before the data arrives (a race); the carried state waits with parity 1 and keeps waiting. The HTML edition steps through it; the print edition shows the two decisive frames.}
+In dynamic persistent kernels (\xref{ch16}{Chapter 16}), a producer warp fetches next-tile coordinates on Blackwell via hardware \textbf{Cluster Launch Control (CLC)} (\texttt{clusterlaunchcontrol.try\_cancel}).
+
+\section{Cluster preview: DSMEM, multicast, remote arrive}\label{ch07:cluster}
+
+Launching with \texttt{cluster=(cx, cy, 1)} co-schedules a \textbf{thread block cluster} of $C = C_x C_y$ CTAs inside one \textbf{GPC} (Graphics Processing Cluster; portable limit 8 CTAs, up to 16 on Blackwell when the driver cluster attribute \texttt{NonPortableClusterSizeAllowed} is enabled) so \texttt{arch.cluster\_arrive()}/\texttt{cluster\_wait()} synchronize peers, \texttt{cute.dsmem} accesses \textbf{Distributed Shared Memory (DSMEM)} across SMs, and \textbf{TMA multicast} (\texttt{.multicast::cluster} with 16-bit \texttt{cta\_mask = (1 << cluster\_size) - 1}, e.g.\ \texttt{0b11} for 2 CTAs) broadcasts one L2 fetch into identical SMEM offsets across row/column peers.
+Because grid size must be a multiple of cluster size $C = C_x C_y$, persistent launches round down to $N_{\text{grid}} = N_{\text{SM}} - (N_{\text{SM}} \bmod C)$ and query \texttt{cutlass.utils.HardwareInfo().get\_max\_active\_clusters(cluster\_size)} (wrapping the CUDA occupancy query on the compiled kernel).
+
+\begin{itemize}
+\item \textbf{B300 ($N_{\text{SM}} = 148$) with $2 \times 1$ cluster ($C = 2$):} $148 - (148 \bmod 2) = \textbf{148 CTAs}$ (74 clusters, 0 SMs idle).
+\item \textbf{B300 ($N_{\text{SM}} = 148$) with $2 \times 2$ cluster ($C = 4$):} $148 - (148 \bmod 4) = \textbf{148 CTAs}$ (37 clusters, 0 SMs idle).
+\item \textbf{B300 ($N_{\text{SM}} = 148$) with $4 \times 2$ cluster ($C = 8$):} $148 - (148 \bmod 8) = 148 - 4 = \textbf{144 CTAs}$ (18 clusters, 4 SMs left out; launching 148 fails).
+\end{itemize}
+
+Under 2D multicast, a CTA’s SMEM stage receives $A$ shared across its $C_x$ row peers and $B$ shared across its $C_y$ column peers, so CUTLASS sets \texttt{empty}’s arrival count to $N_{\text{empty}} = (C_x + C_y - 1) \cdot N_{\text{cons,WG}}$ (subtracting 1 to avoid double-counting this CTA; e.g.\ $(2 + 1 - 1) \times 1 = 2$ for $2 \times 1$ with 1 WG, and $(2 + 2 - 1) \times 2 = 3 \times 2 = \textbf{6}$ for $2 \times 2$ with 2 WGs, excluding the diagonal CTA).
+Consumers signal peers via \textbf{remote arrive} (\texttt{arch.mbarrier\_arrive(bar, peer\_cta\_rank\_in\_cluster=peer)}, lowering to \texttt{mapa.shared::cluster} + \texttt{mbarrier.arrive.shared::cluster}), bracketed by \texttt{arch.mbarrier\_init\_fence()} + \texttt{cluster\_arrive()}/\texttt{cluster\_wait()} at start and \texttt{producer\_tail} + cluster sync before exit (extended on SM100/SM103 by 2-CTA \texttt{tcgen05} + TMEM in \xref{ch08}{Chapter 9}).
+
+On our 148-SM B300 (\texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py} at cluster 2, plus the cycle-level PTX hardware probe \texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu} in \xref{ch08:b300-measured}{Chapter 9, section 12.2}, logged in \texttt{labs/ch08\_evidence/raw/ch08\_tmem512\_cluster\_mcast\_b300.log} at 256 threads and 4.0 KiB SMEM/CTA), pointer-chasing DSMEM via \texttt{mapa.shared::cluster} + \texttt{ld.shared::cluster.u32} measures \textbf{205.5 cycles} (101.60 ns)—$3.67\times$ faster than B300’s 754-cycle HBM load and $2.19\times$ faster than its 450-cycle L2 hit (\xref{ch01:latency-hiding}{Chapter 1, section 5})—while \texttt{ld.shared::cluster.v4.u32} across 148 CTAs sustains \textbf{4.94 TB/s} (16.5 B/clk/SM):
+
+\begin{tablewrap}
+\begin{tabular}{lrrr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Cluster shape} & \textbf{CTAs / cluster} & \textbf{Portable active CTAs} & \textbf{Non-portable opt-in CTAs} & \textbf{B300 GPC scheduling note (148 SMs, 8 CTA/SM at 256 threads)} \\
+\midrule
+$1 \times 1$ & 1 & 1,184 (1,184 clusters) & 1,184 (1,184 clusters) & Full $148 \times 8 = 1,184$ CTA capacity \\
+$2 \times 1$ & 2 & 1,184 (592 clusters) & 1,184 (592 clusters) & Zero capacity loss for 2-CTA \texttt{tcgen05} pairs \\
+$2 \times 2$ & 4 & 1,136 (284 clusters) & 1,136 (284 clusters) & $-4.1\%$ CTA slots due to per-GPC cluster packing \\
+$4 \times 2$ & 8 & 1,136 (142 clusters) & 1,136 (142 clusters) & Portable maximum (8 CTAs); matches $2 \times 2$ active CTAs \\
+$4 \times 4$ & 16 & 0 (rejected) & 1,056 (66 clusters) & Requires \texttt{cudaFuncAttributeNonPortableClusterSizeAllowed = 1} ($-10.8\%$ CTAs) \\
+$8 \times 4$ & 32 & 0 (rejected) & 0 (rejected) & Exceeds Blackwell hardware cluster limit of 16 CTAs \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In CuTe Python, passing \texttt{cluster=(cx, cy, 1)} to \texttt{.launch} co-schedules CTAs on neighboring SMs; \texttt{arch.cluster\_arrive()} and \texttt{arch.cluster\_wait()} synchronize the cluster (with \texttt{arch.block\_idx\_in\_cluster()} identifying each CTA’s rank), \texttt{cute.dsmem.store\_to\_peer} writes peer DSMEM, and \texttt{arch.mbarrier\_arrive(bar, peer\_cta\_rank\_in\_cluster=peer)} signals a peer CTA’s \texttt{mbarrier} across DSMEM:
+
+\begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · 2-CTA cluster barrier \& remote mbarrier\_arrive · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]
+@cute.kernel
+def cluster_remote_arrive_kernel(gFlag: cute.Tensor):
+    tidx, _, _ = arch.thread_idx()
+    rank, _, _ = arch.block_idx_in_cluster()
+    smem = cmem.SmemAllocator()
+    bar = smem.allocate_array(cutlass.Int64, 1)
+    if tidx == 0:
+        arch.mbarrier_init(bar, 2)               # expects 1 local + 1 remote arrive on CTA 0
+        arch.mbarrier_init_fence()
+    arch.cluster_arrive()
+    arch.cluster_wait()
+    if tidx == 0:
+        if rank == 0:
+            arch.mbarrier_arrive(bar)
+            arch.mbarrier_wait(bar, 0)           # completes phase 0 once rank 1's remote arrive lands
+            arch.mbarrier_init(bar, 1)
+            arch.mbarrier_init_fence()
+            with arch.elect_one():
+                arch.mbarrier_arrive_and_expect_tx(bar, 0)
+            arch.mbarrier_wait(bar, 0)
+            gFlag[0] = cutlass.Int32(1)
+        else:
+            arch.mbarrier_arrive(bar, peer_cta_rank_in_cluster=0)
+    arch.cluster_arrive()
+    arch.cluster_wait()
+
+# B300 output (labs/ch07_tma_pipeline_cute_b300.log):
+# [04_cluster_barrier]       PASS: 2-CTA cluster=(2,1,1) arrive/wait, ranks=[100, 101]
+# [04b_cluster_remote_arrive] PASS: 2-CTA remote mbarrier_arrive(peer=1) + local arrive + expect_tx(0 B), flag=1
+\end{lstlisting}
+
+\section{Interactive lab: producer/consumer pipeline Gantt chart and mbarrier phase-flip step simulator}\label{ch07:lab}
+
+The interactive lab pairs (1) a discrete-event simulator of $S$-stage \texttt{full}/\texttt{empty} mbarriers (checking an independent ground-truth record of slot tile IDs and arrived bytes to flag races, matching 32 abstract units on “S=2 double buffer”) with (2) the section~\ref{ch07:timing-model} recurrence and section~\ref{ch07:derivation-of-the-minimum-stage-coun} $S_{\min}$ formula:
+
+\duallab{ch07-fig06}{Multi-Stage Pipeline Gantt \& mbarrier Phase-Flip Simulator}
+
+\begin{enumerate}
+\item Set \texttt{t\_xfer = 4}: verify $S_{\min} = \lceil 10 / 4 \rceil = 3$ while bandwidth caps steady-state Tensor Core utilization at $t_{\text{mma}} / t_{\text{xfer}} = 50\%$ ($24 / 54 = 44.4\%$ across the default $N = 12$ tiles including the 8-unit prologue).
+\item Sweep $S = 3, 4, 5$ at \texttt{t\_xfer = 0} to hit the 20-unit bound at $S_{\min} = 5$.
+\item On “S=2 double buffer”, confirm total time 32 (“$\checkmark$ match”) and inspect Tensor Core idle gaps against section~\ref{ch07:timing-model}.
+\item Step through all five fault presets (“empty count = consumers + 1” hangs only after consuming $S$ tiles) and match section~\ref{ch07:failures}.
+\end{enumerate}
+
+A companion interactive calculator checks 3-warpgroup \texttt{warpgroup\_reg\_dealloc}/\texttt{alloc} budgets (section~\ref{ch07:setmaxnreg-move-registers-to-the-war}) and 148-SM persistent wave quantization (section~\ref{ch07:persistent}):
+
+\duallab{ch07-fig07}{Register Budget (\texttt{warpgroup\_reg\_dealloc/alloc}) \& Persistent Wave Quantization Calculator}
+
+\section{Failure modes: from symptom to cause}\label{ch07:failures}
+
+Async pipeline bugs surface either as a \textbf{hang} (watchdog timeout) or a shape/timing-dependent \textbf{silent wrong answer} (rows 1–5 are reproducible in the interactive lab’s fault menu; rows 6–9 cover missing proxy/init fences, early cluster exit, and persistent reset):
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Symptom} & \textbf{Cause} & \textbf{Mechanism} & \textbf{Fix} \\
+\midrule
+Hangs at once (t = 0) & The producer starts the empty barrier at parity 0 & On a new barrier, the wait for parity 0 returns false, because phase 0 is still running. The consumer also waits on full, so nothing moves. & Initialize producer with \texttt{make\_pipeline\_state(PipelineUserType.Producer, S)} (phase 1) \\
+Garbage values from the first tile, correct only sometimes & The consumer starts the full barrier at parity 1 & On a new barrier, the wait for parity 1 passes at once. The consumer reads the data before it arrives (race). & Initialize consumer with \texttt{make\_pipeline\_state(PipelineUserType.Consumer, S)} (\texttt{index=0, phase=0}) \\
+Hangs with tx-count left over & \texttt{expect\_tx} is larger than the real bytes. For example, the count covers the whole SMEM layout, with the stage mode (the third axis that picks the stage number). CuTe Python counts only \texttt{cute.size(sA, mode=[0, 1])}, which is one stage. Or the multicast share is counted twice. & tx never reaches 0, so the full phase never ends. & transaction\_bytes = the sum of the bytes that the SMEM of this CTA really receives \\
+Wrong answers now and then (depends on timing) & \texttt{expect\_tx} is smaller than the real bytes (for example, only A is registered) & When A arrives, tx = 0, so the phase ends early. The consumer passes before B arrives. The late complete\_tx of B then corrupts the accounting of the next phase. & Add the bytes of A and B that use the same mbarrier, and register them in one \texttt{arrive.expect\_tx}. If the under-count skips tx = 0, it can also show up as a hang. \\
+Hang exactly after S tiles (second lap) & The empty arrival count is not the real release count (for example, count 3 and 2 consumers) & The first lap passes for free at parity 1, so the bug hides. It shows at the wrap, the moment the circular buffer returns to the first stage after one full lap. & Derive the init count from the real number of arriving parties (section~\ref{ch07:why-we-need-two-barriers}) \\
+TMA store writes an old value & No \texttt{fence.proxy.async} after the SMEM write of the thread & Different hardware proxies require a cross-proxy fence (\texttt{fence.proxy.async.shared::cta}). Without it, generic-proxy SMEM writes are not visible to TMA S2G stores; a generic thread fence does not order proxies. & Call \texttt{arch.fence\_proxy("async.shared", space="cta")} + \texttt{arch.sync\_threads()} before TMA S2G store \\
+Rarely wrong just after init & No fence or sync after init & Another thread, or a peer CTA in the same cluster, arrives on a barrier before \texttt{mbarrier\_init} is visible. & Call \texttt{arch.mbarrier\_init\_fence()} plus \texttt{arch.sync\_threads()} or \texttt{cluster\_arrive/wait} \\
+Cluster kernel sometimes hangs or fails & One CTA exits early & A peer multicasts or does a remote arrive into the shared memory or barriers of a CTA that has already exited. & Call \texttt{tma\_pipe.producer\_tail(prod\_state)} and \texttt{cluster\_arrive/wait} before exit \\
+Hang when the tile count changes & \texttt{PipelineState} reset inside a persistent loop & The phase of the barrier keeps advancing across tiles, while a recreated state restarts at initial parity. & Create \texttt{prod\_state}/\texttt{cons\_state} once outside the persistent tile loop and keep calling \texttt{.advance()} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Five steps to debug an async pipeline}
+(1) Shrink to $S = 1..2$ stages and $1..2$ K-tiles; (2) write a hand event table (event, warp, stage, wait parity, partner); (3) recompute \texttt{expect\_tx} directly from \texttt{boxDim}; (4) ensure early-exit warps, empty-work CTAs, and predicated tail tiles still execute required barrier arrivals; and (5) test 1 tile, $< S$ tiles, $S$ tiles, multi-lap runs, ragged tails, and repeated launches.
+\end{callout}
+
+\begin{callout}{Benchmark trap}
+Colfax notes that CUTLASS Hopper examples default to $\pm 1$ random integers, inflating FP16 multistage GEMM throughput from $\sim 530$ to $\sim 630\text{ TFLOP/s}$ via power throttling effects—always benchmark realistic distributions.
+On H100 PCIe $8192^{3}$ FP16 GEMM (750 TFLOP/s peak; best CUTLASS profiler kernel $\sim 630\text{ TFLOP/s} \approx 84\%$), multistage vs.\ warp-specialized alone moved only $531 \to 536\text{ TFLOP/s}$ (FP16 accum) and $477 \to 485\text{ TFLOP/s}$ (FP32 accum): large gains require combining warp specialization with \texttt{setmaxnreg}, ping-pong scheduling, and persistence.
+\end{callout}
+
+\section{Self-check}\label{ch07:quiz}
+
+\begin{quiz}{Q1.
+A new barrier from \texttt{mbarrier.init} (count 1) has no arrivals yet.
+What does \texttt{try\_wait.parity(1)} return?}
+\correct{It returns true at once.}{Correct.
+A new barrier is in phase 0, which is still running.
+Parity 1 names the phase before it, and that phase is already done. try\_wait.parity(P) returns true when the phase bit is not P, so a producer that starts its empty barrier with parity 1 passes the first lap without waiting.}
+\incorrect{It waits until phase 1 ends.}{try\_wait does not wait for phase 1 to end.
+It only checks the phase in progress or the phase just before it.
+On a new barrier, parity 1 is the phase before, so the check returns at once.
+The check that waits here is parity(0).}
+\incorrect{The behavior is undefined, so the result is unknown.}{The PTX ISA defines a parity query on the phase in progress or on the phase just before it.
+On a new barrier, parity 1 names the phase before, so the result is defined.
+\texttt{make\_pipeline\_state(PipelineUserType.Producer, S)} relies on this behavior.}
+\incorrect{tx-count is 0, so it is true whatever the parity.}{tx-count is only one part of the phase-complete condition.
+The answer depends on the phase bit compared with parity.
+Right after init, tx is 0 but pending is 1, so phase 0 is still running.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+A full barrier (count 1) gets \texttt{arrive.expect\_tx(49152)} from the producer.
+Only the A tile, 16,384 B, has arrived.
+What is the state?}
+\incorrect{pending = 0, so the phase has ended.}{pending is 0, which is correct.
+But tx-count still has 32,768 B left.
+A phase ends only when both conditions are true, so this phase does not end yet.}
+\correct{pending = 0, tx = 32,768, and the phase has not changed, so the consumer keeps waiting.}{Correct. expect\_tx adds 49,152 to tx and changes pending from 1 to 0.
+The complete\_tx of the A tile makes tx = 49,152 - 16,384 = 32,768.
+Because tx is not 0, phase 0 still runs, so try\_wait.parity(0) returns false.
+When the B tile (32,768 B) arrives, the phase flips.}
+\incorrect{tx = -16,384, which is an error.}{tx-count counts bytes and can go negative, but not in this case. 49,152 minus 16,384 leaves 32,768.
+A value of -16,384 would appear if complete\_tx ran with no matching expect\_tx.
+Then pending would stay at 1, and the phase would not end.}
+\incorrect{pending goes back to 1.}{complete\_tx from TMA does not arrive at the barrier.
+It only lowers tx. pending became 0 when the producer called arrive.expect\_tx, and this event does not change it.}
+\end{quiz}
+
+\begin{quiz}{Q3. $t_{\text{load}} = 12$, $t_{\text{mma}} = 3$, and $t_{\text{xfer}} = 0$, all in abstract time units.
+What is the smallest stage count that hides the latency completely, and what is the ideal total time for 50 tiles?}
+\incorrect{S = 4, total 162 units.}{12 / 3 = 4 counts only the MMAs that cover the load latency.
+It leaves out the slot that the current load uses.
+With S = 4, a slot is busy for t\_load + t\_mma = 15 units, but it comes back after only 4 x 3 = 12 units.}
+\correct{S = 5, total 162 units.}{Correct.
+S\_min = ceiling((t\_load + t\_mma) / max(t\_mma, t\_xfer)) = ceiling(15 / 3) = 5 stages.
+The lower bound is t\_load + t\_mma + (N - 1) x t\_mma = 12 + 3 + 49 x 3 = 162 units, which equals 12 + 50 x 3.
+The lab with N = 50, S = 5, t\_load = 12, and t\_mma = 3 gives 162 from both the recurrence and the simulator.}
+\incorrect{S = 5, total 750 units.}{750 units is 50 x (12 + 3), the time when the tiles run one after another.
+With enough stages, the latency shows up only once, at the first tile.}
+\incorrect{S = 2 is enough, total 162 units.}{Double buffering (S = 2) is enough only when the latency is shorter than the MMA time.
+Here the latency is four times the MMA time (12 against 3).
+With S = 2, the Tensor Cores sit idle for most of the time.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+A 4-stage pipeline gives correct results for the first 4 tiles.
+Then it hangs before it starts tile 5.
+What is the most likely cause?}
+\incorrect{The producer starts with phase 0.}{If the producer started with parity 0, it could not issue even the first tile.
+The hang would start at time 0, which does not match a first lap that works.}
+\incorrect{expect\_tx is larger than the real byte count.}{If expect\_tx is too large, the full phase of the first tile never ends, so the consumer stops at the first tile.
+That does not match four tiles that were consumed correctly.}
+\correct{The empty barrier’s arrival count is larger than the number of real releases.}{Correct.
+In the first lap, the producer’s wait on empty uses parity 1, so it passes without any release.
+The count bug stays hidden.
+It shows up on the second lap, when the empty barrier must complete a phase for the first time (tile S = 4).
+An empty count one higher than the number of consumers gives exactly this hang.}
+\incorrect{The epilogue skipped fence.proxy.async.}{A missing proxy fence causes a silent wrong result, not a hang.
+The TMA store then writes old data.
+This bug does not come from the load direction of the mainloop.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+One producer warpgroup and two consumer warpgroups (384 threads).
+The producer lowers its count with \texttt{setmaxnreg.dec 40}.
+What is the largest value (a multiple of 8) that the consumers can get?}
+\incorrect{256 registers per thread.}{256 x 2 x 128 = 65,536 registers.
+Adding the producer’s share of 5,120 gives 70,656, which is more than the 65,536 registers of one SM. The program fails in this case.}
+\correct{232 registers per thread.}{Correct.
+(65,536 registers per SM - 128 threads x 40 registers per thread) / (2 x 128 threads) = 60,416 / 256 threads = 236 registers per thread.
+Round down to a multiple of 8 to get 232 registers per thread.
+The total is 128 x 40 + 256 x 232 = 64,512 registers per CTA. CUTLASS ping-pong uses LoadRegisterRequirement = 40 and MmaRegisterRequirement = 232, the same values.}
+\incorrect{236 registers per thread.}{236 is the arithmetic limit, but a setmaxnreg value must be a multiple of 8 (PTX: from 24 to 256, in steps of 8). 236 is not a multiple of 8.}
+\incorrect{168 registers per thread.}{168 is the even split of 65,536 registers over 384 threads, rounded down to a multiple of 8, with no reallocation.
+The purpose of reallocation is to give the consumers more than this value.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+Building a TMA atom with \texttt{make\_tiled\_tma\_atom} over a row-major BF16 tensor of shape \texttt{(8, 4096, 4100)} (where $K = 4100$ is contiguous) fails descriptor encoding.
+Why?}
+\correct{The dim1 stride, 8,200 B, is not a multiple of 16.}{Correct.
+The row stride along $M$ is $4100 \times 2 = 8,200\text{ B}$. Hardware TMA descriptors (\texttt{cuTensorMapEncodeTiled}) require all non-innermost byte strides to be multiples of 16 B, and $8,200 / 16 = 512.5$.
+If you pad the last dimension to 4104, the stride becomes 8,208 B = 16 x 513.}
+\incorrect{TMA does not support 3D tensors.}{The largest tensorRank is 5, so a 3D tensor is fine.
+TMA supports 1D to 5D tensors.}
+\incorrect{globalDim 4100 is over the limit.}{The limit on globalDim is $2^{32}$, and 4100 is far below it.
+The restriction applies to the alignment of the byte stride, not to the size of the dimension.}
+\incorrect{4100 is not divisible by the box size 64.}{boxDim is a value you choose, and it does not need to divide the tensor size.
+TMA fills elements outside the tensor with the fill value in the tensor map (usually 0).
+The box rules are these: each value is at most 256, and the inner dimension is a multiple of 16 B.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch07:labs-drills}
+
+\textbf{CPU simulator (\texttt{labs/ch07\_mbarrier\_pipeline\_sim.py}):} Pure-Python model of \texttt{mbarrier} phase flips, $S$-stage rings, ASCII Gantt schedules, Little’s law sweeps, deadlocks/races, and commented CuTe/PTX snippets (\texttt{ALL CHECKS PASSED}):
+
+\begin{lstlisting}[language=bash,title={shell (from the book root)}]
+python labs/ch07_mbarrier_pipeline_sim.py
+\end{lstlisting}
+
+\textbf{Exercise \texttt{ex07} (\texttt{exercises/problems/ex07\_mbarrier\_pipeline.md}):} Covers $S = 4$ stage/parity ($k = 11, 13, 4$), SMEM stage caps, \texttt{tx-count} traces, \texttt{try\_wait.parity}, four deadlock/race diagnoses, and the section~\ref{ch07:timing-model} recurrence:
+
+\begin{lstlisting}[language=bash,title={shell (from the book root)}]
+python -m pytest exercises/test_part2.py -k ex07 -q
+\end{lstlisting}
+
+\subsection*{Measured: this lab on NVIDIA B300}\label{ch07:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (SM103, CC 10.3, \texttt{sm\_103a}, 148 SMs, 2.032 GHz max SM clock, 1,100 W), driver 580.178.04, CUDA 13.4 (\texttt{ptxas} V13.4.92), Python 3.13, PyTorch 2.13.0+cu130, \texttt{nvidia-cutlass-dsl 4.9.0}; kept log \texttt{labs/ch07\_tma\_pipeline\_cute\_b300.log}.
+\end{callout}
+
+\texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py} copies an $8192 \times 8192$ BF16 matrix (128.0 MiB) through 128 B-swizzled SMEM (\texttt{make\_swizzle(3, 4, 3)}) across 148 persistent CTAs using \texttt{PipelineTmaAsync}, benchmarking both 128-bit \texttt{CopyUniversalOp} consumer stores (\texttt{[07\_persistent\_stages\_sweep]}) and asynchronous TMA S2G stores via \texttt{cpasync.CopyBulkTensorTileS2GOp} + \texttt{arch.fence\_proxy("async.shared", space="cta")} (\texttt{[08\_tma\_g2s\_s2g\_store]}):
+
+\begin{lstlisting}[language=bash,title={shell (run on B300, from the book root)}]
+python labs/ch07_tma_pipeline_cute_b300.py
+\end{lstlisting}
+
+\begin{lstlisting}[title={trimmed output on B300 · labs/ch07\_tma\_pipeline\_cute\_b300.log}]
+[07_persistent_stages_sweep]
+device: NVIDIA B300 SXM6 PC, 148 SMs; matrix 8192x8192 bf16 (128.0 MiB), tile 64x64 (8192 B, SWIZZLE_128B), persistent grid = 148 CTAs
+  STAGES=1  median  0.1305 ms  min  0.1283  max  0.1714   2056.5 GB/s (read+write, median)  mismatches=0
+  STAGES=2  median  0.0869 ms  min  0.0850  max  0.1011   3088.6 GB/s (read+write, median)  mismatches=0
+  STAGES=4  median  0.0642 ms  min  0.0613  max  0.0774   4181.8 GB/s (read+write, median)  mismatches=0
+  STAGES=8  median  0.0535 ms  min  0.0515  max  0.0689   5020.1 GB/s (read+write, median)  mismatches=0
+  speed-up of STAGES=4 over STAGES=1 (median): x2.03
+  reference torch.copy_ D2D same bytes: median  0.0482 ms  min  0.0464  max  0.0491   5573.8 GB/s (read+write, median)
+
+[08_tma_g2s_s2g_store]
+device: NVIDIA B300 SXM6 PC, 148 SMs; TMA G2S + TMA S2G (CopyBulkTensorTileS2GOp, SWIZZLE_128B, 64 threads/CTA)
+  STAGES=1  median  0.1343 ms  min  0.1322  max  0.2343   1998.7 GB/s (read+write, median)  mismatches=0
+  STAGES=2  median  0.0849 ms  min  0.0829  max  0.1007   3161.9 GB/s (read+write, median)  mismatches=0
+  STAGES=4  median  0.0637 ms  min  0.0620  max  0.0788   4211.1 GB/s (read+write, median)  mismatches=0
+  STAGES=8  median  0.0548 ms  min  0.0519  max  0.0718   4897.0 GB/s (read+write, median)  mismatches=0
+  speed-up of STAGES=4 over STAGES=1 (median): x2.11
+ALL CH07 CUTE PYTHON CHECKS PASSED
+\end{lstlisting}
+
+Across all 67,108,864 BF16 elements (0 mismatches), \texttt{STAGES = 4} runs $2.03\times$ faster than \texttt{STAGES = 1} (and $2.11\times$ with TMA S2G stores, which match thread-vectorized stores within 2.5\% for $\texttt{STAGES} \ge 2$ and 2.8\% at \texttt{STAGES = 1} while using half the threads per CTA; preserved unswizzled inline-PTX baseline \texttt{labs/ch07\_tma\_mbarrier\_b300.cu}, kept in \texttt{labs/README.md} for direct PTX \texttt{cp.async.bulk.tensor} comparison, reaches 1,992.1 to 5,626.2 GB/s).
+\textbf{Workflow:} (1) hand-trace sections~\ref{ch07:state-four-numbers} and~\ref{ch07:pipelinestate-and-why-the-producer-s}; (2) step through all five lab faults; (3) run \texttt{ch07\_mbarrier\_pipeline\_sim.py}; (4) pass \texttt{ex07} in \texttt{pytest}; and (5) run \texttt{python labs/ch07\_tma\_pipeline\_cute\_b300.py} before moving to \texttt{labs/ch08\_tmem\_lifecycle\_cute\_b300.py}.
+
+\begin{practice}{3}{Copy speed on B300: bytes, time, and bytes per SM}
+\label{ch07:p08}
+
+The STAGES sweep of section~\ref{ch07:labs-drills} copies an 8192 × 8192 BF16 matrix.
+Each copy reads 128.0 MiB and writes 128.0 MiB. The grid has 148 CTAs, one per SM. The measured rate counts the read bytes and the write bytes together, so the 8-stage CuTe Python run reached 5020.1 GB/s.
+
+Answer these three parts.
+
+\begin{itemize}
+\item (a) How many bytes does one copy move?
+Use 1 MiB = 1,048,576 B.
+\item (b) How long does one copy take at 5020.1 GB/s?
+Compare the answer with the median time in the log.
+\item (c) How many GB/s does each SM move on average?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Each copy reads the matrix once and writes it once.
+The matrix is 128 MiB = 128 × 1,048,576 = 134,217,728 B. One copy moves 2 × 134,217,728 = \textbf{268,435,456 B}.
+
+\textbf{(b)} Time is bytes divided by rate: $t = \text{Bytes} / B_{\text{meas}}$.
+The rate is $5020.1 \times 10^{9}$ B/s.
+So $268,435,456 / (5020.1 \times 10^{9}) = 5.347 \times 10^{-5}$ s = \textbf{53.5 $\mu$s}.
+The log of the 8-stage run shows a median of 0.0535 ms, which matches.
+
+\textbf{(c)} Divide by the 148 SMs: 5020.1 / 148 = \textbf{33.9 GB/s per SM}.
+This is an average, because all SMs run the copy at the same time.
+
+Check the method with the 1-stage run: $268,435,456 / (2056.5 \times 10^{9}) = 0.1305$ ms, which matches the 1-stage log.
+
+\end{solution}
+\end{practice}
+
+\section{Practice problems}\label{ch07:practice}
+
+Work each problem on paper before opening \textbf{Show solution}; every calculation uses abstract time units and verified B300 constants (148 SMs, 65,536 32-bit registers/SM, and 227 KiB = 232,448 B opt-in SMEM/CTA with $1\text{ KiB} = 1,024\text{ B}$) checkable in pure Python:
+
+\begin{callout}{How to run the practice tests}
+Run these tests from the book root.
+They need no GPU.
+
+\begin{lstlisting}[language=bash,title={from the book root}]
+python -m pytest -q exercises/test_practice_ch07.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{4}{Why one parity bug looks like a hang and also like a wrong result: a PipelineState simulation}
+\label{ch07:p04}
+
+Simulate an S-stage producer and consumer pipeline on the CPU, the host processor.
+The simulation uses plain Python and needs no GPU.
+
+An S-stage pipeline has S slots, called stages, that hold tiles.
+The producer fills the slots, and the consumer empties them.
+
+Each stage has a full barrier and an empty barrier, and each barrier has count 1.
+The full barrier tells the consumer that a stage has data.
+The empty barrier tells the producer that a stage is free.
+
+Use the simulation to reproduce three bug reports from a virtual issue tracker.
+The reports are:
+
+\begin{itemize}
+\item (a) “S = 4.
+It hangs right at the start.”
+\item (b) “I started the consumer with parity 1.
+Sometimes it hangs, and sometimes it reads garbage values.”
+\item (c) “In my persistent kernel, I create a new PipelineState for every output tile.
+It is wrong only when k\_tiles = 3 and S = 2. k\_tiles = 4 works.”
+\end{itemize}
+
+Each side keeps a PipelineState, which holds its current stage index and phase (section~\ref{ch07:pipelinestate-and-why-the-producer-s}).
+The value k\_tiles is the number of K tiles, which are slices of the K dimension, in one output tile.
+
+Answer these five parts.
+
+\begin{itemize}
+\item (a) Build a table of (stage, consumer parity, producer parity) for S = 3 and iterations k = 0 to 6.
+\item (b) Explain the cause of report (a) and the simulation result.
+\item (c) Use the simulation to show why report (b) can show two different symptoms.
+\item (d) Explain with numbers why report (c) depends on k\_tiles.
+\item (e) Write the core of the simulator code.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} Start with k = 0.
+Iteration k uses stage k mod S, which is the remainder after division by S. For k = 0 and S = 3, the stage is 0.
+
+The consumer parity flips once for each full lap of S iterations.
+So it equals $\lfloor k / S \rfloor \bmod 2$, where $\lfloor \cdot \rfloor$ means rounding down.
+The producer parity is the opposite bit, $(\lfloor k / S \rfloor \bmod 2) \oplus 1$.
+
+Now check one row with S = 3.
+Take k = 5.
+
+The stage is 5 mod 3 = 2, and floor(5 / 3) = 1.
+Its parity is 1 mod 2 = 1, so the consumer parity is 1 and the producer parity is 0.
+
+The table applies the same rule for every k from 0 to 6.
+The producer starts with parity 1 because every stage starts empty, and part (b) explains why.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrrr}
+\toprule
+\textbf{k} & \textbf{0} & \textbf{1} & \textbf{2} & \textbf{3} & \textbf{4} & \textbf{5} & \textbf{6} \\
+\midrule
+stage & 0 & 1 & 2 & 0 & 1 & 2 & 0 \\
+consumer parity (full) & 0 & 0 & 0 & 1 & 1 & 1 & 0 \\
+producer parity (empty) & 1 & 1 & 1 & 0 & 0 & 0 & 1 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{(b)} Report (a) hangs at once, so look at the first event.
+This is the producer’s first wait on empty, and assume it uses parity 0.
+
+A new barrier has phase bit 0.
+\texttt{try\_wait(0)} returns true only when the bit is not 0, so here it returns false.
+The producer cannot fill the first stage.
+
+The consumer waits on the full barrier, so it cannot move either.
+The two sides wait for each other.
+This is a \textbf{deadlock}, a state where neither side can move.
+
+The correct start is producer parity 1.
+On a new barrier, \texttt{try\_wait(1)} returns true, because 0 is not 1, so the first lap passes at once.
+
+The simulation with S = 4 and 10 tiles confirms this.
+With producer parity 0, it issues 0 tiles and consumes 0 tiles, then hangs.
+With producer parity 1, it consumes all 10 tiles.
+
+\textbf{(c)} Report (b) is a consumer that starts with parity 1 on the full barrier.
+On a new barrier, \texttt{try\_wait(1)} returns true, because 0 is not 1.
+So the consumer passes even though no data has arrived.
+
+What happens next depends on which side runs first.
+A \textbf{race} means that two sides use the same data in an unsafe order.
+Here, the consumer reads before tile 0 is filled.
+
+\textbf{If the consumer runs first:} it passes stage 0, which is still empty, and reads garbage.
+The simulation result is a \textbf{race} with 0 tiles consumed.
+
+\textbf{If the producer runs first:} the producer fills all four stages (tiles 0 to 3).
+Each full barrier ends its phase 0, so its bit becomes 1.
+
+Now the consumer’s parity 1 gives false, because the bit is 1 and the parity is 1.
+So the consumer waits.
+The producer then tries to reuse stage 0 for tile 4 and waits on empty[0] with parity 0.
+
+The consumer has released nothing, so that wait is false.
+Both sides are blocked.
+The simulation result is a \textbf{deadlock with 4 tiles issued and 0 consumed}.
+
+So the bug is one parity error.
+Depending on the order in which the two sides run, it shows up as garbage values or as a hang.
+This explains why the reports say “sometimes”.
+
+\textbf{(d)} Start with S = 2 and k\_tiles = 3.
+The first output tile runs iterations k = 0, 1, and 2, which use stages 0, 1, and 0.
+
+Full[0] completed two phases (for k = 0 and k = 2), so its bit is 0.
+Full[1] completed one phase, so its bit is 1.
+
+The key point is that a new PipelineState does not reset the phase bit of a barrier.
+The bit shows only whether the barrier has completed an odd or an even number of phases.
+So count the phases that each stage completed during the first output tile.
+
+The second output tile creates the consumer state again as \{index 0, parity 0\}.
+
+For k = 0 it waits on full[0] (bit 0) with parity 0.
+Bit 0 equals parity 0, so the wait returns false and the consumer waits for data.
+This is correct.
+
+For k = 1 it waits on full[1] (bit 1) with parity 0.
+Because 1 is not equal to 0, the wait returns \textbf{true before any new data arrives.
+That is a race.}
+
+If the state had been carried over, its parity would be 1.
+Then 1 equals 1, the wait returns false, and the consumer waits correctly.
+
+The simulation shows the race after \textbf{4 tiles are consumed}: three from the first output tile and one from k = 0 of the second.
+
+The bug stays hidden only when every stage completes an even number of phases in the first output tile.
+Then every bit returns to 0, which matches a fresh state.
+
+If k\_tiles is not a multiple of S, the early stages are used one more time than the later stages, so their bits differ.
+Even when k\_tiles is a multiple of S, the bits stay at 1 if k\_tiles / S is odd.
+
+So every stage gets an even count only when k\_tiles is a multiple of 2S. The simulation results agree with these rules.
+
+\begin{itemize}
+\item S = 2 and k\_tiles = 4 is correct.
+Each stage is used twice, so every bit returns to 0.
+It consumes 8 tiles.
+\item S = 2 and k\_tiles = 2 races after 2 tiles, because each stage is used once.
+\item S = 4 and k\_tiles = 4 also races after 4 tiles, because each stage is used once.
+\end{itemize}
+
+Being a multiple of S is not enough.
+A single output tile is safe for any S, because no reset happens.
+For example, S = 2, k\_tiles = 3, and one output tile consumes all 3 tiles correctly.
+
+\textbf{(e)} The simulator is one loop.
+Each round, the producer tries one step, and then the consumer tries one step.
+A step happens only when its barrier test passes.
+
+The producer waits on empty.
+When that wait passes, it arrives on full, delivers its bytes, and moves its index forward.
+The consumer waits on full.
+When that wait passes, it checks that the stage holds data, and then it releases the stage.
+
+If the consumer passes a stage that has no data yet, the simulator reports a race.
+
+When the index reaches S, it returns to 0 and flips the phase.
+This is the \texttt{state.advance()} rule from section~\ref{ch07:pipelinestate-and-why-the-producer-s}.
+The run below first uses producer parity 1, which is correct.
+Then it uses producer parity 0, which reproduces report (a).
+
+\begin{lstlisting}[language=Python,title={Simulator (plain Python, runs as is)}]
+class MBarrier:
+    def __init__(self, count):
+        self.expected = self.pending = count; self.tx = 0; self.phase = 0
+    def _maybe_complete(self):
+        if self.pending == 0 and self.tx == 0:     # thread condition AND byte condition
+            self.phase += 1; self.pending = self.expected   # automatic re-arm
+    def arrive_expect_tx(self, n): self.tx += n; self.pending -= 1; self._maybe_complete()
+    def complete_tx(self, n):      self.tx -= n;  self._maybe_complete()
+    def arrive(self):              self.pending -= 1; self._maybe_complete()
+    def try_wait_parity(self, p):  return (self.phase & 1) != p
+
+def advance(st, S):                                  # PipelineState.advance()
+    st["idx"] += 1; st["count"] += 1
+    if st["idx"] == S:
+        st["idx"], st["phase"] = 0, st["phase"] ^ 1
+
+def run(S, ntiles, producer_parity):
+    full  = [MBarrier(1) for _ in range(S)]
+    empty = [MBarrier(1) for _ in range(S)]
+    filled = [False] * S
+    p = {"idx": 0, "phase": producer_parity, "count": 0}
+    c = {"idx": 0, "phase": 0, "count": 0}
+    while True:
+        moved = False
+        i, ph = p["idx"], p["phase"]
+        if p["count"] < ntiles and empty[i].try_wait_parity(ph):
+            full[i].arrive_expect_tx(1); full[i].complete_tx(1)   # arrival plus the 1-byte transaction
+            filled[i] = True
+            advance(p, S); moved = True
+        i, ph = c["idx"], c["phase"]
+        if c["count"] < ntiles and full[i].try_wait_parity(ph):
+            if not filled[i]:
+                return f"race after {c['count']} tiles consumed"
+            filled[i] = False
+            empty[i].arrive()
+            advance(c, S); moved = True
+        if c["count"] == ntiles:
+            return f"all {ntiles} tiles consumed"
+        if not moved:
+            return f"hang: {p['count']} issued, {c['count']} consumed"
+
+print(run(S=4, ntiles=10, producer_parity=1))   # correct run
+print(run(S=4, ntiles=10, producer_parity=0))   # fault run: report (a)
+\end{lstlisting}
+
+\begin{lstlisting}[title={Output}]
+all 10 tiles consumed
+hang: 0 issued, 0 consumed
+\end{lstlisting}
+
+\textbf{Common wrong path.} Some readers treat the hang and the garbage value as two different bugs and fix them separately.
+But one parity violation can cause both, and the timing decides which one you see.
+
+Check the initial parity state first, with the table in (a).
+
+Another wrong conclusion is that “k\_tiles = 4 passed, so the reset is fine.” A passing test is not proof.
+See the fifth step of the debugging method in section~\ref{ch07:failures}.
+
+\end{solution}
+\end{practice}
+
+\begin{practice}{4}{Four stages are not enough: choose the tile with the SMEM budget and Little’s law}
+\label{ch07:p05}
+
+You design a GEMM kernel (general matrix multiplication) with BF16 inputs.
+The tile is bM = 128, bN = 256, and bK = 64. bM, bN, and bK are the tile sizes along the M, N, and K dimensions.
+
+The kernel must also keep 32,768 B of SMEM (shared memory on each SM) for the epilogue.
+The epilogue is the last step, which writes the results out.
+
+The budget per CTA is 227 KiB (232,448 B) on B300.
+This is the opt-in maximum from section~\ref{ch07:fitting-the-smem-budget}, the largest SMEM that you can request.
+
+A profile gives two abstract times, in units. $t_{\text{load}} = 1,800$ units is the time to load one stage. $t_{\text{mma}} = 500$ units is the time for one MMA (matrix multiply-accumulate) on the Tensor Cores.
+
+There are $N = 64$ K tiles, and $t_{\text{xfer}} = 0$. $t_{\text{xfer}}$ is the transfer gap between tiles (section~\ref{ch07:timing-model}).
+These are example profile values.
+
+Answer these five parts.
+
+\begin{itemize}
+\item (a) How many bytes does one stage use, and how many stages does SMEM allow?
+Can you have 5 stages if the epilogue uses 0 bytes?
+\item (b) What is $S_{\text{min}}$?
+Find the total time for S = 1 to 6, and the Tensor Core utilization for S = 4 and S = 5.
+\item (c) Suppose $b_K = 32$ (stage 24,576 B, $t_{\text{load}} = 1,700$, $t_{\text{mma}} = 250$, and $N = 128$).
+What changes?
+\item (d) Which design do you recommend, and which assumption is weak?
+\item (e) Write the code.
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} This part finds the upper limit on the stage count, which the SMEM budget sets.
+A stage is one buffer slot in the pipeline, and each slot holds one A tile and one B tile.
+Start by counting the bytes in one stage.
+
+The A tile is bM x bK x 2 B = 128 x 64 x 2 B = \textbf{16,384 B}, because one BF16 element is 2 B.
+
+The B tile is bN x bK x 2 B = 256 x 64 x 2 B = \textbf{32,768 B}.
+One stage is 16,384 + 32,768 = \textbf{49,152 B}.
+
+The CTA can use 227 KiB = 227 x 1,024 B = 232,448 B of SMEM (section~\ref{ch07:fitting-the-smem-budget}).
+The epilogue keeps 32,768 B, so 232,448 - 32,768 = 199,680 B is left for stages.
+
+199,680 B / (49,152 B/stage) = 4.06 stages.
+Only whole stages are possible, so the maximum is \textbf{4 stages}.
+
+Five stages need 5 x 49,152 B = \textbf{245,760 B}.
+Even with a 0 B epilogue, that is more than 232,448 B, so 5 stages are \textbf{not possible}.
+
+\textbf{(b)} This part asks for the lower limit, $S_{\text{min}}$.
+A load takes 1,800 units and one MMA takes 500 units, so the stages must hide the load time.
+Hiding means that other stages keep the Tensor Cores busy while one load is still on its way.
+
+The Little’s law formula in section~\ref{ch07:derivation-of-the-minimum-stage-coun} gives this limit.
+It divides the time that one stage is busy by the time between tiles.
+Busy means the time from issue (the start of the load) to release (when the consumer frees the stage).
+
+Because $t_{\text{xfer}} = 0$, the time between tiles is $t_{\text{mma}}$.
+
+$S_{\min} = \lceil (t_{\text{load}} + t_{\text{mma}}) / \max(t_{\text{mma}}, t_{\text{xfer}}) \rceil$ = ceiling((1,800 + 500) units / max(500, 0) units per tile) = ceiling(2,300 / 500) = ceiling(4.6) = \textbf{5 stages}.
+
+Next, find the total time for each S, with N = 64 tiles.
+The result has two cases: enough stages, or too few.
+
+With S = 5 or more, the first tile arrives at 1,800 units.
+From then on, the Tensor Cores run one MMA after another, 500 units each.
+So the total is 1,800 + 64 tiles x 500 units per tile = 1,800 + 32,000 = \textbf{33,800 units}.
+
+That is the lower bound from section~\ref{ch07:derivation-of-the-minimum-stage-coun}, and S = 5 and S = 6 both reach it.
+
+With S = 1 to 4, there are too few stages, so the producer waits for a slot.
+Tile k can issue only after tile k - S finishes its MMA.
+
+For $S \le 4$, the MMAs of the other slots take at most $S \times 500 \le 2,000$ units, which is less than 2,300 units.
+So the MMA of tile k - 1 is always finished when tile k arrives.
+
+So tile k starts its MMA (500 units) as soon as it arrives.
+The recurrence is $\text{done}_k = \text{done}_{k-S} + t_{\text{load}} + t_{\text{mma}} = \text{done}_{k-S} + 1,800 + 500 = \text{done}_{k-S} + 2,300$ units.
+
+Each time a slot is reused, which is every S tiles, the time grows by exactly 2,300 units.
+
+Look at the first lap.
+Tiles 0 to S - 1 all issue at t = 0 and arrive at t = 1,800 units.
+
+So the MMA of tile k ends at 1,800 + (k + 1) x 500 = 2,300 + 500k units.
+
+For k = 0, 1, 2, and 3, the ends are 2,300, 2,800, 3,300, and 3,800 units.
+
+Tiles are numbered 0 to 63, so the last tile is k = 63.
+Its position in the first lap is 63 mod S, and then it goes through floor(63 / S) more laps of 2,300 units each.
+
+The total time is $2,300 + 500 (63 \bmod S) + 2,300 \lfloor 63 / S \rfloor$ units.
+
+\begin{tablewrap}
+\begin{tabular}{llllr}
+\toprule
+\textbf{S} & \textbf{floor(63 / S)} & \textbf{63 mod S} & \textbf{Calculation (units)} & \textbf{Total time (units)} \\
+\midrule
+1 & 63 & 0 & 2,300 + 0 + 2,300 x 63 & 147,200 \\
+2 & 31 & 1 & 2,300 + 500 + 2,300 x 31 & 74,100 \\
+3 & 21 & 0 & 2,300 + 0 + 2,300 x 21 & 50,600 \\
+4 & 15 & 3 & 2,300 + 1,500 + 2,300 x 15 & 38,300 \\
+5 & not used & not used & Lower bound: 1,800 + 64 x 500 & 33,800 \\
+6 & not used & not used & Same as the lower bound & 33,800 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The totals for S = 1 to 6 are \textbf{147,200 / 74,100 / 50,600 / 38,300 / 33,800 / 33,800} units.
+
+Tensor Core utilization is the time that the Tensor Cores are busy, divided by the total time.
+Start with the busy time.
+The Tensor Cores run 64 MMAs of 500 units each, so they are busy for 64 x 500 = 32,000 units.
+
+For S = 4, the value is 32,000 / 38,300 = \textbf{83.6\%}.
+For S = 5, it is 32,000 / 33,800 = \textbf{94.7\%}.
+
+The SMEM limit (4) is one less than $S_{\text{min}}$ (5).
+So the total time for S = 4 is 38,300 / 33,800 = 1.133 times the time for S = 5, or about 13.3\% longer.
+
+\textbf{(c)} This part sets bK = 32, and a smaller bK makes each stage smaller.
+The stage size is (bM x bK + bN x bK) x 2 B = (128 x 32 + 256 x 32) x 2 B = (4,096 + 8,192) x 2 B = \textbf{24,576 B}.
+
+The maximum is 199,680 B / (24,576 B/stage) = 8.13, which rounds down to \textbf{8 stages}.
+
+With the new times, $S_{\text{min}}$ = ceiling((1,700 + 250) / 250) = ceiling(1,950 / 250) = ceiling(7.8) = \textbf{8}.
+This matches the budget of 8 stages exactly.
+
+With N = 128 and S = 8, the total is at the lower bound.
+
+The sum is 1,700 + 128 x 250 = 1,700 + 32,000 = \textbf{33,700 units}.
+
+Check S = 7 with the lap method from (b).
+Tiles are numbered from 0, so the last tile is 127 (N - 1).
+One lap takes 1,950 units, and floor(127 / 7) = 18 with 127 mod 7 = 1.
+
+The total has three parts: the first lap (1,950 units), one more tile inside that lap (250 units), and 18 more laps (1,950 units each).
+So the total is 1,950 + 250 x 1 + 1,950 x 18 = 1,950 + 250 + 35,100 = \textbf{37,300 units}.
+That is more than the 33,700 units for S = 8, so 8 stages are needed.
+
+\textbf{(d)} The model alone favors bK = 32 with S = 8.
+Its lower bound of 33,700 units is less than the 38,300 units for bK = 64 with S = 4.
+The two totals use different tile counts (N = 128 and N = 64), so the comparison is rough.
+
+But the times in (c), $t_{\text{load}} = 1,700$ and $t_{\text{mma}} = 250$, are \emph{assumptions}.
+In practice, three things change.
+
+\begin{itemize}
+\item The number of TMA requests doubles.
+\item The barrier operations double.
+\item An MMA on a short K tile can be less efficient.
+\end{itemize}
+
+Recommend this plan.
+Use bK = 32 with S = 8 as a candidate, and bK = 64 with S = 4 as the baseline.
+
+Measure both with Nsight Compute, as section~\ref{ch07:derivation-of-the-minimum-stage-coun} advises (“only when profiling confirms it”).
+Shrinking bN to reduce the bytes per stage is another candidate.
+
+The weak assumption is the two time values in (c).
+
+\textbf{(e)} The code has two functions.
+The first, s\_min, is the formula from (b).
+The second, pipeline\_time, runs the recurrence of section~\ref{ch07:timing-model} for each tile.
+
+For each tile, it finds when the slot frees up, when the data arrives, and when the MMA ends.
+It returns the end time of the last MMA.
+
+The code gives the same values as the tables in (b) and (c).
+
+For the hand example of section~\ref{ch07:timing-model} (6 tiles, $t_{\text{load}} = 8$, $t_{\text{mma}} = 2$), it gives 60, 32, 24, 22, 20, and 20 for $S = 1$ to $6$.
+
+\begin{lstlisting}[language=Python,title={Reference code (excerpt)}]
+import math
+def s_min(t_load, t_mma, t_xfer=0):
+    return math.ceil((t_load + t_mma) / max(t_mma, t_xfer))
+
+def pipeline_time(n, s, t_load, t_mma, t_xfer=0):
+    start, arrive, done = [0]*n, [0]*n, [0]*n
+    for k in range(n):
+        free = done[k - s] if k >= s else 0                  # when the slot frees up
+        start[k] = max(start[k-1] if k else 0, free)
+        arrive[k] = max(start[k] + t_load, (arrive[k-1] + t_xfer) if k else 0)
+        done[k] = max(arrive[k], done[k-1] if k else 0) + t_mma
+    return done[-1]
+\end{lstlisting}
+
+\textbf{Common wrong path.} A common mistake is to see $S_{\text{min}}$ = 5 and choose 5 stages without checking the SMEM budget.
+
+$S_{\text{min}}$ is a lower limit, and the budget is an upper limit.
+When they conflict, you must change the tile or accept the slower total from (b).
+
+\end{solution}
+\end{practice}
+
+\begin{practice}{5}{Persistent kernel design review: wave efficiency, grid size, and the cluster empty count}
+\label{ch07:p07}
+
+You review a persistent kernel for NVIDIA B300.
+A persistent kernel starts about one CTA per SM, and each CTA loops over many output tiles.
+
+The device has 148 SMs (measured in Chapter 1), and the output tile is 128 x 256.
+
+The design document says the following:
+
+\begin{itemize}
+\item The grid, which is the number of CTAs in the launch, equals the SM count.
+\item The cluster is 2 x 1.
+A cluster is a group of CTAs that run together.
+\item There are two consumer warpgroups.
+\item The empty barrier count equals the number of consumer warpgroups (2).
+\end{itemize}
+
+Answer these four parts.
+
+\begin{itemize}
+\item (a) Find the number of tiles, the number of waves, and the efficiency for a 4096 x 4096 output and for a 1920 x 4096 output on B300.
+\item (b) What is the correct empty count for cluster 2 x 1 with two consumer warpgroups?
+What problem does the document’s value (2) cause?
+What is the count for a 2 x 2 cluster?
+\item (c) The grid must be a multiple of the cluster size.
+What grid do you get for clusters of 2, 4, and 8 SMs on B300?
+\item (d) What do you do about a shape with low efficiency?
+\end{itemize}
+
+\begin{solution}
+\textbf{(a)} This part asks for wave efficiency, which shows how much of the last wave is empty (section~\ref{ch07:persistent}).
+A wave is one round in which each SM takes one tile.
+Take the 4096 x 4096 output on 148 SMs first.
+
+Use three formulas.
+Ceiling means rounding up.
+
+The number of tiles is $N_{\text{tiles}} = \lceil M / b_M \rceil \lceil N / b_N \rceil$.
+The number of waves is $N_{\text{waves}} = \lceil N_{\text{tiles}} / N_{\text{SM}} \rceil$.
+The efficiency is $\eta_{\text{wave}} = N_{\text{tiles}} / (N_{\text{waves}} N_{\text{SM}})$.
+
+\textbf{4096 x 4096 on B300 (148 SMs):} 4,096 / 128 = 32 and 4,096 / 256 = 16, so there are 32 x 16 = \textbf{512 tiles}.
+
+512 tiles / 148 SMs = 3.46, which rounds up to \textbf{4 waves}.
+The 4 waves have 4 x 148 = 592 slots, and 512 of them are used.
+
+The efficiency is 512 / 592 = \textbf{86.5\%}.
+
+\textbf{1920 x 4096 on B300 (148 SMs):} 1,920 / 128 = 15, which is exact. 4,096 / 256 = 16.
+So there are 15 x 16 = \textbf{240 tiles}.
+
+240 / 148 = 1.62, which rounds up to \textbf{2 waves}.
+The 2 waves have 2 x 148 = 296 slots, and 240 of them are used.
+
+The efficiency is 240 / 296 = \textbf{81.1\%}.
+
+The SM count changes the efficiency of the same shape.
+So measure the efficiency on the device that you use.
+
+\textbf{(b)} This part asks for the empty count of a 2 x 1 cluster.
+The design document sets it to 2.
+To check that value, first find who releases a stage.
+
+The empty barrier count is the number of arrivals that the barrier waits for before a stage can be reused.
+It must equal the number of parties that release the stage (section~\ref{ch07:why-we-need-two-barriers}), where a party is a thread or a group that arrives.
+
+With a cluster, the CTAs in the same row and the same column as the current CTA also release the stage.
+So the count is $(C_x + C_y - 1) \cdot N_{\text{cons,WG}}$.
+
+The “- 1” is there because the CTA itself belongs to both its row and its column, so it is counted once less (section~\ref{ch07:cluster}).
+
+For a 2 x 1 cluster with two consumer warpgroups, the count is (2 + 1 - 1) x 2 = \textbf{4}.
+The document’s value of 2 is less than the 4 real releasers.
+
+This causes a silent wrong result.
+The phase of empty[s] ends when only 2 of the 4 releases arrive.
+A consumer in another CTA can still be reading the stage when the producer overwrites it.
+
+The 2 late arrivals then count toward the next phase, so the errors add up over time.
+
+If the count is larger than the real releases, the phase never ends in the second lap, and the kernel hangs.
+For example, section~\ref{ch07:why-we-need-two-barriers} uses a count of 3 with two consumer warpgroups, and that kernel hangs.
+
+In both cases, the rule is the same.
+The init count must equal the number of parties that actually arrive.
+
+A 2 x 2 cluster gives (2 + 2 - 1) x 2 = \textbf{6}.
+
+A single 1 x 1 cluster is different.
+Here the count is the number of consumer \emph{threads}, because every consumer thread arrives.
+
+Two consumer warpgroups have 2 x 128 = \textbf{256} threads when \texttt{CooperativeGroup(Agent.Thread, 256)} counts every consumer thread (section~\ref{ch07:why-we-need-two-barriers}).
+
+\textbf{(c)} This part finds the grid.
+The grid must be a multiple of the cluster size.
+
+So find the largest multiple of the cluster size that does not exceed the SM count.
+The formula is $N_{\text{SM}} - (N_{\text{SM}} \bmod C)$.
+
+148 SMs with cluster 2: 148 mod 2 = 0, so the grid is \textbf{148} (74 clusters).
+
+148 SMs with cluster 4: 148 mod 4 = 0, so the grid is \textbf{148} (37 clusters).
+
+148 SMs with cluster 8: 148 mod 8 = 4, so the grid is 148 - 4 = \textbf{144} (18 clusters), and 4 SMs stay idle.
+
+Real GPUs can also run fewer active clusters than the grid suggests, because of how SMs are grouped inside GPCs.
+Check the number of active clusters with \texttt{HardwareInfo().get\_max\_active\_clusters(cluster\_size)} (section~\ref{ch07:cluster}).
+
+\textbf{(d)} This part asks what to do when the tile count does not fill the last wave.
+A persistent kernel alone cannot fill the last wave in that case.
+There are three candidates.
+
+\begin{itemize}
+\item Stream-K splits the work along K across SMs.
+\item Smaller tiles raise the tile count, which lowers the empty share in the last wave.
+But they reuse less SMEM (section~\ref{ch07:persistent}).
+\item Another option is to choose the tile size for the problem shape.
+\end{itemize}
+
+Start with the measurement: efficiency = tiles / (waves x SM count).
+
+\textbf{Common wrong path.} A common mistake is to think that grid = SM count is always the best choice.
+The grid must be a multiple of the cluster size, or the launch fails.
+
+Another mistake is to use the consumer count as the empty count in all cases.
+With clusters, the count also includes the peer CTAs in the same row and column.
+
+\end{solution}
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch07:summary}
+
+Every asynchronous pipeline invariant comes down to exact hardware accounting:
+\begin{itemize}
+\item \textbf{Copies and completion:} Unlike Ampere \texttt{cp.async} (per-thread addresses + \texttt{arch.sync\_threads()}), one elected thread (\texttt{with arch.elect\_one():}) issues 2D–5D TMA tile transfers via \texttt{make\_tiled\_tma\_atom} + \texttt{tma\_partition}, while hardware decrements \texttt{mbarrier} \texttt{tx-count} in bytes and flips the 1-bit generation phase when $\text{pending} = 0 \land \text{tx} = 0$.
+\item \textbf{Ring parity and depth:} At step $k$, stage $k \bmod S$ pairs consumer parity $\lfloor k / S \rfloor \bmod 2$ on \texttt{full} with opposite producer parity on \texttt{empty} (keeping waiters $\le 1$ generation behind), sized to $S_{\min} = \lceil (t_{\text{load}} + t_{\text{mma}}) / \max(t_{\text{mma}}, t_{\text{xfer}}) \rceil$ within B300’s 227 KiB/CTA SMEM limit.
+\item \textbf{Specialization, persistence, and clusters:} \texttt{arch.warpgroup\_reg\_dealloc(40)} and \texttt{warpgroup\_reg\_alloc(232)} shift registers from TMA producers to MMA consumers ($64,512 \le 65,536$ regs/SM); persistent schedulers launch $\le 148$ CTAs once (leaving wave tails to Stream-K); and $x \times y$ cluster multicast scales \texttt{empty} arrivals to $(x + y - 1) \cdot \text{WG}$.
+\end{itemize}
+
+\begin{callout}{Bridge to the next chapter}
+\textbf{\xref{ch08}{Chapter 9}} moves to Blackwell (SM100/SM103): \texttt{tcgen05.mma} replaces register-heavy WGMMA with dedicated \textbf{Tensor Memory (TMEM)}, single-thread MMA issue, and 2-CTA collaborative MMA (\texttt{CtaGroup.TWO})—adding a second \texttt{mbarrier} phase-flip ring (\texttt{PipelineTmaUmma}) between \texttt{tcgen05} and the epilogue before \textbf{\xref{ch09:memory-bound}{Chapter 11}} applies both to FlashAttention-3 and -4.
+\end{callout}
+
+\section{Further reading}\label{ch07:further}
+
+\begin{refcards}
+\refcard{https://research.colfax-intl.com/tutorial-hopper-tma/}{Colfax Research}{Hopper TMA tutorial}{Shows make\_tma\_copy, expect\_tx, the wait on phase 0, and the multicast mask in real CuTe code.
+Use it to check the TMA flow of section~\ref{ch07:tma}.}
+\refcard{https://docs.nvidia.com/cuda/parallel-thread-execution/index.html}{NVIDIA}{PTX ISA}{It defines the mbarrier phase and tx-count rules, the valid range of try\_wait.parity, and the rules for cp.async.bulk.tensor and setmaxnreg.
+Every meaning rule in section~\ref{ch07:mbarrier} comes from this document.}
+\refcard{https://docs.nvidia.com/cuda/hopper-tuning-guide/index.html}{NVIDIA}{Hopper Tuning Guide}{Check this chapter’s hardware numbers against the official guide: 228 KiB/SM of shared memory (227 KiB/CTA opt-in), the 65,536-register file (256 KiB/SM), cluster sizes of 8 and 16, and the DSMEM alignment advice.}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/index.html}{NVIDIA}{CUDA C++ Programming Guide}{It has the chapters on asynchronous barriers, pipelines, and asynchronous data copies (LDGSTS, tensor maps, and proxy fences).
+These give the official definitions from cp.async to TMA.}
+\refcard{https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/}{NVIDIA Technical Blog}{NVIDIA Hopper Architecture In-Depth}{It explains from the designer’s view why TMA, the transaction barrier, clusters, and DSMEM came together.
+It gives the background for sections 1 and 9.}
+\refcard{https://github.com/NVIDIA/cutlass}{NVIDIA}{CUTLASS \& CuTe DSL (GitHub)}{Contains \texttt{cutlass.pipeline.PipelineTmaAsync}, \texttt{cutlass.cute.nvgpu.cpasync}, and the reference warp-specialized and ping-pong kernels used in sections 4, 5, and 7.}
+\refcard{https://research.colfax-intl.com/cutlass-tutorial-wgmma-hopper/}{Colfax Research}{CUTLASS Tutorial: WGMMA on Hopper}{It explains what the consumer of this chapter does: warpgroup MMA, the SMEM descriptor, and the fence.
+It shows why a stage is released only after \texttt{warpgroup.wait\_group}.}
+\refcard{https://arxiv.org/abs/2407.08608}{Dao-AILab · Colfax · NVIDIA and others}{FlashAttention-3 (paper)}{It applies warp specialization, setmaxnreg, and ping-pong scheduling to attention.
+Its ablation on H100 reports 661, 582, and 570 TFLOP/s for three configurations (Table 2).
+This links the present chapter to \xref{ch09:memory-bound}{Chapter 11}.}
+\refcard{https://github.com/Dao-AILab/flash-attention/tree/main/hopper}{Dao-AILab}{flash-attention: hopper/ directory}{It is the real Hopper kernel source of FA3.
+It shows how several mbarrier pipelines and warpgroup roles look in production code.}
+\end{refcards}
+

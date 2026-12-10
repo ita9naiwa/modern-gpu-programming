@@ -1,0 +1,179 @@
+// $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k5_tilelang_elementwise_add.cubin
+	.target	sm_103a
+
+	.elftype	@"ET_EXEC"
+
+
+//--------------------- .text.elementwise_add_kernel --------------------------
+	.section	.text.elementwise_add_kernel,"ax",@progbits
+	.align	128
+        .global         elementwise_add_kernel
+        .type           elementwise_add_kernel,@function
+        .size           elementwise_add_kernel,(.L_x_4 - elementwise_add_kernel)
+        .other          elementwise_add_kernel,@"STO_CUDA_ENTRY STV_DEFAULT"
+elementwise_add_kernel:
+.text.elementwise_add_kernel:
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 21
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/intrin.h", line 116
+        /*0010*/                   S2R R0, SR_TID.X ;
+        /*0020*/                   S2UR UR5, SR_CTAID.X ;
+        /*0030*/                   LDCU.64 UR6, c[0x0][0x358] ;
+        /*0040*/                   S2UR UR8, SR_CTAID.Y ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0050*/                   LDC.64 R2, c[0x0][0x380] ;
+        /*0060*/                   LDC.64 R20, c[0x0][0x388] ;
+        /*0070*/                   USHF.L.U32 UR5, UR5, 0x5, URZ ;
+        /*0080*/                   IMAD.SHL.U32 R4, R0, 0x80, RZ ;
+        /*0090*/                   ULEA UR4, UR8, UR5, 0xf ;
+        /*00a0*/                   IMAD.SHL.U32 R5, R0, 0x4, RZ ;
+        /*00b0*/                   LOP3.LUT R4, R4, 0x3c00, RZ, 0xc0, !PT ;
+        /*00c0*/                   LOP3.LUT R5, R5, 0x1c, RZ, 0xc0, !PT ;
+        /*00d0*/                   IADD3 R5, PT, PT, R5, UR4, R4 ;
+        /*00e0*/                   IMAD.WIDE.U32 R2, R5, 0x4, R2 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 36
+        /*00f0*/                   IMAD.WIDE.U32 R20, R5, 0x4, R20 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0100*/                   LDG.E.128.CONSTANT R16, desc[UR6][R2.64] ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 36
+        /*0110*/                   LDG.E.128.CONSTANT R12, desc[UR6][R20.64] ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0120*/                   LDG.E.128.CONSTANT R8, desc[UR6][R2.64+0x10000] ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 36
+        /*0130*/                   LDG.E.128.CONSTANT R4, desc[UR6][R20.64+0x10000] ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/cutlass/include/cute/arch/cluster_sm90.hpp", line 188
+        /*0140*/                   ELECT P1, URZ, PT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/intrin.h", line 116
+        /*0150*/                   LOP3.LUT P0, RZ, R0.reuse, 0x3e0, RZ, 0xc0, !PT ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0160*/                   S2UR UR6, SR_CgaCtaId ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/intrin.h", line 116
+        /*0170*/                   PLOP3.LUT P1, PT, P0, P1, PT, 0xf2, 0x2f ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0180*/                   IMAD.SHL.U32 R3, R0, 0x10, RZ ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 47
+        /*0190*/                   SHF.R.U32.HI R21, RZ, 0x1, R0 ;
+        /*01a0*/                   LEA.HI R21, R0, R21, RZ, 0x1c ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 571
+        /*01b0*/              @!P1 LDC.64 R22, c[0x0][0x348] ;
+.L_x_1:
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*01c0*/                   VOTEU.ALL UP0, P1 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*01d0*/                   IMAD.SHL.U32 R21, R21, 0x20, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*01e0*/              @!P1 IADD3 R22, P0, PT, R22, 0x80, RZ ;
+        /*01f0*/              @!P1 R2UR UR4, R22 ;
+        /*0200*/              @!P1 IMAD.X R23, RZ, RZ, R23, P0 ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/intrin.h", line 125
+        /*0210*/                   LOP3.LUT P0, RZ, R0, 0x60, RZ, 0xc0, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*0220*/              @!P1 R2UR UR7, R23 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 47
+        /*0230*/                   SHF.R.U32.HI R23, RZ, 0x2, R0 ;
+        /*0240*/                   LEA.HI R23, R0, R23, RZ, 0x1b ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*0250*/                   IMAD.U32 R22, RZ, RZ, UR4 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0260*/                   UMOV UR4, 0x400 ;
+        /*0270*/                   ULEA UR4, UR6, UR4, 0x18 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*0280*/                   IMAD.SHL.U32 R23, R23, 0x40, RZ ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*0290*/              @!P1 R2UR UR10, R22 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*02a0*/                   LOP3.LUT R2, R23, 0x40, RZ, 0xc0, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*02b0*/                   IMAD.U32 R23, RZ, RZ, UR7 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*02c0*/                   LOP3.LUT R20, R2, 0x780, R3, 0xf8, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*02d0*/              @!P1 R2UR UR11, R23 ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/cutlass/include/cute/arch/cluster_sm90.hpp", line 188
+        /*02e0*/                   ELECT P1, URZ, PT ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 47
+        /*02f0*/                   LEA.HI R2, R0, R0, RZ, 0x1d ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*0300*/                   LOP3.LUT R20, R20, 0x20, R21, 0xf8, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/intrin.h", line 125
+        /*0310*/                   PLOP3.LUT P0, PT, P0, P1, PT, 0xf2, 0x2f ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*0320*/                   IMAD.SHL.U32 R21, R2, 0x10, RZ ;
+        /*0330*/                   LOP3.LUT R0, R20, 0x10, R21, 0xf8, !PT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 572
+        /*0340*/                   @!UP0 UTMACCTL.PF [UR10] ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0350*/                   STS.128 [R3+UR4], R16 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 36
+        /*0360*/                   STS.128 [R3+UR4+0x1000], R12 ;
+	//## File "$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/../include/crt/sm_100_rt.hpp", line 121
+        /*0370*/                   FADD2 R20, R16.F32x2.HI_LO, R12.F32x2.HI_LO ;
+        /*0380*/                   FADD2 R22, R18.F32x2.HI_LO, R14.F32x2.HI_LO ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 32
+        /*0390*/                   STS.128 [R3+UR4+0x800], R8 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 36
+        /*03a0*/                   STS.128 [R3+UR4+0x1800], R4 ;
+	//## File "$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/../include/crt/sm_100_rt.hpp", line 121
+        /*03b0*/                   FADD2 R24, R8.F32x2.HI_LO, R4.F32x2.HI_LO ;
+        /*03c0*/                   FADD2 R26, R10.F32x2.HI_LO, R6.F32x2.HI_LO ;
+        /*03d0*/                   IMAD.MOV.U32 R4, RZ, RZ, R20 ;
+        /*03e0*/                   IMAD.MOV.U32 R5, RZ, RZ, R21 ;
+        /*03f0*/                   IMAD.MOV.U32 R6, RZ, RZ, R22 ;
+        /*0400*/                   IMAD.MOV.U32 R7, RZ, RZ, R23 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 47
+        /*0410*/                   BAR.SYNC.DEFER_BLOCKING 0x0 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*0420*/                   STS.128 [R0+UR4], R4 ;
+	//## File "$T/v/lib/python3.13/site-packages/nvidia/cu13/bin/../include/crt/sm_100_rt.hpp", line 121
+        /*0430*/                   IMAD.MOV.U32 R4, RZ, RZ, R24 ;
+        /*0440*/                   IMAD.MOV.U32 R5, RZ, RZ, R25 ;
+        /*0450*/                   IMAD.MOV.U32 R6, RZ, RZ, R26 ;
+        /*0460*/                   IMAD.MOV.U32 R7, RZ, RZ, R27 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 50
+        /*0470*/                   STS.128 [R0+UR4+0x800], R4 ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 52
+        /*0480*/                   BAR.SYNC.DEFER_BLOCKING 0x0 ;
+.L_x_2:
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 53
+        /*0490*/               @P0 EXIT ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 438
+        /*04a0*/                   LDCU.64 UR6, c[0x0][0x348] ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/barrier.h", line 166
+        /*04b0*/                   MEMBAR.ALL.CTA ;
+        /*04c0*/                   FENCE.VIEW.ASYNC.S ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 440
+        /*04d0*/                   UMOV UR12, 0x0 ;
+        /*04e0*/                   UMOV UR13, 0x10000000 ;
+        /*04f0*/                   UIADD3 UR10, UP0, UPT, UR6, 0x80, URZ ;
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 55
+        /*0500*/                   USHF.L.U32 UR6, UR8, 0x5, URZ ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/copy_sm90.h", line 440
+        /*0510*/                   UIADD3.X UR11, UPT, UPT, URZ, UR7, URZ, UP0, !UPT ;
+        /*0520*/                   UTMASTG.2D [UR4], [UR10], desc[UR12] ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/barrier.h", line 175
+        /*0530*/                   UTMACMDFLUSH ;
+	//## File "$T/v/lib/python3.13/site-packages/tilelang/3rdparty/../src/tl_templates/cuda/barrier.h", line 180
+        /*0540*/                   DEPBAR.LE SB0, 0x0 ;
+.L_x_3:
+	//## File "/tmp/tmp6gj5ic1i/tvm_kernels.cu", line 59
+        /*0550*/                   EXIT ;
+.L_x_0:
+        /*0560*/                   BRA `(.L_x_0);
+        /*0570*/                   NOP;
+        /*0580*/                   NOP;
+        /*0590*/                   NOP;
+        /*05a0*/                   NOP;
+        /*05b0*/                   NOP;
+        /*05c0*/                   NOP;
+        /*05d0*/                   NOP;
+        /*05e0*/                   NOP;
+        /*05f0*/                   NOP;
+.L_x_4:
+
+
+//--------------------- SYMBOLS --------------------------
+
+	.type		.nv.reservedSmem.offset0,@object
+	.size		.nv.reservedSmem.offset0,0x4
+	.type		.nv.reservedSmem.cap,@object
+	.size		.nv.reservedSmem.cap,0x4

@@ -1,0 +1,113 @@
+	.target	sm_103
+
+	.elftype	@"ET_EXEC"
+
+
+//--------------------- .text._Z9vectorAddIfEvPKT_S2_PS0_i --------------------------
+	.section	.text._Z9vectorAddIfEvPKT_S2_PS0_i,"ax",@progbits
+	.align	128
+.text._Z9vectorAddIfEvPKT_S2_PS0_i:
+        .weak           _Z9vectorAddIfEvPKT_S2_PS0_i
+        .type           _Z9vectorAddIfEvPKT_S2_PS0_i,@function
+        .size           _Z9vectorAddIfEvPKT_S2_PS0_i,(.L_x_2 - _Z9vectorAddIfEvPKT_S2_PS0_i)
+        .other          _Z9vectorAddIfEvPKT_S2_PS0_i,@"STO_CUDA_ENTRY STV_DEFAULT"
+_Z9vectorAddIfEvPKT_S2_PS0_i:
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 7
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 9
+        /*0010*/                   S2R R9, SR_CTAID.X ;
+        /*0020*/                   LDCU UR4, c[0x0][0x360] ;
+        /*0030*/                   S2R R0, SR_TID.X ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 11
+        /*0040*/                   LDCU UR5, c[0x0][0x398] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 9
+        /*0050*/                   IMAD R9, R9, UR4, R0 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 11
+        /*0060*/                   ISETP.GE.AND P0, PT, R9, UR5, PT ;
+        /*0070*/               @P0 EXIT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 13
+        /*0080*/                   LDC.64 R2, c[0x0][0x380] ;
+        /*0090*/                   LDCU.64 UR4, c[0x0][0x358] ;
+        /*00a0*/                   LDC.64 R4, c[0x0][0x388] ;
+        /*00b0*/                   LDC.64 R6, c[0x0][0x390] ;
+        /*00c0*/                   IMAD.WIDE R2, R9, 0x4, R2 ;
+        /*00d0*/                   LDG.E R2, desc[UR4][R2.64] ;
+        /*00e0*/                   IMAD.WIDE R4, R9, 0x4, R4 ;
+        /*00f0*/                   LDG.E R5, desc[UR4][R4.64] ;
+        /*0100*/                   IMAD.WIDE R6, R9, 0x4, R6 ;
+        /*0110*/                   FADD R9, R2, R5 ;
+        /*0120*/                   STG.E desc[UR4][R6.64], R9 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 15
+        /*0130*/                   EXIT ;
+.L_x_0:
+        /*0140*/                   BRA `(.L_x_0);
+        /*0150*/                   NOP;
+        /*0160*/                   NOP;
+        /*0170*/                   NOP;
+        /*0180*/                   NOP;
+        /*0190*/                   NOP;
+        /*01a0*/                   NOP;
+        /*01b0*/                   NOP;
+        /*01c0*/                   NOP;
+        /*01d0*/                   NOP;
+        /*01e0*/                   NOP;
+        /*01f0*/                   NOP;
+.L_x_2:
+
+
+//--------------------- .text._Z9vectorAddIdEvPKT_S2_PS0_i --------------------------
+	.section	.text._Z9vectorAddIdEvPKT_S2_PS0_i,"ax",@progbits
+	.align	128
+.text._Z9vectorAddIdEvPKT_S2_PS0_i:
+        .weak           _Z9vectorAddIdEvPKT_S2_PS0_i
+        .type           _Z9vectorAddIdEvPKT_S2_PS0_i,@function
+        .size           _Z9vectorAddIdEvPKT_S2_PS0_i,(.L_x_3 - _Z9vectorAddIdEvPKT_S2_PS0_i)
+        .other          _Z9vectorAddIdEvPKT_S2_PS0_i,@"STO_CUDA_ENTRY STV_DEFAULT"
+_Z9vectorAddIdEvPKT_S2_PS0_i:
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 7
+        /*0000*/                   LDC R1, c[0x0][0x37c] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 9
+        /*0010*/                   S2R R7, SR_CTAID.X ;
+        /*0020*/                   LDCU UR4, c[0x0][0x360] ;
+        /*0030*/                   S2R R0, SR_TID.X ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 11
+        /*0040*/                   LDCU UR5, c[0x0][0x398] ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 9
+        /*0050*/                   IMAD R7, R7, UR4, R0 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 11
+        /*0060*/                   ISETP.GE.AND P0, PT, R7, UR5, PT ;
+        /*0070*/               @P0 EXIT ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 13
+        /*0080*/                   LDC.64 R2, c[0x0][0x380] ;
+        /*0090*/                   LDCU.64 UR4, c[0x0][0x358] ;
+        /*00a0*/                   LDC.64 R4, c[0x0][0x388] ;
+        /*00b0*/                   LDC.64 R8, c[0x0][0x390] ;
+        /*00c0*/                   IMAD.WIDE R2, R7, 0x8, R2 ;
+        /*00d0*/                   LDG.E.64 R2, desc[UR4][R2.64] ;
+        /*00e0*/                   IMAD.WIDE R4, R7, 0x8, R4 ;
+        /*00f0*/                   LDG.E.64 R4, desc[UR4][R4.64] ;
+        /*0100*/                   IMAD.WIDE R8, R7, 0x8, R8 ;
+        /*0110*/                   DADD R6, R2, R4 ;
+        /*0120*/                   STG.E.64 desc[UR4][R8.64], R6 ;
+	//## File "~/space/fleets/gpu-bible/notes/research/b300_ch14/cudacore_vectoradd_kernel.cu", line 15
+        /*0130*/                   EXIT ;
+.L_x_1:
+        /*0140*/                   BRA `(.L_x_1);
+        /*0150*/                   NOP;
+        /*0160*/                   NOP;
+        /*0170*/                   NOP;
+        /*0180*/                   NOP;
+        /*0190*/                   NOP;
+        /*01a0*/                   NOP;
+        /*01b0*/                   NOP;
+        /*01c0*/                   NOP;
+        /*01d0*/                   NOP;
+        /*01e0*/                   NOP;
+        /*01f0*/                   NOP;
+.L_x_3:
+
+
+//--------------------- SYMBOLS --------------------------
+
+	.type		.nv.reservedSmem.offset0,@object
+	.size		.nv.reservedSmem.offset0,0x4

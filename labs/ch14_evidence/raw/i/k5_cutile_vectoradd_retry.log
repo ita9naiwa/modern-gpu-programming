@@ -1,0 +1,6 @@
+$ $T/v/bin/python kernels/official/cutile_VectorAdd_quickstart.py
+Traceback (most recent call last):
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/official/cutile_VectorAdd_quickstart.py", line 10, in <module>
+    import cupy as cp
+ModuleNotFoundError: No module named 'cupy'
+[exit=1]

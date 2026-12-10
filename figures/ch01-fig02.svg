@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 332" role="img" aria-label="B300 memory hierarchy pyramid" style="color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:#ffffff;">
+  <!-- Left vertical scale indicator -->
+  <line x1="28" y1="246" x2="28" y2="26" stroke="#64748b" stroke-width="1.5"/>
+  <polygon points="28,18 23,28 33,28" fill="#64748b"/>
+  <text x="20" y="138" text-anchor="middle" font-size="11" fill="#64748b" transform="rotate(-90 20 138)">Faster · Smaller capacity</text>
+
+  <!-- Tier 1: Registers + TMEM side-car (per SM) -->
+  <polygon points="220,14 480,14 510,64 190,64" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="350" y="35" text-anchor="middle" font-size="12.5" font-weight="700" fill="#111827">Registers · 256 KiB/SM</text>
+  <text x="350" y="53" text-anchor="middle" font-size="10.8" fill="#475569">65,536 × 32-bit · 0–1 cycle · per-thread</text>
+
+  <rect x="526" y="14" width="214" height="50" rx="6" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+  <text x="633" y="35" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111827">TMEM · 256 KiB/SM</text>
+  <text x="633" y="52" text-anchor="middle" font-size="10.5" fill="#475569">Blackwell Tensor Core accumulators</text>
+
+  <!-- Tier 2: L1 + Shared Memory (per SM) -->
+  <polygon points="186,70 514,70 548,124 152,124" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="350" y="93" text-anchor="middle" font-size="12.5" font-weight="700" fill="#111827">Unified L1 + Shared Memory · 256 KiB/SM</text>
+  <text x="350" y="111" text-anchor="middle" font-size="11" fill="#475569">Shared up to 228 KiB/SM · 38.22 TB/s measured · ~20–30 cycles</text>
+
+  <!-- Tier 3: L2 Cache (per GPU) -->
+  <polygon points="148,130 552,130 588,184 112,184" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+  <text x="350" y="153" text-anchor="middle" font-size="12.5" font-weight="700" fill="#111827">L2 Cache · 126 MiB/GPU (shared across 148 SMs)</text>
+  <text x="350" y="171" text-anchor="middle" font-size="11" fill="#475569">20.13 TB/s measured (64 MiB stream) · ~200 cycles</text>
+
+  <!-- Tier 4: HBM3e (per GPU) -->
+  <polygon points="108,190 592,190 632,248 68,248" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="350" y="214" text-anchor="middle" font-size="12.5" font-weight="700" fill="#111827">HBM3e · 268.6 GiB/GPU (288 GB spec · 267.7 GiB usable)</text>
+  <text x="350" y="233" text-anchor="middle" font-size="11" fill="#475569">8.0 TB/s spec (6.72 TB/s STREAM / 7.16 TB/s read) · ~500–600+ cycles</text>
+
+  <!-- Tier 5: Off-package Interconnect & Host -->
+  <polygon points="64,254 636,254 672,304 28,304" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="350" y="276" text-anchor="middle" font-size="12" font-weight="700" fill="#111827">Off-GPU · NVLink 5 (720 GB/s/dir) · PCIe Gen6 x16 (55–57 GB/s pinned)</text>
+  <text x="350" y="294" text-anchor="middle" font-size="11" fill="#475569">Host DRAM &amp; multi-GPU fabric · TiB scale · microseconds</text>
+
+  <text x="350" y="324" text-anchor="middle" font-size="11" fill="#64748b">Binary capacities: 1 KiB = 1,024 B, 1 MiB = 1,024² B, 1 GiB = 1,024³ B · Decimal rates: 1 TB/s = 10¹² B/s.</text>
+</svg>

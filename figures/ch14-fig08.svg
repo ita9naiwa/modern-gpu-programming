@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 404" role="img" aria-label="Default state of Python-native Framework Chooser and CuTe Python Translator: Part A ranks Helion 36/42 and Triton 33/42 on B300; Part B translates Block and Thread Index from CuTe Python across tools; Part C compares Triton 5,590 GB/s vs cuTile 1,854 GB/s on K2P" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <rect x="8" y="8" width="904" height="388" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+
+  <!-- Panel A & Panel C side-by-side top row -->
+  <text x="24" y="32" font-size="13" font-weight="700" fill="#111827">(A) Framework Chooser (B300 default)</text>
+  <rect x="24" y="42" width="400" height="134" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <g font-size="11" fill="#111827">
+    <text x="36" y="64" font-weight="700" fill="#059669">#1  Helion — 36 / 42 (86%)</text>
+    <text x="36" y="84" font-weight="700" fill="#059669">#2  Triton — 33 / 42 (79%)</text>
+    <text x="36" y="104">#3  cuda.core + CUDA C++ — 33 / 42 (79%)</text>
+    <text x="36" y="124" font-weight="700" fill="#d97706">#4  CuTe DSL (cutlass.cute) — 30 / 42 (71%)</text>
+    <text x="36" y="144" fill="#4b5563">#5  TileLang — 26 / 42 (62%)</text>
+    <text x="36" y="164" fill="#4b5563">#6  cuTile — 24 / 42 (57%)</text>
+  </g>
+
+  <text x="444" y="32" font-size="13" font-weight="700" fill="#111827">(C) K2P Calculator — M = D = 4096 BF16 (128.02 MiB/call)</text>
+  <rect x="444" y="42" width="452" height="134" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <g font-size="11" fill="#111827">
+    <text x="458" y="64" font-weight="700" fill="#4b5563">Metric</text>
+    <text x="646" y="64" font-weight="700" fill="#059669">Triton (K2P)</text>
+    <text x="776" y="64" font-weight="700" fill="#2563eb">cuTile (K2P)</text>
+    <line x1="456" y1="71" x2="884" y2="71" stroke="#cbd5e1"/>
+    <text x="458" y="90">Regs/thread · Threads/CTA</text><text x="646" y="90">77 · 128</text><text x="776" y="90">255 · 256</text>
+    <text x="458" y="110">Median latency</text><text x="646" y="110" font-weight="700" fill="#059669">24.016 µs</text><text x="776" y="110">72.418 µs</text>
+    <text x="458" y="130">Effective HBM bandwidth</text><text x="646" y="130" font-weight="700" fill="#059669">5,590 GB/s (83.2%)</text><text x="776" y="130">1,854 GB/s (27.6%)</text>
+    <text x="458" y="150">CTAs / SM · Occupancy</text><text x="646" y="150">6 CTAs · 37.5%</text><text x="776" y="150">1 CTA · 12.5%</text>
+  </g>
+
+  <line x1="24" y1="190" x2="896" y2="190" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+
+  <!-- Panel B: CuTe Python -> Tile Framework Translator -->
+  <text x="24" y="214" font-size="13" font-weight="700" fill="#111827">(B) CuTe Python → Tile Framework Translator — Construct: <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" fill="#d97706">Block and thread index</tspan></text>
+  <rect x="24" y="224" width="872" height="156" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <g font-size="11" fill="#111827">
+    <text x="38" y="246" font-weight="700" fill="#d97706">CuTe DSL</text>
+    <text x="176" y="246" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">row, _, _ = arch.block_idx(); t, _, _ = arch.thread_idx()  (ch14_cute_twins_b300.py:59-60)</text>
+
+    <text x="38" y="268" font-weight="700" fill="#2563eb">cuTile</text>
+    <text x="176" y="268" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">row = ct.bid(0) — tile CTA index; no thread index in source  (k2_rmsnorm_cutile.py:12)</text>
+
+    <text x="38" y="290" font-weight="700" fill="#059669">Triton</text>
+    <text x="176" y="290" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">row = tl.program_id(0); cols = tl.arange(0, BLOCK)  (k2_rmsnorm_triton.py:10)</text>
+
+    <text x="38" y="312" font-weight="700" fill="#059669">Helion</text>
+    <text x="176" y="312" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">for tile_m in hl.tile(m): — implicit tile loop, zero explicit index  (k2_rmsnorm_helion.py:14)</text>
+
+    <text x="38" y="334" font-weight="700" fill="#2563eb">TileLang</text>
+    <text x="176" y="334" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">with T.Kernel(T.ceildiv(M, blk_m), threads=256) as bx:  (k2_rmsnorm_tilelang.py:17)</text>
+
+    <text x="38" y="356" font-weight="700" fill="#4b5563">cuda.core (.cu)</text>
+    <text x="176" y="356" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">const int row = blockIdx.x, t = threadIdx.x;  (k2_rmsnorm_cudacore_kernel.cu:13)</text>
+  </g>
+</svg>

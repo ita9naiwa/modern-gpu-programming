@@ -1,0 +1,699 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (written lean; de-slop pass verified, 0 forced analogies).
+\chapter{GPU Compiler Internals: MLIR, Triton, CuTe DSL, cuTile \& NVPTX}\label{ch17}
+
+\begin{chapterlead}
+Across Chapters 1–16—from warps and coalesced loads through CuTe Python layouts, Blackwell \texttt{tcgen05}/TMEM, MoE \texttt{NVFP4}, and persistent CLC megakernels—every high-level Python or CUDA kernel ultimately executes on NVIDIA B300 (\texttt{sm\_103a}) as 128-bit SASS instructions with physical register IDs, explicit shared-memory and Tensor Memory offsets, proxy fences, and 6-bit hardware wait scoreboards.
+This chapter opens the compiler black box across Triton, CuTe DSL, cuTile, MLIR, LLVM NVPTX, and \texttt{ptxas}, showing how each stack infers or preserves layouts, pipelines asynchronous operations, allocates registers, and emits SM103 machine code—and how to intervene surgically when a pass makes the wrong choice.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Contrast the three B300 compiler philosophies—layout inference (Triton), layout preservation (CuTe DSL), and closed tile assembly (cuTile)—and dump or override every IR stage.
+\item Compute the $\mathbb{F}_{2}$ change-of-basis matrix $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ for \texttt{ttg.convert\_layout} and predict whether lowering costs 0 instructions (Tiers 0–1), warp shuffles (Tier 2), or swizzled shared memory plus \texttt{BAR.SYNC} (Tier 3).
+\item Trace Triton’s SM103 TTGIR pipeline (\texttt{AccelerateMatmul}, \texttt{PromoteLHSToTMem}, \texttt{FuseTMEMLoadReduce}, 2D TMEM allocation), CuTe’s \texttt{cute-fold-static} TMEM algebra, and cuTile’s token-ordered \texttt{tileiras} lowering.
+\item Diagnose LLVM NVPTX \texttt{addrspace(0..7)} pointer widths, \texttt{addrspacecast} optimization damage, and alignment/divisibility vectorization across standalone \texttt{mlir-opt}, \texttt{opt}, and \texttt{llc}.
+\item Control \texttt{ptxas} register coloring with \texttt{.maxnreg}, quantify \texttt{.local} spill cliffs, and decode 128-bit SM103 SASS control words (\texttt{word1[63:41]}) to map \texttt{SB0..SB5} scoreboards directly to Nsight Compute warp stalls.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Earlier chapters this chapter builds on}
+This final chapter ties together Chapter 1’s 8-register warp occupancy math (\xref{ch01:occupancy}{Chapter 1, section 4}), Chapter 2’s CuTe \texttt{Shape:Stride} algebra (\xref{ch05:function}{Chapter 2, section 4}), Chapter 3’s 128-bit vectorized loads and warp shuffles (\xref{ch02:vector}{Chapter 3, sections 3–4}), Chapter 4’s PTX/SASS pipeline and async-proxy fences (\xref{ch03:ptx-anatomy}{Chapter 4, sections 2 \& 8}), Chapter 5’s Nsight Compute scoreboard stalls (\xref{ch11:stalls}{Chapter 5, section 3.3}), Chapter 6’s XOR swizzles (\xref{ch06:cute-swizzle}{Chapter 6, section 7}), Chapters 8–9’s TMA warp specialization, \texttt{tcgen05}, and 512-column SM103 TMEM (\xref{ch07:warp-spec}{Chapter 8, section 7}; \xref{ch08:tcgen05}{Chapter 9, sections 2, 3 \& 7}), Chapter 11’s FlashAttention-4 TMEM residency (\xref{ch09:fa4}{Chapter 11, section 6}), Chapters 12–13’s CuTe Python compile path and tile-DSL comparison (\xref{ch13:compile}{Chapter 12, section 2}; \xref{ch14:cutile}{Chapter 13, section 3}), and Chapters 15–16’s SM103 \texttt{NVFP4} and register-cliff budgets (\xref{ch15:sm103-ultra}{Chapter 15, section 5}; \xref{ch16:register-cliff}{Chapter 16, section 6}).
+\end{callout}
+
+\section{Three Compiler Philosophies on One Hardware Target}\label{ch17:three-stacks}
+
+Chapters 12 and 13 compared Triton, CuTe DSL, and cuTile from the outside by timing their kernels and inspecting final resource counts (\xref{ch13:compile}{Chapter 12, section 2}; \xref{ch14:cutile}{Chapter 13, section 3}).
+Underneath the Python decorators, all three frameworks target the same SM103 execution units—\texttt{UTCHMMA}, \texttt{UTMALDG}/\texttt{UTMASTG}, \texttt{LDTM}, 65,536 32-bit general-purpose registers (GPRs) per SM, and 256 KiB of unified L1/SMEM—yet divide programmer control and compiler synthesis in three distinct ways.
+
+\subsection{What the programmer writes vs what the compiler decides}\label{ch17:who-decides}
+
+\textbf{Triton (layout inference).}
+The programmer writes block-level tile math in Python (\texttt{@triton.jit}) without naming thread IDs, shared-memory bank swizzles, or Tensor Memory (TMEM) column offsets.
+Triton lowers Python AST to layout-free Triton IR (TTIR), then infers distributed register, SMEM, and TMEM layouts in TritonGPU IR (TTGIR), synthesizes software pipelines and proxy fences, lowers to LLVM IR (LLIR) with inline PTX, and hands PTX 9.5 to \texttt{ptxas}.
+
+\textbf{CuTe DSL (layout preservation).}
+The programmer writes explicit \texttt{Shape:Stride} layouts, \texttt{cute.make\_swizzle(B, M, S)} functors, and \texttt{CopyAtom}/\texttt{MmaAtom} instructions (\xref{ch05:function}{Chapter 2, section 4}; \xref{ch06:cute-swizzle}{Chapter 6, section 7}).
+CuTe’s MLIR pipeline (\texttt{lir-to-cute-dsl} followed by \texttt{cute-to-nvvm}) encodes those layouts verbatim inside MLIR types such as \texttt{!cute.memref}, folds static coordinate arithmetic at compile time, and emits LLVM IR and PTX without substituting the user’s copy or MMA atoms.
+
+\textbf{cuTile (closed tile assembly).}
+The programmer writes tile loads, stores, and matrix multiplies (\texttt{@ct.kernel}) with optional hints such as \texttt{occupancy=4}.
+cuTile lowers Python AST through HIR and token-ordered CuTile IR into \texttt{.tileirbc} bytecode and compiles directly to SM103 SASS via \texttt{tileiras}, bypassing PTX and \texttt{ptxas} completely.
+
+\dualfigure{ch17-fig01}{Architecture of the three B300 (SM103) GPU compiler stacks—CuTe DSL 4.9.0 (primary), Triton 3.7.1, and cuTile 1.7.0—from Python AST through intermediate representations to 128-bit SM103 SASS CUBIN.}
+
+\begin{tablewrap}
+\begin{tabular}{l >{\raggedright\arraybackslash}p{0.23\linewidth} >{\raggedright\arraybackslash}p{0.23\linewidth} >{\raggedright\arraybackslash}p{0.23\linewidth}}
+\toprule
+\textbf{Compiler stage} & \textbf{Triton 3.7.1} & \textbf{CuTe DSL 4.9.0} & \textbf{cuTile 1.7.0} \\
+\midrule
+Front-end IR & TTIR (layout-free SSA) & \texttt{lir} $\to$ \texttt{cute} MLIR & HIR $\to$ CuTile IR (\texttt{tko}) \\
+Layout source & Inferred ($\mathbb{F}_{2}$ linear) & User \texttt{Shape:Stride} kept & Opaque inside \texttt{tileiras} \\
+Sync \& TMA & Synthesized in TTGIR & Explicit \texttt{mbarrier}/TMA & Token-ordered \texttt{load\_view\_tko} \\
+LLVM / PTX & LLVM IR $\to$ PTX 9.5 & NVVM $\to$ LLVM $\to$ PTX 9.5 & None (\texttt{.tileirbc} directly) \\
+SASS emitter & \texttt{ptxas 13.4.92} & \texttt{ptxas 13.4.92} & \texttt{tileiras 13.4.92} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{Dumping, overriding, and re-injecting every IR stage}\label{ch17:dump-hooks}
+
+Compiler debugging starts by capturing the exact IR before and after the offending pass.
+On B300, every stage across all three stacks plus upstream LLVM/MLIR is directly inspectable from the shell or Python:
+
+\begin{lstlisting}[language=Python,title={ch17\_dump\_hooks.py · Inspecting and overriding Triton, CuTe DSL, and cuTile IR}]
+# 1. Triton: inspect every compiled stage & inject an edited TTGIR file
+cc = kernel[(grid,)](*args, BLOCK=4096, num_warps=4)
+for stage in ("ttir", "ttgir", "llir", "ptx"):
+    open(f"dump.{stage}", "w").write(cc.asm[stage])
+open("dump.cubin", "wb").write(cc.asm["cubin"])
+
+# Surgical override: recompile ASTSource from an edited .ttgir file
+cc_patched = triton.compile(
+    src_ast, target=target,
+    options={"num_warps": 4, "num_stages": 1, "ir_override": "edited.ttgir"},
+)
+
+# 2. CuTe DSL: keep MLIR, PTX, CUBIN, and SASS via compile options or env vars
+#    cute.compile(fn, ..., options="--keep-ptx --keep-cubin --keep-sass --dump-dir ./cute_dumps")
+#    CUTE_DSL_KEEP=ir-debug,ir,ptx,cubin,sass CUTE_DSL_DUMP_DIR=./cute_dumps python3 run.py
+
+# 3. cuTile: dump CuTile MLIR text and .tileirbc bytecode, then inspect SASS
+#    CUDA_TILE_DUMP_TILEIR=./cutile_dumps CUDA_TILE_DUMP_BYTECODE=./cutile_dumps python3 run.py
+#    cuobjdump -res-usage -sass dump.cubin  &&  nvdisasm -plr -lrm count dump.cubin
+\end{lstlisting}
+
+\dualfigureunnumbered{ch17-triton-stages}{Six-stage IR and SASS dump hooks side by side for CuTe Python (\texttt{@cute.kernel}, \texttt{CUTE\_DSL\_KEEP=ir-debug,ir,ptx,sass}) and Triton (\texttt{@triton.jit}, \texttt{cc.asm["ttir".."cubin"]}). The HTML edition animates each stage.}
+
+For upstream MLIR and LLVM NVPTX experiments, standalone \texttt{mlir-opt}, \texttt{mlir-translate}, \texttt{opt}, and \texttt{llc -march=nvptx64 -mcpu=sm\_103a} (LLVM 23.1.7) let you isolate a single pass without Python runtime noise.
+In Experiment 3 (\texttt{labs/ch17/logs/exp3\_cli\_pipeline.log}), lowering a 29-line upstream MLIR scale-bias kernel through \texttt{mlir-opt} (35 lines) $\to$ \texttt{mlir-translate} (58 lines) $\to$ \texttt{opt -O3} (57 lines) $\to$ \texttt{llc} (56 lines) $\to$ \texttt{ptxas} produces 40 SM103 SASS instructions using 18 registers and reaches 5,895.2 GB/s on B300 (87.7\% of measured STREAM triad), compared with 144 SASS instructions, 30 registers, and 4,689.0 GB/s at \texttt{-O0} ($1.26\times$ speedup).
+
+\dualfigureunnumbered{ch17-cli-lowering}{Experiment 3: one 29-line scale-bias MLIR kernel lowered by hand through \texttt{mlir-opt} (35 lines), \texttt{mlir-translate} (58), \texttt{opt -O3} (57), \texttt{llc} (56) and \texttt{ptxas} (40 SASS instructions, 18 registers), against 144 instructions and 30 registers at \texttt{-O0}. The HTML edition animates the steps.}
+
+\begin{workedexample}{Choosing the right IR hook for three B300 failure modes}
+\begin{itemize}
+\item \textbf{Symptom: BF16 Triton load emits \texttt{LDG.E.U16} instead of \texttt{LDG.E.128}.} Inspect \texttt{cc.asm["ttir"]} for \texttt{tt.divisibility = 16} on the pointer argument and \texttt{cc.asm["ttgir"]} for \texttt{sizePerThread = [8]}.
+\item \textbf{Symptom: CuTe DSL kernel uses 2$\times$ expected registers.} Export \texttt{CUTE\_DSL\_KEEP=ir,ptx,cubin} and run \texttt{nvdisasm -plr} on the dumped \texttt{.cubin} to locate the exact PC where live registers spike.
+\item \textbf{Symptom: cuTile RMSNorm runs at 12.5\% occupancy (71.86 µs).} Dump \texttt{CUDA\_TILE\_DUMP\_TILEIR} and run \texttt{cuobjdump -res-usage} on the cached \texttt{.cubin}; confirm \texttt{REG:255} and recompile with \texttt{@ct.kernel(occupancy=4)}.
+\end{itemize}
+\end{workedexample}
+
+\section{MLIR Fundamentals and Triton’s Target-Independent Front End (TTIR)}\label{ch17:mlir-ttir}
+
+Multi-Level Intermediate Representation (MLIR) avoids the classic compiler trap of dropping high-level tensor structure too early into scalar LLVM IR.
+Instead, MLIR hosts multiple \emph{dialects} inside one \texttt{builtin.module} and lowers them progressively, keeping 2D tile shapes, alignment proofs, and hardware layout encodings attached to typed Static Single Assignment (SSA) values until the exact pass that needs them.
+
+\subsection{SSA regions, dialects, attributes, and pass managers}\label{ch17:mlir-anatomy}
+
+An MLIR operation has four parts: SSA results (\texttt{\%0}), a dialect-qualified opcode (\texttt{tt.load}, \texttt{ttng.tc\_gen5\_mma}, \texttt{nvvm.shfl.sync}), operands and compile-time attributes (\texttt{\{tt.divisibility = 16 : i32\}}), and a type signature that may carry an encoding attribute (such as \texttt{\#blocked}).
+Every operation also carries a source location tag (\texttt{\#loc}) that survives lowering into PTX \texttt{.loc} directives and SASS \texttt{//\#\# File} annotations when line info is enabled.
+
+When you run \texttt{mlir-opt}, a \texttt{PassManager} executes an ordered pipeline of passes over each \texttt{builtin.module} or \texttt{func.func}.
+In our Experiment 3 CLI pipeline (\texttt{labs/ch17/logs/exp3\_cli\_pipeline.log}), \texttt{mlir-opt 23.1.7} lowers \texttt{gpu}/\texttt{memref}/\texttt{arith} ops into the \texttt{llvm} dialect in a single invocation, after which \texttt{mlir-translate --mlir-to-llvmir} emits standard LLVM IR ready for \texttt{opt} and \texttt{llc}.
+
+\subsection{From Python AST to layout-free TTIR}\label{ch17:ast-to-ttir}
+
+Triton’s \texttt{CodeGenerator} walks the Python AST of a \texttt{@triton.jit} function and emits layout-free TTIR.
+Compile-time \texttt{tl.constexpr} arguments are constant-folded immediately, while runtime kernel arguments receive alignment metadata inferred by the Python launcher: if a base pointer and stride are multiples of 16 elements, Triton attaches \texttt{tt.divisibility = 16 : i32} to the argument.
+On SM90 and SM103, TMA tensor descriptors (\texttt{TensorDescriptor}) remain first-class \texttt{!tt.tensordesc} values so later passes can emit \texttt{UTMALDG} and \texttt{UTMASTG} without address-arithmetic lowering.
+
+Before layout inference begins, Triton runs a target-independent cleanup pipeline: \texttt{Inliner} $\to$ \texttt{Canonicalizer} $\to$ \texttt{TritonCombine} $\to$ \texttt{ReorderBroadcast} $\to$ \texttt{CSE} $\to$ \texttt{LoopUnroll}.
+The key attribute preserved here is \texttt{tt.divisibility}, which bounds the maximum contiguous vector load width $W_{\text{bytes}}$ in bytes that \texttt{Coalesce} can legally issue for element width $b$ bytes:
+
+\begin{equation}
+W_{\text{bytes}} = \min\bigl(16,\; d_{\text{div}} \cdot b\bigr), \qquad \text{sizePerThread} = \frac{W_{\text{bytes}}}{b}.
+\end{equation}
+
+\begin{itemize}
+\item \textbf{BF16 ($b = 2\text{ B}$), $d_{\text{div}} = 16$}: $W_{\text{bytes}} = \min(16, 32) = 16\text{ B}$, \texttt{sizePerThread = [8]}, emits \texttt{LDG.E.128} (6,544.3 GB/s in Experiment 4).
+\item \textbf{BF16 ($b = 2\text{ B}$), $d_{\text{div}} = 1$}: $W_{\text{bytes}} = \min(16, 2) = 2\text{ B}$, \texttt{sizePerThread = [1]}, scalarizes into eight \texttt{LDG.E.U16} instructions (5,806.2 GB/s in Experiment 4).
+\item \textbf{FP32 ($b = 4\text{ B}$), $d_{\text{div}} = 2$}: $W_{\text{bytes}} = \min(16, 8) = 8\text{ B}$, \texttt{sizePerThread = [2]}, emits \texttt{LDG.E.64} instead of \texttt{LDG.E.128}.
+\end{itemize}
+
+\begin{practice}{2}{Missing divisibility attribute and scalarized loads}
+\label{ch17:prac6}
+A B300 BF16 Triton streaming kernel drops from 6,544.3 GB/s (\texttt{82.04 µs}) to 5,806.2 GB/s (\texttt{92.46 µs}) after a refactor changes the row stride from a multiple of 16 to an odd integer (dropping \texttt{tt.divisibility} from 16 to 1).
+Using $W_{\text{bytes}} = \min(16, d_{\text{div}} \cdot b)$, compute the new \texttt{sizePerThread} inferred by \texttt{Coalesce} and identify the exact SASS load instruction replacing \texttt{LDG.E.128}.
+\begin{solution}
+For BF16, $b = 2\text{ B}$.
+With $d_{\text{div}} = 16$, $W_{\text{bytes}} = \min(16, 16 \times 2) = 16\text{ B}$ so \texttt{Coalesce} selects \texttt{sizePerThread = [8]} and lowers to one 128-bit \texttt{LDG.E.128} per 8 elements.
+When $d_{\text{div}}$ drops to 1, $W_{\text{bytes}} = \min(16, 1 \times 2) = 2\text{ B}$, forcing \texttt{sizePerThread = [1]} and scalarizing each 128-bit load into eight 16-bit \texttt{LDG.E.U16} loads (matching \texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}: \texttt{LDG.E.128=0, LDG.E.U16=8}).
+Restoring 16-element alignment via padding or \texttt{tl.multiple\_of(offs, 8)} recovers \texttt{LDG.E.128}.
+\end{solution}
+\end{practice}
+
+\section{Layout Encodings over GF(2) and the Four Cost Tiers of \texttt{convert\_layout}}\label{ch17:linear-layouts}
+
+In TTGIR, every tensor type carries an encoding attribute—such as \texttt{\#ttg.blocked}, \texttt{\#ttg.linear}, \texttt{\#ttg.nvmma\_shared}, or \texttt{\#ttng.tensor\_memory\_encoding}—that specifies which physical register, lane, warp, and CTA holds each logical element.
+Triton 3.x unifies all of these encodings into a single algebraic object: a linear map over the binary finite field $\mathbb{F}_{2} = \{0, 1\}$ with XOR as addition and AND as multiplication.
+
+\subsection{Representing distributed register, SMEM, and TMEM layouts as GF(2) matrices}\label{ch17:gf2-layouts}
+
+Let a CTA tile have $2^{n}$ elements, indexed by an $n$-bit logical coordinate vector $x \in \mathbb{F}_{2}^{n}$ (concatenating the binary bits of row and column indices).
+Similarly, concatenate the hardware coordinate bits—register index $r \in \mathbb{F}_{2}^{n_{r}}$, lane ID $\ell \in \mathbb{F}_{2}^{n_{\ell}}$, and warp ID $w \in \mathbb{F}_{2}^{n_{w}}$ (with $n_{r} + n_{\ell} + n_{w} = n$)—into a hardware vector $h = [r;\, \ell;\, w] \in \mathbb{F}_{2}^{n}$.
+A \textbf{Triton linear layout} is an invertible $n \times n$ binary matrix $L \in \mathbb{F}_{2}^{n \times n}$ mapping hardware bits to logical tensor bits:
+
+\begin{equation}
+x = L\,h \pmod{2}.
+\end{equation}
+
+Shared-memory swizzling (\xref{ch06:cute-swizzle}{Chapter 6, section 7}) is simply an off-diagonal 1 in $L$ that XORs a row bit into a column bit, because XOR is addition in $\mathbb{F}_{2}$.
+Because $L$ is invertible, any two layouts $L_{\text{src}}$ and $L_{\text{dst}}$ on the same tile are related by a unique change-of-basis matrix:
+
+\begin{equation}
+h_{\text{dst}} = C\,h_{\text{src}} \pmod{2}, \qquad C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}.
+\end{equation}
+
+\begin{itemize}
+\item \textbf{Identity ($L_{\text{dst}} = L_{\text{src}}$)}: $C = I_{n}$; every element stays in the exact same \texttt{(reg, lane, warp)} slot.
+\item \textbf{Register bit swap ($L_{\text{dst}}$ swaps $r_{0} \leftrightarrow r_{1}$)}: $C$ differs from $I_{n}$ only inside the top-left $n_{r} \times n_{r}$ block; lane and warp coordinates never move.
+\item \textbf{Lane-warp bit swap ($L_{\text{dst}}$ swaps $\ell_{0} \leftrightarrow w_{0}$)}: $C$ has nonzero entries crossing the warp block boundary; data must leave the warp through shared memory.
+\end{itemize}
+
+\subsection{The four lowering tiers of \texttt{ttg.convert\_layout}}\label{ch17:convert-layout-tiers}
+
+When an operation’s producer layout $L_{\text{src}}$ differs from its consumer layout $L_{\text{dst}}$, Triton inserts a \texttt{ttg.convert\_layout} op.
+During \texttt{ConvertLayoutOpToLLVM}, Triton inspects the block structure of $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ and lowers it into one of four cost tiers:
+
+\begin{enumerate}
+\item \textbf{Tier 0 (identity, 0 instructions):} $C = I_{n}$. Eliminated completely by \texttt{RemoveLayoutConversions} (for example, elementwise \texttt{exp2} between \texttt{tmem\_load} and \texttt{tmem\_store}).
+\item \textbf{Tier 1 (intra-thread SSA rename, 0 instructions):} Only the $n_{r} \times n_{r}$ register block of $C$ is non-identity. The compiler simply rewires SSA register values inside the same thread at zero runtime cost.
+\item \textbf{Tier 2 (intra-warp shuffle, 0 B SMEM, 0 barriers):} The warp block is identity and has zero off-diagonal coupling, while register and lane bits mix. Lowers to \texttt{SHFL.BFLY} plus \texttt{PRMT} (\xref{ch02:shuffle}{Chapter 3, section 4}).
+\item \textbf{Tier 3 (cross-warp swizzled SMEM exchange):} Any nonzero entry mixes warp bits with register/lane bits or permutes warps. Lowers to \texttt{STS.128} $\to$ \texttt{BAR.SYNC} $\to$ \texttt{LDSM} (or \texttt{LDS.128}) through a bank-conflict-free swizzled shared-memory scratchpad computed by \texttt{optimalSwizzling}.
+\end{enumerate}
+
+\dualfigure{ch17-fig02}{GF(2) linear layout change-of-basis matrix $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ and measured B300 latency of the four \texttt{ttg.convert\_layout} cost tiers on a $128 \times 256$ BF16 tile (64 iterations, Experiment 2): Tiers 0–1 tie at 234.2–234.3 µs, Tier 2 rises to 423.7 µs ($1.81\times$), and Tier 3 jumps to 1,021.1 µs ($4.36\times$).}
+
+\begin{workedexample}{GF(2) conversion matrix and B300 64 KiB GEMM epilogue cost}
+\textbf{Part A (6-bit paper drill).}
+Consider an $8 \times 8$ tile ($64$ elements, $n = 6$ bits) distributed across 2 warps ($n_{w}=1$), 4 lanes ($n_{\ell}=2$), and 8 registers/thread ($n_{r}=3$), ordered as $[r_{0}, r_{1}, r_{2}, \ell_{0}, \ell_{1}, w_{0}]$.
+If $L_{\text{src}} = I_{6}$ and $L_{\text{dst}}$ swaps $r_{0}$ with $\ell_{0}$, then $C = L_{\text{dst}}^{-1} L_{\text{src}}$ has $C_{0,3} = C_{3,0} = 1$ and $C_{5,5} = 1$ with all other entries in row/col 5 equal to 0.
+Because the warp bit $w_{0}$ is untouched, Triton selects \textbf{Tier 2} (\texttt{SHFL.BFLY}, 0 B SMEM).
+If instead $L_{\text{dst}}$ swaps $\ell_{0}$ with $w_{0}$, then $C_{3,5} = C_{5,3} = 1$, forcing \textbf{Tier 3} (SMEM + \texttt{BAR.SYNC}).
+
+\textbf{Part B (Real B300 $128 \times 256$ BF16 GEMM epilogue, Experiment 1).}
+In Triton’s pointer-epilogue GEMM, \texttt{LDTM.x128} delivers a $128 \times 256$ tile in \texttt{\#linear} (128 $N$-columns/thread, 1 row/lane), whereas coalesced \texttt{tl.store} expects \texttt{\#blocked1} (8 $N$-columns/thread across 32 lanes).
+The full BF16 tile is $128 \times 256 \times 2\text{ B} = 65{,}536\text{ B}$ (64.0 KiB).
+To cap scratchpad SMEM, \texttt{optimalSwizzling} splits the Tier-3 conversion into $n_{\text{reps}} = 4$ passes of $16{,}384\text{ B}$ (16.0 KiB), executing $4 \times \texttt{STS.128} + \texttt{BAR.SYNC} + 4 \times \texttt{LDSM}$ per pass (16 \texttt{STS.128} and 16 \texttt{LDSM} total, 170 GPRs/thread, 1,133.8 TFLOP/s).
+Switching to a TMA \texttt{descriptor.store} epilogue eliminates \texttt{ttg.convert\_layout} entirely (\texttt{convert\_layout=0, LDSM=0, UTMASTG=1}), drops registers to 137, and raises B300 throughput to 1,389.4 TFLOP/s (+22.5\%, \texttt{labs/ch17/logs/exp1\_three\_stacks.log}).
+\end{workedexample}
+
+\begin{practice}{2}{GF(2) linear layout tier classification}
+\label{ch17:prac3}
+On a $16 \times 16$ tile ($n = 8$ bits: $[r_{0}, r_{1}, \ell_{0}, \ell_{1}, \ell_{2}, \ell_{3}, w_{0}, w_{1}]$ with 4 warps, 16 lanes, 4 regs/thread), start from $L_{\text{src}} = I_{8}$.
+Classify $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ into Tier 0, 1, 2, or 3 when $L_{\text{dst}}$ performs: (A) swap $r_{0} \leftrightarrow r_{1}$; (B) swap $r_{0} \leftrightarrow \ell_{0}$; (C) swap $\ell_{0} \leftrightarrow w_{0}$.
+\begin{solution}
+Since $L_{\text{src}} = I_{8}$ and each permutation matrix is its own inverse over $\mathbb{F}_{2}$, $C = L_{\text{dst}}$:
+\begin{itemize}
+\item \textbf{(A) Swap $r_{0} \leftrightarrow r_{1}$:} Only the $2 \times 2$ register block changes; lane and warp blocks remain $I_{6}$. \textbf{Tier 1} (0 instructions, intra-thread SSA rename).
+\item \textbf{(B) Swap $r_{0} \leftrightarrow \ell_{0}$:} Register and lane bits mix, while the $2 \times 2$ warp block stays $I_{2}$ with zero cross-warp entries. \textbf{Tier 2} (\texttt{SHFL.BFLY} + \texttt{PRMT}, 0 B SMEM, 0 barriers).
+\item \textbf{(C) Swap $\ell_{0} \leftrightarrow w_{0}$:} Nonzero entries at $(2,6)$ and $(6,2)$ couple lane and warp coordinates. \textbf{Tier 3} (swizzled SMEM \texttt{STS.128} $\to$ \texttt{BAR.SYNC} $\to$ \texttt{LDSM}).
+\end{itemize}
+\end{solution}
+\end{practice}
+
+\section{Blackwell Lowering in TTGIR, CuTe MLIR, and cuTile IR}\label{ch17:blackwell-mlir}
+
+Once layouts are attached, each compiler stack lowers matrix multiplication, shared-memory staging, and Blackwell Tensor Memory (\xref{ch08:tcgen05}{Chapter 9, section 2}; \xref{ch08:tmem}{section 3}) through its own domain-specific passes.
+
+\subsection{Triton’s SM103 pass pipeline: AccelerateMatmul, TMEM promotion, and warp specialization}\label{ch17:triton-sm103-passes}
+
+On \texttt{sm\_103a}, Triton’s TTGIR pipeline executes eight key transformations in order:
+\begin{enumerate}
+\item \textbf{\texttt{Coalesce}:} Attaches \texttt{\#ttg.blocked} with \texttt{sizePerThread} derived from \texttt{tt.divisibility} for 128-bit coalesced global loads.
+\item \textbf{\texttt{AccelerateMatmul} (\texttt{BlockedToMMAv5}):} Rewrites \texttt{tt.dot} into Blackwell \texttt{ttng.tmem\_alloc} + \texttt{ttng.tc\_gen5\_mma} (or \texttt{tc\_gen5\_mma\_scaled} for NVFP4, \xref{ch15:sm103-ultra}{Chapter 15, section 5}) backed by swizzled \texttt{\#ttg.nvmma\_shared} operands.
+\item \textbf{\texttt{OptimizeDotOperands} (\texttt{FuseTransMMAV3Plus}):} Absorbs matrix transposes directly into the SMEM descriptor flag (\texttt{transposed = true}) at zero instruction cost.
+\item \textbf{\texttt{HoistTMEMAlloc} \& \texttt{PromoteLHSToTMem}:} Hoists accumulator allocations out of $K$-loops and, in FlashAttention (\xref{ch09:fa4}{Chapter 11, section 6}), keeps $P = \exp_{2}(QK^{\mathsf{T}} - m)$ in TMEM rather than round-tripping through SMEM.
+\item \textbf{\texttt{AutomaticWarpSpecialization} \& \texttt{Pipeline(num\_stages)}:} Splits producer TMA warps from consumer MMA/epilogue warps and inserts circular \texttt{mbarrier} stages (\xref{ch07:ring}{Chapter 8, section 5}; \xref{ch07:warp-spec}{section 7}).
+\item \textbf{\texttt{FuseTMEMLoadReduce}:} On SM103 (\xref{ch08:sm103}{Chapter 9, section 7}), fuses \texttt{ttng.tmem\_load} followed by a row \texttt{max}/\texttt{min} reduction into a single hardware \texttt{tcgen05.ld.red} (\texttt{LDTM.STAT.x32.MAX.F32}).
+\item \textbf{\texttt{AllocateSharedMemoryNv} \& \texttt{TritonTensorMemoryAllocation}:} Runs 2D liveness-interval packing over SMEM bytes ($\le 232{,}448\text{ B}$) and TMEM columns ($\le 512$ columns per SM).
+\item \textbf{\texttt{ProxyFenceInsertion(103)}:} Inserts \texttt{fence.proxy.async.shared::cta} (\xref{ch03:proxy}{Chapter 4, section 8}) wherever generic SMEM writes feed async TMA or \texttt{tcgen05} descriptors.
+\end{enumerate}
+
+\begin{practice}{3}{Accounting for 2D shared and Tensor Memory allocation}
+\label{ch17:prac8}
+A TTGIR attention kernel has four SMEM buffers with inclusive liveness intervals $[\text{start}, \text{end}]$ and sizes: \texttt{Q\_smem} $[0,10]$ ($32\text{ KiB}$), \texttt{K\_stage0} $[1,5]$ ($32\text{ KiB}$), \texttt{V\_stage0} $[3,8]$ ($32\text{ KiB}$), and \texttt{K\_stage1} $[6,10]$ ($32\text{ KiB}$).
+It also has three TMEM tiles: \texttt{O\_acc} $[0,10]$ (256 cols), \texttt{S\_acc} $[1,4]$ (128 cols), and \texttt{P\_tmem} $[4,7]$ (128 cols).
+Run greedy first-fit 2D liveness packing to find the peak SMEM bytes and peak TMEM columns, and check both against B300 limits ($232{,}448\text{ B}$ SMEM, 512 TMEM columns).
+\begin{solution}
+\textbf{SMEM packing:} \texttt{Q\_smem} $[0,10]$ takes offset $0\text{ KiB}$.
+\texttt{K\_stage0} $[1,5]$ overlaps \texttt{Q\_smem} and takes $32\text{ KiB}$.
+\texttt{V\_stage0} $[3,8]$ overlaps both and takes $64\text{ KiB}$.
+\texttt{K\_stage1} $[6,10]$ does \emph{not} overlap \texttt{K\_stage0} ($5 < 6$), so it reuses offset $32\text{ KiB}$.
+Peak SMEM is $96\text{ KiB} = 98{,}304\text{ B} \le 232{,}448\text{ B}$ (fits B300).
+
+\textbf{TMEM packing:} \texttt{O\_acc} $[0,10]$ takes columns $[0, 256)$.
+\texttt{S\_acc} $[1,4]$ takes $[256, 384)$.
+Because \texttt{P\_tmem} $[4,7]$ overlaps \texttt{S\_acc} at op 4 ($4 \le 4$), it cannot reuse $[256, 384)$ and takes $[384, 512)$.
+Peak TMEM is $512\text{ cols} \le 512$ (fits B300 exactly).
+\end{solution}
+\end{practice}
+
+\subsection{CuTe DSL’s two-stage MLIR pipeline: \texttt{lir-to-cute-dsl} and \texttt{cute-to-nvvm}}\label{ch17:cute-mlir}
+
+Unlike Triton, CuTe DSL never guesses a layout.
+Its Python front end traces \texttt{@cute.jit} and \texttt{@cute.kernel} into \texttt{lir}, then runs \texttt{lir-to-cute-dsl} to attach exact algebraic \texttt{Shape:Stride} and \texttt{cute.make\_swizzle(B, M, S)} (\texttt{!cute.swizzle<"S<B,M,S>">}) attributes onto \texttt{!cute.memref} and \texttt{!cute.layout} MLIR types (\xref{ch13:ledger}{Chapter 12’s concept synthesis table}).
+Next, \texttt{cute-fold-static} evaluates static layout compositions and coalescing (\xref{ch05:coalesce}{Chapter 2, section 6}; \xref{ch05:composition}{section 7}) at compile time, and \texttt{convert-cute-to-pre-llvm} lowers remaining dynamic coordinates to integer shifts and XORs before \texttt{cute-to-nvvm} emits LLVM IR.
+
+This design gives CuTe DSL deterministic control over hardware instructions.
+In Experiment 1 (\texttt{labs/ch17/logs/exp1\_three\_stacks.log}), changing only \texttt{num\_bits\_per\_copy} on \texttt{CopyUniversalOp} from 128 to 16 in the exact same B300 RMSNorm kernel switches SASS from 12 \texttt{LDG.E.128} + 8 \texttt{STG.E.128} (64 GPRs, 50.0\% occupancy, 22.86 µs, 5,871.5 GB/s) to 96 \texttt{LDG.E.U16} + 64 \texttt{STG.E.U16} (79 GPRs, 37.5\% occupancy, 29.00 µs, 4,629.6 GB/s)—the compiler obeys the programmer’s \texttt{CopyAtom} verbatim.
+
+\begin{workedexample}{CuTe TMEM \texttt{(128,128):(65536,1)} offset algebra and \texttt{cute-fold-static}}
+Blackwell Tensor Memory addresses are packed 32-bit integers placing the 7-bit lane coordinate in bits $[22:16]$ and the 9-bit column coordinate in bits $[8:0]$:
+\begin{equation}
+\text{tmem\_addr}(\text{lane}, \text{col}) = (\text{lane} \ll 16) \mid \text{col} = 65{,}536 \cdot \text{lane} + 1 \cdot \text{col}.
+\end{equation}
+CuTe DSL therefore declares a $128 \times 128$ FP32 TMEM tile as \texttt{!cute.memref<f32, tmem, align<16>, "(128,128):(65536,1)">}.
+Evaluating at $(\text{lane} = 37, \text{col} = 96)$ gives:
+\[
+37 \times 65{,}536 + 96 = 2{,}424{,}928 = \texttt{0x00250060} = (\texttt{0x25} \ll 16) \mid \texttt{0x60}.
+\]
+When \texttt{col} is a compile-time constant (such as the base column of subtile 3), \texttt{cute-fold-static} folds the offset into a single uniform-register constant (\texttt{tmem[UR]}), emitting zero runtime address arithmetic.
+\end{workedexample}
+
+\begin{practice}{2}{CuTe TMEM layout stride derivation}
+\label{ch17:prac5}
+Evaluate the CuTe TMEM layout \texttt{!cute.memref<f32, tmem, "(128,256):(65536,1)">} at $(\text{lane} = 95, \text{col} = 192)$ in both decimal and 32-bit hexadecimal, and explain what \texttt{cute-fold-static} eliminates when \texttt{col} is a compile-time constant.
+\begin{solution}
+Compute $\text{offset} = 95 \times 65{,}536 + 192 = 6{,}225{,}920 + 192 = 6{,}226{,}112$.
+In hexadecimal, $95 = \texttt{0x5f}$ and $192 = \texttt{0xc0}$, so $(95 \ll 16) \mid 192 = \texttt{0x005f00c0}$.
+Because \texttt{col} is static, \texttt{cute-fold-static} folds $192$ directly into the uniform base descriptor \texttt{tmem[UR]} at compile time, removing runtime \texttt{IADD3}/\texttt{SHL} instructions from the inner loop.
+\end{solution}
+\end{practice}
+
+\subsection{cuTile’s token-ordered Tile IR and why default RMSNorm ran $3\times$ slower}\label{ch17:cutile-ir}
+
+cuTile lowers Python tile operations through \texttt{add\_divby\_pass} and \texttt{token\_order\_pass}, which threads explicit memory-ordering tokens through \texttt{load\_view\_tko} and \texttt{store\_view\_tko} ops before serializing \texttt{.tileirbc} bytecode for \texttt{tileiras --gpu-name sm\_103 -O3}.
+Because \texttt{tileiras} is a closed native assembler with no PTX stage, its default heuristics favor large TMA-staged compute tiles: on $4096^{3}$ BF16 GEMM (Experiment 1, \texttt{labs/ch17/logs/exp1\_three\_stacks.log}), cuTile’s \texttt{128x256x64} kernel emits \texttt{UTMALDG} + \texttt{UTCHMMA} + \texttt{UTMASTG} and achieves 1,226.0 TFLOP/s (112.10 µs), beating Triton’s pointer-epilogue GEMM (1,133.8 TFLOP/s).
+
+On bandwidth-bound $4096 \times 4096$ BF16 Fused Add + RMSNorm ($128.02\text{ MiB}$ HBM traffic), however, that same TMA-first heuristic backfires unless constrained by an occupancy hint.
+
+\begin{workedexample}{Compiler resource forensics on $4096 \times 4096$ BF16 Fused Add + RMSNorm (Experiment 1)}
+On B300, each SM has $65{,}536$ 32-bit registers allocated in 256-register warp units ($8\text{ regs/thread}$ per warp step) and 64 max warps/SM (\xref{ch01:occupancy}{Chapter 1, section 4}):
+\begin{equation}
+R_{\text{alloc}} = 8\,\left\lceil \frac{R_{\text{used}}}{8} \right\rceil, \qquad \text{CTAs}_{\text{reg}} = \left\lfloor \frac{65{,}536}{R_{\text{alloc}} \cdot T_{\text{CTA}}} \right\rfloor, \qquad \text{Occ} = \frac{\text{CTAs/SM} \cdot (T_{\text{CTA}} / 32)}{64}.
+\end{equation}
+From \texttt{labs/ch17/logs/exp1\_three\_stacks.log} ($134{,}242{,}304\text{ B} = 128.02\text{ MiB}$ traffic):
+\begin{itemize}
+\item \textbf{CuTe DSL (\texttt{CopyAtom=128b}, $T_{\text{CTA}} = 128$):} $R_{\text{used}} = 64 \Rightarrow R_{\text{alloc}} = 64 \Rightarrow 8{,}192\text{ regs/CTA} \Rightarrow 8\text{ CTAs/SM}$ ($32/64 = \mathbf{50.0\%}$ occ), direct \texttt{LDG.E.128} $\to$ \textbf{22.86 µs} (5,871.5 GB/s).
+\item \textbf{Triton (\texttt{BLOCK=4096, nw=4}, $T_{\text{CTA}} = 128$):} $R_{\text{used}} = 77 \Rightarrow R_{\text{alloc}} = 80 \Rightarrow 10{,}240\text{ regs/CTA} \Rightarrow 6\text{ CTAs/SM}$ ($24/64 = \mathbf{37.5\%}$ occ), direct \texttt{LDG.E.128} $\to$ \textbf{23.52 µs} (5,706.5 GB/s).
+\item \textbf{cuTile default (\texttt{occupancy=None}, $T_{\text{CTA}} = 256$):} \texttt{tileiras} uses $R_{\text{used}} = 255 \Rightarrow R_{\text{alloc}} = 256 \Rightarrow 65{,}536\text{ regs/CTA} \Rightarrow \mathbf{1\text{ CTA/SM}}$ ($8/64 = \mathbf{12.5\%}$ occ) plus 48 \texttt{UTMALDG} instructions $\to$ \textbf{71.86 µs} (1,868.0 GB/s, $3.06\times$ slower than Triton).
+\item \textbf{cuTile with \texttt{occupancy=2} and \texttt{occupancy=4}:} Setting \texttt{occupancy=2} caps registers at 128 ($25.0\%$ occ) $\to$ \textbf{43.27 µs} (3,102.1 GB/s). Setting \texttt{occupancy=4} caps registers at 64 ($4\text{ CTAs/SM} = \mathbf{50.0\%}$ occ) $\to$ \textbf{28.84 µs} (4,654.7 GB/s, a $\mathbf{2.49\times}$ speedup from one decorator argument).
+\end{itemize}
+\end{workedexample}
+
+\section{The LLVM NVPTX Backend: Address Spaces, Aliasing, and Vectorization}\label{ch17:llvm-nvptx}
+
+Both Triton and CuTe DSL lower their MLIR dialects into LLVM IR targeting \texttt{nvptx64-nvidia-cuda}, then run LLVM’s middle-end (\texttt{opt -O3}) and back-end (\texttt{llc -march=nvptx64 -mcpu=sm\_103a}) to generate PTX.
+LLVM’s GPU address-space model explains why one generic pointer cast or missing alignment annotation can cost an order of magnitude in bandwidth.
+
+\subsection{The complete SM103 NVPTX address-space ABI (\texttt{addrspace} 0 through 7)}\label{ch17:addrspaces}
+
+Under SM103’s \texttt{shortptr} ABI, LLVM distinguishes eight address spaces (space 2 is unused on NVPTX).
+Keeping pointers in their specific numbered address space gives LLVM two guarantees: 32-bit pointer arithmetic for on-chip spaces (halving register usage for address calculations) and strict non-aliasing between disjoint hardware memories (for example, a store to \texttt{addrspace(1)} cannot alias a load from \texttt{addrspace(3)}).
+
+\begin{tablewrap}
+\begin{tabular}{r l r l >{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Space} & \textbf{PTX State Space} & \textbf{Width} & \textbf{SASS Load} & \textbf{Hardware Memory} \\
+\midrule
+0 & generic & 64-bit & \texttt{LD.E} & Runtime-tagged generic pointer \\
+1 & \texttt{.global} & 64-bit & \texttt{LDG.E} & HBM3e / L2 / L1 global memory \\
+3 & \texttt{.shared::cta} & 32-bit & \texttt{LDS} & CTA-local shared memory \\
+4 & \texttt{.const} & 32-bit & \texttt{LDCU} & Constant bank \texttt{c[0x0]} \\
+5 & \texttt{.local} & 32-bit & \texttt{LDL} & Thread-private local stack / spills \\
+6 & \texttt{tmem} & 32-bit & \texttt{LDTM} & Blackwell Tensor Memory \\
+7 & \texttt{.shared::cluster} & 32-bit & \texttt{LDS} & Distributed cluster shared memory \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{practice}{1}{NVPTX address spaces and pointer widths}
+\label{ch17:prac1}
+Classify LLVM IR pointers in \texttt{addrspace(0)}, \texttt{addrspace(1)}, \texttt{addrspace(3)}, \texttt{addrspace(4)}, \texttt{addrspace(5)}, \texttt{addrspace(6)}, and \texttt{addrspace(7)} by their PTX state space, pointer width under SM103 \texttt{shortptr}, and primary SASS load instruction.
+\begin{solution}
+\texttt{addrspace(0)}: generic, 64-bit, \texttt{LD.E};
+\texttt{addrspace(1)}: \texttt{.global}, 64-bit, \texttt{LDG.E};
+\texttt{addrspace(3)}: \texttt{.shared::cta}, 32-bit, \texttt{LDS};
+\texttt{addrspace(4)}: \texttt{.const}, 32-bit, \texttt{LDCU};
+\texttt{addrspace(5)}: \texttt{.local}, 32-bit, \texttt{LDL};
+\texttt{addrspace(6)}: \texttt{tmem}, 32-bit, \texttt{LDTM};
+\texttt{addrspace(7)}: \texttt{.shared::cluster}, 32-bit, \texttt{LDS}.
+Only generic (0) and global (1) require 64-bit pointers; all on-chip spaces (3–7) use 32-bit pointers under \texttt{shortptr}.
+\end{solution}
+\end{practice}
+
+\subsection{Why generic pointers (\texttt{addrspacecast}) cripple \texttt{opt -O3} and SelectionDAG}\label{ch17:addrspacecast-hazard}
+
+Whenever a loop or helper function merges a \texttt{.global} pointer (\texttt{addrspace(1)}) and a \texttt{.shared} pointer (\texttt{addrspace(3)}) across a \texttt{phi} or \texttt{select}, LLVM inserts \texttt{addrspacecast} instructions to \texttt{addrspace(0)} (lowering to PTX \texttt{cvta.global.u64} and \texttt{cvta.shared.u64}).
+That single cast destroys alias disjointness: LLVM’s alias analysis must now assume a store through the generic pointer could overwrite \emph{any} shared-memory address, preventing Loop-Invariant Code Motion (LICM) and Global Value Numbering (GVN) from hoisting loop-invariant \texttt{addrspace(3)} loads out of the loop.
+
+Experiment 4 (\texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}) measures this exact hazard on a 256.0 MiB B300 buffer with a 32-iteration inner loop reading a shared-memory scale factor while writing an output pointer:
+\begin{itemize}
+\item \textbf{\texttt{kern\_disjoint} (static \texttt{addrspace(1)} + \texttt{addrspace(3)}):} LICM hoists the shared load out of the 32-iteration loop (\texttt{LDS=1, STG.E=1, ST.E=0}) $\to$ \textbf{92.80 µs} (5,785.1 GB/s).
+\item \textbf{\texttt{kern\_generic} (\texttt{addrspacecast} to \texttt{addrspace(0)}):} Emits \texttt{cvta.shared.u64} + \texttt{cvta.global.u64}, blocks LICM so every iteration reloads SMEM and issues generic stores (\texttt{LDS=32, ST.E=32, STG.E=0}) $\to$ \textbf{1,204.27 µs} (445.8 GB/s)—a $\mathbf{12.98\times}$ slowdown from one generic pointer cast.
+\end{itemize}
+
+\begin{practice}{3}{Tracing \texttt{addrspacecast} optimization damage in \texttt{opt -O3}}
+\label{ch17:prac7}
+An LLVM IR loop selects between a \texttt{ptr addrspace(1)} global output and a \texttt{ptr addrspace(3)} fallback buffer via \texttt{addrspacecast ... to ptr}, then stores through the generic pointer while reading a loop-invariant \texttt{ptr addrspace(3)} scale in each of 32 iterations.
+Explain why \texttt{opt -O3} LICM refuses to hoist the shared-memory load, and state the exact IR refactor that recovers the $12.98\times$ B300 speedup.
+\begin{solution}
+Because the store targets \texttt{ptr} (\texttt{addrspace(0)}), LLVM’s \texttt{BasicAA} cannot prove the generic store is disjoint from \texttt{addrspace(3)}.
+LICM therefore treats the shared-memory load as potentially clobbered on every iteration, emitting 32 \texttt{LDS} and 32 generic \texttt{ST.E} instructions (1,204.27 µs in Experiment 4).
+Refactoring the code to branch on the condition outside the loop—keeping the \texttt{addrspace(1)} store and \texttt{addrspace(3)} load in separate typed spaces with zero \texttt{addrspacecast}—restores alias disjointness, lets LICM hoist the single \texttt{LDS}, emits \texttt{STG.E}, and drops latency to 92.80 µs ($12.98\times$ faster).
+\end{solution}
+\end{practice}
+
+\subsection{Vectorization mechanics and the Loop Strength Reduction (LSR) register trap}\label{ch17:vectorization-lsr}
+
+LLVM’s \texttt{LoadStoreVectorizer} widens four adjacent 32-bit loads into one 128-bit \texttt{ld.global.v4.f32} (\texttt{LDG.E.128}) only when the base pointer carries \texttt{align 16} and the index arithmetic proves no signed/unsigned wrap (\texttt{nsw}/\texttt{nuw}).
+In Experiment 4 Part B (\texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}), compiling the exact same \texttt{<4 x float>} LLVM IR with \texttt{align 16} emits 1 \texttt{LDG.E.128} + 1 \texttt{STG.E.128} (14 GPRs), whereas lowering the annotation to \texttt{align 4} scalarizes into 4 \texttt{LDG.E} + 4 \texttt{STG.E} (16 GPRs).
+On pure sequential streaming with low register pressure, B300’s L1 coalescer hides the 4-way scalarization (87.27 µs vs 92.08 µs), whereas in Triton’s BF16 kernel where \texttt{tt.divisibility = 1} collapses 8-way vectorization to 16-bit \texttt{LDG.E.U16}, bandwidth drops from 6,544.3 GB/s to 5,806.2 GB/s.
+
+A second LLVM back-end pitfall is \textbf{Loop Strength Reduction (LSR)}.
+Inside unrolled inner loops, LSR often converts a single 64-bit base pointer plus small 32-bit constant offsets into multiple 64-bit live induction pointer pairs—consuming two 32-bit GPRs per pointer and pushing \texttt{ptxas} over an occupancy cliff.
+When \texttt{nvdisasm -plr} shows pairs of 64-bit address registers staying live across a loop body, disabling LSR or computing offsets in 32-bit \texttt{IMAD.WIDE} recovers those GPRs.
+
+\section{\texttt{ptxas}, Register Allocation, Spills, and 128-Bit SM103 SASS Scoreboards}\label{ch17:ptxas-sass}
+
+PTX is an infinite-register virtual ISA (\xref{ch03:ptx-anatomy}{Chapter 4, section 2}): a single GEMM or attention kernel routinely declares 600+ virtual \texttt{\%r} and \texttt{\%f} registers.
+NVIDIA’s \texttt{ptxas} compiles that virtual register file onto SM103’s physical 255-GPR (\texttt{R0..R254}) and 63-uniform-register (\texttt{UR0..UR62}) datapath, schedules instructions, and encodes hardware wait scoreboards into every 128-bit SASS word.
+
+\subsection{From 600 virtual PTX registers to physical \texttt{R0..R254} and uniform \texttt{UR0..UR62}}\label{ch17:reg-coloring}
+
+\texttt{ptxas} first promotes warp-uniform values (kernel parameters from constant bank \texttt{c[0x0][0x380+]}, TMA descriptors \texttt{gdesc[UR]}, and TMEM base pointers \texttt{tmem[UR]}) into uniform registers via \texttt{LDCU} and \texttt{ULEA}, saving 32 lanes of vector GPRs per value.
+It then colors the remaining live-range interference graph onto \texttt{R0..R254} (with a 24-register SM103 hardware floor).
+
+Three \texttt{ptxas} rules frequently surprise kernel engineers on B300 (all verified directly in Experiment 5, \texttt{labs/ch17/logs/exp5\_spills\_scoreboards.log}):
+\begin{enumerate}
+\item \textbf{\texttt{-maxrregcount} is silently ignored when \texttt{.reqntid} is present:} Passing \texttt{ptxas -maxrregcount=32} on Triton’s \texttt{.reqntid 128} RMSNorm PTX still compiles to \texttt{Used 77 registers}. To enforce a cap, emit \texttt{.maxnreg N} in the PTX entry directive (or pass \texttt{maxnreg=N} in Triton options).
+\item \textbf{\texttt{LDTM.x128} enforces an unsplittable 128-GPR contiguous floor:} Patching \texttt{.maxnreg 64} onto PTX containing a monolithic \texttt{tcgen05.ld...x128} instruction clamps at \texttt{Used 170 registers}, because 128 contiguous GPRs must be simultaneously live for the destination tuple.
+\item \textbf{Chasing higher occupancy past the register working set triggers a \texttt{.local} spill cliff:} Spilled registers move to thread-private \texttt{.local} memory (\texttt{STL}/\texttt{LDL} instructions), whose per-CTA stack footprint is $S_{\text{CTA}} = S_{\text{thread}} \cdot T_{\text{CTA}}$.
+\end{enumerate}
+
+\dualfigure{ch17-fig03}{Live-register profiles (\texttt{nvdisasm -plr}, Experiment 1): CuTe DSL’s 1-CTA GEMM holds a flat 39-GPR cap (peak live 37) via four chunked \texttt{LDTM.x32} + \texttt{UTMASTG} passes (1,190.5 TFLOP/s), whereas Triton’s pointer-epilogue GEMM spikes to 141 live GPRs (\texttt{REG=170}) at monolithic \texttt{LDTM.x128} + Tier-3 \texttt{convert\_layout} (1,133.8 TFLOP/s).}
+
+\begin{workedexample}{Virtual-to-physical register coloring and \texttt{.local} spill math on B300 (Experiment 5)}
+\textbf{Part A (RMSNorm \texttt{.maxnreg} cliff, $4096 \times 4096$ BF16, \texttt{.reqntid 128}).}
+From \texttt{labs/ch17/logs/exp5\_spills\_scoreboards.log}:
+\begin{itemize}
+\item At \texttt{.maxnreg 80}: \texttt{REG=77} (alloc 80, 6 CTAs/SM = 37.5\% occ), \texttt{STACK=0 B}, \texttt{STL=0, LDL=0} $\to$ \textbf{22.84 µs} (5,877.2 GB/s).
+\item At \texttt{.maxnreg 64}: Occupancy rises to 50.0\% (8 CTAs/SM), yet spilling 24 B/thread (\texttt{STL=5, LDL=5}) \emph{degrades} latency by 17.6\% to \textbf{26.86 µs} (4,997.8 GB/s).
+\item At \texttt{.maxnreg 24}: Occupancy hits 100.0\% (16 CTAs/SM), but 416 B/thread of stack (\texttt{STL=93, LDL=113}) collapses bandwidth $3.22\times$ to \textbf{73.63 µs} (1,823.2 GB/s).
+\end{itemize}
+\textbf{Part B (When \texttt{.local} stack overflows L1 into L2/HBM).}
+For a 256-thread CTA spilling $1{,}120\text{ B/thread}$ (as seen in non-TMEM \texttt{HMMA} register-spilling kernels), the per-CTA stack is $256 \times 1{,}120\text{ B} = 286{,}720\text{ B} = \mathbf{280.0\text{ KiB/CTA}}$, which exceeds B300’s entire $256.0\text{ KiB/SM}$ unified L1/SMEM cache and spills directly into L2 and HBM.
+\end{workedexample}
+
+\dualfigure{ch17-fig05}{Measured B300 latency, theoretical occupancy, and \texttt{.local} spill cliff across \texttt{.maxnreg} $\in \{255, 128, 80, 64, 48, 32, 24\}$ on $4096 \times 4096$ BF16 Fused Add + RMSNorm (Experiment 5): forcing occupancy from 37.5\% to 100\% introduces 416 B/thread of stack and 206 \texttt{STL}/\texttt{LDL} instructions, slowing the kernel $3.23\times$.}
+
+\begin{practice}{2}{Why \texttt{-maxrregcount} was ignored}
+\label{ch17:prac4}
+Running \texttt{ptxas -v --gpu-name=sm\_103a -maxrregcount=48} on a 256-thread kernel still reports \texttt{Used 92 registers}.
+Identify the PTX entry directive overriding the CLI flag, and compute the exact \texttt{.maxnreg} value needed to fit 3 CTAs/SM on B300 ($65{,}536$ regs/SM, 256-reg warp granularity).
+\begin{solution}
+The PTX entry directive \texttt{.reqntid 256} (or \texttt{.maxntid}) overrides the CLI \texttt{-maxrregcount} flag.
+For 3 CTAs/SM at 256 threads/CTA ($768$ threads/SM), the register budget per thread is $\lfloor 65{,}536 / 768 \rfloor = 85.33$.
+Rounding down to B300’s 8-register/thread warp allocation granularity gives \texttt{.maxnreg 80} ($80 \times 256 = 20{,}480$ regs/CTA $\Rightarrow \lfloor 65{,}536 / 20{,}480 \rfloor = 3\text{ CTAs/SM} = 37.5\%$ occupancy; 88 regs/thread would drop to 2 CTAs/SM).
+\end{solution}
+\end{practice}
+
+\subsection{Bit-level anatomy of a 128-bit SM103 SASS instruction and its 6 scoreboards}\label{ch17:sass-scoreboards}
+
+Every SM103 instruction emitted by \texttt{cuobjdump -sass} is 128 bits wide: a 64-bit lower word (\texttt{word0}) encoding opcode and operands, and a 64-bit upper word (\texttt{word1}) whose top 23 bits (\texttt{word1[63:41]}) carry the static hardware scheduling control word:
+
+\begin{formula}
+$\text{stall} = (\texttt{word1} \gg 41) \mathbin{\&} \texttt{0xF}$ \quad
+$\text{!yield} = (\texttt{word1} \gg 45) \mathbin{\&} \texttt{0x1}$ \quad
+$\text{wrtdb} = (\texttt{word1} \gg 46) \mathbin{\&} \texttt{0x7}$ \\
+$\text{readb} = (\texttt{word1} \gg 49) \mathbin{\&} \texttt{0x7}$ \quad
+$\text{watdb} = (\texttt{word1} \gg 52) \mathbin{\&} \texttt{0x3F}$ \quad
+$\text{reuse} = (\texttt{word1} \gg 58) \mathbin{\&} \texttt{0xF}$
+\end{formula}
+
+Fixed-latency ALU instructions are scheduled using the 4-bit \texttt{stall} count ($0$–$15$ cycles) and \texttt{!yield} bit ($0$ hints the warp scheduler to switch warps).
+Variable-latency instructions (\texttt{S2R}, \texttt{LDG}, \texttt{LDS}, \texttt{LDSM}, \texttt{LDTM}, \texttt{UTCHMMA}, \texttt{MUFU}) set one of six hardware dependency barriers (\texttt{SB0..SB5}) via \texttt{wrtdb} (write barrier) or \texttt{readb} (read barrier; value 7 means none).
+Any later consumer sets the corresponding bit in its 6-bit \texttt{watdb} mask, stalling the warp until the producer clears that scoreboard—which is the exact hardware event Nsight Compute reports as \texttt{long\_scoreboard} (HBM/L2/TMA) or \texttt{short\_scoreboard} (SMEM/MUFU/S2R) warp stalls (\xref{ch11:stalls}{Chapter 5, section 3.3}).
+Finally, the 4-bit \texttt{reuse} mask marks source operands (\texttt{src0..src3}) that read from the operand-collector latch instead of consuming a register-file bank port.
+
+\dualfigure{ch17-fig04}{Bit-level map of the 23-bit SM103 SASS hardware control word in \texttt{word1[63:41]} paired with a real 5-instruction producer-consumer scoreboard trace decoded from Experiment 5’s \texttt{gemm\_mr255.cubin}.}
+
+\begin{workedexample}{Decoding real 128-bit SM103 SASS control words bit-by-bit (Experiment 5)}
+From \texttt{labs/ch17/logs/exp5\_spills\_scoreboards.log} (\texttt{gemm\_mr255.cubin}, 864 instructions, 87 resolved scoreboard waits):
+\begin{itemize}
+\item \textbf{\texttt{0x0010 S2R R0, SR\_TID.X} (\texttt{w1 = 0x000e6e0000002100}):}
+  \texttt{stall = 7}, \texttt{!yield = 1}, \texttt{wrtdb = 1} (\texttt{SB1}), \texttt{readb = 7} (none), \texttt{watdb = 0x00}.
+  Sets \texttt{SB1} while reading the special thread-ID register.
+\item \textbf{\texttt{0x0050 ISETP.GE.U32.AND P1, PT, R0, 0x20, PT} (\texttt{w1 = 0x002fda0003f26070}):}
+  \texttt{stall = 13}, \texttt{!yield = 0} (\texttt{YIELD}), \texttt{watdb = 0x02} (bit 1 set $\Rightarrow$ waits on \texttt{SB1} from \texttt{0x0010} before testing \texttt{R0}).
+\item \textbf{\texttt{0x0660 LOP3.LUT R5, R134.reuse, R19, RZ, 0xfc, !PT} (\texttt{w1 = 0x040fe400078efcff}):}
+  \texttt{stall = 2}, \texttt{reuse = 0x1} (\texttt{src0 = R134} served from the operand-collector cache).
+\item \textbf{\texttt{0x1150 UTCHMMA gdesc[UR6], gdesc[UR4], tmem[UR9], ...} (\texttt{w1 = 0x0203e2000f800009}):}
+  \texttt{stall = 1}, \texttt{readb = 1} (\texttt{SB1}), \texttt{watdb = 0x20} (bit 5 set $\Rightarrow$ waits on \texttt{SB5} before issuing the SM103 Tensor Core MMA).
+\end{itemize}
+\end{workedexample}
+
+\begin{practice}{1}{Decoding SM103 SASS control words by hand}
+\label{ch17:prac2}
+Decode \texttt{stall}, \texttt{!yield}, \texttt{wrtdb}, \texttt{readb}, \texttt{watdb}, and \texttt{reuse} from these two SM103 \texttt{word1} hex values from Experiment 5:
+(A) \texttt{0x000ea20000002500} (\texttt{0x0210 S2R R11, SR\_CTAID.X}) and
+(B) \texttt{0x004fe20009981812} (\texttt{0x0bf0 LDGSTS.E.BYPASS.128 ...}).
+Which scoreboard links them?
+\begin{solution}
+\textbf{(A) \texttt{0x000ea20000002500}:} Shift right by 41 bits gives \texttt{0x00751} $= \texttt{0b0\_0000\_000000\_111\_010\_1\_0001}$:
+\texttt{stall = 1}, \texttt{!yield = 1} (no yield), \texttt{wrtdb = 2} (\texttt{SB2}), \texttt{readb = 7} (none), \texttt{watdb = 0x00}, \texttt{reuse = 0x0}.
+
+\textbf{(B) \texttt{0x004fe20009981812}:} Shift right by 41 bits gives \texttt{0x027f1} $= \texttt{0b0\_0000\_000100\_111\_111\_1\_0001}$:
+\texttt{stall = 1}, \texttt{!yield = 1}, \texttt{wrtdb = 7} (none), \texttt{readb = 7} (none), \texttt{watdb = 0x04} (bit 2 set $\Rightarrow$ \texttt{SB2}), \texttt{reuse = 0x0}.
+Scoreboard \texttt{SB2} links the \texttt{S2R} producer at \texttt{0x0210} to the \texttt{LDGSTS} consumer at \texttt{0x0bf0}.
+\end{solution}
+\end{practice}
+
+\section{Compiler Debugging Playbook and Surgical IR Override Cases}\label{ch17:playbook}
+
+When a B300 kernel misses its roofline ceiling by more than 15\%, follow this four-step compiler triage before rewriting your algorithm:
+
+\begin{enumerate}
+\item \textbf{Check resource usage first (\texttt{cuobjdump -res-usage}):} Verify \texttt{REG}, \texttt{STACK}, \texttt{SHARED}, and theoretical occupancy. Any nonzero \texttt{STACK} means \texttt{.local} spilling; \texttt{REG:255} on a memory-bound cuTile kernel points immediately to \texttt{occupancy=4}.
+\item \textbf{Audit memory instructions in SASS (\texttt{cuobjdump -sass}):} Count \texttt{LDG.E.128} vs \texttt{LDG.E.U16} (missing \texttt{tt.divisibility}), generic \texttt{LD.E}/\texttt{ST.E} (accidental \texttt{addrspacecast}), and \texttt{STS.128}+\texttt{BAR.SYNC}+\texttt{LDSM} (unexpected Tier-3 \texttt{ttg.convert\_layout}).
+\item \textbf{Inspect live-register spikes (\texttt{nvdisasm -plr}):} If a kernel uses 40 GPRs in the mainloop but 170 GPRs overall, locate the epilogue PC (typically monolithic \texttt{LDTM.x128}) and chunk the store or switch to TMA \texttt{descriptor.store}.
+\item \textbf{Intervene surgically via \texttt{ir\_override} when a pass misses an SM103 idiom:} Dump \texttt{.ttgir}, patch the single op, and recompile with \texttt{CUDAOptions(ir\_override=...)}.
+\end{enumerate}
+
+In Experiment 2 Part B (\texttt{labs/ch17/logs/exp2\_convert\_layout\_tiers.log}), we applied step 4 to a $(B,H,S,d) = (4,32,4096,128)$ BF16 online-softmax attention score kernel on B300.
+Replacing unfused \texttt{ttng.tmem\_load} + \texttt{tt.reduce(max)} in the dumped \texttt{.ttgir} with SM103’s fused \texttt{ttng.tmem\_load \{redOp = \#ttng.redOp<max>\}} via \texttt{ir\_override} emitted hardware \texttt{LDTM.STAT}, eliminated 63 of 64 \texttt{FMNMX} instructions, preserved bit-exact numerical parity (\texttt{max\_diff = 0.000e+00}), and cut B300 kernel latency from 577.37 µs (952.2 TFLOP/s) to 537.83 µs (1,022.2 TFLOP/s, $+7.4\%$).
+
+\section{Interactive Lab: Python-to-IR-to-SASS Pipeline \& Scoreboard Explorer}\label{ch17:lab}
+
+Select CuTe Python (\texttt{@cute.kernel}, default) or Triton (\texttt{@triton.jit}) and click any kernel statement below to trace its lowering across MLIR (\texttt{lir}/\texttt{cute} or TTIR/TTGIR), LLVM IR, PTX 9.5, and SM103 SASS, decode 64-bit \texttt{word1} scoreboard hex values, and compute B300 register occupancy:
+
+\duallab{ch17-fig06}{Interactive CuTe Python \& Triton to MLIR, LLVM, PTX, and SM103 SASS Inspector \& Scoreboard Decoder}
+
+\section{Self-Check}\label{ch17:quiz}
+
+\begin{quiz}{Q1. In Triton’s $\mathbb{F}_{2}$ linear layout model, $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ has a nonzero entry mixing a lane bit with a warp bit. Which lowering tier does \texttt{ConvertLayoutOpToLLVM} select?}
+\incorrect{Tier 1 (intra-thread SSA rename, 0 instructions)}{Tier 1 only applies when both lane and warp blocks are identity with no off-diagonal coupling.}
+\incorrect{Tier 2 (\texttt{SHFL.BFLY} + \texttt{PRMT}, 0 B SMEM)}{Warp shuffles only exchange registers within a single 32-thread warp and cannot cross warp boundaries.}
+\correct{Tier 3 (swizzled SMEM \texttt{STS.128} $\to$ \texttt{BAR.SYNC} $\to$ \texttt{LDSM})}{Any coupling involving warp coordinates requires cross-warp communication through shared memory plus a CTA barrier.}
+\incorrect{Tier 0 (identity elimination)}{Tier 0 requires $C = I_{n}$.}
+\end{quiz}
+
+\begin{quiz}{Q2. Why did \texttt{ptxas -maxrregcount=32} still allocate 77 physical registers on Triton’s \texttt{.reqntid 128} RMSNorm kernel in Experiment 5?}
+\incorrect{B300 hardware enforces a 64-register minimum per thread.}{The SM103 hardware floor is 24 registers/thread, not 64.}
+\correct{The PTX entry directive \texttt{.reqntid} overrides the CLI \texttt{-maxrregcount} flag; capping requires \texttt{.maxnreg}.}{When \texttt{.reqntid} or \texttt{.maxntid} is present in PTX, \texttt{ptxas} ignores \texttt{-maxrregcount} and obeys \texttt{.maxnreg} instead.}
+\incorrect{Triton strips all CLI flags before invoking \texttt{ptxas}.}{Experiment 5 invoked standalone \texttt{ptxas} directly from the shell on the dumped PTX file.}
+\incorrect{Uniform registers \texttt{UR0..UR62} count toward \texttt{-maxrregcount}.}{Uniform registers reside in a separate 63-register file and are not counted in \texttt{REG}.}
+\end{quiz}
+
+\begin{quiz}{Q3. In Experiment 4, why did merging a \texttt{ptr addrspace(1)} and a \texttt{ptr addrspace(3)} via \texttt{addrspacecast} slow the B300 kernel by $12.98\times$?}
+\incorrect{64-bit generic loads execute at $1/13$th the clock rate of \texttt{LDG.E}.}{Generic loads add modest tag-decode overhead; the $12.98\times$ slowdown came from blocked loop hoisting.}
+\correct{Generic \texttt{addrspace(0)} stores break cross-space alias disjointness, preventing LICM from hoisting the loop-invariant \texttt{addrspace(3)} load out of the 32-iteration loop.}{With \texttt{addrspacecast}, \texttt{LDS} rose from 1 to 32 and \texttt{ST.E} rose from 0 to 32.}
+\incorrect{SM103 does not support \texttt{cvta.shared.u64}.}{Experiment 4’s PTX contained both \texttt{cvta.shared.u64} and \texttt{cvta.global.u64}, which executed correctly at 445.8 GB/s.}
+\incorrect{\texttt{addrspacecast} forces all registers to spill to \texttt{.local} memory.}{Neither kernel spilled any registers to \texttt{.local} memory.}
+\end{quiz}
+
+\begin{quiz}{Q4. A 128-bit SM103 SASS instruction has \texttt{word1 = 0x002fda0003f26070}. What does \texttt{watdb = 0x02} mean?}
+\incorrect{It sets scoreboard \texttt{SB2} when the instruction completes.}{Write scoreboards are encoded in \texttt{wrtdb} (bits \texttt{[48:46]}), not \texttt{watdb}.}
+\correct{The warp stalls at issue until producer scoreboard \texttt{SB1} (bit 1 of the 6-bit mask) clears.}{\texttt{watdb} is a 6-bit bitmask over \texttt{SB0..SB5}; \texttt{0x02 = 0b000010} waits on \texttt{SB1}.}
+\incorrect{The instruction stalls for exactly 2 fixed cycles.}{Fixed stall cycles are encoded in \texttt{stall} (bits \texttt{[44:41]}), which is 13 here.}
+\incorrect{It reuses operand \texttt{src1} from the operand-collector latch.}{Operand reuse is encoded in \texttt{reuse} (bits \texttt{[61:58]}).}
+\end{quiz}
+
+\section{Labs \& B300 Measurements}\label{ch17:labs-drills}
+
+All scripts, CPU verification oracles, and kept B300 logs live under \texttt{labs/ch17/}:
+\begin{itemize}
+\item \texttt{labs/ch17/ch17\_inspect\_all.py}: CPU $\mathbb{F}_{2}$ layout classifier, B300 occupancy model, and 128-bit SM103 SASS control-word decoder (\texttt{--self-test} verifies Worked Examples 1–5 across sections~\ref{ch17:linear-layouts}--\ref{ch17:ptxas-sass}).
+\item \texttt{labs/ch17/exp1\_three\_stacks\_ir\_census\_b300.py} through \texttt{exp5\_ptxas\_maxnreg\_spills\_scoreboards\_b300.py}: all five B300 experiments, driven by \texttt{labs/ch17/run\_ch17\_exp.sh}.
+\item \texttt{exercises/test\_practice\_ch17.py}: 12 CPU unit tests verifying every formula and practice problem (\texttt{python3 -m pytest -q exercises/test\_practice\_ch17.py}).
+\end{itemize}
+
+\subsection{Measured on NVIDIA B300}\label{ch17:b300-measured}
+
+All measurements below were recorded on a single \textbf{NVIDIA B300 SXM6 PC} (CC 10.3 / \texttt{sm\_103a}, 275,040 MiB HBM3e, 2,032 MHz max SM clock, 1,100 W TDP, driver \texttt{580.178.04}) using CUDA \texttt{13.4.92}, \texttt{ptxas 13.4.92}, \texttt{nvdisasm}/\texttt{cuobjdump 13.5}, LLVM/MLIR \texttt{23.1.7}, Python \texttt{3.13.5}, PyTorch \texttt{2.13.0+cu130}, Triton \texttt{3.7.1}, \texttt{nvidia-cutlass-dsl 4.9.0}, and \texttt{cuda-tile 1.7.0} (\texttt{tileiras 13.4.92}), logged in \texttt{labs/ch17/logs/env\_ch17.log}.
+
+\begin{tablewrap}
+\begin{tabular}{l l r r r r l}
+\toprule
+\textbf{Exp / Workload} & \textbf{Variant} & \textbf{Med (µs)} & \textbf{Rate} & \textbf{REG} & \textbf{Occ} & \textbf{Key IR / SASS Signal} \\
+\midrule
+Exp 1A: $4096^{2}$ RMSNorm & CuTe DSL \texttt{128b} & 22.86 & 5,871.5 GB/s & 64 & 50.0\% & \texttt{LDG.E.128=12, STG.E.128=8} \\
+Exp 1A: $4096^{2}$ RMSNorm & Triton \texttt{nw=4} & 23.52 & 5,706.5 GB/s & 77 & 37.5\% & \texttt{LDG.E.128=12, STACK=0} \\
+Exp 1A: $4096^{2}$ RMSNorm & CuTe DSL \texttt{16b} & 29.00 & 4,629.6 GB/s & 79 & 37.5\% & \texttt{LDG.E.U16=96, STG.E.U16=64} \\
+Exp 1A: $4096^{2}$ RMSNorm & cuTile \texttt{occ=None} & 71.86 & 1,868.0 GB/s & 255 & 12.5\% & \texttt{UTMALDG=48} \\
+Exp 1A: $4096^{2}$ RMSNorm & cuTile \texttt{occ=2} & 43.27 & 3,102.1 GB/s & 128 & 25.0\% & \texttt{UTMALDG=48} \\
+Exp 1A: $4096^{2}$ RMSNorm & cuTile \texttt{occ=4} & 28.84 & 4,654.7 GB/s & 64 & 50.0\% & $2.49\times$ vs default \\
+\midrule
+Exp 1B: $4096^{3}$ GEMM & cuBLAS \texttt{matmul} & 80.70 & 1,703.0 TFLOP/s & — & — & Reference ceiling \\
+Exp 1B: $4096^{3}$ GEMM & CuTe DSL 2-CTA & 94.45 & 1,455.1 TFLOP/s & 40 & — & \texttt{LDTM=4, UTMASTG=4} \\
+Exp 1B: $4096^{3}$ GEMM & Triton TMA epil. & 98.92 & 1,389.4 TFLOP/s & 137 & — & \texttt{convert\_layout=0, UTMASTG=1} \\
+Exp 1B: $4096^{3}$ GEMM & cuTile \texttt{128x256} & 112.10 & 1,226.0 TFLOP/s & 255 & — & \texttt{UTMALDG=3, UTCHMMA=4} \\
+Exp 1B: $4096^{3}$ GEMM & CuTe DSL 1-CTA & 115.44 & 1,190.5 TFLOP/s & 39 & — & \texttt{peak\_live\_R=37} \\
+Exp 1B: $4096^{3}$ GEMM & Triton ptr epil. & 121.22 & 1,133.8 TFLOP/s & 170 & — & \texttt{convert\_layout=1, LDSM=16} \\
+\midrule
+Exp 2A: \texttt{convert\_layout} & Tier 0 / Tier 1 & 234.22 / 234.33 & 1,146 GB/s & 80 & — & \texttt{0 SHFL, 0 STS, 0 BAR} \\
+Exp 2A: \texttt{convert\_layout} & Tier 2 (\texttt{SHFL}) & 423.66 & 633.6 GB/s & 80 & — & \texttt{SHFL=64, PRMT=20} \\
+Exp 2A: \texttt{convert\_layout} & Tier 3 (SMEM) & 1,021.07 & 262.9 GB/s & 108 & — & \texttt{16 KiB, STS/LDSM/BAR=16} \\
+Exp 2B: \texttt{ir\_override} & Unfused $\to$ Fused & 577.37 $\to$ 537.83 & 952.2 $\to$ 1,022.2 TFLOP/s & 136 & — & \texttt{LDTM.STAT=1, FMNMX: 64} $\to$ \texttt{1} \\
+\midrule
+Exp 3: CLI MLIR$\to$CUBIN & \texttt{opt -O0} $\to$ \texttt{-O3} & 114.50 $\to$ 91.07 & 4,689 $\to$ 5,895 GB/s & 30 $\to$ 18 & — & \texttt{144} $\to$ \texttt{40 SASS insts} \\
+Exp 4A: \texttt{addrspacecast} & Generic $\to$ Disjoint & 1,204.27 $\to$ 92.80 & 445.8 $\to$ 5,785 GB/s & — & — & \texttt{LDS: 32} $\to$ \texttt{1} ($12.98\times$) \\
+Exp 4B: Triton BF16 & \texttt{div=1} $\to$ \texttt{div=16} & 92.46 $\to$ 82.04 & 5,806 $\to$ 6,544 GB/s & — & — & \texttt{LDG.E.U16=8} $\to$ \texttt{LDG.E.128=1} \\
+Exp 5: \texttt{.maxnreg} ($4096^{2}$) & \texttt{80} $\to$ \texttt{24} & 22.84 $\to$ 73.63 & 5,877 $\to$ 1,823 GB/s & 77 $\to$ 24 & 37.5 $\to$ 100\% & \texttt{STACK: 0} $\to$ \texttt{416 B/thr} \\
+Exp 5: \texttt{.maxnreg} ($8192^{2}$) & \texttt{255} $\to$ \texttt{24} & 82.51 $\to$ 281.34 & 6,507 $\to$ 1,908 GB/s & 80 $\to$ 24 & 37.5 $\to$ 100\% & \texttt{STACK: 0} $\to$ \texttt{432 B/thr} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\section{Practice Problems}\label{ch17:practice}
+
+Single-concept drills appear inline at the end of Sections~\ref{ch17:mlir-ttir}–\ref{ch17:ptxas-sass} (Quick Drills~\ref{ch17:prac6}, \ref{ch17:prac3}, \ref{ch17:prac8}, \ref{ch17:prac5}, \ref{ch17:prac1}, \ref{ch17:prac7}, \ref{ch17:prac4}, and \ref{ch17:prac2}).
+Work the four integrative problems below—combining layout math, register pressure, SASS decoding, and surgical IR intervention—on paper before opening each solution.
+
+\begin{practice}{3}{Epilogue register spike: \texttt{LDTM.x128} vs chunked TMA store}
+\label{ch17:prac9}
+A $128 \times 256$ FP32 TMEM accumulator is converted to BF16 ($65{,}536\text{ B} = 64.0\text{ KiB}$) for a 256-thread CTA on B300.
+Compare (A) monolithic \texttt{LDTM.x128} + Tier-3 \texttt{convert\_layout} in 4 passes of $16\text{ KiB}$ (\texttt{REG=170}) against (B) four chunked \texttt{LDTM.x32} subtiles piped directly into \texttt{UTMASTG} (\texttt{REG=39}).
+Compute the theoretical B300 occupancy of each design and explain why chunked TMA store wins even when both GEMMs run 1 CTA/SM due to SMEM.
+\begin{solution}
+\textbf{Tile \& scratchpad math:} Total BF16 epilogue output is $128 \times 256 \times 2\text{ B} = 65{,}536\text{ B}$; splitting into 4 passes uses $16{,}384\text{ B}$ (16.0 KiB) of swizzled SMEM per pass.
+
+\textbf{Register occupancy (256 threads = 8 warps/CTA):}
+In (A), $R_{\text{used}} = 170 \Rightarrow R_{\text{alloc}} = 176 \Rightarrow 45{,}056$ regs/CTA $\Rightarrow 1\text{ CTA/SM}$ (\textbf{12.5\%} occupancy).
+In (B), $R_{\text{used}} = 39 \Rightarrow R_{\text{alloc}} = 40 \Rightarrow 10{,}240$ regs/CTA $\Rightarrow 6\text{ CTAs/SM}$ (\textbf{75.0\%} register-limited occupancy).
+Even when SMEM caps a GEMM at 1 CTA/SM, chunked \texttt{LDTM.x32} + \texttt{UTMASTG} eliminates the 16 \texttt{LDSM} instructions and \texttt{BAR.SYNC} stalls of the Tier-3 conversion and frees register headroom for warp-specialized producer/consumer overlap (raising Experiment 1 Triton GEMM from 1,133.8 to 1,389.4 TFLOP/s).
+\end{solution}
+\end{practice}
+
+\begin{practice}{3}{Comparing Triton, CuTe DSL, and cuTile from \texttt{cuobjdump -res-usage}}
+\label{ch17:prac10}
+Three anonymized B300 binaries run the exact same $4096 \times 4096$ BF16 Fused Add + RMSNorm workload ($128.02\text{ MiB}$ traffic):
+\begin{itemize}
+\item \textbf{Binary A:} \texttt{REG=64, STACK=0, LDG.E.128=12, STG.E.128=8}, 22.86 µs (5,871.5 GB/s).
+\item \textbf{Binary B:} \texttt{REG=77, STACK=0, LDG.E.128=12, SMEM\_dyn=16 B}, 23.52 µs (5,706.5 GB/s).
+\item \textbf{Binary C:} \texttt{REG=255, STACK=0, UTMALDG=48, LDG.E.128=0}, 71.86 µs (1,868.0 GB/s).
+\end{itemize}
+Match each binary to Triton, CuTe DSL, or cuTile, and name the exact compiler pass or knob limiting Binary C.
+\begin{solution}
+\textbf{Binary A = CuTe DSL (\texttt{CopyAtom=128b}):} Preserves explicit 128-bit \texttt{CopyUniversalOp} with 64 GPRs (50.0\% occupancy).
+\textbf{Binary B = Triton (\texttt{BLOCK=4096, nw=4}):} \texttt{Coalesce} infers \texttt{sizePerThread=[8]} (\texttt{LDG.E.128}) plus a 16 B dynamic SMEM warp-reduction scratchpad at 77 GPRs (37.5\% occupancy).
+\textbf{Binary C = cuTile default (\texttt{occupancy=None}):} \texttt{tileiras} routes loads through TMA (\texttt{UTMALDG=48}) and allocates 255 GPRs/thread, pinning occupancy to 12.5\% (1 CTA/SM). Adding \texttt{@ct.kernel(occupancy=4)} caps registers at 64 (50.0\% occupancy) and speeds up Binary C $2.49\times$ to 28.84 µs.
+\end{solution}
+\end{practice}
+
+\begin{practice}{4}{Coding: build an SM103 SASS scoreboard and hazard linter}
+\label{ch17:prac11}
+Implement a Python parser over \texttt{cuobjdump -sass} output that decodes \texttt{word1[63:41]} for every 128-bit SM103 instruction, tracks the active producer PC for each hardware scoreboard \texttt{SB0..SB5} (\texttt{wrtdb}/\texttt{readb}), and emits every resolved producer $\to$ consumer wait event (\texttt{watdb}) alongside any unawaited scoreboards at kernel exit.
+Verify your linter on the 4-instruction snippet from Experiment 5 (\texttt{0x0010 S2R}, \texttt{0x0050 ISETP}, \texttt{0x0210 S2R}, \texttt{0x0bf0 LDGSTS}).
+\begin{solution}
+Match each 2-line instruction block with regex \texttt{/\textbackslash{}*([0-9a-fA-F]+)\textbackslash{}*/\textbackslash{}s+([\^{};]+?)\textbackslash{}s*;\textbackslash{}s*/\textbackslash{}*\textbackslash{}s*0x([0-9a-fA-F]+)\textbackslash{}s*\textbackslash{}*/\textbackslash{}s*\textbackslash{}n\textbackslash{}s*/\textbackslash{}*\textbackslash{}s*0x([0-9a-fA-F]+)\textbackslash{}s*\textbackslash{}*/}.
+For each instruction, decode \texttt{wrtdb = (w1 >> 46) \& 7}, \texttt{readb = (w1 >> 49) \& 7}, and \texttt{watdb = (w1 >> 52) \& 0x3f}.
+First check every set bit $b \in [0..5]$ in \texttt{watdb}: if \texttt{active[b]} exists, pop it and record \texttt{(SBb, producer\_pc, consumer\_pc)}.
+Then, if \texttt{wrtdb < 6}, set \texttt{active[wrtdb] = ins} (and similarly for \texttt{readb < 6}).
+On the Experiment 5 snippet, the reference implementation in \texttt{exercises/solutions/ex17\_gpu\_compiler\_internals.py} (\texttt{parse\_and\_lint\_sass\_scoreboards}) resolves two events: \texttt{SB1: 0x0010 -> 0x0050} and \texttt{SB2: 0x0210 -> 0x0bf0}, with zero unawaited scoreboards.
+\end{solution}
+\end{practice}
+
+\begin{practice}{4}{Surgical TTGIR override lab: fusing SM103 \texttt{LDTM.STAT}}
+\label{ch17:prac12}
+Given a dumped \texttt{.ttgir} file for a B300 online-softmax score kernel containing a separate \texttt{ttng.tmem\_load} followed by \texttt{tt.reduce} (\texttt{arith.maximumf}) along axis 1, describe the exact TTGIR rewrite and Triton recompilation call needed to fuse the reduction into SM103’s \texttt{LDTM.STAT} instruction, and verify the expected SASS and latency delta.
+\begin{solution}
+In the dumped \texttt{.ttgir}, replace the pair \texttt{\%s = ttng.tmem\_load \%tmem} + \texttt{\%m = "tt.reduce"(\%s) <\{axis = 1\}> (\{arith.maximumf\})} with the single SM103 op \texttt{\%s, \%m = ttng.tmem\_load \%tmem \{redOp = \#ttng.redOp<max>\}} returning both the tile and the hardware-reduced row maximum.
+Recompile while preserving the original \texttt{ASTSource} Python launcher signature using:
+\texttt{triton.compile(src\_ast, target=target, options=\{"num\_warps": 4, "num\_stages": 1, "ir\_override": "fused.ttgir"\})}.
+In Experiment 2 Part B (\texttt{labs/ch17/logs/exp2\_convert\_layout\_tiers.log}), this override emits \texttt{LDTM.STAT=1}, cuts \texttt{FMNMX} from 64 down to 1, preserves bit-exact parity (\texttt{max\_diff = 0.000e+00}), and improves B300 throughput from 952.2 to 1,022.2 TFLOP/s (577.37 $\to$ 537.83 µs).
+\end{solution}
+\end{practice}
+
+\section{Full-Book Capstones and the 17-Chapter Review Checklist}\label{ch12:capstone}
+
+\subsection{Three capstone projects}\label{ch12:three-capstone-projects}
+
+Always separate measured numbers from analytical assumptions, and record exact GPU, driver, library versions, and a one-line reproduction command beside every measurement (if you lack multi-GPU hardware, complete the design, sizing estimates, and CPU oracle from \xref{ch12}{Chapter 14} and Exercise ex12, marking the GPU run unmeasured).
+Full capstone specifications (goals, milestones, deliverables, pass criteria) live in Appendix~\ref{app:exercises}; together, the three capstones span single-GPU CuTe Python Tensor Core pipelines, fused attention, and multi-GPU / MoE serving:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}l>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Capstone} & \textbf{One-line goal} & \textbf{Material from this book} & \textbf{System \& compiler link} \\
+\midrule
+1. B300 (SM103) CuTe Python GEMM kernel & Reach 80 \% of cuBLAS in \texttt{cutlass.cute} with swizzled SMEM, TMA, \texttt{tcgen05}, and TMEM & ch07, ch02, ch06, ch08, ch09, ch12, ch17 & Inspect \texttt{CUTE\_DSL\_KEEP} SASS (\xref{ch17:ptxas-sass}{Chapter 17, section 6}); faster TP GEMMs shift distributed steps toward NVLink overlap (\xref{ch12:overlap}{Chapter 14, section 5}). \\
+2. FlashAttention-style fused attention and profiling & Build it in CuTe Python or Triton and compare it with the Roofline lower bound and measured \texttt{ncu} time & ch11, ch10, ch05, ch08, ch09, ch17 & Powers local CP attention and paged KV decode (\xref{ch12:inference}{Chapter 14, section 6}); check TMEM residency and \texttt{convert\_layout} tiers (\xref{ch17:linear-layouts}{Chapter 17, section 3}). \\
+3. Multi-GPU \& MoE training/serving system study & Design a parallel plan for a 70B+ dense or MoE model and measure communication-compute overlap & ch14, ch15, ch16, ch01, ch05, ch10 & Uses the sizing table of \xref{ch12:memory}{Chapter 14, section 4}, overlap of \xref{ch12:overlap}{section 5}, serving design of \xref{ch12:inference}{section 6}, and MoE/megakernel roofs (ch15–ch16). \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{17-chapter review checklist}\label{ch12:retro}
+
+Answer each chapter’s check question with concrete numbers and no calculator; revisit the listed chapter and exercise set for any gap:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.58\linewidth}l}
+\toprule
+\textbf{Ch} & \textbf{Check question} & \textbf{Review here} \\
+\midrule
+1 & What is the arithmetic intensity (AI, FLOP/B) of SAXPY (y = a·x + y, a vector operation)? What is the FP32 ridge point of B300? What causes 25 \% occupancy? & \xref{ch01}{Ch 01} · ex01 \\
+2 & What are the coordinates of index 11 in colex order? What are the results of coalesce and complement? & \xref{ch05}{Ch 02} · ex05 \\
+3 & How many sectors does a stride-4 float read use, and what is its efficiency? In which lane is the result of a shuffle reduction? & \xref{ch02}{Ch 03} · ex02 \\
+4 & What must you do after a generic proxy write and before a TMA store? & \xref{ch03}{Ch 04} · ex03 \\
+5 & Can you classify a bottleneck from (SM \%, DRAM \%) and prescribe a fix from the stall cause? & \xref{ch11}{Ch 05} · ex11 \\
+6 & Why does \texttt{make\_swizzle(3,3,3)} cut the bank conflicts of \texttt{ldmatrix} from 8-way to 1-way (no conflict)? & \xref{ch06}{Ch 06} · ex06 \\
+7 & What are the AI and the SMEM of a 128×128 tile? What is the wave quantization efficiency? & \xref{ch04}{Ch 07} · ex04 \\
+8 & When does the mbarrier phase flip? What happens if there are too few stages? & \xref{ch07}{Ch 08} · ex07 \\
+9 & What is the scale difference between NVFP4 and MXFP4? How many accumulators are in TMEM? & \xref{ch08}{Ch 09} · ex08 \\
+10 & What are two cases where kernel fusion does not help? & \xref{ch10}{Ch 10} · ex10 \\
+11 & Where do you multiply the correction factor of online softmax? What about a row of −∞? & \xref{ch09}{Ch 11} · ex09 \\
+12 & How does \texttt{@cute.struct} pack shared barriers, and how does \texttt{--enable-tvm-ffi} cut PyTorch launch overhead? & \xref{ch13}{Ch 12} · ex13 \\
+13 & When does a tile compiler (\texttt{Triton}, \texttt{cuTile}, \texttt{Helion}, \texttt{TileLang}) suffice vs explicit \texttt{cutlass.cute}? & \xref{ch14}{Ch 13} · ex14 \\
+14 & Can you choose the (tp, pp, dp) that fits a 70B model, and say how much communication you can hide? & \xref{ch12}{Ch 14} · ex12 \\
+15 & Why does SM103 widen NVFP4 MMA to $K = 96$, and how do you bound padded MoE rows $M_{\text{alloc}} = T K + E(\text{tile\_M} - 1)$? & \xref{ch15}{Ch 15} · ex15 \\
+16 & What are the two CLC undefined-behavior rules, and why must cross-CTA handoffs pair \texttt{sem="release"} with \texttt{sem="acquire", scope="gpu"}? & \xref{ch16}{Ch 16} · ex16 \\
+17 & How does $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod 2$ classify \texttt{convert\_layout} tiers, and how do \texttt{word1[63:41]} bits encode \texttt{SB0..SB5}? & \xref{ch17}{Ch 17} · ex17 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\section{Summary and Synthesis of the 17-Chapter Arc}\label{ch17:summary}
+
+This chapter completed the full vertical stack of GPU systems engineering on NVIDIA B300 (\texttt{sm\_103a}):
+\begin{itemize}
+\item \textbf{Three compiler contracts:} Triton infers $\mathbb{F}_{2}$ layouts and pipelines; CuTe DSL preserves explicit \texttt{Shape:Stride} and \texttt{CopyAtom} choices; cuTile compiles token-ordered \texttt{.tileirbc} straight to SASS via \texttt{tileiras}.
+\item \textbf{Layout algebra governs data movement:} $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ separates free SSA renames (Tiers 0–1, 234 µs) from warp shuffles (Tier 2, 424 µs) and cross-warp SMEM exchanges (Tier 3, 1,021 µs).
+\item \textbf{LLVM NVPTX rewards strict types:} Static \texttt{addrspace(1)}/\texttt{(3)} disjointness delivered a $12.98\times$ speedup over \texttt{addrspacecast} by unlocking LICM, while \texttt{tt.divisibility = 16} unlocked 128-bit \texttt{LDG.E.128} at 6,544.3 GB/s.
+\item \textbf{\texttt{ptxas} and SASS scoreboards close the loop:} Respect \texttt{.maxnreg} over \texttt{-maxrregcount}, watch for \texttt{LDTM.x128} register spikes and \texttt{.local} spill cliffs, and read \texttt{word1[63:41]} directly when diagnosing \texttt{ncu} scoreboard stalls.
+\end{itemize}
+
+Across Chapters 1–17, every abstraction—from threads, Roofline, and first \texttt{@cute.kernel} launches (Chapter 1), CuTe layout algebra (Chapter 2), coalescing and 128-bit \texttt{TiledCopy} (Chapter 3), PTX/SASS and proxy fences (Chapter 4), \texttt{ncu} triage and determinism (Chapter 5), XOR swizzling (Chapter 6), the CuTe Python GEMM ladder (Chapter 7), TMA warp specialization and Blackwell \texttt{tcgen05}/TMEM (Chapters 8–9), Triton fusion and FlashAttention-4 (Chapters 10–11), CuTe DSL synthesis and Python tile compilers (Chapters 12–13), multi-GPU serving and MoE/\texttt{NVFP4} grouped GEMM (Chapters 14–15), persistent CLC megakernels (Chapter 16), and compiler internals (Chapter 17)—converges on the same hardware truth: performance is the exact alignment of algorithmic dataflow with physical register, cache, and Tensor Core pipelines.
+
+\section{Further Reading}\label{ch17:further}
+
+\begin{refcards}
+\refcard{https://mlir.llvm.org/docs/LangRef/}{LLVM Project}{MLIR Language Reference \& NVVM Dialect}{Canonical specification of MLIR SSA regions, attributes, pass managers, and the \texttt{gpu}/\texttt{nvgpu}/\texttt{nvvm} dialects.}
+\refcard{https://llvm.org/docs/NVPTXUsage.html}{LLVM Project}{User Guide for NVPTX Back-End}{Authoritative reference for LLVM NVPTX address spaces (\texttt{addrspace(0..7)}), \texttt{shortptr}, and \texttt{llc -march=nvptx64}.}
+\refcard{https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html}{NVIDIA}{CUDA Binary Utilities (\texttt{ptxas}, \texttt{cuobjdump}, \texttt{nvdisasm})}{Official documentation for register usage reports, live-register profiles (\texttt{-plr}), and SASS disassembly.}
+\refcard{https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/debugging.html}{NVIDIA}{CuTe DSL Debugging \& IR Inspection}{Guide to \texttt{CUTE\_DSL\_KEEP}, MLIR pass dumps, and line-info inspection on Blackwell.}
+\refcard{https://arxiv.org/abs/2002.11054}{Lattner et al. (CGO 2021)}{MLIR: Scaling Compiler Infrastructure for Domain Specific Computation}{Foundational paper introducing multi-level dialect lowering and progressive IR compilation.}
+\refcard{https://www.eecs.harvard.edu/~htk/publication/2019-mapl-tillet-kung-cox.pdf}{Tillet, Kung \& Cox (MAPL 2019)}{Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations}{Original paper defining Triton’s block-level programming model and compiler architecture.}
+\end{refcards}

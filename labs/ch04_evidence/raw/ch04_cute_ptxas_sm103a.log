@@ -1,0 +1,36 @@
+=== 1_naive ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_naive_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481____0' for 'sm_103a'
+  ptxas info    : Used 32 registers, used 0 barriers
+=== 2_coalesced ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_coalesced_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481____0' for 'sm_103a'
+  ptxas info    : Used 32 registers, used 0 barriers
+=== 3_smem ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_smem_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 31 registers, used 1 barriers
+=== 4_1d ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_1d_blocktile_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 90 registers, used 1 barriers
+=== 5_2d ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_2d_blocktile_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 156 registers, used 1 barriers
+=== 6_vec4 ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_2d_vec4_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 110 registers, used 1 barriers
+=== 8_dbuf ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_sgemm_2d_dbuf_kernel_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 255 registers, used 1 barriers, 24 bytes cumulative stack size
+=== 9_warp_mma_bf16 ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_bf16_warp_mma_kernel_tensorptrbf16gmemalign16o2048204820481_tensorptrbf16gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 211 registers, used 1 barriers
+=== T1 ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_gemm_tile_kernel_tensorptrbf16gmemalign16o2048204820481_tensorptrbf16gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 128 registers, used 1 barriers
+=== T2 ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_gemm_tile_kernel_tensorptrbf16gmemalign16o2048204820481_tensorptrbf16gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 128 registers, used 1 barriers
+=== T3 ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_gemm_tile_kernel_tensorptrbf16gmemalign16o2048204820481_tensorptrbf16gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 168 registers, used 1 barriers
+=== T4 ===
+  ptxas info    : Compiling entry function 'kernel_cutlass_gemm_tile_kernel_tensorptrbf16gmemalign16o2048204820481_tensorptrbf16gmemalign16o2048204820481_tensorptrf32gmemalign16o2048204820481__0' for 'sm_103a'
+  ptxas info    : Used 64 registers, used 1 barriers

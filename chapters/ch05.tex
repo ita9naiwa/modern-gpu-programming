@@ -1,0 +1,1594 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch11_profiling_debugging_determinism.html; hand-edited afterwards.
+\chapter{Profiling, Debugging \& Determinism (\texttt{nsys}, \texttt{ncu} Triage, \texttt{compute-sanitizer} \& Bitwise Reproducibility)}\label{ch11}
+
+\begin{chapterlead}
+Part I derived Roofline, occupancy, and sector-coalescing bounds analytically, and Chapter 4 inspected lowered MLIR, PTX, and SM103 SASS; this chapter closes Part II by verifying CuTe Python kernels on B300 through trustworthy stream-event timing, timeline traces, single-kernel \texttt{ncu} counter diagnosis, \texttt{compute-sanitizer} fault checks, and bitwise reproducibility.
+The core discipline is fixed: state one hypothesis, collect the minimum counters, change one variable, and re-measure without the profiler attached.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Explain why unsynchronized CPU timers measure host enqueue rather than asynchronous GPU execution, and design benchmarks reporting warm-up, synchronization, median, p90 (90\% bound), timed region (kernel, graph, operation, or end-to-end), and cache state.
+\item Separate Nsight Systems (\texttt{nsys}) inter-kernel timelines from Nsight Compute (\texttt{ncu}) intra-kernel counters across \texttt{SpeedOfLight}, \texttt{Occupancy}, \texttt{MemoryWorkloadAnalysis}, and \texttt{WarpStateStats}.
+\item Classify kernels from SM and DRAM throughput as memory-, compute-, latency-, or launch-bound, execute the ordered triage, and map dominant warp stalls (long/short scoreboard, barrier, \texttt{lg}/\texttt{mio} throttle, math pipe throttle, \texttt{no\_instructions}, branch resolving) to concrete fixes.
+\item Hand-compute 32 B sectors per request and shared-memory bank conflicts via $\gcd$, and distinguish \texttt{memcheck}, \texttt{racecheck}, \texttt{initcheck}, \texttt{synccheck}, and \texttt{--error-exitcode} in \texttt{compute-sanitizer}.
+\item Derive per-dtype tolerances and ULP (unit in the last place) distances, reproduce floating-point non-associativity in \texttt{cute.arch.atomic\_add} and cross-CTA reductions, and enforce bitwise reproducibility via fixed-order tree reductions and deterministic runtime flags.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{Baseline values in this chapter}
+The triage thresholds here—40\% and 60\% SM/DRAM throughput, 4.5 sectors per request, and 10 µs duration—are starting heuristics; verify raw metric names per \texttt{ncu} version and GPU architecture with \texttt{ncu --query-metrics}.
+Section~\ref{ch11:tools} and section~\ref{ch11:b300} profile CuTe Python coalescing, strided AoS-vs.-SoA, and tree-reduction kernels (\texttt{labs/ch11\_cute\_python\_b300.py}) on B300 alongside \texttt{ncu} and \texttt{compute-sanitizer} captures.
+\end{callout}
+
+\begin{callout}{Earlier chapters this chapter uses}
+Prerequisites come strictly from Chapters 1–4: Roofline, occupancy (\xref{ch01:occupancy}{Chapter 1, section 4}), and warp stalls (\xref{ch01:pitfalls}{Chapter 1, section 8}); \texttt{cute.Layout} strides (\xref{ch05}{Chapter 2}); 32 B sectors, coalescing (\xref{ch02:transactions}{Chapter 3, section 2}), \texttt{cute.arch.sync\_threads()}, and \texttt{cute.arch.atomic\_add}; and MLIR/PTX/SASS inspection with \texttt{CUTE\_DSL\_LINEINFO=1} (\xref{ch03:sass}{Chapter 4, section 3}).
+Later chapters apply this triage loop directly to shared-memory swizzling (\xref{ch06}{Chapter 6}), the GEMM ladder (\xref{ch04}{Chapter 7}), kernel fusion and CUDA Graphs (\xref{ch10}{Chapter 10}), and multi-GPU collectives (\xref{ch12}{Chapter 14}).
+\end{callout}
+
+\section{Make the timing trustworthy first}\label{ch11:measure}
+
+Wrapping an asynchronous GPU launch in a CPU timer records 0.1 ms of host enqueue while the GPU finishes at 8 ms—an $80\times$ underestimate.
+Because Python and CUDA launches return immediately after queuing work onto a stream, fix timing before opening any profiler.
+
+\begin{callout}{Host enqueue versus device execution timeline}
+Tracing a single kernel call \texttt{kernel(...)} shows what each timer boundary actually captures:
+\begin{enumerate}
+\item \textbf{0 ms}: Host starts its wall-clock timer and dispatches the launch.
+\item \textbf{0.1 ms}: Host call returns with the kernel queued on the CUDA stream; an unsynchronized CPU timer stops here at 0.1 ms.
+\item \textbf{8 ms}: GPU finishes executing the kernel with no host notification.
+\item \textbf{synchronize}: \texttt{torch.cuda.synchronize()} blocks until the stream drains at 8 ms, yielding end-to-end wall time including Python and driver overhead.
+\item \textbf{CUDA event}: Device-side timestamp markers recorded on the stream; elapsed time spans device execution plus any inter-kernel idle gaps from slow host dispatch, differing from pure single-kernel duration in \texttt{nsys} or \texttt{ncu}.
+\end{enumerate}
+Sprinkling \texttt{synchronize()} after every op destroys CPU–GPU pipelining, where the host queues subsequent kernels ahead of execution; time isolated ops with per-op events, but time overlapped training steps as a single outer region.
+\end{callout}
+
+Time short single-GPU intervals with CUDA events on the target stream; for end-to-end latency including host work, synchronize first and read \texttt{time.monotonic} (immune to system clock jumps).
+Operations in one CUDA stream execute in order while distinct streams can overlap, so an event pair orders only its own stream unless you synchronize across streams.
+Always state the timed scope—compiled \texttt{@cute.jit} kernel, CUDA Graph replay (\xref{ch10}{Chapter 10}), single PyTorch operator, or end-to-end request—alongside any number such as 1.8 ms, and specify whether L2 starts warm or flushed (\texttt{torch.cuda.Event} and \texttt{cuda.core} wrap the underlying CUDA Runtime \texttt{cudaEventRecord}/\texttt{cudaEventSynchronize} stream timestamps directly):
+
+\begin{lstlisting}[language=Python,title={bench\_cute\_torch.py · stream-ordered Event timing with optional L2 flush (Construct C12)}]
+import torch
+
+def bench(fn, warmup=10, iters=100, flush_l2=False):
+    l2_buf = torch.empty(256 * 1024 * 1024, dtype=torch.uint8, device="cuda") if flush_l2 else None  # 256 MiB >= 2x B300's 126 MiB L2
+    for _ in range(warmup):
+        fn()                         # Keep first-call cute.compile / allocator / autotune cost out of timing
+    torch.cuda.synchronize()         # Start from a GPU state after warm-up
+    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    times = []
+    for _ in range(iters):           # Keep the time of each run, not one long average, so the spread shows
+        if l2_buf is not None:
+            l2_buf.zero_()           # Optional cold-L2 sweep (outside the [start, end] event pair)
+        start.record(); fn(); end.record()
+        end.synchronize()            # Wait until the event is recorded (so the host stays in step)
+        times.append(start.elapsed_time(end))   # ms
+    times.sort()
+    return {"median": times[len(times)//2], "p90": times[int(len(times)*0.9)], "min": times[0], "max": times[-1]}
+# Note: a synchronize in every loop breaks the overlap between operations. Use this code to time one operation.
+#       A real step with overlap must be timed as one whole region.
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={bench\_triton.py · triton.testing.do\_bench (warmup and rep are time budgets in ms, not counts of runs. quantiles are percentiles)}]
+import triton
+
+# In do_bench, warmup and rep are time budgets in ms, not counts of runs. quantiles are percentiles. Check the exact signature and defaults for your version.
+ms_median, ms_p20, ms_p80 = triton.testing.do_bench(
+    lambda: fused_add_rmsnorm(x, r, w, 1e-6),
+    quantiles=[0.5, 0.2, 0.8],
+)
+# When you report: the median, the quantiles, the run count, and the same input and timed region. Do not compare A to B only once.
+# Run A, B, then A again, to check drift in clocks and shared load.
+\end{lstlisting}
+
+Three details in \texttt{bench} prevent systematic error:
+\begin{itemize}
+\item \textbf{Warm-up:} The first call pays one-time CUDA context init, module load, cuBLAS handle creation, allocator setup, and autotuning. If call 1 takes 450 ms and steady-state calls take 1.8 ms, a 100-call un-warmed mean ($\bar{t} = \frac{t_1 + (N - 1) t_{\text{steady}}}{N}$) is $(450 + 99 \times 1.8) / 100 = 6.28\text{ ms}$—$3.5\times$ the true 1.8 ms steady state.
+\item \textbf{Per-iteration distribution:} One OS/GPU preemption spike skews a mean: across 1.8, 1.8, 1.9, 1.8, and 9.5 ms, the mean ($\bar{t} = \frac{1}{n}\sum_{i=0}^{n-1} t_i$) is $(1.8 + 1.8 + 1.9 + 1.8 + 9.5) / 5 = 3.36\text{ ms}$, whereas sorting yields median 1.8 ms and p90 tail bound. Indexing \texttt{n//2} ($t_{(\lfloor n / 2 \rfloor)}$) and \texttt{int(n * 0.9)} ($t_{(\lfloor 0.9 n \rfloor)}$) selects indices 50 and 90 (51st and 91st elements, upper middle for even $n$) at $n = 100$.
+\item \textbf{Event synchronization:} \texttt{end.record()} only enqueues a timestamp op on the CUDA stream; querying \texttt{elapsed\_time} before \texttt{end.synchronize()} fails or reads an unstamped event.
+\end{itemize}
+
+\subsection{Check the spread first: the minimum evidence for “faster”}\label{ch11:check-the-spread-first-the-minimum-e}
+
+For A/B comparisons, exclude warm-up, match input shapes, interleave A–B–A to expose thermal clock drift or background load, and report median, p90, p95 (90\% and 95\% quantiles), and trial count.
+If A has median 1.00 ms (p90 1.04 ms, 4\% spread) and B has median 0.99 ms (p90 1.05 ms), the 1\% median delta sits inside A’s 4\% spread.
+Likewise, if re-running A after B shifts from 1.00 ms to 1.02 ms (2\% baseline drift, or a throughput drift from 70.0 to 71.0 TFLOP/s within a 1.0 TFLOP/s thermal swing), a 2\% shift sits at the noise floor—report “no detectable difference” unless more interleaved runs and a resampled bootstrap confidence interval separate the medians (Quick Drill~\ref{ch11:p01}).
+
+Microbenchmarks that repeat one buffer keep L2 warm, whereas training streams distinct layer weights overlapped with communication, and CUDA Graph replay eliminates per-op eager dispatch.
+Profilers also perturb execution—\texttt{ncu} serializes launches, flushes caches, and locks clocks across replay passes—so treat profiler durations strictly as diagnostic counters and measure speedup separately without a profiler attached.
+
+\begin{callout}{What a microbenchmark misses}
+Always report L2 cache state (warm vs.\ cold), execution mode (CUDA Graph vs.\ eager), and synchronization boundary alongside every latency figure.
+\end{callout}
+
+\begin{practice}{2}{“Down to 0.07 ms” PR: check the measurement first}
+\label{ch11:p01}
+A pull request claims a fused RMSNorm kernel dropped to 0.07 ms using unsynchronized \texttt{time.perf\_counter()}, while also attaching 20 CUDA-event timings (ms) per row for \texttt{main} (A), the PR (B), and \texttt{main} re-measured after B:
+
+\begin{lstlisting}[title={bench log (example, unit ms, 20 runs)}]
+A  (main)   : 1.00 1.01 0.99 1.02 1.00 1.04 1.00 0.99 1.01 1.00 1.03 1.00 1.01 0.99 1.00 1.05 1.00 1.02 1.00 1.01
+B  (PR)     : 0.98 0.99 0.97 1.00 0.98 1.02 0.98 0.97 0.99 0.98 1.01 0.98 0.99 0.97 0.98 1.03 0.98 1.00 0.98 0.99
+A  (again)  : 1.02 1.03 1.01 1.04 1.02 1.06 1.02 1.01 1.03 1.02 1.05 1.02 1.03 1.01 1.02 1.07 1.02 1.04 1.02 1.03
+\end{lstlisting}
+
+\textbf{(a)} What does 0.07 ms measure, and by what factor does it underestimate real GPU execution?
+
+\textbf{(b)} Compute each row’s median (index \texttt{n//2}, $\lfloor n / 2 \rfloor$), p90 (index \texttt{int(n * 0.9)}, $\lfloor 0.9 n \rfloor$, section~\ref{ch11:measure}), and percent spread $\frac{t_{\text{p90}} - t_{\text{med}}}{t_{\text{med}}}$.
+
+\textbf{(c)} Compare B’s median shift against the noise floor and state a verdict.
+
+\textbf{(d)} What B median threshold would this log require to substantiate a speedup?
+
+\textbf{(e)} Name three actions for the review comment.
+
+\begin{solution}
+The pull request claims a speedup.
+This solution checks two things: whether the time is trustworthy, and whether the gap is larger than the noise.
+
+Part (a) checks the timer.
+Parts (b) to (d) check the gap against the noise.
+
+\textbf{(a)} The call did not wait for the GPU, so the 0.07 ms covers only the enqueue time (the CPU hands work to the GPU).
+
+The real GPU time is the median of row B, 0.98 ms (see part b).
+That is 0.98 ms ÷ 0.07 ms = 14, so the timer value is 14 times too small.
+
+No comparison can use the 0.07 ms value.
+The rest of this solution uses CUDA event timings only.
+
+\textbf{(b)} The rule from section~\ref{ch11:measure} gives the values.
+Sort each row of 20 values from smallest to largest, and count the positions from 0.
+
+The median is index 10, because 20 // 2 = 10.
+The p90 is index 18, because \texttt{int(20 * 0.9)} = 18.
+
+Row A sorted: three 0.99 values, eight 1.00 values, four 1.01 values, and two 1.02 values.
+Then come 1.03, 1.04, and 1.05, once each, so index 10 is 1.00 and index 18 is 1.04.
+
+Row B sorted: three 0.97 values, eight 0.98 values, four 0.99 values, two 1.00 values, then 1.01, 1.02, and 1.03.
+So index 10 is 0.98 and index 18 is 1.02.
+
+Row A (again) is row A plus 0.02 ms in every position, so its median is 1.02 ms and its p90 is 1.06 ms.
+
+\begin{itemize}
+\item Row A (main): median 1.00 ms, p90 1.04 ms, spread (1.04 − 1.00) ÷ 1.00 = 4.0\%.
+\item Row B (PR): median 0.98 ms, p90 1.02 ms, spread (1.02 − 0.98) ÷ 0.98 = 4.1\%.
+\item Row A (again): median 1.02 ms, p90 1.06 ms, spread (1.06 − 1.02) ÷ 1.02 = 3.9\%.
+\end{itemize}
+
+\textbf{(c)} The effect ($\Delta_{\text{med}} = \frac{t_{\text{med},A} - t_{\text{med},B}}{t_{\text{med},A}}$) is how much lower the median of B is than the median of A: (1.00 − 0.98) ÷ 1.00 = 2.0\%.
+The noise floor ($\text{noise} = \max(\text{drift}_A, \text{spread}_A)$) is the larger of two values.
+
+The first value is the drift between the two A rows: |1.02 − 1.00| ÷ 1.00 = 2.0\%.
+The second value is the spread of row A, which is 4.0\%, so the noise floor is 4.0\%.
+
+The effect of 2.0\% is below the noise floor of 4.0\%.
+The two ranges also overlap, since B reaches 1.03 ms and A falls to 0.99 ms.
+The verdict is not distinguishable, so do not write that B is faster.
+
+\textbf{(d)} As a conservative review rule, the effect must be larger than the noise floor of 4.0\% before it counts as an improvement.
+
+Requiring $(1.00 - t_{\text{med},B}) / 1.00 > 0.04$ gives $t_{\text{med},B} < t_{\text{med},A}(1 - \text{noise})$, so the B median must be below $1.00 \times (1 - 0.04) = 0.96\text{ ms}$.
+
+As a test, scale B to 0.9 times its median: 0.98 ms × 0.9 = 0.882 ms.
+Then the effect is (1.00 − 0.882) ÷ 1.00 = 11.8\%, and the verdict is an improvement.
+
+Result: the B median must be under 0.96 ms before this log can support an improvement claim.
+
+\textbf{(e)} The comment must tell the author what to do next.
+Each action below fixes one problem found above.
+
+\begin{enumerate}
+\item Replace the CPU timer with CUDA events (torch.cuda.Event(enable\_timing=True)) and use warm-up runs, which are a few runs before timing.
+This fixes part (a).
+\item Raise the run count to 100 to 200, and alternate the runs as A, B, A, B, and so on.
+Use the same input and keep other GPU jobs off the machine.
+Then compute a bootstrap interval for the difference of the medians, which resamples the runs many times.
+This lowers the noise in part (c).
+\item Report the median, the p90, the run count, and the timing scope, such as one kernel measured with events.
+\end{enumerate}
+
+Check the arithmetic.
+Index 10 and index 18 give the median and p90 of each sorted row.
+Each B value is 0.02 ms below the matching A value, so the 2.0\% effect is visible by eye.
+
+A common wrong answer compares the fastest runs, 0.97 ms for B and 0.99 ms for A, and claims a 2\% gain.
+One fast run does not show the spread.
+
+A second wrong answer runs A once and compares it with B. The second A run moved to 1.02 ms with no change to the code, so drift over time or GPU heat can shift results.
+
+A third wrong answer mixes the mean with the median.
+Compare all rows with the same statistic.
+
+Result: the 2.0\% gain of B is inside the 4.0\% noise floor, so the log does not prove an improvement.
+
+\end{solution}
+
+\end{practice}
+
+\section{Which tool shows what: three levels}\label{ch11:tools}
+
+Narrow profiling top-down across three levels: attach clean wall-clock timing first, capture a short representative timeline next, and replay hardware counters only on the dominant kernel.
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Level} & \textbf{Question it answers} & \textbf{Tool or view} \\
+\midrule
+\textbf{Run / step} & Is it really faster? & Wall time, tokens per second, peak memory, quality (the measuring rules of section~\ref{ch11:measure}) \\
+\textbf{Timeline} & When does the GPU wait for something? Where are the gaps between kernels? & \textbf{Nsight Systems (nsys)}, PyTorch Profiler, NVTX ranges \\
+\textbf{Kernel} & Why is this kernel slow? & \textbf{Nsight Compute (ncu)}: real shape, memory traffic, stalls \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\texttt{nsys} (and \texttt{torch.profiler}’s CUPTI timeline) captures inter-kernel execution—host launch dispatch, idle gaps, H2D/D2H transfers, NVTX code annotations, and NCCL collective overlap (\xref{ch12:nccl-nvshmem}{Chapter 14, section 3})—whereas \texttt{ncu} inspects a single kernel’s throughput, occupancy, warp stalls, and per-line SASS bottlenecks (\texttt{--page source --print-source sass} with \texttt{CUTE\_DSL\_LINEINFO=1}).
+Because hardware performance monitors multiplex only a few counters per pass, \texttt{ncu} replays the target kernel across multiple passes—saving and restoring modified device memory, flushing caches (\texttt{--cache-control}), and locking clocks (\texttt{--clock-control}) by default—so running \texttt{ncu} across a full training step stalls for hours and alters service timing.
+Always locate the hot kernel or idle gap in \texttt{nsys} first, then isolate that single launch in \texttt{ncu}, following \texttt{labs/ch11\_ncu\_profile\_playbook.sh} (which defaults to dry-run command printing when Nsight tools are absent).
+
+Tracing four CuTe Python kernels at $N = 2^{24}$ ($16{,}777{,}216$ elements) on B300 (\texttt{python labs/ch11\_cute\_python\_b300.py --mode trace}, logged in \texttt{labs/ch11\_evidence/ch11\_cute\_nsys\_ncu\_b300.log}; equivalent CLI: \texttt{nsys profile --stats=true python labs/ch11\_cute\_python\_b300.py --mode profile}) ranks total CUDA kernel time across 4 launches each:
+
+\begin{lstlisting}[title={B300 kernel ranking on CuTe Python suite (labs/ch11\_evidence/ch11\_cute\_nsys\_ncu\_b300.log, trimmed)}]
+$ python labs/ch11_cute_python_b300.py --mode trace
+Name                                            Self CUDA  Self CUDA %  CUDA time avg  # Calls
+kernel_cutlass_sum_atomic_kernel_...            102.089ms       99.30%       25.522ms        4
+kernel_cutlass_sum_block_tree_kernel_...        285.345us        0.28%       71.336us        4
+kernel_cutlass_get_x_aos_kernel_...             232.226us        0.23%       58.056us        4
+kernel_cutlass_get_x_soa_kernel_...             199.746us        0.19%       49.936us        4
+aten::fill_ / vectorized_elementwise_kernel       4.544us        0.00%        1.136us        4
+Self CUDA time total: 102.811ms
+\end{lstlisting}
+
+Contended \texttt{sum\_atomic\_kernel} (\texttt{cute.arch.atomic\_add} on one global address) consumes \textbf{99.30\%} of total GPU time ($25.522\text{ ms/call}$ vs.\ $71.336\text{ µs/call}$ for \texttt{sum\_block\_tree\_kernel}, a $357.8\times$ gap); only after eliminating that top bottleneck do \texttt{get\_x\_aos\_kernel} ($58.056\text{ µs}$) vs.\ \texttt{get\_x\_soa\_kernel} ($49.936\text{ µs}$) govern the step.
+
+\dualfigure{ch11-fig01}{Profiling is a loop, not a single look.
+State one hypothesis, collect the fewest counters that test it, change one thing, and re-time without the profiler.
+If faster at step 5, loop back to step 2 (\texttt{nsys}) because the top bottleneck shifts; if not, revise the hypothesis at step 4.}
+
+Amdahl’s law bounds end-to-end gain: speeding up a kernel that takes 40\% of a step ($p = 0.4$) by $2\times$ ($s = 2$) reduces step time to $0.6 + 0.4 / 2 = 0.8$ ($S = \frac{1}{(1 - p) + p / s} = 1.25\times$), and even $s \to \infty$ leaves 0.6 of the step ($S_{\max} = \frac{1}{1 - p} = 1 / 0.6 = 1.67\times$); after landing a fix, return to step 2 to locate the new top bottleneck.
+
+\begin{workedexample}{Amdahl step speedup $S = \frac{1}{(1 - p) + p / s}$ across three kernel-share regimes}
+\begin{itemize}
+\item \textbf{Dominant atomic hotspot (\texttt{sum\_atomic\_kernel} $\to$ \texttt{sum\_block\_tree\_kernel}, $p = 0.9930$, $s = 25{,}522 / 71.336 = 357.8\times$)}: $(1 - 0.9930) + 0.9930 / 357.8 = 0.0070 + 0.00278 = 0.00978 \to S = \mathbf{102.3\times}$ (near $S_{\max} = 1 / 0.0070 = 142.9\times$).
+\item \textbf{Majority kernel ($p = 0.649$, $s = 12.03\times$)}: $(1 - 0.649) + 0.649 / 12.03 = 0.351 + 0.054 = 0.405 \to S = \mathbf{2.47\times}$ ($86.7\%$ of the $S_{\max} = 1 / 0.351 = \mathbf{2.85\times}$ ceiling).
+\item \textbf{Cold-kernel trap ($p = 0.05$, $s = 10\times$)}: $1 / (0.95 + 0.05 / 10) = 1 / 0.955 = \mathbf{1.05\times}$ ($4.5\%$ step reduction despite a $10\times$ kernel speedup).
+\end{itemize}
+\end{workedexample}
+
+\section{Nsight Compute: start with two numbers, then go down one step at a time}\label{ch11:ncu}
+
+Rather than collecting hundreds of counters at once, query \texttt{ncu} one \texttt{--section} per question and verify raw metric names on the target GPU with \texttt{ncu --query-metrics}.
+Raw names follow a structured grammar—in \texttt{sm\_\_throughput.avg.pct\_of\_peak\_sustained\_elapsed}, \texttt{sm} names the streaming multiprocessor unit, \texttt{throughput} names the quantity, \texttt{.avg} averages across all 148 B300 SMs (\texttt{.sum} totals them), and \texttt{pct\_of\_peak\_sustained\_elapsed} normalizes against peak sustained rate over all elapsed kernel cycles (\texttt{\_active} normalizes over active unit cycles only).
+If a unit runs for 500 of 1000 elapsed cycles at 80\% peak while active, the active basis reports 80\% whereas the elapsed basis ($u_{\text{elapsed}} = u_{\text{active}} \cdot \frac{C_{\text{active}}}{C_{\text{elapsed}}}$) reports $500 \times 0.8 / 1000 = 40\%$—never mix bases, and note that triage uses elapsed SM and DRAM throughput.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth}l>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Metric (raw name)} & \textbf{Section} & \textbf{Meaning and what it tells you} \\
+\midrule
+\texttt{gpu\_\_time\_duration.sum} & (Duration) & Kernel run time. If it is only a few µs, the kernel is a launch-bound candidate. \\
+\texttt{sm\_\_throughput.avg.pct\_of\_peak\_sustained\_elapsed} & SpeedOfLight & \textbf{SM Throughput}: the share of the peak use of the compute units (\%) \\
+\texttt{gpu\_\_compute\_memory\_throughput.avg.pct\_of\_peak\_sustained\_elapsed} & SpeedOfLight & \textbf{Memory Throughput}: the busiest part of the memory hierarchy (\%) \\
+\texttt{gpu\_\_dram\_throughput.avg.pct\_of\_peak\_sustained\_elapsed} & SpeedOfLight & \textbf{DRAM Throughput}: the HBM bandwidth use (\%). Triage (a fixed order of checks, section~\ref{ch11:triage}) uses this value. \\
+\texttt{sm\_\_warps\_active.avg.pct\_of\_peak\_sustained\_active} & Occupancy & \textbf{Achieved Occupancy} (\%): the average resident warps as a share of the maximum warps per SM \\
+\texttt{sm\_\_maximum\_warps\_per\_active\_cycle\_pct} & Occupancy & \textbf{Theoretical Occupancy} (\%): the largest share of warps per SM that the resource limits allow (\xref{ch01:occupancy}{Chapter 1, section 4}). \\
+\texttt{launch\_\_registers\_per\_thread}, \texttt{launch\_\_occupancy\_limit\_registers}, \texttt{launch\_\_occupancy\_limit\_shared\_mem} & LaunchStats / Occupancy & Registers per thread, and the resource that limits the CTAs per SM (\xref{ch01:occupancy}{Chapter 1, section 4}) \\
+\texttt{smsp\_\_issue\_active.avg.pct\_of\_peak\_sustained\_active} & SchedulerStats & \textbf{Issue Slots Busy} (\%): the share of active cycles in which the scheduler issued an instruction \\
+\texttt{smsp\_\_average\_warps\_issue\_stalled\_<reason>\_per\_issue\_active.ratio} & WarpStateStats & \textbf{Warp Stall}: for each reason, the number of warps that were stopped per cycle in which issue was active \\
+\texttt{smsp\_\_sass\_average\_data\_bytes\_per\_sector\_mem\_global\_op\_ld.pct} & MemoryWorkloadAnalysis & Sector efficiency of global loads (\%, for 4 B loads). This is the coalescing check in section~\ref{ch11:for-memory-check-coalescing-first}. \\
+\texttt{l1tex\_\_average\_t\_sectors\_per\_request\_pipe\_lsu\_mem\_global\_op\_ld.ratio} & MemoryWorkloadAnalysis & Sectors per request (sectors touched by one request; ideal is 4.0 across 32 lanes, and sections~\ref{ch11:for-memory-check-coalescing-first} and~\ref{ch11:triage} apply the 4.5 threshold). \\
+\texttt{l1tex\_\_data\_bank\_conflicts\_pipe\_lsu\_mem\_shared.sum} & MemoryWorkloadAnalysis & Number of shared memory bank conflicts per kernel (\xref{ch06}{Chapter 6}) \\
+\texttt{dram\_\_bytes\_read.sum}, \texttt{dram\_\_bytes\_write.sum} & MemoryWorkloadAnalysis & Actual HBM traffic in bytes per kernel (checks analytical byte models in \xref{ch10}{Chapter 10}). \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{workedexample}{Active vs.\ elapsed throughput $u_{\text{elapsed}} = u_{\text{active}} \cdot \frac{C_{\text{active}}}{C_{\text{elapsed}}}$ on 148 B300 SMs ($1\text{ CTA/SM}$, $1{,}000\text{ cycles/CTA}$, $u_{\text{active}} = 80\%$)}
+\begin{itemize}
+\item \textbf{Full wave ($148\text{ CTAs} = 1.00\text{ wave}$)}: $C_{\text{active}} = 1{,}000,\; C_{\text{elapsed}} = 1{,}000 \to u_{\text{elapsed}} = \mathbf{80.0\%}$ (matches $u_{\text{active}}$).
+\item \textbf{Partial wave ($111\text{ CTAs} = 0.75\text{ waves}$, $37$ idle SMs)}: $C_{\text{active}} = (111 \times 1{,}000) / 148 = 750 \to u_{\text{elapsed}} = 80\% \times 750 / 1{,}000 = \mathbf{60.0\%}$.
+\item \textbf{Single-CTA tail spill ($149\text{ CTAs} = 2\text{ waves}$, $C_{\text{elapsed}} = 2{,}000$)}: $C_{\text{active}} = (149 \times 1{,}000) / 148 = 1{,}006.8 \to u_{\text{elapsed}} = 80\% \times \frac{149}{296} = \mathbf{40.3\%}$ (\texttt{active} still reads $80\%$).
+\end{itemize}
+\end{workedexample}
+
+\subsection{First question: what is saturated? (Speed of Light)}\label{ch11:first-question-what-is-saturated-spe}
+
+\texttt{SpeedOfLight} reports SM throughput and DRAM throughput as percentages of hardware peak; apply these four heuristic rules in order (first match wins):
+
+\begin{itemize}
+\item \textbf{Latency-bound:} both below 40\% ($\text{SM} < 40\%$ and $\text{DRAM} < 40\%$)—neither compute nor HBM is saturated.
+\item \textbf{Memory-bound:} DRAM is at least 60\% and higher than SM ($\text{DRAM} \ge 60\%$ and $\text{DRAM} > \text{SM}$).
+\item \textbf{Compute-bound:} SM is at least 60\% and at least as high as DRAM ($\text{SM} \ge 60\%$ and $\text{SM} \ge \text{DRAM}$).
+\item \textbf{Balanced:} every other case.
+\end{itemize}
+
+Because these two-metric heuristics omit L1/L2 saturation, tiny grids, and host gaps, always inspect \texttt{nsys} timelines and overall \texttt{Memory Throughput} next.
+Reading pairs as $(\text{SM}, \text{DRAM})$: $(12\%, 87\%)$ and $(75\%, 80\%)$ are memory-bound ($\text{DRAM} \ge 60\%$ and $\text{DRAM} > \text{SM}$), $(85\%, 30\%)$ is compute-bound, $(18\%, 22\%)$ is latency-bound, and $(50\%, 50\%)$ is balanced.
+
+Always interpret both numbers together: high DRAM with low SM—such as $(8\%, 91\%)$—means HBM bandwidth is saturated and SMs legitimately wait on data, not that math units are misconfigured; high SM means execution pipes are saturated; and low DRAM alongside low SM means neither data delivery nor execution is saturated because launch gaps, barrier/dependency stalls, or low occupancy starve instruction issue.
+For kernel B at $(35\%, 30\%, 900\text{ µs})$, inspect warp stall reasons and occupancy next.
+
+\dualfigure{ch11-fig02}{Kernels A to E from the triage exercise, placed on the (SM \%, DRAM \%) plane.
+A (8\%, 91\%) is memory-bound, B (35\%, 30\%) is latency-bound, and C (12\%, 18\%, 3.2 µs) is a launch-bound candidate, separated from B by its duration.
+D (20\%, 78\%) is memory-bound with poor coalescing, and E (88\%, 25\%) is compute-bound.}
+
+\subsection{For memory: check coalescing first}\label{ch11:for-memory-check-coalescing-first}
+
+For a memory-bound kernel, check whether HBM traffic carries useful bytes via \emph{sectors per request}—the count of 32 B memory sectors touched by one warp load instruction.
+Contiguous 4 B floats span $32 \times 4\text{ B} = 128\text{ B}$ across 4 ideal 32 B sectors; for \texttt{gA[tidx * stride]} (\texttt{tidx = cute.arch.thread\_idx()[0]}), lane $t$ accesses byte $\text{addr}(t) = 4 t \cdot \text{stride}$ in sector $\text{sector}(t) = \lfloor \text{addr}(t) / 32 \rfloor$ (efficiency $\eta_{\text{sector}} = S_{\min} / S_{\text{touched}}$), touching 4, 8, 12, 16, and 32 sectors at strides 1, 2, 3, 4, and 32:
+
+\dualfigure{ch11-fig03}{\texttt{ncu MemoryWorkloadAnalysis} sectors per request for 4 B CuTe Python loads against the 4.5 triage cutoff: SoA stride 1 (\texttt{gPx[i]}) touches 4 sectors (128 B moved, 100\% efficiency), AoS stride 3 (\texttt{gP[i, 0]}) touches 12 sectors (384 B moved, 33.3\%), and column stride 32 (\texttt{gA[tidx, c]}) touches 32 sectors (1,024 B moved, 12.5\%).}
+
+High sectors per request means each warp instruction pulls excess 32 B sectors rather than issuing extra instructions, saturating HBM early (Practice~\ref{ch11:p03}):
+
+\begin{itemize}
+\item \textbf{Stride 1:} bytes $0, 4, \dots, 124$ hit sectors 0–3 (\textbf{4} sectors, 128 B used / 128 B fetched = 100\%).
+\item \textbf{Stride 2:} bytes $0, 8, \dots, 248$ hit sectors 0–7 (\textbf{8} sectors, 128 B / 256 B = 50\%).
+\item \textbf{Stride 3:} bytes $0, 12, \dots, 372$ end in sector $\lfloor 372 / 32 \rfloor = 11$ (\textbf{12} sectors, 128 B / 384 B = $4/12 \approx 33\%$, typical of reading one field from a 3-float AoS struct).
+\item \textbf{Stride 32:} 128 B spacing puts each lane in a distinct sector (\textbf{32} sectors, 12.5\%).
+\end{itemize}
+
+For 4 B scalar loads, triage flags $> 4.5$ sectors/request as uncoalesced (remap \texttt{cute.Layout} strides or transpose through SMEM, \xref{ch02:transactions}{Chapter 3, section 2}) and $\le 4.5$ at saturated DRAM as true bandwidth saturation (cut bytes via fusion or lower precision, \xref{ch10}{Chapter 10}).
+Ideal sectors/request equals per-lane access byte width—8 for 8 B loads and 16 for 16 B vectorized \texttt{CopyUniversalOp} loads (as in lab panel A).
+
+Shared memory maps 4 B word $w$ to bank $w \bmod 32$, so \texttt{s[tidx * stride]} maps lane $t$ to $(t \cdot \text{stride}) \bmod 32$ and collides whenever $(t_1 - t_2) \cdot \text{stride} \equiv 0 \pmod{32}$—first repeating every $32 / \gcd(\text{stride}, 32)$ lanes for an $n = \gcd(\text{stride}, 32)$-way conflict serialized into $n$ wavefronts (\xref{ch06}{Chapter 6} covers \texttt{make\_swizzle} XOR swizzling and padding).
+Strides 1, 2, 3, 4, and 32 yield 1-, 2-, 1-, 4-, and 32-way conflicts: stride 4 cycles through 8 banks ($0, 4, 8, \dots, 28$, wrapping at lane 8 for $32 / 8 = \gcd(4, 32) = 4$-way), whereas odd strides like 3 are coprime to 32 (conflict-free 1-way).
+Wider elements split each warp request into smaller phases—16 lanes for 8 B and 8 lanes for 16 B—so stride 32 produces 16-way and 8-way conflicts respectively (matching lab panel B).
+
+\subsection{Warp stall: why do warps wait?}\label{ch11:stalls}
+
+In latency- or compute-bound kernels, \texttt{WarpStateStats} attributes stalled cycles by reason (defined per version in the Nsight Compute Profiling Guide); each cycle a warp scheduler issues from one eligible warp, wasting the cycle only when every resident warp is stalled waiting on an operand or queue slot.
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Stall reason} & \textbf{What the warp waits for} & \textbf{Common fix} \\
+\midrule
+\texttt{long\_scoreboard} & The result of an L1TEX operation (global and local memory) & Memory latency: prefetch with cp.async or TMA, reuse data (tiling), check coalescing, add request parallelism (vector loads, ILP) \\
+\texttt{short\_scoreboard} & The result of a MIO operation (shared memory, special math functions) & Fix bank conflicts, cut the number of shared memory accesses, ILP \\
+\texttt{barrier} & Other warps in the CTA at \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}) & Remove the work imbalance between warps, cut the number of barriers, warp specialization (\xref{ch07:warp-spec}{Chapter 8, section 7}) \\
+\texttt{mio\_throttle} & The MIO instruction queue has no free slot (too many shared memory and special instructions) & Vectorize shared memory accesses, cut the instruction count \\
+\texttt{lg\_throttle} & The local and global memory instruction queue has no free slot & Vectorize loads and stores into 16 B \texttt{TiledCopy} (\texttt{LDG.E.128}), remove \texttt{.local} register spills (\texttt{LDL}/\texttt{STL}) \\
+\texttt{math\_pipe\_throttle} & The math pipe (execution unit) is busy & Compute-bound fix: Tensor Cores, lower precision, remove unneeded work \\
+\texttt{wait} & Dependency on a fixed-latency instruction & More ILP, unroll (loop unrolling: copy the loop body several times so that more independent instructions exist) \\
+\texttt{no\_instructions} & Waiting for an instruction fetch, or an instruction cache miss. Causes: a very short kernel that does not fill even one wave (the CTAs that fill all SMs once), or a jump that skips a large block of code & Check the code size and too much unrolling. Merge very short kernels or raise the grid size. \\
+\texttt{branch\_resolving} & Computing the target address of a branch & Less divergence. Use predicates for short branches (\xref{ch01}{Chapter 1}). \\
+Others & \texttt{membar} (wait for a memory fence), \texttt{sleeping} (nanosleep and similar), \texttt{drain} (wait for memory writes before exit), \texttt{dispatch\_stall} (wait for dispatch resources), \texttt{tex\_throttle} (texture queue full), \texttt{imc\_miss} (immediate constant cache miss) & The names differ by ncu version, so check them in the Profiling Guide. \\
+\texttt{not\_selected} & (The warp was ready to issue, but the scheduler chose another warp.) & Not a bottleneck. The issue slots are already busy, which is a healthy sign. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Hardware scoreboards halt in-order warp issue only at the consuming instruction: \texttt{L1TEX} (L1/texture path for global and local memory) sets \texttt{long\_scoreboard}—mitigated by prefetching, tiling reuse, or asynchronous copies—while \texttt{MIO} (shared memory, special math such as \texttt{sin}/\texttt{exp}, and certain branches) sets \texttt{short\_scoreboard}.
+\texttt{not\_selected} means the warp was eligible while another ready warp won issue, indicating healthy occupancy rather than a bottleneck, so triage ignores both \texttt{selected} and \texttt{not\_selected}.
+
+\texttt{smsp\_\_average\_warps\_issue\_stalled\_reason\_per\_issue\_active} measures stalled warps per issue-active cycle (distinct from warp cycles per issued instruction): with 20 stalled warps per issue-active cycle and 55\% \texttt{long\_scoreboard}, 11 warps wait on global memory while the scheduler hides their latency by issuing independent instructions (ILP) or switching among other eligible warps (occupancy, section~\ref{ch11:occupancy-compare-the-theoretical-va})—stalling the SM only when all resident warps wait simultaneously.
+In a warp-stall breakdown of \texttt{long\_scoreboard} 55\%, \texttt{barrier} 20\%, \texttt{short\_scoreboard} 10\%, \texttt{not\_selected} 12\%, and \texttt{wait} 3\%, ignoring \texttt{not\_selected} selects \texttt{long\_scoreboard} (55\%: prefetch, \texttt{cp.async}, reuse) ahead of \texttt{barrier} (20\%); in \texttt{math\_pipe\_throttle} 62\%, \texttt{not\_selected} 25\%, \texttt{wait} 13\%, math pipes are saturated, pointing to Tensor Cores or lower precision.
+
+\subsection{Occupancy: compare the theoretical value with the achieved value}\label{ch11:occupancy-compare-the-theoretical-va}
+
+\texttt{ncu} contrasts \emph{theoretical occupancy} ($C_{\text{SM}} = \min(C_{\text{reg}}, C_{\text{smem}}, C_{\text{thr}}, C_{\max})$, $O_{\text{theo}} = \frac{C_{\text{SM}} \cdot W_{\text{CTA}}}{W_{\max}}$, \xref{ch01:occupancy}{Chapter 1, section 4}) with \emph{achieved occupancy} (average resident warps during execution).
+Low theoretical occupancy points to per-CTA register or SMEM limits, whereas high theoretical but low achieved occupancy points to partial tail waves or CTA duration imbalance (\texttt{cute.arch.sync\_threads()} waits keep warps resident, appearing as \texttt{barrier} stalls instead).
+On a B300 (SM103) SM—65,536 registers, 64 warp slots, and 228 KiB ($1\text{ KiB} = 1,024\text{ B}$) SMEM—a 256-thread CTA ($256 / 32 = 8$ warps) using 128 registers/thread ($128 \times 256 = 32,768$ registers/CTA) and 48 KiB (49,152 B) SMEM allows $65,536 \div 32,768 = 2$ CTAs/SM by registers, 4 by SMEM, and 8 by threads, capping residency at 2 CTAs/SM = 16 warps/SM ($16 \div 64 = 25\%$).
+Low occupancy hurts only when paired with \texttt{long\_scoreboard} stalls that ILP cannot cover via Little’s law (\xref{ch01}{Chapter 1}).
+
+At 2 CTAs/SM across B300’s 148 SMs, one wave holds $C_{\text{wave}} = N_{\text{SM}} \cdot C_{\text{SM}} = 2 \times 148 = 296$ CTAs, so 1000 CTAs span $N_{\text{waves}} = \lceil N_{\text{CTA}} / C_{\text{wave}} \rceil = \lceil 1000 / 296 \rceil = \lceil 3.38 \rceil = 4$ waves.
+Three full waves execute 888 CTAs and wave 4 runs 112 tail CTAs—filling 37.8\% of the 296 slots (62.2\% empty; 112 SMs run 1 CTA while $148 - 112 = 36$ SMs = 24.3\% idle) for overall utilization $\eta_{\text{wave}} = \frac{N_{\text{CTA}}}{N_{\text{waves}} \cdot C_{\text{wave}}} = 1000 / (4 \times 296) = 84.5\%$.
+Grids just past a wave boundary lose more—1190 CTAs spill 6 CTAs into wave 5 (2.0\% of 296 slots, $1190 / (5 \times 296) = 80.4\%$), whereas 1332 CTAs span 4.5 waves (148 tail CTAs = 50\% full, assuming uniform CTA runtime; Quick Drill~\ref{ch11:p04}).
+In CuTe Python, register pressure is shaped primarily by per-thread fragment sizes (or warp-specialized \texttt{warpgroup\_reg\_alloc}/\texttt{dealloc} in \xref{ch07:warp-spec}{Chapter 8, section 7}) and checked for \texttt{LDL}/\texttt{STL} spills in \texttt{CUTE\_DSL\_KEEP=ptx,sass} dumps; at the \texttt{ptxas}/C++ level (kept here because \texttt{ncu} \texttt{LaunchStats} reports \texttt{ptxas} physical register limits), \texttt{--maxrregcount} or per-kernel \texttt{\_\_launch\_bounds\_\_(maxThreads, minBlocks)} targets $\lfloor R_{\text{SM}} / (\text{minBlocks} \cdot N_T) \rfloor = 65,536 \div (\text{minBlocks} \times \text{threads})$ registers/thread, verified spill-free via \texttt{-Xptxas -v}.
+
+\begin{practice}{3}{“Raise occupancy from 25\% to 100\%”: do we need to?}
+\label{ch11:p04}
+A streaming CuTe Python kernel issuing one 16 B vectorized (\texttt{CopyUniversalOp}, $4 \times \text{FP32}$) load per thread launches 256 threads/CTA, 128 registers/thread, and 48 KiB SMEM/CTA, flagging 25\% theoretical occupancy in \texttt{ncu}; a colleague proposes \texttt{ptxas --maxrregcount=32} for 100\% occupancy.
+On NVIDIA B300 SXM6—148 SMs, each with 65,536 registers, 2,048 threads, 64 warps, 32 CTAs, and 228 KiB (233,472 B) SMEM (with 1 KiB reserved per CTA, ignoring register granularity), 6,720.7 GB/s measured HBM peak (8 TB/s vendor), 2.032 GHz max SM clock, and 600-cycle memory latency—compare four candidates:
+
+\begin{itemize}
+\item A: 256 threads per CTA, 128 registers per thread, 48 KiB SMEM per CTA.
+\item B: 256 threads per CTA, 64 registers per thread, 48 KiB SMEM per CTA.
+\item C: 128 threads per CTA, 64 registers per thread, 24 KiB SMEM per CTA.
+\item D: 256 threads per CTA, 32 registers per thread, 16 KiB SMEM per CTA.
+\end{itemize}
+
+\textbf{(a)} Find CTAs/SM, limiting resource, and theoretical occupancy for A–D.
+
+\textbf{(b)} Via Little’s law, find required threads/SM to saturate HBM with 16 B and 4 B loads.
+
+\textbf{(c)} Over 307,200 threads (1,200 CTAs of 256 threads, or 2,400 CTAs of 128 threads for C, assuming uniform CTA runtime), compute wave count and wave utilization.
+
+\textbf{(d)} Which candidate do you choose?
+
+\begin{solution}
+Each resource gives a limit: its total divided by its use per CTA, rounded down ($C_r = \lfloor R_{\text{SM}} / R_{\text{CTA}} \rfloor$).
+The smallest limit is the CTA count per SM, and that resource is the limiter.
+Occupancy is the resident warps divided by the 64 warps an SM can hold ($O_{\text{theo}} = \frac{C_{\text{SM}} \cdot W_{\text{CTA}}}{64}$).
+
+These per-SM values come from the device query on the B300 and the CUDA compute capabilities table for version 10.3.
+The SMEM total of 228 KiB is 233,472 B (228 × 1,024 B).
+Each CTA reserves 1,024 B of SMEM, and each warp has 32 threads.
+
+\textbf{(a)} The per-candidate limits are these.
+
+\begin{itemize}
+\item A (256 threads/CTA, 128 registers/thread, 48 KiB SMEM/CTA): each CTA uses 128 registers/thread × 256 threads/CTA = 32,768 registers/CTA, so registers allow 65,536 registers/SM ÷ 32,768 registers/CTA = 2 CTAs/SM (the limiter).
+SMEM uses 49,152 B/CTA + 1,024 B/CTA = 50,176 B/CTA, allowing 233,472 B/SM ÷ 50,176 B/CTA = 4.65, or 4 CTAs/SM. Threads allow 2,048 threads/SM ÷ 256 threads/CTA = 8 CTAs/SM.
+\item B (256 threads/CTA, 64 registers/thread, 48 KiB SMEM/CTA): registers allow 65,536 registers/SM ÷ 16,384 registers/CTA = 4 CTAs/SM. SMEM allows 233,472 B/SM ÷ 50,176 B/CTA = 4.65, or 4 CTAs/SM (a tie with registers).
+Threads allow 2,048 threads/SM ÷ 256 threads/CTA = 8 CTAs/SM.
+\item C (128 threads/CTA, 64 registers/thread, 24 KiB SMEM/CTA): registers allow 65,536 registers/SM ÷ 8,192 registers/CTA = 8 CTAs/SM (the limiter).
+SMEM uses 24,576 B/CTA + 1,024 B/CTA = 25,600 B/CTA, allowing 233,472 B/SM ÷ 25,600 B/CTA = 9.1, or 9 CTAs/SM. Threads allow 2,048 threads/SM ÷ 128 threads/CTA = 16 CTAs/SM.
+\item D (256 threads/CTA, 32 registers/thread, 16 KiB SMEM/CTA): registers allow 65,536 registers/SM ÷ 8,192 registers/CTA = 8 CTAs/SM. SMEM uses 16,384 B/CTA + 1,024 B/CTA = 17,408 B/CTA, allowing 233,472 B/SM ÷ 17,408 B/CTA = 13.4, or 13 CTAs/SM. Threads allow 2,048 threads/SM ÷ 256 threads/CTA = 8 CTAs/SM (a tie with registers).
+\end{itemize}
+
+A has 2 CTAs of 8 warps, which is 16 warps, or 25\% occupancy.
+B has 4 CTAs of 8 warps, which is 32 warps, or 50\%.
+C has 8 CTAs of 4 warps, which is 32 warps, or 50\%.
+
+D has 8 CTAs of 8 warps, which is 64 warps, or 100\%.
+The 32-CTA cap does not limit any candidate.
+
+\textbf{(b)} Little’s law says that in-flight bytes equal bandwidth times latency ($\text{Bytes}_{\text{flight}} = B_{\text{peak}} \times L$).
+Dividing the GPU total by the SM count gives the bytes each SM must keep in flight.
+
+The latency is $600\text{ cycles} / (2.032 \times 10^{9}\text{ cycles/s}) = 2.953 \times 10^{-7}\text{ s}$, or 295.3 ns.
+The GPU needs $6,720.7 \times 10^{9}\text{ B/s} \times 295.3 \times 10^{-9}\text{ s} = 1.984 \times 10^{6}\text{ B/GPU}$ in flight.
+
+At the 2.032 GHz maximum SM clock, 295.3 ns gives a lower bound on the bytes needed (a lower running clock makes the latency longer).
+
+Per SM, that is $1.984 \times 10^{6}\text{ B/GPU} / 148\text{ SMs/GPU} = 13,408.5\text{ B/SM}$. For 16 B/thread loads, $13,408.5\text{ B/SM} / 16\text{ B/thread} = 838.03\text{ threads/SM}$, which rounds up to 839 threads/SM (27 warps/SM, or 42\% occupancy).
+
+For 4 B/thread loads, 13,408.5 B/SM ÷ 4 B/thread = 3,352.1 threads/SM, which rounds up to 3,353 threads/SM (105 warps/SM).
+An SM holds at most 2,048 threads (64 warps), so no occupancy setting reaches full bandwidth with 4 B loads.
+
+Candidate A has 512 threads per SM. It supplies 512 × 16 B = 8,192 B per SM, or 61\% of 13,408.5 B. Candidates B and C have 1,024 threads, which supply 16,384 B per SM, or 122\%.
+
+At the 8 TB/s vendor peak, the need is 998 threads per SM at 16 B loads (15,961 B per SM).
+A still supplies only 51\% of that need, and B supplies 103\%, so the conclusion holds for both bandwidth values.
+
+Result: 839 threads per SM for 16 B loads, and 3,353 threads per SM for 4 B loads, which no occupancy setting reaches.
+
+\textbf{(c)} Waves equal the grid divided by the CTAs per wave, rounded up ($N_{\text{waves}} = \lceil N_{\text{CTA}} / C_{\text{wave}} \rceil$).
+Utilization is the grid divided by total wave slots, $\eta_{\text{wave}} = \frac{N_{\text{CTA}}}{N_{\text{waves}} \cdot C_{\text{wave}}}$.
+The model assumes that all CTAs take the same time.
+
+\begin{itemize}
+\item A: 2 CTAs/SM × 148 SMs/GPU = 296 CTAs/wave.
+The grid needs 1,200 CTAs ÷ 296 CTAs/wave = 4.05, or 5 waves, which offer 5 × 296 = 1,480 CTA slots.
+Utilization is 1,200 ÷ 1,480 = 81.1\%.
+\item B: 4 CTAs/SM × 148 SMs/GPU = 592 CTAs/wave.
+The grid needs 1,200 CTAs ÷ 592 CTAs/wave = 2.03, or 3 waves (1,776 CTA slots), so utilization is 1,200 ÷ 1,776 = 67.6\%.
+\item C: 307,200 threads ÷ 128 threads/CTA = 2,400 CTAs.
+At 8 CTAs/SM × 148 SMs/GPU = 1,184 CTAs/wave, the grid needs 2,400 ÷ 1,184 = 2.03, or 3 waves (3,552 CTA slots), so utilization is 2,400 ÷ 3,552 = 67.6\%.
+\item D: 8 CTAs/SM × 148 SMs/GPU = 1,184 CTAs/wave.
+The grid needs 1,200 ÷ 1,184 = 1.01, or 2 waves (2,368 CTA slots), with only 16 CTAs in the second wave, so utilization is 1,200 ÷ 2,368 = 50.7\%.
+\end{itemize}
+
+Higher occupancy does not always help.
+D has the highest occupancy and the lowest utilization, because its last wave holds only 16 CTAs.
+
+\textbf{(d)} A has the best wave utilization, but it supplies only 61\% of the bytes that 16 B loads need.
+B and C supply 122\% of the need, and their utilization is 67.6\%.
+
+D supplies enough bytes, but 32 registers per thread often force register spills into slow local memory.
+A global \texttt{ptxas --maxrregcount=32} cap also changes every kernel in the module.
+
+Choose B and measure it before you commit.
+A is capped at 61\% of the needed bandwidth, and a different grid cannot lift that cap.
+The wave loss of B can be reduced by changing the grid shape.
+
+To target B’s 64-register budget, reduce per-thread live fragments in CuTe Python (or in C++ attach \texttt{\_\_launch\_bounds\_\_(256, 4)}, where 256 is max threads/CTA and 4 is target CTAs/SM).
+The compiler then uses at most 65,536 ÷ (4 × 256) = 64 registers per thread.
+
+Inspect the dumped \texttt{.sass} (\texttt{CUTE\_DSL\_KEEP=ptx,sass}) or \texttt{ptxas -v} report for \texttt{LDL}/\texttt{STL} spills, and re-time the kernel without \texttt{ncu}.
+Low occupancy is a problem only when stall reasons point to memory waits (long scoreboard stalls) and achieved bandwidth stays low.
+
+Result: B, with 4 CTAs per SM and 50\% occupancy, after measurement.
+
+Consistency: A uses 2 CTAs × 256 threads × 128 registers = 65,536 registers, which is the full SM register file.
+The 839 threads for 16 B loads are 26.2 warps, which rounds up to 27 warps.
+
+Common mistakes.
+(1) Treating 100\% as the goal and cutting registers without a reason.
+(2) Cutting SMEM when registers are the limiter.
+
+(3) Forgetting that 4 B loads need 4 times the threads of 16 B loads, which is 3,353 against 839.
+
+\end{solution}
+
+\end{practice}
+
+\section{Triage flow: an ordered classification}\label{ch11:triage}
+
+When a 4 µs kernel reports 12\% SM and 9\% DRAM throughput, host launch overhead dominates before internal counters matter—check \texttt{nsys} inter-kernel gaps first, then fuse or capture a graph.
+Both the interactive lab and exercises execute this four-step decision tree (stopping at the first match):
+
+\begin{enumerate}
+\item \textbf{Launch-bound?} Duration $< 10\text{ µs}$ with both SM and DRAM $< 40\%$: confirm via \texttt{nsys} gaps or eager-vs.-graph timing, and fix with fusion or a CUDA Graph (\xref{ch10}{Chapter 10}).
+\item \textbf{Classify:} Map $(\text{SM \%}, \text{DRAM \%})$ to memory-bound, compute-bound, latency-bound, or balanced.
+\item \textbf{If memory-bound:} Above 4.5 sectors/request (4 B loads), fix coalescing via index layout; otherwise cut bytes via fusion, compression, or lower precision.
+\item \textbf{If compute- or latency-bound:} Target the top stall excluding \texttt{not\_selected} (plus occupancy and its limiter when latency-bound).
+\end{enumerate}
+
+Assuming 5 µs eager CPU launch dispatch (leaving the GPU idle 1.8 µs after each 3.2 µs kernel) versus 1.5 µs per-node overhead inside a CUDA Graph, $N$ identical kernels launch at period $P = \max(t_k, t_{\text{launch}})$ for total time $T_{\text{step}} = (N - 1) P + t_k + t_{\text{graph}}$ and GPU idle fraction $f_{\text{idle}} = 1 - \frac{N t_k}{T_{\text{step}}}$, while fusion cuts $N$ directly (Practice~\ref{ch11:p02}).
+For kernel F (SM 9\%, DRAM 74\%, 250 µs, 4.0 sectors/req, top stall \texttt{long\_scoreboard}), duration $> 10\text{ µs}$ skips step 1, $\text{DRAM} = 74\% \ge 60\% > 9\%$ classifies it as memory-bound, and ideal 4.0 sectors/req points to byte reduction (fusion, compression, lower precision) rather than index remapping:
+
+\begin{tablewrap}
+\begin{tabular}{lrrlrll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Kernel} & \textbf{SM (\% of peak)} & \textbf{DRAM (\% of peak)} & \textbf{duration (µs)} & \textbf{sectors/req} & \textbf{Top stall} & \textbf{Classification} & \textbf{Fix} \\
+\midrule
+A: elementwise copy & 8 & 91 & 420 µs & 4.0 & long\_scoreboard & memory-bound & Reduce bytes (fusion, compression) \\
+B latency-bound & 35 & 30 & 900 µs & 4.0 & long\_scoreboard & latency-bound & Prefetch, or locality (reuse nearby or recent data so the cache finds it) \\
+C very small kernel & 12 & 18 & 3.2 µs & 4.0 & wait & launch-bound candidate & Fusion or CUDA Graph \\
+D poor coalescing & 20 & 78 & 600 µs & 16 & long\_scoreboard & memory-bound & Fix coalescing (change the index mapping) \\
+E compute-bound & 88 & 25 & 1500 µs & 4.0 & math\_pipe\_throttle & compute-bound & Tensor Cores or lower precision \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Secondary metrics separate same-quadrant kernels: memory-bound A (ideal 4.0 sectors/req) needs fewer bytes whereas D (16 sectors/req = $4\times$ excess traffic) needs coalesced indexing, and low-throughput B (900 µs, latency-bound) separates from C (3.2 µs, launch-bound) by duration.
+On section~\ref{ch11:b300}’s B300 \texttt{ncu} captures at $N = 2^{24}$ (\texttt{labs/ch11\_evidence/ch11\_cute\_nsys\_ncu\_b300.log}), \texttt{get\_x\_aos\_kernel} reports \texttt{12} load sectors/request ($3.54\text{ TB/s}$ DRAM, $74.2\%$ \texttt{long\_scoreboard} stall) whereas \texttt{get\_x\_soa\_kernel} drops to the ideal \texttt{4} load sectors/request ($1.54\text{ TB/s}$, $60.70\text{ µs}$ vs.\ $70.37\text{ µs}$), while \texttt{sum\_block\_tree\_kernel} hits $82.56\%$ Memory Throughput ($86.03\%$ L1/TEX) and $76.03\%$ SM Throughput—showing how \texttt{MemoryWorkloadAnalysis} and \texttt{L1/TEX} refine the two-number \texttt{SpeedOfLight} screen.
+
+\begin{callout}{Triage is a hypothesis, not a verdict}
+Because \texttt{ncu} serializes launches, flushes caches, and locks clocks, peak-percentage heuristics only generate hypotheses: change one variable, re-time without the profiler, and profile each workload regime—such as token-by-token LLM decode versus full-prompt prefill (\xref{ch12:inference}{Chapter 14, section 6})—independently.
+\end{callout}
+
+\section{compute-sanitizer: A Wrong Answer Is Worse Than a Slow One}\label{ch11:sanitizer}
+
+Launching 256-thread CTAs over 1000 elements spawns $\lceil n / N_T \rceil = \lceil 1000 / 256 \rceil = 4$ CTAs = 1024 threads; without an \texttt{i < n} bounds guard, threads 1000 to 1023 ($\lceil n / N_T \rceil N_T - n = 24$ threads) read and write past the array end, often passing silently when stray writes hit mapped allocations.
+NVIDIA’s \texttt{compute-sanitizer} catches memory faults, data hazards, uninitialized reads, and synchronization bugs across four checkers (run in table order, starting with \texttt{memcheck} for missing tail-tile masks):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Tool} & \textbf{What it finds} & \textbf{When to use it} \\
+\midrule
+\texttt{memcheck} & Memory errors, such as out-of-bounds (OOB) access and misaligned access & Run this first. A missing mask on a partial tile is the usual cause. \\
+\texttt{racecheck} & Data hazards on shared memory accesses: RAW, WAR and WAW (defined below) & A missing \texttt{cute.arch.sync\_threads()}, or missing cross-proxy / \texttt{mbarrier} wait after an async copy (\xref{ch03:proxy}{Chapter 4, section 8}) \\
+\texttt{initcheck} & Reads of global memory that was never written & Scratch buffers (temporary buffers for intermediate values), and accumulate outputs that were never cleared \\
+\texttt{synccheck} & Wrong use of synchronization primitives, such as a barrier inside a branch or a wrong warp mask & \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}) or warp sync inside divergent branches \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\texttt{racecheck} instruments access ordering rather than output values—because lucky warp schedules often pass visual output checks—flagging unordered shared-memory pairs: \textbf{RAW} (read-after-write, reading before the producer writes, as in sketch 2), \textbf{WAR} (write-after-read, overwriting before a consumer reads), and \textbf{WAW} (write-after-write, two racing writes):
+
+\begin{lstlisting}[language=Python,title={sanitizer\_cases.py · CuTe Python concept sketch (fixed versions verified on B300 in labs/ch11\_cute\_python\_b300.py)}]
+import cutlass, cutlass.cute as cute, cutlass.memory as cmem
+
+# (1) memcheck: the guard is missing. With n=1000 and 256 threads per CTA, 24 threads read/write past the end (trapping on the load first).
+@cute.kernel
+def scale_kernel(gX: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    # if i < n:                                    # <- guard is missing
+    gX[i] = gX[i] * cutlass.Float32(2.0)
+
+# (2) racecheck: no barrier between the write and the read (RAW hazard)
+@cute.kernel
+def shift_kernel(gIn: cute.Tensor, gOut: cute.Tensor):
+    tidx, _, _ = cute.arch.thread_idx()
+    smem = cmem.SmemAllocator()
+    s = smem.allocate_tensor(cutlass.Float32, cute.make_layout(256), byte_alignment=16)
+    s[tidx] = gIn[tidx]                            # write
+    # cute.arch.sync_threads()                     # <- missing: reads a slot written by another thread
+    gOut[tidx] = s[(tidx + 1) % 256]               # read: depends on neighbor thread's write
+
+# (3) initcheck: an uninitialized torch.empty buffer is accumulated with += without being cleared first
+#     acc = torch.empty((rows,), dtype=torch.float32, device="cuda")   # acc.zero_() is missing
+\end{lstlisting}
+
+When sanitizing CuTe Python / PyTorch scripts, pass \texttt{--target-processes all} and set \texttt{PYTORCH\_NO\_CUDA\_MEMORY\_CACHING=1}—without disabling PyTorch’s 2 MiB caching pool, small tail overruns land inside sub-allocated pool blocks and report \texttt{0 errors}!
+On B300 (\texttt{labs/ch11\_evidence/ch11\_cute\_sanitizer\_b300.log}), running \texttt{memcheck} on the unguarded CuTe Python \texttt{scale\_oob\_kernel} ($n = 1{,}000$) catches all 24 out-of-bounds reads from threads 232–255 of block 3 (whereas \texttt{--mode scale\_fixed} reports \texttt{0 errors}; in the companion standalone C++ harness \texttt{labs/ch11\_sanitizer\_cases\_b300.cu}, \texttt{scale\_bug} reports the same 24 OOB reads plus 1 \texttt{cudaDeviceSynchronize} API error = 25, \texttt{shift\_bug} reports 1 \texttt{racecheck} hazard across 1,024 accesses, and \texttt{acc\_bug} reports 1,024 \texttt{initcheck} errors; NVIDIA’s \texttt{compute-sanitizer} binary emits \texttt{Invalid \_\_global\_\_ read/write} strings identically for Python and C++ kernels):
+
+\begin{lstlisting}[title={shell · B300 CuTe Python sanitizer log (labs/ch11\_evidence/ch11\_cute\_sanitizer\_b300.log, n = 1000)}]
+$ PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --target-processes all \
+    --tool memcheck --report-api-errors no --error-exitcode 99 \
+    python labs/ch11_cute_python_b300.py --mode scale_bug
+========= Invalid __global__ read of size 4 bytes
+=========     at kernel_cutlass_scale_oob_kernel_tensorptrf32gmemo10001__0+0x70
+=========     by thread (232,0,0) in block (3,0,0)
+=========     Access to 0x7814b1600fa0 is out of bounds
+=========     and is 1 bytes after the nearest allocation at 0x7814b1600000 of size 4000 bytes
+...   (23 more reports for threads 233 to 255)
+========= ERROR SUMMARY: 24 errors
+scale_bug exit_code=99
+$ PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --target-processes all \
+    --tool memcheck --report-api-errors no --error-exitcode 99 \
+    python labs/ch11_cute_python_b300.py --mode scale_fixed
+scale_fixed n=1000: 0 of 1000 elements != 2.0 -> PASS
+========= ERROR SUMMARY: 0 errors
+\end{lstlisting}
+
+Without \texttt{memcheck} (or without \texttt{PYTORCH\_NO\_CUDA\_MEMORY\_CACHING=1}), \texttt{scale\_bug} prints \texttt{PASS}; mismatched checkers also report 0 (\texttt{racecheck} on \texttt{scale\_bug}).
+Follow three operational rules (implemented in \texttt{labs/ch11\_ncu\_profile\_playbook.sh sanitize}):
+\begin{enumerate}
+\item Triage \texttt{memcheck} before \texttt{racecheck} or \texttt{synccheck}, since OOB writes corrupt downstream reports.
+\item Exercise production template instantiations and partial tail tiles, not only aligned power-of-two shapes.
+\item Pass \texttt{--error-exitcode 1} (default is 0, letting CI pass despite detected errors) and archive the summary; treat a clean run as path-specific evidence rather than a schedule-universal proof, and log GPU-less CI runs as \emph{skipped}, never \emph{passed}.
+\end{enumerate}
+
+\section{Numerical Verification: Define What “Correct” Means}\label{ch11:numerics}
+
+Because FP32 evaluates \texttt{(1e8 + 1) - 1e8} to 0 rather than 1, lock down the numerical contract before tuning: compare against a trusted \texttt{float64} reference across every supported shape, dtype, layout, option, in-place input mutation, side output (such as logsumexp, LSE), and gradient, backed by hand-derived edge cases so the reference cannot mirror an indexing bug.
+Check maximum absolute error, relative L2 error $\|y - y_{\text{ref}}\|_2 / \|y_{\text{ref}}\|_2$, and exact NaN/Inf locations.
+Pair relative tolerance (\texttt{rtol}) with absolute tolerance (\texttt{atol}) for near-zero references via \texttt{torch.testing.assert\_close(out, ref, rtol=…, atol=…)} ($|y - y_{\text{ref}}| \le \text{atol} + \text{rtol} \cdot |y_{\text{ref}}|$), and test tail tiles, sizes 0 and 1, ragged batches, large offsets, extreme magnitudes, and empty masks.
+
+\subsection{Where the tolerance for each dtype comes from}\label{ch11:where-the-tolerance-for-each-dtype-c}
+
+Derive tolerances from dtype precision: machine epsilon $\varepsilon = 2^{-p}$ (for $p$ stored mantissa bits) is the spacing above 1.0, and round-to-nearest gives unit roundoff $u = \varepsilon / 2 = 2^{-(p+1)}$:
+
+\begin{tablewrap}
+\begin{tabular}{lrll}
+\toprule
+\textbf{dtype} & \textbf{Mantissa bits} & \textbf{$\varepsilon$ (gap near 1.0, dimensionless)} & \textbf{u = $\varepsilon$/2 (unit roundoff, dimensionless)} \\
+\midrule
+FP32 & 23 & $2^{-23} \approx 1.19 \times 10^{-7}$ & $2^{-24} \approx 5.96 \times 10^{-8}$ \\
+FP16 & 10 & $2^{-10} \approx 9.77 \times 10^{-4}$ & $2^{-11} \approx 4.88 \times 10^{-4}$ \\
+BF16 & 7 & $2^{-7} \approx 7.81 \times 10^{-3}$ & $2^{-8} \approx 3.91 \times 10^{-3}$ \\
+FP8 E4M3 & 3 & $2^{-3}$ = 0.125 & $2^{-4}$ = 0.0625 \\
+FP8 E5M2 & 2 & $2^{-2}$ = 0.25 & $2^{-3}$ = 0.125 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+A BF16 value $(1.m)_2 \times 2^{e}$ ($p = 7$ mantissa bits) spaces neighbors near 1.0 by $2^{-7} = 0.0078125$ (nothing between 1.0 and 1.0078125): 1.003 rounds to 1.0 (0.3\% error), and the midpoint 1.00390625 hits worst-case unit roundoff $u = 2^{-8} \approx 0.39\%$ (versus $u = 2^{-11} \approx 4.88 \times 10^{-4}$ for FP16), so BF16 cannot match FP32 bitwise.
+
+Accumulation compounds rounding error (Higham, \emph{Accuracy and Stability of Numerical Algorithms}, 2nd ed., Ch.\ 4, valid when $(n - 1) u \ll 1$ and $\kappa \approx 1$; measured in section~\ref{ch11:reproduce-it-yourself}): summing $n$ terms sequentially obeys $|\hat{S} - S| \le (n - 1) u \sum_{i=1}^{n} |x_i|$ and relative bound $\frac{|\hat{S} - S|}{|S|} \le (n - 1) u \kappa$, where condition number $\kappa = \frac{\sum_{i=1}^{n} |x_i|}{\left|\sum_{i=1}^{n} x_i\right|}$ blows up under opposite-sign cancellation.
+Across $n$ terms, error scales as $(n - 1) u$ worst-case, $\sqrt{n}\, u$ typical (zero-mean random rounding), and $\lceil \log_2 n \rceil u$ for a pairwise tree: in FP32 ($u = 2^{-24} \approx 5.96 \times 10^{-8}$) at $n = 10^{6}$, these give $5.96 \times 10^{-2}$, $5.96 \times 10^{-5}$, and $1.19 \times 10^{-6}$, whereas BF16 at $n = 1000$ already hits $\sqrt{1000} \times 2^{-8} \approx 0.12$ (12\%).
+
+Always accumulate reductions and GEMMs in FP32 and cast to BF16 only on output; set $\text{rtol} = 2(u_{\text{out}} + \sqrt{K}\, u_{\text{acc}})$ (accounting for output rounding in both kernel and reference) rather than inflating tolerances until tests pass, and log max absolute error, relative error, masked-row error clustering, and NaN/Inf counts separately.
+
+\subsection{ULP: Measuring error as a distance in bits}\label{ch11:ulp-measuring-error-as-a-distance-in}
+
+One \textbf{ULP} (unit in the last place) is the spacing between adjacent representable floats, measured as the integer distance between IEEE 754 bit patterns after mapping signed-magnitude negatives onto a monotonic line (so $-0.0$ and $+0.0$ are 0 ULP apart): in FP32, \texttt{0x3F800001} and \texttt{0x3F800004} sit 1 and 4 ULP above $1.0$ (\texttt{0x3F800000}).
+Because 1 ULP stays fixed at $2^{-23} \approx 1.2 \times 10^{-7}$ across $[1, 2)$, its relative size halves from $1.2 \times 10^{-7}$ at 1.0 to $6 \times 10^{-8}$ just below 2.0 before doubling back to $1.2 \times 10^{-7}$ at 2.0.
+
+Benign FMA grouping or warp-shuffle reordering without cancellation typically shifts results by 1–2 ULP, whereas catastrophic cancellation on \texttt{[1e8, 1, -1e8]}—where FP32 spacing near \texttt{1e8} is 8, rounding \texttt{1e8 + 1} to \texttt{1e8} so \texttt{(1e8 + 1) - 1e8} yields 0 instead of 1—separates the two orders by 1,065,353,216 ULP, and permuting 20,000 terms in section~\ref{ch11:reproduce-it-yourself} spans 97 ULP.
+Gate long reductions with section~\ref{ch11:where-the-tolerance-for-each-dtype-c}’s relative tolerance (never a fixed ULP cap), investigate every NaN/Inf mismatch, and treat run-to-run bit drift on identical inputs as a determinism issue (section~\ref{ch11:determinism}).
+
+\begin{practice}{3}{The passing test hid a bug: tolerance for a BF16 GEMM}
+\label{ch11:p05}
+The unit test for \texttt{gemm\_bias\_bf16} ($K = 4096$, BF16 inputs and output) sets \texttt{rtol = 0.3}, allowing a PR that demotes the accumulator from FP32 to BF16 to pass.
+
+\textbf{(a)} State unit roundoff $u$ for BF16 and FP32.
+
+\textbf{(b)} Compute worst-case, typical, and pairwise error bounds over $n = 4096$ accumulations in BF16 and FP32.
+
+\textbf{(c)} Explain why \texttt{rtol = 0.3} misses the bug.
+
+\textbf{(d)} Derive \texttt{rtol} from the error model with safety factor 2 and check whether the buggy accumulator fails.
+
+\textbf{(e)} Find the FP32 ULP distance between $1.0$ and $1.0 + 4 \times 2^{-23}$, and compute the relative L2 error between \texttt{[1, 2, 3]} and \texttt{[1, 2, 3.03]}.
+
+\begin{solution}
+A test tolerance of 0.3 means that results 30\% wrong still pass.
+
+\textbf{(a)} The unit roundoff comes from the mantissa width.
+Machine epsilon is the gap between 1.0 and the next larger float, and u is half of it.
+
+BF16 stores 7 mantissa bits, so $\varepsilon = 2^{-7} = 0.0078125$ and $u = 2^{-8} = 0.00390625$, which is 0.39\%.
+
+FP32 stores 23 mantissa bits, so $\varepsilon = 2^{-23} \approx 1.19 \times 10^{-7}$ and $u = 2^{-24} \approx 5.96 \times 10^{-8}$.
+
+\textbf{(b)} Accumulating $n$ values adds one rounding error per step.
+Three coefficients bound the error: worst case $(n - 1)$, typical $\sqrt{n}$, and pairwise $\lceil \log_2 n \rceil$. For $n = 4,096$ these coefficients are 4,095, 64, and 12, and each one is multiplied by $u$.
+
+These dimensionless factors multiply $\sum_{i} |x_i|$ to give an absolute error bound.
+To read them as relative errors, divide by $|\sum_{i} x_i|$, which gives the factor $\kappa = \sum_{i} |x_i| / |\sum_{i} x_i|$. The values below assume $\kappa$ is close to 1, so the sum has little cancellation.
+For $n = 4,096$ with BF16, $(n - 1) u$ is about 16, far outside the range where these first-order estimates are accurate, so read the BF16 numbers as orders of magnitude.
+
+\begin{itemize}
+\item BF16 accumulator: worst $4,095 \times 2^{-8} = 16.0$ (1,600\%), typical $64 \times 2^{-8} = 0.25$ (25\%), and pairwise $12 \times 2^{-8} = 0.0469$ (4.7\%).
+\item FP32 accumulator: worst $4,095 \times 2^{-24} = 2.44 \times 10^{-4}$. Typical $64 \times 2^{-24} = 3.81 \times 10^{-6}$. Pairwise $12 \times 2^{-24} = 7.15 \times 10^{-7}$.
+\end{itemize}
+
+\textbf{(c)} The test passes when the buggy error is below rtol.
+The model predicts a typical BF16 error of 25\%, which is below the 30\% tolerance, so the buggy version can pass.
+
+The worst case of 16.0 is not the basis here, because the errors rarely all point the same way.
+Run the BF16 accumulator on explicit test data and measure its error before you trust this prediction.
+
+Result: a tolerance raised until the test passed likely hides a 25\% precision loss.
+
+\textbf{(d)} The output is BF16, so the final rounding error is at most u = 0.00390625.
+The FP32 accumulation adds a typical error of $3.81 \times 10^{-6}$ from the FP32 row above.
+
+The sum is 0.00390625 + 0.00000381 = 0.00391006.
+The reference is also rounded to BF16.
+The two roundings can differ by up to 2u, so a safety factor of 2 covers that case.
+
+So rtol = 2 × 0.00391006 = 0.00782, which is 0.78\%.
+With a BF16 accumulator the same formula gives 2 × (0.00390625 + 0.25) = 0.508, which is 65 times the 0.00782 tolerance.
+
+\begin{lstlisting}[language=Python,title={Tolerance check (concept sketch)}]
+K = 4096
+U_BF16, U_FP32 = 2.0 ** -8, 2.0 ** -24
+rtol = 2 * (U_BF16 + K ** 0.5 * U_FP32)          # = 0.00782: output rounding + typical FP32 accumulation error
+rel_l2 = np.linalg.norm(out.astype(np.float64) - ref) / np.linalg.norm(ref)
+assert rel_l2 < rtol, f"relative_L2 {rel_l2:.4g} > {rtol:.4g}"
+assert np.isfinite(out.astype(np.float32)).all()       # check NaN and Inf separately from the error
+\end{lstlisting}
+
+Result: rtol = 0.00782.
+Under the model, the buggy version fails at this tolerance.
+Inputs with many zeros can give smaller real errors, so measure both implementations.
+
+\textbf{(e)} The exponent of 1.0 is 0, so one ULP is $2^{-23}$ for FP32.
+Adding $4 \times 2^{-23}$ moves the bit pattern from 0x3F800000 to 0x3F800004.
+
+The relative L2 error is $\|y - y_{\text{ref}}\|_2 / \|y_{\text{ref}}\|_2$. The difference vector is $[0, 0, -0.03]$, so its norm is 0.03.
+
+$\|y_{\text{ref}}\|_2 = \sqrt{1 + 4 + 9.1809} = \sqrt{14.1809} = 3.7657$.
+The relative L2 error is 0.03 ÷ 3.7657 = 0.00797, which is 0.80\%.
+
+Result: 4 ULP apart, and a relative L2 error of 0.00797.
+That is slightly above the 0.78\% tolerance, so this case needs a closer look.
+
+Consistency: $0.00390625 + 64 \times 5.96 \times 10^{-8} = 0.00391006$, and $2 \times 0.00391006 = 0.00782$.
+
+Common mistakes.
+(1) Using BF16 u for the accumulation error, which gives a tolerance near 0.5.
+(2) Reading the worst case as the typical case, which makes the test look meaningless.
+
+(3) Using a BF16 tolerance for FP32 output.
+Each dtype needs its own tolerance.
+
+\end{solution}
+
+\end{practice}
+
+\section{Determinism: Why the Same Input Gives Different Bits}\label{ch11:determinism}
+
+For $a = 16,777,216 = 2^{24}$, $b = 1$, and $c = 1$ in FP32, $(a + b) + c = 16,777,216$ whereas $a + (b + c) = 16,777,218$ ($(a \oplus b) \oplus c \ne a \oplus (b \oplus c)$): at $2^{24}$ adjacent floats sit 2 apart and IEEE 754 round-to-nearest-even breaks ties toward even LSBs (spaced 4 apart), rounding $a + b = 16,777,217$ back to $16,777,216$.
+Because floating-point addition rounds after every step, hardware read-modify-write atomics such as \texttt{cute.arch.atomic\_add} (PTX \texttt{atom.global.add.f32}) guarantee update atomicity (zero lost increments—exact for integers) without fixing thread arrival order across warps and CTAs, producing run-to-run LSB variation by design rather than by a race bug (Practice~\ref{ch11:practice-p6} scales this to 17 inputs yielding 5 distinct sums).
+
+\dualfigureunnumbered{ch11-fp-order}{The same three FP32 additions in two orders. In $(a + b) + c$ each $+ 1$ meets a tie and rounds back to 16,777,216; in $a + (b + c)$, $b + c = 2$ is a float and the sum is exact, 16,777,218. The HTML edition animates the steps.}
+
+Five sources account for most GPU nondeterminism: (1) arrival-ordered float atomics (\texttt{cute.arch.atomic\_add}, PyTorch \texttt{scatter\_add\_}, \texttt{index\_add\_}); (2) cross-CTA reductions such as split-$K$ GEMM or attention backward $dQ$ accumulation (\xref{ch09}{Chapter 11}); (3) runtime library algorithm/workspace selection in cuBLAS and cuDNN (especially \texttt{cudnn.benchmark = True}); (4) NCCL ring versus tree reduction topologies (\xref{ch12}{Chapter 14}); and (5) unseeded RNGs.
+Bitwise determinism holds only for fixed hardware, driver, and build—never across GPU architectures or toolkit upgrades.
+
+\subsection{Reproduce it yourself}\label{ch11:reproduce-it-yourself}
+
+Summing 20,000 log-scaled random FP32 values (seed 0) across 30 random permutations—modeling \texttt{cute.arch.atomic\_add} arrival order—produced 25 distinct results spanning 97 ULP ($\approx 7.8 \times 10^{-6}$ relative error vs.\ \texttt{float64}), whereas a fixed pairwise tree returned identical bits every call at $\approx 8.2 \times 10^{-8}$ relative error.
+Fixed-order CTA tree reductions guarantee bitwise reproducibility and tighten the error bound from $\sqrt{n}\, u$ to $\lceil \log_2 n \rceil u$, trading single-pass atomic simplicity for structured two-stage staging:
+
+\begin{lstlisting}[language=Python,title={reduce\_det.py · CuTe Python (verified on B300 in labs/ch11\_cute\_python\_b300.py)}]
+import cutlass, cutlass.cute as cute, cutlass.memory as cmem
+
+# (A) Non-deterministic: every thread calls float atomic_add on the same address. Arrival order varies per run.
+@cute.kernel
+def sum_atomic_kernel(gX: cute.Tensor, gOut: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        cute.arch.atomic_add(gOut.iterator, gX[i])
+
+# (B) Deterministic: each CTA reduces in a fixed tree order and writes its result to gPartial[bidx].
+#     Stage 2 sums gPartial in the same fixed order, so identical inputs always produce identical bits.
+@cute.kernel
+def sum_block_tree_kernel(gX: cute.Tensor, gPartial: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    smem = cmem.SmemAllocator()
+    s = smem.allocate_tensor(cutlass.Float32, cute.make_layout(256), byte_alignment=16)
+    i = bidx * 256 + tidx
+    s[tidx] = gX[i] if i < n else cutlass.Float32(0.0)
+    cute.arch.sync_threads()
+    for step in cutlass.range_constexpr(8):             # fixed pairwise order: 128, 64, ..., 1
+        off = 128 >> step
+        if tidx < off:
+            s[tidx] = s[tidx] + s[tidx + off]
+        cute.arch.sync_threads()
+    if tidx == 0:
+        gPartial[bidx] = s[0]                           # no atomic: each CTA writes its own slot
+# Run stage 2 (on the host or in a second kernel) in a fixed order too.
+# Note: forcing an order with a semaphore can hang when it conflicts with the CTA schedule.
+#       Do not invent a global spin order without a forward progress argument.
+\end{lstlisting}
+
+On B300 at $n = 10^{6}$ across 30 runs (\texttt{labs/ch11\_cute\_python\_b300.log}), \texttt{sum\_atomic\_kernel} produced \textbf{29} distinct FP32 bit patterns whereas \texttt{sum\_block\_tree\_kernel} produced \textbf{1} bit-exact value (\texttt{-1392.877441} vs.\ \texttt{float64} \texttt{-1392.877430}); scaling to $n = 2^{24}$ ($64\text{ MiB}$ read/iter, section~\ref{ch11:tools} and \texttt{labs/ch11\_determinism\_b300.cu}) likewise produced 20/20 distinct atomic bit patterns while \texttt{sum\_block\_tree} ran in $0.0615\text{ ms}$ ($1{,}092\text{ GB/s}$; $0.0713\text{ ms}$ in CuTe Python) versus $25.52\text{ ms}$ ($3\text{ GB/s}$) for \texttt{sum\_atomic}—$358\text{--}415\times$ faster because $16{,}777{,}216$ threads contending on one address serialize at $25.52\text{ ms} \div 16{,}777{,}216 \approx 1.52\text{ ns/add}$:
+
+\begin{lstlisting}[language=Python,title={determinism\_flags.py · PyTorch settings}]
+import os, torch
+
+# Set environment variables before the CUDA context is created, so cuBLAS uses only fixed per-stream workspaces.
+os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"      # From the cuBLAS docs ("Results reproducibility"): :16:8 or :4096:8. labs/ch11 .sh uses the same value.
+
+torch.manual_seed(0)                                    # Seed every RNG: Python, NumPy and torch each need a seed.
+torch.use_deterministic_algorithms(True)                # Operations with no deterministic implementation raise an error instead of silently giving a different result.
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False                  # Algorithm search at run time can change the result and speed from run to run.
+
+# Warning signs in code: out.index_add_(0, idx, vals), scatter_add_ (atomic), and float cute.arch.atomic_add kernels.
+# Expected: run the same input twice and check bit_equal(y1, y2). Use a bit comparison, not allclose.
+# torch.equal is not a bit comparison: it returns True for different dtypes when the values match ([1.0, 2.0] and [1, 2]), False for NaN, and True for 0.0 and -0.0.
+def bit_equal(a, b):
+    return (a.shape == b.shape and a.dtype == b.dtype and
+            torch.equal(a.contiguous().view(-1).view(torch.uint8), b.contiguous().view(-1).view(torch.uint8)))
+# Note: deterministic means the same bits on the same hardware and build. It can cost speed.
+\end{lstlisting}
+
+\texttt{CUBLAS\_WORKSPACE\_CONFIG=:4096:8} (\texttt{:size:count} in KiB, set before CUDA context creation) allocates 8 fixed 4096 KiB per-stream workspaces; \texttt{use\_deterministic\_algorithms(True)} raises an explicit error on nondeterministic ops, and \texttt{cudnn.benchmark = False} disables timing-based kernel selection.
+In \texttt{sum\_block\_tree\_kernel}, tracing \texttt{s = [1, 2, 3, 4, 5, 6, 7, 8]} steps deterministically through offset 4 (\texttt{[6, 8, 10, 12]}), offset 2 (\texttt{[16, 20]}), and offset 1 (\texttt{[36]}), guarded by \texttt{cute.arch.sync\_threads()} between stages before \texttt{tidx == 0} writes \texttt{gPartial[bidx] = s[0]}.
+
+\dualfigureunnumbered{ch11-tree-reduce}{The loop of \texttt{sum\_block\_tree\_kernel} on \texttt{s = [1, \dots, 8]}: offsets 4, 2, and 1 give \texttt{[6, 8, 10, 12]}, then \texttt{[16, 20]}, then \texttt{[36]}, guarded by \texttt{cute.arch.sync\_threads()} before \texttt{tidx 0} writes \texttt{gPartial[bidx] = s[0]}.}
+
+\subsection{Determinism is an ordered accumulation protocol}\label{ch11:determinism-is-an-ordered-accumulati}
+
+Determinism is an explicit cross-thread and cross-CTA accumulation protocol rather than a free compiler flag: in multi-CTA backward kernels (such as FlashAttention backward in \xref{ch09}{Chapter 11}, where multiple key-value CTAs accumulate partial gradients into shared query-row slices of $dQ$), unordered \texttt{cute.arch.atomic\_add} commits updates in CTA arrival order so low-order bits drift across runs, whereas deterministic mode serializes tile updates via global-memory semaphores—making tile shapes, CTA scheduling order, and head mappings (\xref{ch09:nsa-learn-which-blocks-to-pick}{Chapter 11, section 7.2}) part of the determinism contract.
+Spin-waiting on a global semaphore deadlocks if a predecessor CTA has not yet been scheduled on an SM, so any ordered cross-CTA reduction requires a strict forward-progress guarantee.
+
+Specify ownership for zeroing backward scratch buffers and semaphores before every call; omitting zeroing inflates microbenchmarks while leaking stale state, so test repeated shapes after pre-filling scratch buffers with NaN.
+Verify forward and backward determinism per architecture path (raising explicit errors when unsupported), and keep \texttt{bit\_equal} determinism tests separate from reference-accuracy checks, since \texttt{torch.equal} equates \texttt{0.0}/\texttt{-0.0} and cross-dtype values while rejecting \texttt{NaN}.
+
+\begin{workedexample}{Deterministic $dQ$ semaphore and scratch-zeroing budget on B300}
+For BF16 FlashAttention-4 backward at $(B = 4, H = 32, N = 8192, d = 128)$ with $B_M = 128$ query-tile rows (\texttt{labs/ch09\_evidence/raw/ch09\_fa4\_fwd\_bwd\_b300.log}), serializing cross-CTA $dQ$ updates requires $4 \times 32 \times (8192 / 128) = 8{,}192$ \texttt{int32} tile semaphores ($32{,}768\text{ B} = 32\text{ KiB}$), while the FP32 $dQ$ accumulation scratch buffer spans $4 \times 32 \times 8192 \times 128 \times 4\text{ B} = 536{,}870{,}912\text{ B} = 512\text{ MiB}$.
+Clearing $512\text{ MiB}$ before each backward call takes at least $536{,}870{,}912\text{ B} / 6{,}720.7\text{ GB/s} = 79.9\text{ µs}$ at B300’s measured HBM peak (\texttt{labs/README.md}); end to end on B300, 2-CTA deterministic backward runs in $9.748\text{ ms}$ ($1{,}127.9\text{ TFLOP/s}$) versus $9.207\text{ ms}$ ($1{,}194.2\text{ TFLOP/s}$) unordered—retaining $94.4\%$ of unordered throughput ($+0.541\text{ ms}$) with bitwise-identical $dQ$ ($|dQ_1 - dQ_2| = 0$).
+\end{workedexample}
+
+\section{Interactive lab: ncu triage, coalescing, and determinism}\label{ch11:lab}
+
+Given a 900 µs kernel, the interactive lab diagnoses compute, memory, latency, or launch bottlenecks (40\%/60\% throughput, 4.5 sectors/req, and 10 µs thresholds matching \texttt{exercises/problems/ex11\_ncu\_triage.md} and presets A–E from section~\ref{ch11:triage}): Panel A maps SM/DRAM throughput, duration, sectors/request, and B300 SM occupancy to a verdict and CuTe Python remedy; Panel B computes sectors/request and SMEM bank conflicts per stride; and Panel C simulates \texttt{Math.fround} FP32 \texttt{cute.arch.atomic\_add} permutation variance against \texttt{sum\_block\_tree}.
+
+\duallab{ch11-fig04}{Nsight Compute Bottleneck \& Warp Stall Triage · Determinism Lab}
+
+\begin{enumerate}
+\item Click presets A to E and verify each verdict against section~\ref{ch11:triage}.
+\item In preset B, raise DRAM throughput from 30\% to 70\% and verify the $\ge 60\%$ and $\text{DRAM} > \text{SM}$ transition.
+\item In preset D, lower sectors/request to 4 and observe the recommended fix switch from coalescing to byte reduction.
+\item Maximize \texttt{not\_selected} and confirm the top actionable stall is unchanged.
+\item In panel B, test strides 1, 2, 3, 4, and 32 (matching 4, 12, and 32 sectors in Figure~\ref{ch11-fig03}, and 16 minimum sectors for 16 B vectorized \texttt{TiledCopy}).
+\item In panel C, set BF16 and $n = 1000$ to inspect the typical error factor.
+\item Vary $n$ and trial count to compare distinct random-order sums against the invariant pairwise tree.
+\end{enumerate}
+
+\section{Failure Patterns Seen in the Field}\label{ch11:stories}
+
+Five recurring field anti-patterns violate this chapter’s discipline:
+\begin{itemize}
+\item \textbf{Profiling a full training step in \texttt{ncu}:} Multi-pass replay stretches one step to minutes while perturbing clocks and occupancy; isolate the hot region in \texttt{nsys} first, then target one kernel via \texttt{--kernel-name}, \texttt{--launch-skip}, and \texttt{--launch-count}.
+\item \textbf{Claiming a 1\% speedup from medians alone:} When run A’s p90 sits 4\% above its median, a 1\% median shift is noise; require interleaved A–B–A trials, repeat counts, and quantiles.
+\item \textbf{Deleting buffer zeroing for benchmark speed:} Dropping \texttt{acc.zero\_()} (\texttt{cudaMemset}) speeds up isolated timing until unoverwritten elements leak shape-dependent NaNs; pre-fill scratch buffers with NaN in tests and run \texttt{initcheck}.
+\item \textbf{Debugging single-seed loss drift blindly:} Enable deterministic flags first—if drift vanishes, PyTorch op selection caused it; otherwise audit custom float atomics, advancing RNG state, uninitialized memory/races, and missing seeds one variable at a time.
+\item \textbf{Inflating tolerances until CI passes:} Loose tolerances mask NaNs and unmasked-tail bugs; set tolerances from section~\ref{ch11:where-the-tolerance-for-each-dtype-c} ($\approx 0.4\%$ per BF16 op, $\sqrt{n}\, u$ for sums) and log absolute, relative, max, and NaN/Inf counts separately.
+\end{itemize}
+
+\section{Self-check}\label{ch11:quiz}
+
+\begin{quiz}{Q1.
+A kernel has \texttt{(SM throughput, DRAM throughput) = (18\%, 22\%)} and a duration of 900 µs.
+What is the first class, and what does it mean?}
+\correct{latency-bound: no resource is saturated, so check the stalls and occupancy}{Both sit below 40\% at 900 µs (above the 10 µs launch-bound threshold), so inspect occupancy, stall reasons, and ILP.}
+\incorrect{memory-bound: memory bandwidth is the bottleneck}{Memory-bound requires $\text{DRAM} \ge 60\%$ and $\text{DRAM} > \text{SM}$; 22\% leaves bandwidth headroom.}
+\incorrect{compute-bound: arithmetic is the bottleneck}{Compute-bound requires $\text{SM} \ge 60\%$; 18\% leaves math pipes mostly idle.}
+\incorrect{launch-bound: the kernel is too short}{Launch-bound applies under 10 µs, not at 900 µs.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+A kernel has these warp stall shares: \texttt{long\_scoreboard} 55\%, \texttt{barrier} 20\%, \texttt{short\_scoreboard} 10\%, \texttt{not\_selected} 12\%, and \texttt{wait} 3\%.
+Which bottleneck do you target first, and why?}
+\correct{long\_scoreboard: waiting for global memory results, so use prefetch, reuse, and coalescing}{Ignoring healthy \texttt{not\_selected}, \texttt{long\_scoreboard} dominates at 55\% (GMEM latency: prefetch/\texttt{cp.async}, tiling, coalescing).}
+\incorrect{not\_selected: 12\% is the biggest problem}{\texttt{not\_selected} indicates another eligible warp issued, which is healthy.}
+\incorrect{barrier: remove every cute.arch.sync\_threads() call}{\texttt{barrier} (20\%) is secondary; resolve \texttt{long\_scoreboard} (55\%) first.}
+\incorrect{short\_scoreboard: fix bank conflicts first}{\texttt{short\_scoreboard} (SMEM/MIO) is only 10\%, far behind GMEM stalls (55\%).}
+\end{quiz}
+
+\begin{quiz}{Q3.
+Kernel A has SM 8\%, DRAM 91\%, and 4.0 sectors per request.
+Kernel D has SM 20\%, DRAM 78\%, and 16 sectors per request.
+Both are memory-bound.
+How do the fixes differ?}
+\correct{A: reduce the bytes (fusion, compression).
+D: fix coalescing.}{A is already at the 4.0-sector minimum (cut bytes via fusion/precision); D fetches $16 / 4 = 4\times$ excess bytes (fix index coalescing).}
+\incorrect{Both: the same fix, switch to Tensor Cores}{Tensor Cores do not relieve memory-bound kernels, and sectors/request separates A from D.}
+\incorrect{Both: raise occupancy to 100\%}{Higher occupancy cannot raise already-saturated DRAM throughput.}
+\incorrect{A: fix coalescing.
+D: reduce the bytes.}{Reverses the diagnosis: A is coalesced while D is uncoalesced.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+A warp reads 4 B elements with \texttt{a[tid * 2]}, which is stride 2.
+What are the sectors per request and the efficiency?}
+\correct{8 sectors, efficiency 50\%}{8 B lane spacing spans 256 B across eight 32 B sectors ($4 / 8 = 50\%$, mode B).}
+\incorrect{4 sectors, efficiency 100\%}{4 sectors (128 B contiguous) holds for stride 1, not 256 B stride 2.}
+\incorrect{32 sectors, efficiency 12.5\%}{32 sectors occurs at stride 32, not stride 2.}
+\incorrect{16 sectors, efficiency 25\%}{16 sectors (512 B span, 16 B spacing) occurs at stride 4.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+You use compute-sanitizer as a continuous integration (CI) gate.
+The app exits normally, and the process returns 0 even though the tool reported errors.
+Why does this happen, and how do you fix it?}
+\correct{The default of \texttt{--error-exitcode} is 0.
+Set a non-zero value, for example 1.}{Default \texttt{--error-exitcode 0} forwards the app’s 0 exit status; pass \texttt{--error-exitcode 1} and save the error summary.}
+\incorrect{memcheck did not detect the error}{\texttt{memcheck} detected the errors; exit-code policy masked them.}
+\incorrect{Turning on racecheck too fixes it automatically}{\texttt{racecheck} shares the same default exit-code behavior.}
+\incorrect{The reported errors can be ignored}{Reported sanitizer errors are real faults and must fail CI.}
+\end{quiz}
+
+\begin{quiz}{Q6.
+You run the same input with the same seed twice.
+A reduction built on FP32 \texttt{cute.arch.atomic\_add} gives results that differ in the last few bits.
+What is the right reading?}
+\correct{Normal behavior: the arrival order changed the rounding order.
+A fixed-order reduction makes it deterministic.}{Atomics prevent lost updates without fixing arrival order; non-associative float rounding shifts LSBs unless replaced by a fixed-order tree.}
+\incorrect{atomic\_add lost an update: this is a bug}{\texttt{cute.arch.atomic\_add} preserves every update; rounding order causes the LSB delta.}
+\incorrect{The seed was not fixed}{Fixed seeds freeze inputs, not dynamic thread arrival order.}
+\incorrect{Passing torch.allclose proves the result is deterministic}{\texttt{allclose} tests reference proximity; determinism requires byte-exact shape, dtype, and \texttt{uint8} equality.}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch11:drills}
+
+\textbf{Primary CuTe Python Lab (\texttt{labs/ch11\_cute\_python\_b300.py}):} runs \texttt{scale\_kernel} / \texttt{scale\_oob\_kernel}, \texttt{shift\_kernel}, \texttt{sum\_atomic\_kernel} vs.\ \texttt{sum\_block\_tree\_kernel}, and \texttt{get\_x\_aos\_kernel} vs.\ \texttt{get\_x\_soa\_kernel} across five modes (\texttt{all}, \texttt{trace}, \texttt{profile}, \texttt{scale\_bug}, \texttt{scale\_fixed}) for \texttt{Event} timing, \texttt{nsys}/\texttt{ncu} counter capture, and \texttt{compute-sanitizer} verification on B300:
+
+\begin{lstlisting}[language=bash,title={shell (B300 GPU machine, primary CuTe Python lab)}]
+python labs/ch11_cute_python_b300.py                                # Event benchmarks + 30-run determinism check
+python labs/ch11_cute_python_b300.py --mode trace                   # CUDA kernel time ranking
+ncu --target-processes all -k regex:get_x_aos -s 1 -c 1 --set basic \
+    python labs/ch11_cute_python_b300.py --mode profile             # single-kernel ncu replay
+PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --target-processes all \
+    --tool memcheck --error-exitcode 1 python labs/ch11_cute_python_b300.py --mode scale_fixed
+\end{lstlisting}
+
+\textbf{Lab: \texttt{labs/ch11\_ncu\_profile\_playbook.sh}} packages \texttt{ncu} (sections, kernel filters, launch skip/count, source correlation), \texttt{nsys} stats, all four \texttt{compute-sanitizer} tools, and stdout determinism checks—defaulting to dry-run command printing (exit 0) without GPU tools and executing live under \texttt{--run}:
+
+\begin{lstlisting}[language=bash,title={shell}]
+bash labs/ch11_ncu_profile_playbook.sh help
+bash labs/ch11_ncu_profile_playbook.sh ncu-memory -k get_x_aos -s 1 -c 1 -- python labs/ch11_cute_python_b300.py --mode profile   # dry run
+bash labs/ch11_ncu_profile_playbook.sh determinism --run -n 3 -- python labs/ch11_cute_python_b300.py --mode scale_fixed   # PASS: 3 runs identical
+bash labs/ch11_ncu_profile_playbook.sh determinism --run -n 3 -- ./ch11_determinism   # FAIL: non-deterministic output (build C++ companion below)
+# This check compares only the stdout text, so remove timing lines from stdout before you compare runs.
+# A PASS does not prove that tensor output is bitwise identical unless the app prints the result bits.
+\end{lstlisting}
+
+\textbf{Exercise ex11 (\texttt{ex11\_ncu\_triage.md}, \texttt{exercises.html\#ex11}):} Six automated problems covering SpeedOfLight classification, occupancy limiters, stall-to-fix mapping, sector/bank arithmetic, five triage cases, and determinism auditing; verify from the book root with \texttt{python -m pytest -q exercises/test\_part2.py -k ex11}.
+
+\subsection{Measured: this lab on NVIDIA B300}\label{ch11:b300}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (CC 10.3, \texttt{sm\_103a}, 148 SMs, 275040 MiB = 268.6 GiB HBM3e), driver 580.178.04, Python 3.13.5, PyTorch 2.13.0+cu130, \texttt{nvidia-cutlass-dsl 4.9.0}, Triton 3.7.1, CUDA 13.0 / 13.4 (\texttt{-arch=sm\_103a}), Nsight Compute 2025.3.1.0, Compute Sanitizer 2025.3, Nsight Systems 2026.6.1; GPU idle prior to capture (0\% utilization, 0 MiB used).
+\end{callout}
+
+Measurement 1 profiles the CuTe Python kernels in \texttt{labs/ch11\_cute\_python\_b300.py} at $N = 2^{24}$ ($65{,}536$ CTAs $\times 256$ threads) under Nsight Compute 2025.3.1.0 on B300 (\texttt{labs/ch11\_evidence/ch11\_cute\_nsys\_ncu\_b300.log}):
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrl}
+\toprule
+\textbf{Metric (ncu section)} & \textbf{\texttt{get\_x\_aos}} & \textbf{\texttt{get\_x\_soa}} & \textbf{\texttt{sum\_block\_tree}} & \textbf{Unit} \\
+\midrule
+Load Sectors / Request (CLI metric) & \textbf{12} & \textbf{4} & — & sector \\
+Store Sectors / Request (CLI metric) & 4 & 4 & — & sector \\
+Duration (SpeedOfLight) & 70.37 & 60.70 & 117.06 & µs \\
+SM Frequency (SpeedOfLight) & 1.03 & 1.07 & 1.08 & GHz \\
+Compute (SM) Throughput & 39.36 & 43.79 & 76.03 & \% of peak \\
+DRAM Throughput & 46.25 & 20.10 & 7.52 & \% of peak \\
+Memory Throughput & 46.25 & 25.14 & 82.56 & \% of peak \\
+L1/TEX Cache Throughput & 30.21 & 27.10 & 86.03 & \% of peak \\
+Registers Per Thread (LaunchStats) & — & — & 16 & reg/thread \\
+Theoretical / Achieved Occupancy & 100 / 68.26 & 100 / 71.05 & 100 / 83.93 & \% \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{lstlisting}[title={B300 CuTe Python Event \& ncu log excerpt (labs/ch11\_cute\_python\_b300.log + ch11\_cute\_nsys\_ncu\_b300.log)}]
+$ python labs/ch11_cute_python_b300.py
+[scale] n=1000 max_err=0.0e+00 PASS=True   | [shift] n=256 max_err=0.0e+00 PASS=True
+[determinism] n=1000000 30 runs: sum_atomic unique_bits=29, sum_block_tree unique_bits=1
+[aos_vs_soa] N=2^26: AoS=224.2 us (4790 GB/s sectors), SoA=190.0 us (2826 GB/s useful; L2-flushed=185.1 us, 2900 GB/s), speedup=1.18x
+
+kernel_cutlass_get_x_aos_kernel_... (65536, 1, 1)x(256, 1, 1), CC 10.3
+  l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio  sector  12
+  l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_st.ratio  sector   4
+kernel_cutlass_get_x_soa_kernel_... (65536, 1, 1)x(256, 1, 1), CC 10.3
+  l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio  sector   4
+  l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_st.ratio  sector   4
+\end{lstlisting}
+
+Switching from AoS (\texttt{gP[i, 0]}) to SoA (\texttt{gPx[i]}) cuts measured global load sectors/request from \textbf{12 to 4} (exactly matching Practice~\ref{ch11:p03}’s hand arithmetic) and reduces DRAM bandwidth pressure from $3.54\text{ TB/s}$ ($46.25\%$) to $1.54\text{ TB/s}$ ($20.10\%$); without the profiler at $N = 2^{26}$, SoA runs in $190.0\text{ µs}$ ($185.1\text{ µs}$ L2-flushed = $2{,}900\text{ GB/s}$) vs.\ $224.2\text{ µs}$ for AoS ($1.18\times$).
+
+Companion standalone C++ microbenchmarks (\texttt{labs/ch11\_*\_b300.cu}, built via \texttt{nvcc -O3 -lineinfo -arch=sm\_103a labs/ch11\_\{sanitizer\_cases,determinism,aos\_soa\}\_b300.cu} alongside \texttt{python labs/ch11\_python\_blocks\_b300.py}; kept because raw SASS stall-sampling and single-pass memory-fence microbenchmarks isolate \texttt{ptxas} instruction schedules without Python wrapper dispatch) confirm the same hardware behavior—Measurement 2 compares two \texttt{ncu} replay launches of Chapter 3’s scalar copy (1,184 CTAs $\times$ 256 threads, locked at 1.08 and 1.09 GHz):
+
+\begin{tablewrap}
+\begin{tabular}{lrrl}
+\toprule
+\textbf{Metric} & \textbf{launch 1} & \textbf{launch 2} & \textbf{Unit} \\
+\midrule
+Duration & 163.46 & 160.19 & µs \\
+DRAM Throughput & 39.47 & 40.28 & \% of peak \\
+Memory Throughput & 39.67 & 40.28 & \% of peak \\
+L1/TEX Cache Throughput & 41.63 & 41.73 & \% of peak \\
+Compute (SM) Throughput & 32.46 & 32.39 & \% of peak \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{lstlisting}[title={raw log of the run (B300 measured, SpeedOfLight section of the first launch)}]
+copy_scalar(const float *, float *, unsigned long) (1184, 1, 1)x(256, 1, 1), Context 1, Stream 7, Device 0, CC 10.3
+  Section: GPU Speed Of Light Throughput
+    SM Frequency                    Ghz         1.08
+    Memory Throughput                 %        39.67
+    DRAM Throughput                   %        39.47
+    Duration                         us       163.46
+    Compute (SM) Throughput           %        32.46
+  OPT   This workload exhibits low compute throughput and memory bandwidth utilization relative to the peak
+        performance of this device. Achieved compute throughput and/or memory bandwidth below 60.0% of peak
+        typically indicate latency issues. ...
+\end{lstlisting}
+
+With SM near 32\% and DRAM straddling 40\%, launch 1 (39.47\%) lands in \emph{latency-bound} while launch 2 (40.28\%) crosses into \emph{balanced}—both sit well below 60\% at 160–163 µs ($\gg 10\text{ µs}$), matching \texttt{ncu}’s latency OPT hint (single/dual captures in Nsight Compute 2025.3.1 omit variance, and the host’s 101.567 ms replay-inflated printout is likewise invalid).
+Finally, \texttt{labs/ch11\_aos\_soa\_b300.cu} benchmarks AoS versus SoA (Practice~\ref{ch11:p03}, Exercise \texttt{ex11} Practice 3) across $2^{26}$ particles with 0 CPU-oracle mismatches:
+
+\begin{lstlisting}[title={shell · B300, trimmed (labs/ch11\_aos\_soa\_b300.cu)}]
+$ ./ch11_aos_soa
+n=67108864 particles: mismatches vs CPU oracle = 0
+get_x      median 217.4 us [min 217.3, max 217.5] (11 trials x 20 launches)  2470 GB/s useful; 4940 GB/s sector traffic
+get_x_soa  median 183.5 us [min 183.3, max 183.8] (11 trials x 20 launches)  2926 GB/s useful
+PASS
+\end{lstlisting}
+
+\textbf{Measured determinism overhead and \texttt{ncu} clock-lock / stall signatures on B300:}
+Three additional B300 logs quantify the real cost of bitwise determinism and Nsight Compute’s default base-clock lock:
+\begin{itemize}
+\item \textbf{Fair FP32 reduction determinism (\texttt{labs/ch11\_det\_overhead\_fair\_b300.cu}, log \texttt{labs/pass\_c1\_evidence/ch11\_det\_overhead\_fair\_b300.log}):} On $N = 2^{26}$ floats (256 MiB, grid 1,184), non-deterministic 16 B vectorized atomic reduction runs in $0.0494\text{ ms}$ ($5{,}433.0\text{ GB/s}$) with 7/10 runs differing in low bits; a deterministic 2-kernel tree costs $+6.0\%$ ($0.0524\text{ ms}$, $5{,}124.4\text{ GB/s}$, 0 diffs), whereas a deterministic single-pass fence reduction costs only \textbf{+0.6\%} ($0.0497\text{ ms}$, $5{,}398.1\text{ GB/s}$, 0 diffs).
+\item \textbf{PyTorch determinism overhead (\texttt{labs/ch11\_det\_pytorch\_b300.py}, log \texttt{labs/pass\_c1\_evidence/ch11\_det\_pytorch\_b300.log}):} Enabling \texttt{use\_deterministic\_algorithms(True)} adds only $+0.3\%$ on $4096^{3}$ BF16 \texttt{mm} ($0.090\text{ ms}$) and $+0.6\%$ on skinny \texttt{mm} ($256 \times 8192 \times 256$), actually \emph{speeds up} contended \texttt{index\_add\_} by $37.9\%$ ($1.665 \to 1.034\text{ ms}$, $0.62\times$), but slows BF16 SDPA fwd+bwd $(4, 16, 4096, 128)$ by \textbf{5.17$\times$ (+416.9\%, $0.895 \to 4.628\text{ ms}$)}.
+\item \textbf{\texttt{ncu} clock-lock distortion and stall signatures (\texttt{labs/ch11\_ncu\_clock\_and\_stalls\_b300.cu}, log \texttt{labs/pass\_c1\_evidence/ch11\_ncu\_clock\_and\_stalls\_b300.log}):} Locking SM clocks to base ($1.08$–$1.09\text{ GHz}$ under \texttt{--clock-control base}) vs.\ unlocked boost ($1.90$–$2.03\text{ GHz}$ under \texttt{--clock-control none}) leaves HBM-bound \texttt{copy\_coalesced} nearly unchanged ($87.74 \to 86.56\text{ µs}$, $97.35\%$ \texttt{long\_scoreboard} stall) while stretching compute-bound $4096^{3}$ BF16 GEMM by \textbf{1.74$\times$} ($76.29 \to 132.45\text{ µs}$, SM throughput $78.46\%$ vs.\ $79.59\%$). Comparing \texttt{transpose\_naive} vs.\ \texttt{transpose\_swizzled} under unlocked clocks confirms SMEM bank-conflict elimination directly in warp stalls: \texttt{short\_scoreboard} drops $3.8\times$ from \textbf{24.93\% to 6.53\%} as runtime falls $1.73\times$ ($113.92 \to 65.95\text{ µs}$).
+\end{itemize}
+
+Recommended study sequence:
+
+\begin{enumerate}
+\item Verify presets A–E in the interactive lab against section~\ref{ch11:triage}, inspect the playbook dry-run commands, and test panel C’s tree vs.\ random sums.
+\item On a GPU host, run \texttt{labs/ch11\_cute\_python\_b300.py} across \texttt{trace}, \texttt{profile} (\texttt{ncu}), and \texttt{scale\_bug}/\texttt{scale\_fixed} (\texttt{compute-sanitizer}), complete \texttt{ex11}, and work the three inline quick drills and four integrative \hyperref[ch11:practice]{practice problems}.
+\end{enumerate}
+
+\section{Practice problems}\label{ch11:practice}
+
+Three single-concept drills (Quick Drills~\ref{ch11:p01}, \ref{ch11:p04}, and \ref{ch11:p05}) appear right under sections~\ref{ch11:check-the-spread-first-the-minimum-e}, \ref{ch11:occupancy-compare-the-theoretical-va}, and \ref{ch11:ulp-measuring-error-as-a-distance-in}; work these four multi-concept triage and debugging scenarios on paper before opening the solutions—each solution derives intermediate values with units and lists consistency checks and common pitfalls (5 µs, 1.5 µs, and 10 µs launch overheads are chapter model constants; measured B300 figures appear in section~\ref{ch11:b300}).
+
+\begin{practice}{2}{300 kernels of 3.2 µs: choose the fix for a launch-bound step}
+\label{ch11:p02}
+One training step executes 300 sequential elementwise kernels; a representative kernel reports SM 12\%, DRAM 18\%, duration 3.2 µs, 4.0 sectors per request, and top stall \texttt{wait}, with visible inter-kernel gaps in Nsight Systems (\texttt{nsys}).
+Assume 5 µs eager CPU launch cost per kernel, 1.5 µs per-kernel cost plus 10 µs graph launch overhead inside a CUDA Graph, and 4.5 µs per kernel when fusing groups of 10 into one.
+
+\textbf{(a)} Classify the kernel via triage and name the recommended fix.
+
+\textbf{(b)} Compute eager step time and GPU idle percentage.
+
+\textbf{(c)} Recompute step time, idle share, and speedup under a CUDA Graph.
+
+\textbf{(d)} Recompute both metrics after fusing the 300 kernels into 30 (eager and graph).
+
+\textbf{(e)} Which option do you ship, and why does tuning the 3.2 µs kernel body fail?
+
+\begin{solution}
+Write the model first, using only the assumed values of this chapter.
+In eager mode, the period of one kernel is the larger of its run time and the 5 µs launch cost.
+
+Step time is $T_{\text{step}} = (N - 1) P + t_k + t_{\text{graph}}$: the $(N - 1)$ launch periods plus the run time of the last kernel and any graph launch cost.
+
+\textbf{(a)} Part (a) follows the triage order in section~\ref{ch11:triage}, which asks the cheapest question first.
+
+The section~\ref{ch11:triage} rule flags launch-bound when the duration is under 10 µs and SM and DRAM are both under 40\%.
+Here SM is 12\% and DRAM is 18\%, so the verdict is a launch-bound candidate, and the timeline gaps support it (run time can be set by kernel launch cost).
+
+Result: the fix is kernel fusion or a CUDA Graph.
+Low percentages inside a 3.2 µs kernel are normal, since there is no time to fill bandwidth or compute.
+
+\textbf{(b)} In eager mode, the CPU launches each kernel.
+One period is max(3.2 µs, 5 µs) = 5 µs.
+In each period the GPU works for 3.2 µs and waits 1.8 µs.
+
+The first 299 kernels each start one period apart.
+The 300th kernel has no later launch, so it adds only its own 3.2 µs.
+
+Step time = 299 × 5 µs + 3.2 µs = 1498.2 µs.
+The GPU does 300 × 3.2 µs = 960 µs of real work in that time.
+
+Idle share = 1 − 960 ÷ 1498.2 = 35.9\%.
+These gaps are the empty stretches that Nsight Systems shows between kernels.
+Result: the step takes 1498.2 µs, and the GPU is idle for 35.9\% of it.
+
+\textbf{(c)} With a CUDA Graph, the launch cost per kernel drops to 1.5 µs.
+That is below the 3.2 µs run time, so the run time now sets the period.
+
+Step time = 299 × 3.2 µs + 3.2 µs + 10 µs (one graph launch) = 970.0 µs.
+Idle share = 1 − 960 ÷ 970 = 1.0\%, and the speedup over eager is 1498.2 ÷ 970 = 1.54x.
+
+Result: step 970.0 µs and idle 1.0\%.
+The 300 kernels still run one after another, so the step cannot go below 960 µs.
+
+\textbf{(d)} Fusing 10 kernels into one gives 30 kernels of 4.5 µs each.
+This assumes that the fused kernel reads and writes its data once, so the cost is not 10 × 3.2 µs = 32 µs.
+
+Eager mode: the period is max(4.5 µs, 5 µs) = 5 µs.
+Step time = 29 × 5 µs + 4.5 µs = 149.5 µs.
+
+The speedup over 1498.2 µs is 1498.2 ÷ 149.5 = 10.0x.
+The GPU does 30 × 4.5 µs = 135.0 µs of work, so its idle share is 1 − 135.0 ÷ 149.5 = 9.7\%.
+
+Fused with a graph: the period is max(4.5 µs, 1.5 µs) = 4.5 µs.
+Step time = 29 × 4.5 µs + 4.5 µs + 10 µs = 145.0 µs.
+
+The idle share is 10.0 µs ÷ 145.0 µs = 6.9\%, and the 10 µs is the cost of one graph launch.
+Result: fused eager takes 149.5 µs, and fused with a graph takes 145.0 µs.
+
+\textbf{(e)} Compare the four step times: eager 1498.2 µs, graph 970.0 µs, fused eager 149.5 µs, fused with a graph 145.0 µs.
+
+Fusion gives the best result.
+It cuts both the number of kernels and the bytes that each kernel reads and writes (\xref{ch10}{Chapter 10}).
+
+A CUDA Graph only removes launch cost.
+It keeps the extra memory trips inside each kernel, and it needs fixed input shapes and memory addresses to capture.
+
+If the fusion is hard, use the graph first, because it still gives a 1.54x speedup.
+
+Tuning the 3.2 µs kernel body does not answer the question.
+Even a faster kernel still runs inside the 5 µs launch period, so the step time does not change in this model.
+
+Result: choose fusion, and use a CUDA Graph first if fusion is hard.
+
+Check: the eager step cannot be less than the sum of kernel run times. 1498.2 µs ≥ 970 µs ≥ 960 µs, and 145.0 µs ≥ 135 µs.
+
+A common wrong answer reads SM 12\% as poor math efficiency and tries to tune the arithmetic.
+
+A second wrong answer makes the kernel longer, so that it matches the 5 µs period.
+
+A third wrong answer skips the timeline.
+Gaps between kernels show up most clearly in Nsight Systems.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{Reading one ncu report: DRAM at 83\%, can this kernel run 2x faster?}
+\label{ch11:p03}
+In a particle simulation, \texttt{get\_x} reads only the \texttt{x} field of a 3-float \texttt{Particle} struct; the team lead argues that 83\% DRAM throughput in \texttt{ncu} is already near peak:
+
+\begin{lstlisting}[language=Python,title={get\_x\_aos.py · CuTe Python AoS kernel (12 B stride per particle)}]
+# gP has shape (n, 3) row-major float32 (12 B per particle: x, y, z)
+@cute.kernel
+def get_x_aos_kernel(gP: cute.Tensor, gOut: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        gOut[i] = gP[i, 0]                    # reads column 0 (x) at 12 B stride; writes contiguous out
+# ncu: SM 14 %, DRAM 83 %, duration 380 us
+#      stall: long_scoreboard 61, lg_throttle 18, wait 12, not_selected 9
+\end{lstlisting}
+
+\textbf{(a)} Triage the report following section~\ref{ch11:triage}.
+
+\textbf{(b)} Hand-calculate load sectors per request and sector efficiency.
+
+\textbf{(c)} Compare total warp bytes moved per execution between Array of Structures (AoS) and Structure of Arrays (SoA).
+
+\textbf{(d)} Predict the SoA duration at constant DRAM throughput and explain the flaw in the lead’s claim.
+
+\textbf{(e)} Write the fixed kernel.
+
+\begin{solution}
+\textbf{(a)} The first checks come from the order in section~\ref{ch11:triage}.
+A duration of 380 µs is far above 10 µs, so the kernel is not launch-bound.
+
+DRAM at 83\% is at least 60\% and higher than SM at 14\%, so the kernel is memory-bound (speed set by bytes moved).
+The report lacks sectors per request, so part (b) counts it from the code.
+
+\textbf{(b)} Each Particle takes 12 B, so lane t reads its x field at byte address t × 12 B. A lane is one thread of the warp, numbered 0 to 31.
+
+Lane 0 reads byte 0, which is in sector 0.
+Lane 31 reads byte 372, which is in sector 11, because 372 B ÷ 32 B = 11.6.
+
+The gap between lanes is 12 B, which is less than one 32 B sector, so no sector is skipped.
+The warp touches sectors 0 to 11, which is 12 sectors per request.
+
+The warp fetches 12 × 32 B = 384 B, but it needs only 32 × 4 B = 128 B of data.
+
+A contiguous 4 B load touches 4 sectors per request, so 4 is the ideal count.
+Sector efficiency = 4 ÷ 12 = 33.3\%, which is useful bytes divided by bytes fetched.
+
+Section~\ref{ch11:triage} flags any value above 4.5 sectors per request as poor coalescing (combining the requests of one warp into few sectors).
+The value 4.5 is a rule of thumb set above the ideal of 4.
+Result: 12 sectors per request and 33.3\% efficiency, so the first fix is coalescing.
+
+\textbf{(c)} Count the bytes one warp moves in one run.
+The load takes 12 sectors now and 4 sectors with SoA, because lanes read consecutive floats.
+The store out[i] is contiguous, so it takes 4 sectors in both layouts.
+
+Now the warp moves 12 + 4 = 16 sectors, which is 16 × 32 B = 512 B. With SoA it moves 4 + 4 = 8 sectors, which is 8 × 32 B = 256 B.
+
+Both versions do the same useful work: 32 floats read and 32 floats written.
+So the bytes per warp halve, from 512 B to 256 B.
+
+Result: 512 B per warp now and 256 B per warp with SoA.
+
+\textbf{(d)} If DRAM stays at its bandwidth limit, time scales with the bytes moved.
+New duration = 380 µs × 256 B ÷ 512 B = 190 µs.
+
+A 3x speedup from the load alone is wrong.
+The store takes 4 sectors in both versions, so the total bytes halve, from 512 B to 256 B.
+
+In this model DRAM throughput stays near 83\%.
+The metric is the share of peak bandwidth in use, not the share of useful bytes.
+
+The team lead is wrong, because 83\% means the kernel is near peak bandwidth.
+It does not mean the kernel moves only useful bytes.
+
+The lead also skipped sectors per request, the metric that shows the wasted bytes.
+Result: new duration about 190 µs.
+
+\textbf{(e)} The cause is that lanes read addresses 12 B apart.
+Store each field in its own array (SoA), so lanes read consecutive addresses.
+
+The kernel below reads from one float array, so each lane reads one float at a consecutive address.
+
+\begin{lstlisting}[language=Python,title={get\_x\_soa.py · CuTe Python SoA kernel (4 B stride, verified on B300 in labs/ch11\_cute\_python\_b300.py)}]
+# one contiguous 1D array per field: gPx[i] sits 4 B after gPx[i-1], so a warp reads 128 B in 4 sectors
+@cute.kernel
+def get_x_soa_kernel(gPx: cute.Tensor, gOut: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        gOut[i] = gPx[i]
+\end{lstlisting}
+
+If the layout must stay AoS, load the structs into shared memory in contiguous chunks, then read the needed field (\xref{ch02}{Chapter 3}, \xref{ch06}{Chapter 6}).
+The choice depends on whether the kernel reads the other fields.
+
+The same two layouts on B300 with $2^{26}$ particles gave AoS 224.2 µs vs.\ SoA 190.0 µs in CuTe Python (1.18x speedup, 4790 GB/s AoS sectors, 2826 GB/s SoA useful and 185.1 µs = 2900 GB/s L2-flushed, 0 mismatches; \texttt{labs/ch11\_cute\_python\_b300.log}), and AoS 217.4 µs vs.\ SoA 183.5 µs in standalone C++ (1.18x speedup, 4940 GB/s AoS sectors, 2926 GB/s SoA useful = 43.5\% of 6720.7 GB/s peak, 0 mismatches; \texttt{labs/ch11\_aos\_soa\_b300.cu}).
+
+The model gives 2x as an upper bound.
+A 2x gain needs the SoA kernel to reach the bandwidth roof, and cache behavior, request overhead, and achieved bandwidth can keep it below that roof.
+
+Check: the 12 B stride makes the warp read three times the bytes it needs, since 384 B is three times 128 B. The sector count is also three times the ideal count of 4.
+
+Reading the first field of a 4-float struct (16 B) gives a 16 B stride, so each request touches 16 sectors.
+
+A common wrong answer calls 83\% DRAM throughput optimal and stops the analysis.
+
+A second wrong answer predicts 380 ÷ 3 = 127 µs, which forgets the bytes of the store.
+
+A third wrong answer raises occupancy, but bandwidth is already saturated, so occupancy cannot help.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{“Same seed, different loss”: a nondeterminism audit and a reproduction experiment}
+\label{ch11:practice-p6}
+Two identical-hardware training runs diverge at step 200 (losses 2.134567 vs.\ 2.134571), splitting the team between blaming a broken seed and claiming GPUs are inherently random:
+
+\begin{lstlisting}[language=Python,title={train.py excerpt (GPU script)}]
+import torch
+torch.backends.cudnn.benchmark = True
+model = Net().cuda()
+y = model(x) @ w
+loss = crit(y, t)
+out.index_add_(0, idx, vals)
+\end{lstlisting}
+
+\textbf{(a)} Identify five nondeterminism sources in the excerpt and explain each risk.
+
+\textbf{(b)} Give the diagnostic procedure separating memory/race bugs from algorithmic nondeterminism.
+
+\textbf{(c)} Model \texttt{cute.arch.atomic\_add} arrival order over 17 FP32 inputs—one $2^{24}$ term and sixteen $1.0$ terms—indexed by the count $k \in \{0, \dots, 16\}$ of $1.0$s arriving before $2^{24}$: evaluate every $k$, count distinct sums, and compare with the exact sum.
+
+\textbf{(d)} Evaluate a fixed pairwise tree reduction on the same 17 values.
+
+\textbf{(e)} Rewrite the excerpt for bitwise reproducibility.
+
+\begin{solution}
+The loss differs between two runs.
+The first question is whether the cause is a bug or normal GPU nondeterminism.
+Then the float rounding that causes the change can be modeled in a small example.
+
+\textbf{(a)} Nondeterminism has a few common causes, which this chapter lists.
+Read each line of the script against them.
+The script has five causes.
+
+\begin{itemize}
+\item cuDNN benchmark mode: cudnn.benchmark = True lets cuDNN pick the fastest algorithm during the run.
+The choice can differ from run to run.
+\item Float atomic add: index\_add\_ uses atomic adds.
+The order of the sums can change between runs.
+\item Deterministic flag not set: use\_deterministic\_algorithms(True) is not set.
+The script never raises an error for a nondeterministic operation.
+\item cuBLAS workspace not fixed: the script uses @ (matmul) but does not set CUBLAS\_WORKSPACE\_CONFIG.
+\item No seed: manual\_seed is missing.
+Weight initialization and dropout differ on each run.
+\end{itemize}
+
+The team chat is half right, because the seed is missing from the script.
+The other four causes point to library settings, not to the GPU itself.
+
+Result: five causes, and the missing seed is one of them.
+
+\textbf{(b)} Remove one cause at a time.
+First turn on the seed and the deterministic flags, run twice on the same input, and compare the outputs.
+
+Use a bitwise comparison, not torch.equal. torch.equal treats 0.0 and −0.0 as equal and NaN as unequal, so it does not compare bits.
+
+If the gap disappears with the flags, the cause is nondeterminism inside PyTorch operations.
+If the gap stays, look at the places the flags do not reach.
+
+These are custom atomic kernels, RNG state that repeated calls advance, uninitialized memory or races, and missing seeds.
+
+Result: whether the flags remove the gap is the first branch point.
+
+\textbf{(c)} Float addition depends on order.
+A small example shows the effect.
+The 17 values are one big value of $2^{24}$ = 16,777,216 and sixteen 1.0 values.
+
+At $2^{24}$, the spacing between neighboring FP32 values is $2^{24} \times 2^{-23} = 2$, because FP32 stores 23 mantissa bits.
+A sum that lands exactly halfway rounds to the neighbor with a last bit of 0 (round-to-nearest-even).
+
+At $2^{24}$, the neighbors with a last bit of 0 lie 4 apart.
+Once a sum reaches one of them, later 1.0 values round back to it.
+
+\begin{itemize}
+\item k = 0, big value first: each 1.0 added to $2^{24}$ lands on the midpoint and rounds back to 16,777,216.
+Result: 16,777,216.
+\item k = 2, two 1.0 values first: 2 + $2^{24}$ = 16,777,218 is exact.
+The next 1.0 rounds up to 16,777,220 and stays there.
+Result: 16,777,220.
+\item k = 14, fourteen 1.0 values first: 14 + $2^{24}$ = 16,777,230 is exact.
+The first of the two later 1.0 values rounds up to 16,777,232, and the second rounds back.
+Result: 16,777,232.
+\end{itemize}
+
+The table lists all 17 arrival positions.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Arrival position k of the big value} & \textbf{0, 1} & \textbf{2 to 5} & \textbf{6 to 9} & \textbf{10 to 13} & \textbf{14 to 16} \\
+\midrule
+FP32 sum & 16,777,216 & 16,777,220 & 16,777,224 & 16,777,228 & 16,777,232 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The results are 16,777,216, 16,777,220, 16,777,224, 16,777,228, and 16,777,232.
+That is 5 distinct results.
+
+The exact sum is $2^{24}$ + 16 = 16,777,232.
+The results lie between 16 below the exact sum and the exact sum itself, so arrival order alone changes the answer.
+
+\textbf{(d)} A fixed order gives the same result on each run.
+The pairwise tree adds the same pairs in the same order each time, and an unpaired value moves up unchanged.
+
+\begin{enumerate}
+\item Pair (0, 1) gives $2^{24}$ + 1 = 16,777,217, a tie that rounds to $2^{24}$. The other 7 pairs of 1.0 values each give 2, and the last 1.0 has no pair.
+Level result: $[2^{24},\, 2 \times 7,\, 1]$, which is 9 values.
+\item $2^{24}$ + 2 = 16,777,218 is exact.
+The other three pairs give 2 + 2 = 4 each, and the last 1.0 moves up unchanged.
+Level result: [$2^{24}$ + 2, 4, 4, 4, 1], which is 5 values.
+\item $2^{24}$ + 2 + 4 = $2^{24}$ + 6 is exact, and 4 + 4 = 8.
+The last 1.0 moves up.
+Level result: [$2^{24}$ + 6, 8, 1], which is 3 values.
+\item $2^{24}$ + 6 + 8 = $2^{24}$ + 14 is exact, and the 1.0 moves up.
+Level result: [$2^{24}$ + 14, 1], which is 2 values.
+\item $2^{24}$ + 14 + 1 = $2^{24}$ + 15 is a tie.
+It rounds to $2^{24}$ + 16 = 16,777,232, the final result.
+\end{enumerate}
+
+Every call gives 16,777,232, which equals the exact sum for these values.
+A fixed order is repeatable, but repeatable does not mean accurate.
+
+The error bound of a pairwise tree is about $\lceil \log_2 n \rceil u$, which is $5 \times 2^{-24} \approx 2.98 \times 10^{-7}$ for 17 values, since $\lceil \log_2 17 \rceil = 5$.
+
+Result: 16,777,232 on every call.
+
+\textbf{(e)} Each of the five causes has one fix in the script below.
+The CUBLAS\_WORKSPACE\_CONFIG variable must be set before the CUDA context is created.
+
+\begin{lstlisting}[language=Python,title={train\_fixed.py (GPU script)}]
+import os, torch
+os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"       # set before the CUDA context is created
+torch.manual_seed(0)                                    # the python and numpy seeds must be set separately
+torch.use_deterministic_algorithms(True)                # operations without a deterministic version raise an error
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+...
+# index_add_ keeps its deterministic version if one exists. If it raises an error, replace it with a fixed-order reduction over sorted indices.
+
+# If run() includes an optimizer step or dropout, the two calls start from different states.
+# Before the two runs, restore the same checkpoint and RNG state, or limit run() to model.eval() + torch.no_grad() inference.
+y1 = run(); y2 = run()
+assert bit_equal(y1, y2)                                # not torch.equal or allclose: it checks shape, dtype and bytes
+\end{lstlisting}
+
+The manual\_seed call sets the random state once.
+Calling run() twice in a row advances the random numbers and updates the weights, so the outputs differ even when the code is deterministic.
+
+The final assert compares shape, dtype, and bytes, not just values.
+A match means the two runs are bitwise identical.
+
+Result: five fixes, one for each cause.
+
+Consistency: the five causes in (a) are the cuDNN benchmark mode, the cuBLAS workspace, the deterministic flag, the float atomic add, and the missing seed.
+
+Common mistakes.
+(1) Treating a loss gap near 1e-6 as noise.
+The gap signals broken determinism, and without a cause you cannot tell it from a real bug.
+
+(2) Using allclose to test the outputs.
+(3) Switching to float64 atomics and calling it fixed.
+The gap gets smaller, but the order dependence stays.
+
+(4) Fixing only the seed.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{A green CI hides the bug: sanitizer logs and NaN}
+\label{ch11:p07}
+A green CI job prints the \texttt{compute-sanitizer} log below, while a teammate reports intermittent NaNs at $n = 1,000$ (\texttt{compute-sanitizer} emits the same \texttt{Invalid \_\_global\_\_} and \texttt{cudaDeviceSynchronize} runtime diagnostic strings whether the kernel is launched from CuTe Python with \texttt{--target-processes all} or from a standalone binary):
+
+\begin{lstlisting}[title={ci.log (example)}]
+$ compute-sanitizer --tool memcheck ./scale_test 1000
+========= Invalid __global__ write of size 4 bytes
+=========     at scale(float *, int)
+=========     by thread (232,0,0) in block (3,0,0)
+=========     Address ... is out of bounds
+========= Program hit cudaErrorLaunchFailure (error 719) due to "unspecified launch failure" on CUDA API call to cudaDeviceSynchronize.
+========= ERROR SUMMARY: 25 errors
+$ echo $?
+0
+\end{lstlisting}
+
+\textbf{(a)} For $n = 1,000$ with 256-thread CTAs, derive the CTA count, out-of-bounds thread count, \texttt{thread (232,0,0) in block (3,0,0)}, \texttt{25 errors}, error-free sizes, and OOB count at $n = 1,025$.
+
+\textbf{(b)} Explain why CI stayed green and give the exact command fix.
+
+\textbf{(c)} A second kernel executes \texttt{buf[row] += x[row].sum()} without zeroing \texttt{buf}: for \texttt{x = arange(12).reshape(3, 4)}, find \texttt{buf} on fresh zeroed memory, on a reused buffer, and on a NaN-tainted buffer.
+
+\textbf{(d)} Write the fixed code and state when \texttt{compute-sanitizer} catches (c) versus when it cannot.
+
+\begin{solution}
+There are two separate bugs.
+The first is that CI misses the sanitizer errors, which parts (a) and (b) cover.
+The second is the NaN, which parts (c) and (d) cover.
+
+\textbf{(a)} The grid has $\lceil 1{,}000 / 256 \rceil = 4$ CTAs, which is $4 \times 256 = 1{,}024$ threads.
+
+The threads with global indexes 1,000 to 1,023 have no array element, so 1,024 − 1,000 = 24 threads write outside the array.
+
+CTA 3 covers the global indexes 768 to 1,023.
+The first outside thread is thread 232 of CTA 3, because 1,000 − 768 = 232.
+
+Thread 232 is in warp 7, lane 8.
+The quotient of 232 ÷ 32 is 7, and the remainder is 8 (7 × 32 = 224).
+Lanes 8 to 31 of that warp are all outside, which is 24 lanes and matches the 24 out-of-bounds errors in the log.
+The 25th error line is the launch failure that \texttt{cudaDeviceSynchronize} (\texttt{torch.cuda.synchronize()} in Python) reports after the bad writes, and it is not an out-of-bounds access.
+
+With n = 1,024, a multiple of 256, the grid has 4 full CTAs.
+No thread is outside, so no error appears.
+
+With $n = 1{,}025$, the grid has $\lceil 1{,}025 / 256 \rceil = 5$ CTAs and $5 \times 256 = 1{,}280$ threads.
+Only 1,025 threads are inside, so 1,280 − 1,025 = 255 threads are outside.
+
+Result: 24 threads write outside the array, the first one is (232,0,0) in block (3,0,0), and the log reports 25 errors in total.
+No error appears at n = 1,024.
+
+\textbf{(b)} The CI reads only the exit code.
+When the app exits normally, the process returns the app exit code, which is 0 here.
+
+The default value of \texttt{--error-exitcode} is 0, so a reported error does not change the exit code.
+Run this command in CI so that a reported error makes the job red: \texttt{compute-sanitizer --tool memcheck --error-exitcode 1 ./scale\_test 1000}.
+
+With no errors, the process returns the app exit code, for example 7 if the app exits with 7.
+Keep the error summary log as a CI artifact, which is a file that a job saves.
+
+Result: the default exit code of 0 causes the green job, and \texttt{--error-exitcode} 1 fixes it.
+
+\textbf{(c)} For x = arange(12).reshape(3, 4), row 0 sums to 0 + 1 + 2 + 3 = 6.
+Row 1 sums to 4 + 5 + 6 + 7 = 22.
+Row 2 sums to 8 + 9 + 10 + 11 = 38.
+
+The kernel adds each row sum to buf, so buf[row] += row sum.
+Three situations give three results.
+
+\begin{itemize}
+\item New memory: \texttt{torch.empty(..., device="cuda")} (like \texttt{cudaMalloc}) does not clear memory.
+If the memory happened to hold 0, buf = [0 + 6, 0 + 22, 0 + 38] = [6, 22, 38].
+The result looks correct, but only by luck.
+\item Reused buffer, no clearing: the second call adds the sums again and gets [12, 44, 76].
+The result doubles without any error message.
+\item Buffer that holds NaN: NaN + 6 = NaN, so buf = [nan, nan, nan].
+Reused memory can hold NaN from an earlier run.
+\end{itemize}
+
+NaN appears sometimes because the allocator returns zeroed memory on some days and an old value on others.
+
+The 1,000-input pattern is a coincidence.
+A different allocation size can change which memory block gets reused.
+
+Result: [6, 22, 38], [12, 44, 76], and [nan, nan, nan].
+
+\textbf{(d)} The guard blocks the 24 threads from part (a), and \texttt{acc.zero\_()} before each call blocks the accumulation error from part (c).
+
+\begin{lstlisting}[language=Python,title={scale\_fixed.py · CuTe Python (verified on B300 in labs/ch11\_cute\_python\_b300.py)}]
+@cute.kernel
+def scale_kernel(gX: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    i = bidx * bdim + tidx
+    if i < n:
+        gX[i] = gX[i] * cutlass.Float32(2.0)       # blocks the 24 threads that memcheck caught
+
+# host: clear the accumulation buffer before each call (do not delete this to make a benchmark faster)
+acc.zero_()
+accumulate_fn(from_dlpack(acc), from_dlpack(x), cutlass.Int32(rows), cutlass.Int32(cols))
+\end{lstlisting}
+
+The sanitizer does not catch every case of (c). initcheck reports only reads of global memory that no write has initialized since allocation.
+
+Reused memory and NaN-filled memory count as initialized, so no tool flags them.
+Accumulating without a clear is a logic bug, and a tool cannot see it.
+
+The real defenses are \texttt{acc.zero\_()} before each call and tests that fill the scratch buffer with NaN before the call.
+A missing clear then shows up as NaN at once.
+
+Result: the guard and \texttt{acc.zero\_()} fix the code, and initcheck catches only never-written memory.
+
+Consistency: 1,024 − 1,000 = 24, and 24 = 32 − 8, where 8 is 232 mod 32.
+
+Common mistakes.
+(1) Saying that memcheck missed the errors.
+It reported them, and the exit-code setting made the job green.
+
+(2) Treating a clean log as proof of safety.
+A clean log covers only the paths that ran.
+
+(3) Blaming the input size for the NaN. The size only changes which memory gets reused, and the cause is the missing clear.
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch11:summary}
+
+Every optimization cycle follows a strict sequence: establish trustworthy CUDA-event timing with warm-up and quantile checks, locate inter-kernel gaps or hot kernels in \texttt{nsys}, test one \texttt{ncu} counter hypothesis per change and re-time without the profiler, and gate completion on \texttt{float64} reference tolerances, \texttt{compute-sanitizer}, and bitwise determinism.
+Keep three numerical baselines at hand:
+\begin{itemize}
+\item \textbf{Global coalescing (4 B loads):} Stride 1 touches 4 sectors/request (100\% efficiency); strides 2, 4, and 32 touch 8, 16, and 32 sectors (50\%, 25\%, and 12.5\%).
+\item \textbf{SMEM bank conflicts (4 B words):} Conflict degree is $\gcd(\text{stride}, 32)$—giving 1, 2, 1, 4, and 32-way serialization at strides 1, 2, 3, 4, and 32.
+\item \textbf{FP32 accumulation ($n = 10^{6}$):} Dimensionless error factors multiplying $\sum_{i} |x_i|$ are $5.96 \times 10^{-2}$ worst-case, $5.96 \times 10^{-5}$ typical, and $1.19 \times 10^{-6}$ pairwise; across $n = 20,000$ and 30 random permutations, sums spanned 25 bit patterns up to 97 ULP apart whereas the fixed tree stayed bit-exact (just as section~\ref{ch11:occupancy-compare-the-theoretical-va}’s 25\% occupancy limiter comes directly from register arithmetic).
+\end{itemize}
+
+\begin{callout}{Bridge to the next chapter}
+With \texttt{Event} timing, \texttt{ncu} sector/stall triage, \texttt{compute-sanitizer}, and deterministic reductions in place, Part III moves on-chip: \xref{ch06}{Chapter 6} eliminates shared-memory bank conflicts with \texttt{cute.make\_swizzle(B, M, S)}, and \xref{ch04}{Chapter 7} climbs the full CuTe Python GEMM optimization ladder from naive SIMT to B300 \texttt{tcgen05} Tensor Cores—measuring every rung with this chapter’s discipline, which later scales to multi-GPU collectives in \xref{ch12}{Chapter 14} and the full-book capstones in \xref{ch12:capstone}{Chapter 17, section 12}.
+\end{callout}
+
+\section{Further reading}\label{ch11:further}
+
+\begin{refcards}
+\refcard{https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html}{NVIDIA}{Nsight Compute Profiling Guide}{Defines the ncu section metrics and the warp stall reasons.
+Use it to check the diagnosis flow and the metric names in this chapter.}
+\refcard{https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html}{NVIDIA}{Nsight Compute CLI}{Gives the exact syntax of the command-line options, such as \texttt{--section}, \texttt{--kernel-name}, and \texttt{--launch-skip} and \texttt{--launch-count}.}
+\refcard{https://docs.nvidia.com/nsight-systems/UserGuide/index.html}{NVIDIA}{Nsight Systems User Guide}{Explains how to read the timeline, including the gaps between kernels and the overlap of CPU and GPU work.}
+\refcard{https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html}{NVIDIA}{Compute Sanitizer}{Defines the memcheck, racecheck, initcheck, and synccheck modes and their options, such as \texttt{--error-exitcode}.}
+\refcard{https://docs.pytorch.org/docs/stable/notes/randomness.html}{PyTorch}{Reproducibility (randomness notes)}{Lists the settings that force deterministic operations and the exceptions to that support.
+Use it when you need bitwise reproducibility.}
+\refcard{https://docs.pytorch.org/docs/stable/notes/cuda.html}{PyTorch}{CUDA semantics}{Explains CUDA stream semantics and asynchronous execution.
+It supports the timing rule of this chapter: why synchronization is needed.}
+\refcard{https://docs.nvidia.com/cuda/cuda-programming-guide/index.html}{NVIDIA}{CUDA Programming Guide}{The formal definition of the execution model, streams, asynchronous execution, and graphs.
+Use it as the reference for terms.}
+\refcard{https://developer.nvidia.com/blog/cuda-graphs/}{NVIDIA}{Getting Started with CUDA Graphs}{Shows with measurements why graph capture helps short kernels, where launch overhead dominates.}
+\refcard{https://horace.io/brrr_intro.html}{Horace He}{Making Deep Learning Go Brrrr From First Principles}{A way of thinking that separates compute-bound, memory-bound, and overhead-bound work.
+It is the starting point for reading a profile.}
+\refcard{https://github.com/NVIDIA/cuda-samples}{NVIDIA}{CUDA Samples}{A collection of tested CUDA examples.
+They make good reference kernels for profiling practice, because you can reproduce the results.}
+\end{refcards}
+

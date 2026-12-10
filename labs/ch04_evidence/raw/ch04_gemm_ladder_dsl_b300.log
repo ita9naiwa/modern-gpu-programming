@@ -1,0 +1,12 @@
+device: NVIDIA B300 SXM6 PC cutlass: 4.9.0
+
+=== CuTe Python FP32 GEMM Ladder on B300 (M=N=K=2048, median of 10 runs) ===
+  1_naive               N=2048  med= 30.166 ms      569.5 GFLOP/s  max_err=0.00e+00  PASS
+  2_coalesced           N=2048  med=  2.503 ms     6863.7 GFLOP/s  max_err=0.00e+00  PASS
+  3_smem                N=2048  med=  1.658 ms    10359.7 GFLOP/s  max_err=0.00e+00  PASS
+  4_1d_blocktile        N=2048  med=  1.138 ms    15095.9 GFLOP/s  max_err=0.00e+00  PASS
+  5_2d_blocktile        N=2048  med=  0.579 ms    29669.6 GFLOP/s  max_err=0.00e+00  PASS
+  6_2d_vec4             N=2048  med=  0.472 ms    36422.7 GFLOP/s  max_err=0.00e+00  PASS
+  8_2d_dbuf             N=2048  med=  0.882 ms    19474.8 GFLOP/s  max_err=0.00e+00  PASS
+
+ALL CH04 CUTE PYTHON LADDER RUNGS PASSED

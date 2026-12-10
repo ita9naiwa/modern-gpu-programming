@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" style="background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827">
+<rect width="760" height="336" fill="#ffffff"/>
+<text x="18" y="22" font-size="13.2" font-weight="700" fill="#111827">(A) WGMMA vs tcgen05/TMEM Comparator &amp; (B) 4×4 2-CTA Multicast — Default State</text>
+<rect x="18" y="34" width="364" height="286" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="30" y="55" font-size="10.8" font-weight="700" fill="#1e3a8a">BF16 128×256 · bK = 64 · CtaGroup.ONE · 2 stages</text>
+<text x="30" y="80" font-size="10.5" font-weight="600" fill="#334155">Hopper wgmma m64n256k16 (255 regs/thread max)</text>
+<rect x="30" y="87" width="338" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<rect x="30" y="87" width="170" height="22" rx="4" fill="#ef4444" opacity="0.82"/>
+<text x="115" y="102" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">128 / 255 regs/thread</text>
+<text x="208" y="102" font-size="9.8" fill="#64748b">128 issuers/WG</text>
+<text x="30" y="130" font-size="10.1" font-weight="600" fill="#334155">Blackwell tcgen05.mma (TMEM: 512 cols/SM = 256 KiB/SM)</text>
+<rect x="30" y="137" width="338" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
+<rect x="30" y="137" width="169" height="22" fill="#2563eb" opacity="0.85"/>
+<rect x="199" y="137" width="169" height="22" fill="#059669" opacity="0.85"/>
+<text x="114" y="152" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">stage 0: 256 cols</text>
+<text x="283" y="152" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">stage 1: 256 cols</text>
+<rect x="30" y="172" width="162" height="58" rx="6" fill="#ffffff" stroke="#dfe1e6"/>
+<text x="40" y="191" font-size="10" fill="#64748b">Blackwell accum GPRs</text>
+<text x="40" y="214" font-size="14" font-weight="700" fill="#059669">0 regs/thread</text>
+<rect x="206" y="172" width="162" height="58" rx="6" fill="#ffffff" stroke="#dfe1e6"/>
+<text x="216" y="191" font-size="10" fill="#64748b">TMEM used / alloc</text>
+<text x="216" y="214" font-size="14" font-weight="700" fill="#1d4ed8">512 / 512 cols/SM</text>
+<rect x="30" y="240" width="338" height="66" rx="6" fill="#ffffff" stroke="#dfe1e6"/>
+<text x="40" y="259" font-size="10.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">SMEM/stage: A 16 KiB + B 32 KiB = 48 KiB</text>
+<text x="40" y="277" font-size="10.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">4 MMAs/K-tile (K_inst=16) · 1 elected issuer</text>
+<text x="40" y="295" font-size="10.2" font-weight="700" fill="#059669">SMEM Arithmetic Intensity = 85.3 FLOP/B</text>
+<rect x="396" y="34" width="346" height="286" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="408" y="55" font-size="11.5" font-weight="700" fill="#5b21b6">Cluster 4×4 · CtaGroup.TWO (atom 2×1) · CTA 0</text>
+<rect x="412" y="70" width="35" height="35" rx="4" fill="#d1fae5" stroke="#dc2626" stroke-width="2.2"/>
+<text x="429.5" y="92" text-anchor="middle" font-size="10.5" font-weight="700" fill="#111827">0</text>
+<rect x="450" y="70" width="35" height="35" rx="4" fill="#fef3c7" stroke="#94a3b8" stroke-width="1"/>
+<text x="467.5" y="92" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">1</text>
+<rect x="488" y="70" width="35" height="35" rx="4" fill="#d1fae5" stroke="#94a3b8" stroke-width="1"/>
+<text x="505.5" y="92" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">2</text>
+<rect x="526" y="70" width="35" height="35" rx="4" fill="#fef3c7" stroke="#94a3b8" stroke-width="1"/>
+<text x="543.5" y="92" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">3</text>
+<rect x="412" y="108" width="35" height="35" rx="4" fill="#dbeafe" stroke="#94a3b8" stroke-width="1"/>
+<text x="429.5" y="130" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">4</text>
+<rect x="450" y="108" width="35" height="35" rx="4" fill="#fef3c7" stroke="#94a3b8" stroke-width="1"/>
+<text x="467.5" y="130" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">5</text>
+<rect x="488" y="108" width="35" height="35" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<text x="505.5" y="130" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">6</text>
+<rect x="526" y="108" width="35" height="35" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<text x="543.5" y="130" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">7</text>
+<rect x="412" y="146" width="35" height="35" rx="4" fill="#dbeafe" stroke="#94a3b8" stroke-width="1"/>
+<text x="429.5" y="168" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">8</text>
+<rect x="450" y="146" width="35" height="35" rx="4" fill="#fef3c7" stroke="#94a3b8" stroke-width="1"/>
+<text x="467.5" y="168" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">9</text>
+<rect x="488" y="146" width="35" height="35" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<text x="505.5" y="168" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">10</text>
+<rect x="526" y="146" width="35" height="35" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<text x="543.5" y="168" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">11</text>
+<rect x="412" y="184" width="35" height="35" rx="4" fill="#dbeafe" stroke="#94a3b8" stroke-width="1"/>
+<text x="429.5" y="206" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">12</text>
+<rect x="450" y="184" width="35" height="35" rx="4" fill="#fef3c7" stroke="#94a3b8" stroke-width="1"/>
+<text x="467.5" y="206" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">13</text>
+<rect x="488" y="184" width="35" height="35" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<text x="505.5" y="206" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">14</text>
+<rect x="526" y="184" width="35" height="35" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+<text x="543.5" y="206" text-anchor="middle" font-size="10.5" font-weight="500" fill="#111827">15</text>
+<rect x="570" y="70" width="160" height="154" rx="6" fill="#ffffff" stroke="#dfe1e6"/>
+<text x="580" y="89" font-size="10.2" font-weight="700" fill="#1d4ed8">A mcast: 0x1111</text>
+<text x="580" y="104" font-size="9.5" fill="#64748b">same x: ranks 0, 4, 8, 12</text>
+<text x="580" y="124" font-size="10.2" font-weight="700" fill="#059669">B mcast: 0x0005</text>
+<text x="580" y="139" font-size="9.5" fill="#64748b">same y &amp; parity: 0, 2</text>
+<text x="580" y="159" font-size="10.2" font-weight="700" fill="#b45309">C commit: 0x333f</text>
+<text x="580" y="174" font-size="9.5" fill="#64748b">x//2 == 0 or y == 0 (10)</text>
+<text x="580" y="196" font-size="10.2" font-weight="700" fill="#111827">Arrivals = 5</text>
+<text x="580" y="211" font-size="9.4" fill="#64748b">PipelineTmaUmma</text>
+<rect x="408" y="232" width="322" height="74" rx="6" fill="#ffffff" stroke="#dfe1e6"/>
+<text x="418" y="252" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">CTA 0 = (x=0, y=0) · leader of pair {0, 1}</text>
+<text x="418" y="271" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">arrivals = 4/2 + 4/1 - 1 = 5 ({0,2,4,8,12})</text>
+<text x="418" y="290" font-size="9.5" font-weight="700" fill="#059669">✓ Verified on B300: ch08_cluster_mcast_cute_b300.py</text>
+</svg>

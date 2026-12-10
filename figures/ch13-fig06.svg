@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="c13-svg" viewBox="0 0 800 222" role="img" aria-label="K2a CTA SMEM map: bytes 0 to 128 hold the barrier and TMEM address slots, 128 to 16,512 hold the C epilogue with 2 stages, 16,512 to 114,816 hold A with 6 stages, 114,816 to 213,120 hold B with 6 stages" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#111827;background:#ffffff">
+  <text x="24" y="26" font-size="13" font-weight="700" fill="#111827">K2a dynamic SMEM per CTA = 213,120 B (208.1 KiB) of the 232,448 B (227.0 KiB) block limit</text>
+
+  <!-- Segmented bar: x=24..764 (740 px = 232,448 B) -->
+  <g font-size="11.5">
+    <!-- 0..128 (visibly 12 px wide for clarity) -->
+    <rect x="24" y="46" width="12" height="58" fill="#d97706" fill-opacity="0.75" stroke="#ffffff"/>
+    <!-- 128..16,512 (52 px) -->
+    <rect x="36" y="46" width="52" height="58" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+    <text x="62" y="79" text-anchor="middle" font-size="10.5" font-weight="700" fill="#d97706">C (2×)</text>
+    <!-- 16,512..114,816 (308 px) -->
+    <rect x="88" y="46" width="308" height="58" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+    <text x="242" y="79" text-anchor="middle" font-weight="700" fill="#111827">A: 6 stages × 16,384 B (98,304 B)</text>
+    <!-- 114,816..213,120 (308 px) -->
+    <rect x="396" y="46" width="308" height="58" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+    <text x="550" y="79" text-anchor="middle" font-weight="700" fill="#111827">B: 6 stages × 16,384 B (98,304 B)</text>
+    <!-- 213,120..232,448 free (60 px) -->
+    <rect x="704" y="46" width="60" height="58" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="734" y="79" text-anchor="middle" font-size="10.5" fill="#4b5563">free</text>
+  </g>
+
+  <!-- Exact tick marks and byte labels -->
+  <g stroke="#4b5563" stroke-width="1">
+    <line x1="24" y1="104" x2="24" y2="112"/>
+    <line x1="36" y1="104" x2="36" y2="128"/>
+    <line x1="88" y1="104" x2="88" y2="112"/>
+    <line x1="396" y1="104" x2="396" y2="112"/>
+    <line x1="704" y1="104" x2="704" y2="112"/>
+    <line x1="764" y1="104" x2="764" y2="124"/>
+  </g>
+  <g font-size="10.5" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" fill="#4b5563">
+    <text x="24" y="124" text-anchor="middle">0</text>
+    <text x="39" y="139" text-anchor="start">128</text>
+    <text x="88" y="124" text-anchor="middle">16,512</text>
+    <text x="396" y="124" text-anchor="middle">114,816</text>
+    <text x="704" y="124" text-anchor="middle" font-weight="700" fill="#111827">213,120</text>
+    <text x="764" y="137" text-anchor="end">232,448</text>
+  </g>
+
+  <!-- Legend with CuTe Python + MLIR swizzle notation -->
+  <g font-size="11" fill="#111827">
+    <text x="24" y="162"><tspan fill="#d97706">■</tspan> <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">0–127</tspan>: mbarrier array and TMEM address slots (128 B)</text>
+    <text x="24" y="182"><tspan fill="#d97706">■</tspan> <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">128–16,511</tspan>: C epilogue buffer, 2 stages × 8,192 B (128×32 FP16, <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">S&lt;2,4,3&gt;</tspan> / <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">make_swizzle(2, 4, 3)</tspan>)</text>
+    <text x="24" y="202"><tspan fill="#2563eb">■</tspan> / <tspan fill="#059669">■</tspan> <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">16,512–213,119</tspan>: A and B rings, 128×64 FP16 = 16,384 B/stage (<tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">S&lt;3,4,3&gt;</tspan> / <tspan font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">make_swizzle(3, 4, 3)</tspan>) · free: 19,328 B</text>
+  </g>
+</svg>

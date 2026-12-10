@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" role="img" aria-label="Warp 32 B Sector and Shuffle Simulator presets" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+  <rect x="8" y="8" width="744" height="254" rx="8" fill="#f8fafc" stroke="#dfe1e6"/>
+  <text x="22" y="32" font-size="14" font-weight="700">Warp 32 B Sector &amp; Shuffle Simulator — Key Presets at B300 8.0 TB/s</text>
+  <g font-size="11.5" font-family="monospace">
+    <text x="22" y="60" fill="#64748b" font-weight="700">Preset                        Access              Sectors   Moved    Efficiency   Eff. BW</text>
+    <text x="22" y="84" fill="#059669" font-weight="700">Stride 1 · Float32 (default)  gX[tidx]                 4     128 B     100.0%     8.00 TB/s</text>
+    <text x="22" y="106" fill="#d97706">Misaligned +4 B · Float32     gX[1 + tidx]             5     160 B      80.0%     6.40 TB/s</text>
+    <text x="22" y="128" fill="#d97706">12 B AoS struct (.x field)    gPts[tidx].x            12     384 B      33.3%     2.67 TB/s</text>
+    <text x="22" y="150" fill="#dc2626" font-weight="700">Stride 8 · Float32 (32 B)     gX[8 * tidx]            32   1,024 B      12.5%     1.00 TB/s</text>
+    <text x="22" y="172" fill="#2563eb" font-weight="700">128-bit TiledCopy (4×Float32) tIn -&gt; rVal (16 B)      16     512 B     100.0%     8.00 TB/s</text>
+  </g>
+  <line x1="22" y1="190" x2="738" y2="190" stroke="#dfe1e6"/>
+  <text x="22" y="214" font-size="12" fill="#059669" font-family="monospace">arch.shuffle_sync_down(v, 16..1) on 1..32 → step 5: lane 0 = 528</text>
+  <text x="22" y="236" font-size="12" fill="#2563eb" font-family="monospace">arch.shuffle_sync_bfly(v, 16..1) on 1..32 → step 5: all 32 lanes = 528</text>
+</svg>

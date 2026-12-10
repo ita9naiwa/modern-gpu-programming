@@ -1,0 +1,8 @@
+$ $T/v/bin/python kernels/k3_gemm_official_driver.py cutile
+Dumping TILEIR bytecode to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k3_gemm_cutile/matmul_kernel.cutile_MatMul.ln33.l0tfxnvm.tileirbc
+Dumping TILEIR MLIR text to file: ~/space/fleets/gpu-bible/notes/research/b300_ch14/ir/cutile_k3_gemm_cutile/matmul_kernel.cutile_MatMul.ln33.fc83i4vv.tileir
+k3_gemm_cutile: M=N=K=4096 torch.bfloat16 (inputs randn), FLOP = 2MNK = 137.4 GFLOP, minimum traffic 100.7 MB -> arithmetic intensity 1365 FLOP/B
+check vs float64 matmul: max abs 9.981e-01, rel(max|ref|) 2.630e-03
+time: median 99.390 us [min 99.114, max 100.077] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1382.8 TFLOP/s (median), 1373.3..1386.7 TFLOP/s (min..max time)
+torch.matmul (cuBLAS) same shape: median 79.149 us [min 78.939, max 79.213] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1736.5 TFLOP/s; this kernel = 80 % of torch.matmul
+[exit=0]

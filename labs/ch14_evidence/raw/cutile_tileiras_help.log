@@ -1,0 +1,30 @@
+OVERVIEW: tileiras: NVIDIA (R) Cuda Tile IR optimizing assembler
+
+USAGE: tileiras [options] <tile bytecode file>
+
+OPTIONS:
+
+Generic Options:
+
+  --help                         - Display available options (--help-hidden for more)
+  --help-list                    - Display list of available options (--help-list-hidden for more)
+  --version                      - Display the version of this program
+
+TileIR Assembler Options:
+
+  -O                             - Alias for --opt-level
+  --arch                         - Alias for --gpu-name
+  --device-debug                 - Generate debug information (if present in the input bytecode)
+  -g                             - Alias for --device-debug
+  --gpu-name=<value>             - Specify name of NVIDIA GPU to generate code for.
+    =sm_80                       -   SM 80
+    =sm_86                       -   SM 86
+    =sm_87                       -   SM 87
+    =sm_88                       -   SM 88
+    =sm_89                       -   SM 89
+    =sm_90                       -   SM 90
+    =sm_100                      -   SM 100
+    =sm_103                      -   SM 103
+    =sm_107                      -   SM 107
+    =sm_110                      -   SM 110
+    =sm_120                      -   SM 120

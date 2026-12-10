@@ -1,0 +1,2318 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch12_distributed_systems_capstone.html; hand-edited afterwards.
+\chapter{Multi-GPU Scaling (NVLink 5, Collectives, TP/PP/CP/FSDP/EP Overlap) \& LLM Inference Serving (PagedAttention, Continuous Batching, CUDA Graphs)}\label{ch12}
+
+\begin{chapterlead}
+A fast kernel stalls if the interconnect between GPUs cannot feed it.
+Having built single-GPU kernels across CuTe Python (\xref{ch13}{Chapter 12}) and the Python-native tile ecosystem (\xref{ch14}{Chapter 13}), Part VII scales execution out across multiple GPUs.
+This chapter extends Chapter 1’s roofline to \textbf{inter-GPU links} ($t = \text{Bytes} / B$), contrasts stream-ordered collectives with in-kernel symmetric memory in CuTe Python, models communication-compute overlap and SM contention, and sizes LLM inference serving (KV cache, PagedAttention, continuous batching, multi-GPU CUDA Graphs) ahead of \xref{ch15}{Chapter 15}’s Mixture-of-Experts and grouped \texttt{NVFP4} kernels.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Derive why ring all-reduce transfers $\frac{2(N-1)}{N} S$ bytes per GPU, compute transfer time from link bandwidth, and separate algbw from busbw.
+\item Calculate the 16 B/parameter training footprint, ZeRO-1/2/3 memory, TP/PP/CP/EP traffic, and pipeline bubbles to size a 70B model across GPUs.
+\item Model communication-compute overlap as a FIFO stream, compute exposed communication, and instrument SM and memory-bandwidth contention in CuTe Python (\texttt{cute.arch.smid()}, \texttt{cute.arch.clock64()}).
+\item Contrast \texttt{torch.distributed} stream collectives with symmetric-memory peer-pointer \texttt{@cute.kernel} puts and NVSHMEM PGAS, and size inference KV cache capacity, PagedAttention, continuous batching, and multi-GPU \texttt{torch.cuda.CUDAGraph} decode steps.
+\end{itemize}
+\end{objectives}
+
+\begin{callout}{How to read the constants and numbers in this chapter}
+All analytical sizing uses \textbf{NVLink 720 GB/s/GPU and InfiniBand 40 GB/s/GPU}—the same planning values as \texttt{exercises/problems/ex12\_parallelism\_sizing.md}—obtained by multiplying nominal unidirectional rates (900 GB/s/GPU for intra-node NVLink and 50 GB/s/GPU for inter-node InfiniBand; section~\ref{ch12:the-kinds-of-links-and-their-numbers}) by 0.8 achieved efficiency.
+On B300, 18 NVLink 5 lanes at 50 GB/s per direction give 900 GB/s/GPU unidirectional (1800 GB/s bidirectional); unidirectional bandwidth governs send time.
+
+Rates use SI decimal units: GB/s ($10^{9}$ B/s) and TB/s ($10^{12}$ B/s).
+Capacities use binary units: KiB ($2^{10}$ B), MiB ($2^{20}$ B), and GiB ($2^{30}$ B), with vendor decimal GB figures converted once to GiB and analytical message sizes written as powers of ten (such as 2 × $10^{9}$ B) for clean division by GB/s.
+Inline listings are excerpts; runnable B300 programs live in \texttt{labs/} with results in section~\ref{ch12:drills}.
+\end{callout}
+
+\begin{callout}{Earlier concepts and key terms for this chapter}
+\textbf{Prerequisites:}
+\begin{itemize}
+\item Chapter 1: roofline time bound $t_{\min} = \text{Bytes} / B_{\text{peak}}$ and ridge point $\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$.
+\item Chapter 4: asynchronous copies and memory proxies; Chapter 5: slowest-rank step timing and determinism.
+\item Chapter 10: kernel fusion and single-GPU \texttt{torch.cuda.CUDAGraph} launch amortization; Chapter 11: online softmax and KV (key/value) attention tensors; Chapters 12--13: CuTe Python (\texttt{cutlass.cute}) compilation and Python-native CUDA stacks.
+\end{itemize}
+
+\textbf{Parallelism axes and libraries:}
+\begin{itemize}
+\item \emph{DP} (data parallelism): replicates the model on each GPU over distinct data batches.
+\item \emph{ZeRO/FSDP}: shards optimizer states (such as Adam; section~\ref{ch12:memory}), gradients, and parameters across ranks.
+\item \emph{TP} (tensor parallelism): splits intra-layer weight matrices across GPUs; \emph{PP} (pipeline parallelism): assigns consecutive layer stages across GPUs.
+\item \emph{CP} (context parallelism): shards long sequences along token length; \emph{EP} (expert parallelism): distributes Mixture-of-Experts (MoE) feed-forward network (FFN) experts across GPUs so each token routes to a subset.
+\end{itemize}
+
+\emph{NCCL} executes multi-GPU collectives, \emph{NVSHMEM} enables direct in-kernel remote GPU memory reads/writes (section~\ref{ch12:nccl-nvshmem}), and \emph{MFU} (model FLOPs utilization, $\text{MFU} = \frac{\text{FLOP}_{\text{model}}}{W \cdot P_{\text{peak}} \cdot t}$) measures achieved model FLOP/s as a fraction of cluster peak ($W \times$ peak FLOP/s/GPU $\times$ time); AlltoAll, SHARP, 1F1B, and PE are defined at first use.
+\end{callout}
+
+\section{The roofline of the link: communication time is bytes divided by bandwidth}\label{ch12:network-roofline}
+
+\begin{callout}{For first-time readers: why the link becomes the bottleneck}
+Across multiple GPUs, inter-GPU transfer time joins compute and HBM traffic on the critical path: sending 2 × $10^{9}$ B (1.86 GiB) takes \texttt{2 × }$10^{9}$\texttt{ B ÷ (720 × }$10^{9}$\texttt{ B/s/GPU) ≈ 2.8 ms} over 720 GB/s/GPU NVLink versus \texttt{2 × }$10^{9}$\texttt{ B ÷ (40 × }$10^{9}$\texttt{ B/s/GPU) = 50 ms} over 40 GB/s/GPU InfiniBand (18× slower).
+Dividing peak compute by link bandwidth gives \texttt{2250e12 FLOP/s / 900e9 B/s = 2500 FLOP/B} ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{link}}$)—Chapter 1’s ridge point applied to the network, setting the minimum compute per communicated byte (the “tokens per GPU” threshold in DP/FSDP) before SMs stall.
+
+\textbf{Common mistake}: Faster GPUs do not automatically speed up distributed training; if link bandwidth stays fixed, $P_{\text{peak}} / B_{\text{link}}$ rises and demands proportionally more work per byte.
+\end{callout}
+
+Just as single-GPU kernel time obeys $\max(t_{\text{comp}}, t_{\text{mem}})$, distributed step time obeys $T \ge \max(T_{\text{math}}, T_{\text{comms}})$ (Google DeepMind’s \emph{How to Scale Your Model}).
+Inside one server node on B300, the intra-node ridge is \texttt{2250 TFLOP/s/GPU ÷ 900 GB/s/GPU = 2500 FLOP/B}.
+Across nodes over InfiniBand, intra-node reduction finishes first so each GPU sends only its own shard over its dedicated 400 Gb/s = 50 GB/s (400 ÷ 8) port, raising the ridge 18× to \texttt{2250 TFLOP/s/GPU ÷ 50 GB/s/GPU = 45,000 FLOP/B}.
+Always match denominators: node-wide \texttt{8 × 2250 TFLOP/s ÷ 400 GB/s/node = 45,000 FLOP/B} agrees, whereas dividing single-GPU compute by node bandwidth (2250 ÷ 400 = 5625) mismatches 1 GPU against 8 NICs.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.29\linewidth}r>{\raggedright\arraybackslash}p{0.22\linewidth}r}
+\toprule
+\textbf{Comparison: ridge of each link (FLOP/B = TFLOP/s ÷ GB/s × 1,000)} & \textbf{Peak compute per GPU (TFLOP/s)} & \textbf{Link bandwidth per GPU, one direction (GB/s/GPU)} & \textbf{Ridge (FLOP/B)} \\
+\midrule
+H100 NVLink (comparison only) & 989 & 450 & 2,198 \\
+B300 NVLink (primary) & 2250 & 900 & 2,500 \\
+B300 InfiniBand, one port per GPU & 2250 & 50 & 45,000 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+B300’s NVLink ridge exceeds H100’s because compute scaled ≈2.3× (2250 ÷ 989) while NVLink scaled 2× (900 ÷ 450), and crossing onto InfiniBand multiplies the ridge by another 18× (45,000 ÷ 2,500 = 900 ÷ 50 = 18).
+In DP and FSDP, both compute and gradient traffic scale linearly with parameter count, so model size cancels out: $P_{\text{peak}} / B_{\text{link}}$ directly sets the minimum tokens per GPU—about 45,000 tokens/GPU on B300 InfiniBand (2,250 ÷ 50) versus ≈2,200 tokens/GPU on H100 NVLink (989 ÷ 450).
+(Our timing exercises use 40 GB/s/GPU for InfiniBand: 400 GB/s node rate ÷ 8 GPUs × 0.8 efficiency.)
+
+\subsection{The kinds of links and their numbers}\label{ch12:the-kinds-of-links-and-their-numbers}
+
+\textbf{NVLink} connects GPUs directly within an NVLink domain—typically an \textbf{8-GPU node} (as in DeepSeek-V3’s H800 cluster) or a 72-GPU NVL72 rack—while \textbf{NVSwitch} provides full-bisection switching across all pairs in the domain without pairwise cables.
+\textbf{PCIe} links CPUs, GPUs, and NICs at much lower bandwidth (NVLink 4 is ≈7× PCIe Gen5).
+Between nodes, \textbf{InfiniBand} or \textbf{RoCE} (RDMA over Converged Ethernet) uses \textbf{RDMA} so NICs read/write remote memory bypassing the remote CPU; in PyTorch \texttt{torch.distributed}, NCCL is the backend supporting InfiniBand and \textbf{GPUDirect} (direct NIC-to-GPU memory access).
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Link} & \textbf{Value the source states (bandwidth · scope)} & \textbf{Planning value in this book (GB/s/GPU)} \\
+\midrule
+NVLink (inside a node, B300) & NVIDIA HGX B300 page and Blackwell Ultra blog: NVLink 5, 1.8 TB/s per GPU, bidirectional (18 links × 100 GB/s per link). One direction: 18 × 50 GB/s = 900 GB/s/GPU (derived). Comparison only: Hopper (H100) 900 GB/s bidirectional, 450 GB/s per direction. NVL72 (a rack-scale NVLink domain of 72 GPUs, GB200 in the Scaling Book): 130 TB/s total for the domain. & \textbf{720 GB/s/GPU} (900 GB/s/GPU × 0.8) \\
+InfiniBand (between nodes) & NVIDIA ConnectX (NVIDIA’s network adapter family, that is, the NIC): ConnectX-7 400 Gb/s, ConnectX-8 up to 800 Gb/s (= 100 GB/s per port), ConnectX-9 up to 1.6 Tb/s (= 200 GB/s per port). 400 Gb/s ÷ 8 b/B = 50 GB/s per port. The NIC used with B300 is not verified in this book. & \textbf{40 GB/s/GPU} (50 GB/s/GPU × 0.8). Each GPU is assumed to have one InfiniBand port (40 GB/s) for itself. If k GPUs share one NIC, multiply the InfiniBand time by k. \\
+DeepSeek-V3 cluster (H800) & DeepSeek-V3 report: NVLink 160 GB/s/GPU, InfiniBand 50 GB/s/GPU. “NVLink is about 3.2 times InfiniBand.” & not used \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Reading unidirectional vs.\ bidirectional link specs}
+In the table above, column 1 lists vendor nominal specifications and column 2 gives our 80\%-efficiency planning values.
+A link quoted at 1800 GB/s bidirectional provides 900 GB/s/GPU TX and 900 GB/s/GPU RX simultaneously (900 × 0.8 = 720 GB/s/GPU planning rate).
+\textbf{Common mistake}: Assuming an 1800 GB/s bidirectional spec lets all-reduce send at 1800 GB/s; outbound bytes are capped by the 900 GB/s unidirectional TX rate (for reference, H100 NVLink all-reduce peaks around 370 GB/s/GPU in practice).
+\end{callout}
+
+Because intra-node NVLink exceeds inter-node InfiniBand by 720 / 40 = 18× here (and 3.2× on DeepSeek-V3’s H800 cluster), \textbf{always place bandwidth-heavy parallel dimensions inside the NVLink domain}.
+In-network switch reduction (\textbf{SHARP}) offloads summation from GPUs to switches, yielding roughly a 30\% practical gain.
+
+\subsection{NVLink 5, NVSwitch, NVL72, and GPUDirect RDMA}\label{ch12:nvlink-nvl72-rdma}
+
+Two Blackwell Ultra (SM103) topologies dominate: an \textbf{8-GPU HGX B300 node} (NVLink 5 + NVSwitch intra-node, InfiniBand/RoCE inter-node at ≈1/18th bandwidth above 8 GPUs) and a \textbf{GB300 NVL72 rack} (72 GPUs in one NVSwitch domain at 1.8 TB/s bidirectional / 900 GB/s unidirectional per GPU, keeping large EP and CP groups entirely on NVLink).
+
+\begin{tablewrap}
+\begin{tabular}{llll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{System} & \textbf{NVLink domain size} & \textbf{Per-GPU NVLink (bi / uni)} & \textbf{Scale-out fabric} & \textbf{Primary parallel advantage} \\
+\midrule
+HGX B300 (8-GPU node) & 8 GPUs & 1.8 TB/s / 900 GB/s & 8 × 400–800 Gb/s IB or RoCE & TP = 8 inside node; PP, DP, and large EP cross IB/RoCE \\
+GB300 NVL72 (rack-scale) & 72 GPUs & 1.8 TB/s / 900 GB/s & IB or RoCE across racks & EP up to 72, large CP, and low-latency MoE decode stay on NVLink \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Scale-out clusters wire a \textbf{rail-optimized fat-tree} where each \textbf{rail} connects matching local GPU indices (e.g., GPU 0 on every node) to the same leaf switch, keeping cross-node DP AllReduce and PP point-to-point traffic within one leaf hop off the spine.
+Pairing each GPU with a local NIC on the same PCIe switch enables \textbf{GPUDirect RDMA}: the NIC DMAs directly to/from GPU HBM over PCIe, avoiding the GPU → host DRAM → NIC bounce that otherwise doubles latency and saturates host memory.
+
+\begin{workedexample}{64-way MoE EP AllToAll on GB300 NVL72 vs.\ eight HGX B300 nodes}
+An MoE layer dispatches $8{,}192\text{ tokens/GPU} \times \text{top\_k} = 2$ copies of hidden size $h = 4{,}096$ in BF16 ($2\text{ B}$), totaling $8{,}192 \times 2 \times 4{,}096 \times 2\text{ B} = 134{,}217{,}728\text{ B} = 128\text{ MiB/GPU}$ across $E = 64$ expert-parallel GPUs under uniform routing. Find the ideal single-AllToAll time on one GB300 NVL72 rack versus eight 8-GPU HGX B300 nodes ($720\text{ GB/s/GPU}$ NVLink, $40\text{ GB/s/GPU}$ InfiniBand).
+
+\textbf{Solution.} On GB300 NVL72, all $63/64$ remote peers sit inside one NVSwitch domain: $134{,}217{,}728 \times \frac{63}{64} = 132{,}120{,}576\text{ B}$ at $720\text{ GB/s/GPU}$ takes $\frac{132{,}120{,}576}{720 \times 10^{9}} = 0.184\text{ ms}$.
+Across eight HGX B300 nodes, $1/64$ ($2{,}097{,}152\text{ B}$) stays local, $7/64$ ($14{,}680{,}064\text{ B}$) uses intra-node NVLink ($0.020\text{ ms}$), and $56/64$ ($117{,}440{,}512\text{ B}$) crosses InfiniBand in $\frac{117{,}440{,}512}{40 \times 10^{9}} = 2.936\text{ ms}$, so $\max(0.020, 2.936) = 2.936\text{ ms}$—\textbf{$16.0\times$ slower} than NVL72.
+\end{workedexample}
+
+\section{Collective communication and the cost of a ring algorithm}\label{ch12:collectives}
+
+\begin{callout}{Why split the vector into pieces? Centralized root vs.\ ring}
+In a naive root reduction with $N = 8$ and $S = 2 \times 10^{9}$ B, 7 peers send \texttt{7 × 2 × }$10^{9}$\texttt{ B = 14 × }$10^{9}$\texttt{ B} into GPU 0’s single RX link and GPU 0 broadcasts 14 × $10^{9}$ B back out, creating an $\mathcal{O}(N)$ bottleneck on one link.
+Splitting the vector into $N$ chunks around a ring keeps \emph{all $N$ links transferring simultaneously}, cutting per-GPU volume to 3.5 × $10^{9}$ B.
+\textbf{Common mistake}: Scaling GPUs $N\times$ does not slow ring all-reduce $N\times$; byte volume approaches $2S$ independent of $N$, while only per-hop latency $2(N-1)\alpha$ grows linearly.
+\end{callout}
+
+\subsection{Derivation: why 2(N−1)/N · S?}\label{ch12:derivation-why-2-n-1-n-s}
+
+Ring all-reduce sums an $S$-byte vector elementwise across $N$ GPUs by slicing it into $N$ chunks of $S/N$ bytes and running two $(N-1)$-step phases around a logical ring:
+\textbf{Reduce-scatter} ($N-1$ steps) shifts chunks one hop right while accumulating partial sums until each GPU $r$ holds the complete sum of one chunk; \textbf{All-gather} ($N-1$ steps) circulates those finished chunks so every GPU holds all $N$ summed chunks.
+Across $2(N-1)$ total steps at $S/N$ bytes per step:
+
+\begin{formula}
+Bytes sent per GPU $= \dfrac{2 \cdot (\text{GPUs} - 1)}{\text{GPUs}} \times \text{message\_bytes}$ \; (approaches $2 \times \text{message\_bytes}$ as $\text{GPUs} \to \infty$) \; $|$ \; $\text{ring time} \approx \dfrac{\text{bytes sent per GPU}}{\text{link bandwidth}}$
+\end{formula}
+
+Standalone reduce-scatter and all-gather each move $\frac{N-1}{N} S$ bytes per GPU—half an all-reduce.
+Because chunk size shrinks as $S/N$ while step count grows as $2(N-1)$, \textbf{total bytes per GPU barely depend on $N$}: $\frac{2(N-1)}{N}$ is 1.0 ($N = 2$), 1.5 ($N = 4$), 1.75 ($N = 8$), 1.97 ($N = 64$), and 1.998 ($N = 1024$), asymptoting to 2.
+
+\begin{workedexample}{Ring AllReduce vs.\ standalone ReduceScatter volume and time on 8 B300 GPUs}
+For a $0.8\text{B}$-parameter BF16 gradient buffer ($S = 1.6 \times 10^{9}\text{ B}$) across $N = 8$ GPUs on one HGX B300 node ($B_{\text{link}} = 720\text{ GB/s/GPU}$, $\alpha = 0$), compute the per-chunk size, per-GPU transmitted bytes, and ideal transfer time for standalone ReduceScatter versus full Ring AllReduce.
+
+\textbf{Solution.} Slicing $S$ into $N = 8$ chunks gives $S/N = 200 \times 10^{6}\text{ B}$ per hop across $N - 1 = 7$ hops per phase.
+Standalone ReduceScatter sends $\frac{N-1}{N} S = \frac{7}{8} \times 1.6 \times 10^{9}\text{ B} = 1.4 \times 10^{9}\text{ B/GPU}$ in $\frac{1.4 \times 10^{9}}{720 \times 10^{9}} = 1.94\text{ ms}$, whereas full Ring AllReduce adds the $7$-hop AllGather for $\frac{2(N-1)}{N} S = 2.8 \times 10^{9}\text{ B/GPU}$ in \textbf{$3.89\text{ ms}$} (exactly $2\times$ ReduceScatter).
+\end{workedexample}
+
+\subsection{Follow the numbers with four GPUs}\label{ch12:follow-the-numbers-with-four-gpus}
+
+Let four GPUs hold GPU0 = [1, 2, 3, 4], GPU1 = [10, 20, 30, 40], GPU2 = [100, 200, 300, 400], and GPU3 = [1000, 2000, 3000, 4000], targeting \texttt{[1111, 2222, 3333, 4444]}.
+Tracing chunk 0 around the ring:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Step} & \textbf{Action (reduce-scatter)} & \textbf{Partial sum of piece 0} \\
+\midrule
+Start & Initial state & GPU0: 1 \\
+1 & GPU0 sends piece 0 to GPU1. GPU1 adds it to its own piece 0 (10). & GPU1: 1 + 10 = 11 \\
+2 & GPU1 sends to GPU2 (other pieces move in parallel at the same time) & GPU2: 11 + 100 = 111 \\
+3 & GPU2 sends to GPU3 & GPU3: 111 + 1000 = \textbf{1111} (the owner of piece 0) \\
+4 to 6 & all-gather: 1111 travels from GPU3 to GPU0, then GPU1, then GPU2 & All GPUs: 1111 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Over \texttt{2(N−1) = 6} steps, each GPU transmits \texttt{6 × S/4 = 1.5 S} (\texttt{2·3/4·S = 1.5 S}) bytes while all four chunks circulate in parallel, saturating every link at $S/N$ per step.
+Chunk $c$ starts on GPU $c$ and finishes reduce-scatter after 3 right-shifts at GPU $(c + 3) \bmod 4$: chunk 0 on GPU 3 (1111), chunk 1 on GPU 0 (20 → 20 + 200 = 220 → 220 + 2000 = 2220 → 2220 + 2 = \textbf{2222}), chunk 2 on GPU 1, and chunk 3 on GPU 2.
+At the end of reduce-scatter, each GPU holds one fourth of the summed gradient—the exact sharded state ZeRO updates in section~\ref{ch12:memory}.
+
+\dualfigure{ch12-fig01}{A 4-GPU ring, where every link carries one piece in every step.
+The amount sent is \texttt{2(N−1)/N · S}, which barely depends on N.}
+
+Adding per-hop \texttt{step\_latency} ($\alpha = 5\,\mu\text{s/step}$ on NVLink) yields $2 \times (\text{GPUs} - 1) \times \text{step\_latency} = 14 \times 5\,\mu\text{s} = 70\,\mu\text{s}$ ($2(N-1)\alpha$) on 8 GPUs, versus \texttt{1.75 × }$10^{9}$\texttt{ B ÷ (720 × }$10^{9}$\texttt{ B/s/GPU) = 2.43 ms} of bandwidth time for a 1 × $10^{9}$ B (0.93 GiB) buffer.
+Equating latency and bandwidth terms ($2(N-1)\alpha = \frac{2(N-1)}{N}\frac{S}{B_{\text{link}}}$) cancels $2(N-1)$ and gives crossover size $S_{\text{cross}} = N \alpha B_{\text{link}}$: \texttt{8 × (5 × }$10^{-6}$\texttt{ s) × (720 × }$10^{9}$\texttt{ B/s/GPU) = 28.8 × }$10^{6}$\texttt{ B} (27.5 MiB).
+
+\subsection{algbw and busbw: making the numbers comparable}\label{ch12:algbw-and-busbw-making-the-numbers-c}
+
+For a 2 × $10^{9}$ B (1.86 GiB) all-reduce across 8 GPUs, each GPU sends \texttt{2 × 7/8 × 2 × }$10^{9}$\texttt{ B = 3.5 × }$10^{9}$\texttt{ B}, taking \textbf{4.86 ms} at 720 GB/s/GPU NVLink or \textbf{87.5 ms} at 40 GB/s/GPU InfiniBand ($\alpha = 0$; simulator preset and Exercise ex12 problem 2).
+
+To normalize across collective types and group sizes $N$, \texttt{nccl-tests} reports both \textbf{algorithm bandwidth} $\text{algbw} = S / t$ and hardware \textbf{bus bandwidth} $\text{busbw} = \text{algbw} \times f_{\text{corr}}$.
+The factor $f_{\text{corr}}$ is $\frac{2(N-1)}{N}$ for all-reduce (1.75 at $N=8$), $\frac{N-1}{N}$ for reduce-scatter, all-gather, and all-to-all (0.875 at $N=8$), and 1 for root broadcast and reduce.
+If the 2 × $10^{9}$ B, 8-GPU all-reduce takes 10 ms, then \texttt{algbw = 2 × }$10^{9}$\texttt{ B ÷ 0.010 s = 200 GB/s/GPU} and \texttt{busbw = 200 GB/s/GPU × 1.75 = 350 GB/s/GPU}—nearly half of the 720 GB/s/GPU planning ceiling.
+
+\begin{callout}{Why multiply algbw by 1.75?}
+At the ideal 4.86 ms time, \texttt{algbw = 2e9 B / 4.86e-3 s ≈ 411 GB/s/GPU} looks like 57\% of 720 GB/s/GPU only because each link actually carried $1.75 S$; multiplying gives \texttt{busbw = 411 GB/s/GPU × 1.75 = 720 GB/s/GPU} (100\% link utilization, which a flat ring cannot exceed).
+\textbf{Common mistake}: High \texttt{busbw} means high hardware link efficiency, not short wall time—wall time remains $t = S / \text{algbw}$ and scales linearly with $S$.
+\end{callout}
+
+\begin{callout}{Read a real log: the all-reduce row and the one-GPU nccl-tests row}
+Our 4-rank FP32 B300 gloo benchmark (section~\ref{ch12:drills}) logged:
+
+\begin{lstlisting}[title={all-reduce benchmark, gloo, 4 ranks (excerpt)}]
+      size   median us    min us    max us  algbw GB/s  busbw GB/s
+  16000000     11662.0   10553.5   14697.0        1.37        2.06
+\end{lstlisting}
+
+Here $\text{algbw} = 16 \times 10^{6}\text{ B} \div (11662 \times 10^{-6}\text{ s}) = 1.37 \times 10^{9}\text{ B/s} = 1.37\text{ GB/s}$, and $\text{busbw} = 1.37 \times \frac{2(4-1)}{4} = 1.37 \times 1.5 = 2.06\text{ GB/s}$.
+Running \texttt{all\_reduce\_perf -g 1} on $N = 1$ GPU prints \texttt{busbw} 0.00 (“Avg bus bandwidth : 0”) because $2(N-1)/N = 0$ (full \texttt{nccl-tests} logs also print count, root, and out-of-place/in-place columns omitted in Practice~\ref{ch12:p01}).
+\end{callout}
+
+\dualfigure{ch12-fig02}{Ring all-reduce across 4 GPUs (3 reduce-scatter steps producing shards $[1111, 2222, 3333, 4444]$ followed by 3 all-gather steps, $1.5 S$ per GPU) and B300 NVLink 5 sizing for $S = 2 \times 10^{9}\text{ B}$ across $N = 8$ GPUs ($3.5 \times 10^{9}\text{ B/GPU}$ at $720\text{ GB/s/GPU} \to 4.86\text{ ms}$, $\text{algbw} = 411.4\text{ GB/s}$, $\text{busbw} = 411.4 \times 1.75 = 720.0\text{ GB/s}$).}
+
+\begin{callout}{Ring, tree, and what NCCL does in practice}
+NCCL selects collectives dynamically by message size and topology (inspectable via \texttt{NCCL\_DEBUG=INFO} and \texttt{nccl-tests}): \texttt{NCCL\_ALGO} includes \texttt{Ring} and \texttt{Tree} (2.5+), in-switch \texttt{CollnetDirect}/\texttt{CollnetChain} (2.14+), \texttt{NVLS} (2.17+) and \texttt{NVLSTree} (2.18+), and \texttt{PAT} (2.23+, Parallel Aggregated Trees for large all-gather/reduce-scatter at low GPUs/node).
+\texttt{NCCL\_PROTO} selects between \texttt{LL} (flag-per-word low latency), \texttt{LL128} (128 B flagged bursts), and \texttt{Simple} (full-bandwidth large transfers); never force \texttt{LL128} manually, as unsupported platforms can silently corrupt data.
+Multi-node hierarchical all-reduce combines intra-node NVLink reduce-scatter, inter-node InfiniBand all-reduce across matching local ranks, and intra-node NVLink all-gather.
+\end{callout}
+
+\begin{practice}{2}{Reading an nccl-tests log: is a 12.5× slowdown a fault?}
+\label{ch12:p01}
+You run \texttt{all\_reduce\_perf} from nccl-tests (section~\ref{ch12:algbw-and-busbw-making-the-numbers-c}) twice during acceptance testing of a new cluster.
+Both runs use a message size of S = 2 × $10^{9}$ B, which is $10^{9}$ BF16 gradients.
+
+The infrastructure team opens a ticket.
+It says the 16-GPU run is 12.5 times slower than the 8-GPU run, so NCCL must be broken.
+
+NCCL is the NVIDIA library for collective communication between GPUs.
+The log below is an invented example, and its algbw and busbw columns are still empty.
+
+\begin{lstlisting}[title={all\_reduce\_perf result (example)}]
+#   A: 1 node  x 8 GPU  (NVLink only)
+#        size(B)      type  redop    time(us)   algbw   busbw
+    2000000000  bfloat16   sum       10400       ?       ?
+#   B: 2 nodes x 8 GPU  (nodes are linked by InfiniBand)
+    2000000000  bfloat16   sum      130000       ?       ?
+#   (the count, root, and in-place columns of the real output are left out)
+\end{lstlisting}
+
+Solve these five questions.
+
+\begin{itemize}
+\item (a) Find the algbw and the busbw of run A and run B.
+\item (b) What percent of its link speed is each busbw?
+\item (c) Find the lower-bound time of A and B with zero latency.
+How many times is the measured time larger than that bound?
+\item (d) Judge the claim “12.5 times slower.” Which gap do you need to investigate?
+\item (e) In run A, suppose one GPU receives the vectors of the other seven GPUs and adds them itself.
+How long does that receive take?
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is to turn the raw log into a verdict.
+A ratio between two runs on different links proves nothing by itself, so you need the bandwidth of each run and the shortest time the hardware allows.
+
+\textbf{Values used.} The message size is S = 2 × $10^{9}$ B, and bfloat16 uses 2 B per element.
+So S holds 2 × $10^{9}$ B ÷ 2 B = $10^{9}$ gradients.
+
+The time column is in microseconds: run A takes 10,400 µs = 10.4 ms, and run B takes 130,000 µs = 130 ms.
+Run A uses N = 8 GPUs, and run B uses N = 16 GPUs.
+
+NVLink is 720 GB/s per GPU, and InfiniBand is 40 GB/s per GPU, both in one direction.
+
+\textbf{(a)} The goal is to fill the two empty columns with their definitions.
+The algbw is the data size divided by the time.
+The busbw is the algbw times a factor that counts the data each link really carries, which is 2(N − 1)/N for all-reduce (section~\ref{ch12:algbw-and-busbw-making-the-numbers-c}).
+
+Run A: algbw = 2 × $10^{9}$ B ÷ 0.0104 s = 192.3 × $10^{9}$ B/s/GPU = \textbf{192.3 GB/s/GPU}.
+The factor is 2 × 7/8 = 1.75, so busbw = 192.3 GB/s/GPU × 1.75 = \textbf{336.5 GB/s/GPU}.
+
+Run B: algbw = 2 × $10^{9}$ B ÷ 0.130 s = \textbf{15.38 GB/s/GPU}.
+The factor is 2 × 15/16 = 1.875, so busbw = 15.38 GB/s/GPU × 1.875 = \textbf{28.85 GB/s/GPU}.
+
+\textbf{Result: A algbw 192.3 GB/s/GPU and busbw 336.5 GB/s/GPU. B algbw 15.38 GB/s/GPU and busbw 28.85 GB/s/GPU.}
+
+\textbf{(b)} The goal is to see how much of each link the run used.
+The busbw is the rate the links really carried, so compare it with the speed of the slowest link on the path.
+The slowest link limits the whole ring.
+
+Run A uses only NVLink: 336.5 GB/s/GPU ÷ 720 GB/s/GPU = \textbf{46.7 \%}.
+
+The ring in run B crosses between nodes, so its slowest link is InfiniBand at 40 GB/s/GPU: 28.85 GB/s/GPU ÷ 40 GB/s/GPU = \textbf{72.1 \%}.
+
+\textbf{Result: A uses 46.7 \% of NVLink, and B uses 72.1 \% of InfiniBand.}
+
+\textbf{(c)} The goal is the shortest time each run can take.
+Setting the latency to zero gives that bound.
+The bound is the bytes that one GPU sends divided by the speed of the slowest link, and in a ring all-reduce, one GPU sends 2(N − 1)/N × S bytes (section~\ref{ch12:derivation-why-2-n-1-n-s}).
+
+Run A: bytes = 2 × 7/8 × 2 × $10^{9}$ B = 3.5 × $10^{9}$ B. The bound = 3.5 × $10^{9}$ B ÷ 720 × $10^{9}$ B/s = \textbf{4.86 ms}.
+The measured 10.4 ms is 10.4 ÷ 4.86 = \textbf{2.14 times} the bound.
+
+Run B: bytes = 2 × 15/16 × 2 × $10^{9}$ B = 3.75 × $10^{9}$ B. On a flat ring, the bound = 3.75 × $10^{9}$ B ÷ 40 × $10^{9}$ B/s = \textbf{93.75 ms}.
+The measured 130 ms is 130 ÷ 93.75 = \textbf{1.39 times} the bound.
+
+\textbf{Result: A bound 4.86 ms (measured is 2.14 times the bound).
+B flat-ring bound 93.75 ms (measured is 1.39 times the bound).}
+
+\textbf{(d)} The goal is to judge the claim.
+Dividing 130 by 10.4 gives 12.5, and that division is correct.
+But the two runs use different links, so each run must be compared with its own bound, and the bound depends on the algorithm that NCCL chose.
+
+With a flat ring that links all 16 GPUs in one ring, run B is only 1.39 times its bound.
+That is normal, so the 12.5 ratio is not a fault.
+
+The other option is the two-level (hierarchical) all-reduce described in section~\ref{ch12:algbw-and-busbw-making-the-numbers-c}.
+It uses NVLink inside each node, and then the InfiniBand link of each GPU, so the eight matching GPU pairs across the two nodes work in parallel.
+It has three steps: reduce-scatter inside each node over NVLink, all-reduce between the matching GPUs of the two nodes over InfiniBand, and all-gather inside each node over NVLink.
+
+The NVLink part sends 2 × 7/8 × 2 × $10^{9}$ B = 3.5 × $10^{9}$ B, which takes 4.86 ms.
+After the reduce-scatter, each GPU holds 2 × $10^{9}$ B ÷ 8 = 0.25 × $10^{9}$ B. With N = 2 nodes, the factor for the InfiniBand step is 2 × 1/2 = 1, so each GPU sends 0.25 × $10^{9}$ B over InfiniBand, which takes 0.25 × $10^{9}$ B ÷ 40 × $10^{9}$ B/s = 6.25 ms.
+
+The bound is 4.86 + 6.25 = 11.11 ms.
+Run B is 130 ÷ 11.11 = \textbf{11.7 times} that bound, so the 130 ms needs an investigation.
+Run A is 2.14 times its own bound, so check it too.
+
+The \texttt{NCCL\_DEBUG=INFO} log shows which path NCCL chose and how many network cards each GPU uses.
+Look at the whole table of message sizes, because one size is not enough to judge.
+
+\textbf{Result: the 12.5 ratio is the wrong test.
+On a flat ring, run B is normal (1.39 times the bound).
+On the hierarchy, run B is 11.7 times the bound (11.11 ms), so the 130 ms needs an investigation.}
+
+\textbf{(e)} The goal is to see why the ring beats a simple method.
+In the simple method, one GPU receives the vectors of seven GPUs, and all of them use one receive link.
+The ring cuts the vector into pieces and uses every link at once, so the time drops.
+
+The receive volume = 7 × 2 × $10^{9}$ B = 14 × $10^{9}$ B. The receive time = 14 × $10^{9}$ B ÷ 720 × $10^{9}$ B/s = \textbf{19.4 ms}.
+That is 4 times the ring bound of 4.86 ms, because each link in the ring carries only 3.5 × $10^{9}$ B.
+
+\textbf{Result: 19.4 ms, which is 4 times the ring bound.}
+
+\textbf{Check.} The busbw cannot be higher than the link speed: 336.5 is at most 720 GB/s, and 28.85 is at most 40 GB/s.
+Each bound must also be less than or equal to the measured time: 4.86 ≤ 10.4 ms, 93.75 ≤ 130 ms, and 11.11 ≤ 130 ms.
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item Reading an algbw of 192 GB/s as proof that the run uses only a small part of the link.
+The algbw is not a link speed, so compare the busbw with the link.
+\item Using (N − 1)/N, which is the all-gather factor, as the all-reduce factor.
+\item Taking the flat-ring bound as the only physical limit.
+A hierarchical path can have a much lower bound.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\subsection{Beyond Ring: Tree, NVLS (NVLink SHARP), AllToAll, and Hierarchical Collectives}\label{ch12:beyond-ring}
+
+Ring all-reduce pays linear hop latency $2(N-1)\alpha$, whereas double binary \textbf{Tree} all-reduce cuts latency to $2 \log_2(N)\alpha$ while keeping links full for small messages (e.g., decode TP).
+\textbf{NVLS (NVLink SHARP)} uses Blackwell multicast instructions (\texttt{multimem.ld\_reduce}, \texttt{multimem.st}) to sum once inside NVSwitch silicon and multicast the result back, halving per-GPU NVLink traffic.
+(The PTX mnemonic \texttt{multimem.*} is named directly here because NVSwitch in-fabric multicast reductions execute as dedicated hardware ISA instructions on the NVLink fabric.)
+\textbf{AllToAll} (used in MoE EP and head-sharded CP) sends distinct slices to every peer—remote volume $\frac{E-1}{E} S$ across $E$ ranks—with no in-switch reduction, making bisection bandwidth and load balance critical.
+Across HGX nodes, \textbf{two-level hierarchical AllReduce} shrinks each GPU’s shard to \texttt{S / 8} via NVLink ReduceScatter, AllReduces only \texttt{S / 8} over 18× slower InfiniBand, and reconstructs via NVLink AllGather.
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{Collective / Algorithm} & \textbf{Latency term} & \textbf{Per-GPU traffic} & \textbf{Best regime} \\
+\midrule
+Ring AllReduce & \texttt{2(GPUs − 1) × step\_latency} & \texttt{2(GPUs − 1)/GPUs × message\_bytes} & Large messages (≥ 16 MiB) on uniform fabrics \\
+Tree AllReduce & \texttt{2 log2(GPUs) × step\_latency} & \texttt{≈ 2 × message\_bytes} & Small, latency-bound messages (decode TP, gradients) \\
+NVLS (NVLink SHARP) & \texttt{O(1)} switch hops & \texttt{≈ 1.0 × message\_bytes} (in-switch sum) & Intra-domain NVSwitch AllReduce / ReduceScatter on B300 \& NVL72 \\
+AllToAll & \texttt{O(1)} direct peers & \texttt{(GPUs − 1)/GPUs × message\_bytes} & MoE dispatch/combine (EP) and Ulysses sequence-to-head swap \\
+Hierarchical AllReduce & Intra + inter hops & NVLink: \texttt{2(7/8) × message\_bytes}; IB: \texttt{2(nodes − 1)/nodes × (message\_bytes / 8)} & Multi-node DP / FSDP across HGX B300 nodes \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{workedexample}{Tree vs.\ Ring at $64\text{ KiB}$ and Hierarchical vs.\ Flat AllReduce at $2\text{ GB}$ across 64 GPUs}
+Across $N = 64$ GPUs (eight 8-GPU HGX B300 nodes, $720\text{ GB/s/GPU}$ NVLink, $40\text{ GB/s/GPU}$ InfiniBand, $\alpha = 5\text{ }\mu\text{s/hop}$): (a) compare Ring and double-binary Tree AllReduce times for a $64\text{ KiB}$ ($65{,}536\text{ B}$) control/TP tensor over $40\text{ GB/s}$ links; (b) compare zero-latency flat-ring versus two-level hierarchical AllReduce for a $S = 2 \times 10^{9}\text{ B}$ DP gradient.
+
+\textbf{Solution.} (a) Ring pays $2(64-1) \times 5\,\mu\text{s} + \frac{126/64 \times 65{,}536}{40 \times 10^{9}} = 630 + 3.23 = 633.23\,\mu\text{s}$, whereas Tree pays $2\log_2(64) \times 5\,\mu\text{s} + \frac{2 \times 65{,}536}{40 \times 10^{9}} = 60 + 3.28 = 63.28\,\mu\text{s}$ (\textbf{$10.0\times$ faster}).
+(b) Flat 64-GPU ring sends $\frac{126}{64} \times 2 \times 10^{9}\text{ B}$ over InfiniBand in $98.44\text{ ms}$; hierarchical AllReduce runs intra-node NVLink ReduceScatter + AllGather ($\frac{14}{8} S / 720\text{ GB/s} = 4.86\text{ ms}$) plus an 8-node InfiniBand ring on $S/8 = 0.25 \times 10^{9}\text{ B}$ ($\frac{14}{8} (S/8) / 40\text{ GB/s} = 10.94\text{ ms}$), totaling $4.86 + 10.94 =$ \textbf{15.80 ms} (\textbf{$6.23\times$ faster}).
+\end{workedexample}
+
+\section{NCCL and NVSHMEM: two programming models}\label{ch12:nccl-nvshmem}
+
+NCCL and NVSHMEM represent two distinct multi-GPU communication models: host-launched stream collectives versus device-initiated one-sided memory access.
+
+\textbf{NCCL} fuses reduction math and transport (PCIe, NVLink, InfiniBand Verbs, TCP/IP sockets) into single GPU kernels across all-reduce, broadcast, reduce, all-gather, reduce-scatter, all-to-all, gather, scatter, and point-to-point send/recv.
+Collectives pair across ranks strictly by 1-based \texttt{SeqNum} call order per communicator without tags: if one rank skips a step locally (e.g., on NaN loss), subsequent collectives mispair until ranks hang at watchdog timeout—always synchronize skip flags first via \texttt{dist.all\_reduce(flag, op=dist.ReduceOp.MAX)}.
+In the \textbf{host collective API}, Python processes enqueue stream-ordered collectives via \texttt{dist.all\_reduce(..., async\_op=...)} on a \texttt{torch.cuda.Stream} and batch launches inside \texttt{dist.\_coalescing\_manager} (backed by C \texttt{ncclAllReduce} and \texttt{ncclGroupStart/End}, dispatched together when the group closes); NCCL also offers a kernel-side device API.
+
+\textbf{Symmetric memory and NVSHMEM} expose one-sided \textbf{PGAS} (Partitioned Global Address Space) communication directly to GPU threads.
+Within an NVLink domain, PyTorch’s \texttt{torch.distributed.\_symmetric\_memory} maps identically sized, identically aligned symmetric buffers across peer GPUs so a CuTe Python \texttt{@cute.kernel} can load and store directly through a peer’s symmetric pointer \texttt{hdl.get\_buffer(peer, ...)} without host participation.
+Across InfiniBand scale-out fabrics (and intra-node NVLink), \textbf{NVSHMEM} (3.8.0; unsupported on VMs, Grace Arm CPUs, and Ada L40) generalizes the same model across \textbf{PEs} (processing elements) with one-sided \texttt{put}/\texttt{get} RDMA.
+Ordering and visibility rely on \texttt{barrier} (all-PE sync), \texttt{quiet} (remote write completion/visibility), and \texttt{wait\_until} (local polling on source-to-destination completion).
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{View} & \textbf{NCCL host collective API (this section)} & \textbf{NVSHMEM} \\
+\midrule
+Model & Collectives and point-to-point, issued on a stream by the host (host-initiated) & PGAS: threads read and write remote memory inside a kernel \\
+Good fit & Regular all-reduce, reduce-scatter and all-gather for DP, FSDP and TP & Irregular traffic (for example, the all-to-all of EP), or when you want to overlap compute and communication finely inside one kernel \\
+NCCL device API & Runs all-reduce inside a user GPU kernel with \texttt{ncclDevComm} and LSA (Load Store Accessible: reads and writes the memory of a peer GPU on the same node with load and store instructions). See the NCCL example \texttt{06\_device\_api/01\_allreduce\_lsa}. & Same direction: remote memory access inside a kernel \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Neither library dominates universally: host-stream NCCL is simplest for regular DP, FSDP, and TP collectives, whereas NVSHMEM excels at irregular MoE EP routing and fine-grained tile-level overlap inside persistent kernels.
+
+\begin{lstlisting}[language=Python,title={train\_dist.py · torchrun --nproc\_per\_node=8 train\_dist.py (torchrun = a PyTorch launcher that starts one process per GPU) · excerpt; full program: labs/ch12\_ddp\_fsdp\_b300.py}]
+import os, torch, torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.distributed.fsdp import fully_shard          # FSDP2: shard the parameters along dim 0 (spread across the GPUs) (equivalent to ZeRO-3)
+
+dist.init_process_group("nccl")                          # GPU backend is NCCL (PyTorch docs: best performance for GPU training, supports IB/GPUDirect)
+local = int(os.environ["LOCAL_RANK"]); torch.cuda.set_device(local)
+model = build_model().cuda()
+
+USE_FSDP = True
+if USE_FSDP:
+    for block in model.layers:                           # shard per layer: all-gather right before forward, reshard right after (split again, keep only the own share)
+        fully_shard(block)
+    fully_shard(model)
+else:
+    # DDP: during backward, gather gradients into buckets (default 25 MiB) and all-reduce them, overlapping with compute (the FIFO model of section 5.1)
+    model = DDP(model, device_ids=[local], bucket_cap_mb=25)
+
+opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+for batch in loader:
+    loss = model(batch).mean()
+    loss.backward()                                      # reduce-scatter / all-reduce overlap with backward
+    opt.step(); opt.zero_grad(set_to_none=True)
+\end{lstlisting}
+
+In Python, \texttt{torch.distributed} exposes stream-ordered and coalesced NCCL collectives directly, while \texttt{torch.distributed.\_symmetric\_memory} exposes peer NVLink pointers directly to \texttt{@cute.kernel} load/stores without C++ boilerplate (\texttt{labs/ch12\_symm\_mem\_and\_graph\_cute\_b300.py}).
+(For scale-out InfiniBand IBGDA RDMA where remote HBM is not NVLink-addressable, C device APIs such as \texttt{ncclDevComm} LSA and \texttt{nvshmem\_float\_p}—or host-stream \texttt{nvshmem4py}—remain necessary because \texttt{nvidia-cutlass-dsl 4.9.0} does not link \texttt{libnvshmem\_device} bitcode inside \texttt{@cute.kernel}.)
+
+\begin{lstlisting}[language=Python,title={collectives\_stream.py · stream-ordered \& coalesced NCCL collectives in Python · full program: labs/ch12\_symm\_mem\_and\_graph\_cute\_b300.py}]
+comm_stream = torch.cuda.Stream(device=dev)
+comm_stream.wait_stream(torch.cuda.current_stream(dev))     # wait for upstream compute on dev
+with torch.cuda.stream(comm_stream):
+    dist.all_reduce(buf, op=dist.ReduceOp.SUM)              # stream-ordered NCCL all-reduce
+    with dist._coalescing_manager(group=dist.group.WORLD, device=dev, async_ops=True) as cm:
+        dist.all_reduce(g0, op=dist.ReduceOp.SUM)           # batched into one grouped NCCL launch
+        dist.all_reduce(g1, op=dist.ReduceOp.SUM)           # (ncclGroupStart / ncclGroupEnd under the hood)
+    cm.wait()
+torch.cuda.current_stream(dev).wait_stream(comm_stream)
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={symm\_ring\_put.py · one-sided peer-pointer ring put in CuTe Python (\_symmetric\_memory) · full program: labs/ch12\_symm\_mem\_and\_graph\_cute\_b300.py}]
+import cutlass, cutlass.cute as cute
+import torch.distributed._symmetric_memory as symm
+from cutlass.cute.runtime import from_dlpack
+
+@cute.kernel
+def symm_ring_put_kernel(gLocalTx: cute.Tensor, gPeerRx: cute.Tensor, n: cutlass.Int32):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, _, _ = cute.arch.block_idx()
+    bdim, _, _ = cute.arch.block_dim()
+    idx = bidx * bdim + tidx
+    if idx < n:
+        gPeerRx[idx] = gLocalTx[idx]                        # direct NVLink store into neighbor's symmetric RX slice
+
+sym_buf = symm.empty((2 * n,), dtype=torch.float32, device=dev)
+hdl = symm.rendezvous(sym_buf, group=dist.group.WORLD)      # exchange peer NVLink pointers across ranks
+peer = (rank + 1) % world
+peer_rx = hdl.get_buffer(peer, (2 * n,), torch.float32)[n:] # right neighbor's [n..2n) receive slice
+# Launch compiled @cute.jit wrapper on an explicit stream, then hdl.barrier(channel=0)
+\end{lstlisting}
+
+All three excerpts exchange neighbor/group data at different levels: PyTorch \texttt{DDP}/\texttt{FSDP2} overlaps bucketed or per-layer collectives automatically, \texttt{collectives\_stream.py} schedules explicit stream-ordered and coalesced NCCL collectives, and \texttt{symm\_ring\_put\_kernel} writes directly from CuTe Python threads into peer symmetric memory.
+
+\begin{callout}{Reading the three code samples line by line}
+\textbf{PyTorch:} \texttt{dist.init\_process\_group("nccl")} forms the process group using \texttt{torchrun}’s \texttt{RANK}, \texttt{WORLD\_SIZE}, and \texttt{LOCAL\_RANK} (bound via \texttt{set\_device(local)}).
+\texttt{fully\_shard(block)} all-gathers layer parameters before forward and reshards immediately after, whereas \texttt{DDP} replicates parameters and overlaps bucketed all-reduces during \texttt{loss.backward()}; \texttt{zero\_grad(set\_to\_none=True)} deallocates gradient buffers rather than zero-filling them.
+
+\textbf{Stream \& coalesced collectives:} \texttt{comm\_stream.wait\_stream(...)} orders the collective stream after local compute without stalling the CPU.
+\texttt{dist.all\_reduce} runs in-place on \texttt{comm\_stream}, and \texttt{dist.\_coalescing\_manager(..., async\_ops=True)} batches multiple small tensor collectives into one grouped NCCL launch at context exit.
+
+\textbf{Symmetric-memory CuTe Python:} \texttt{symm.empty((2 * n,), ...)} allocates an identically aligned symmetric heap (\texttt{[0..n)} TX, \texttt{[n..2n)} RX) and \texttt{symm.rendezvous} maps peer NVLink addresses into each rank’s virtual address space.
+Wrapping \texttt{sym\_buf[:n]} and \texttt{hdl.get\_buffer(peer, ...)[n:]} with \texttt{from\_dlpack} lets \texttt{symm\_ring\_put\_kernel} issue direct remote NVLink stores (\texttt{gPeerRx[idx] = gLocalTx[idx]}), ordered on an explicit stream by \texttt{hdl.put\_signal}/\texttt{wait\_signal} or \texttt{hdl.barrier(channel=0)} (compatible with CUDA Graph capture, section~\ref{ch12:cuda-graphs-the-fix-when-many-small-}).
+\end{callout}
+
+\section{Memory per parameter: start with 16 bytes}\label{ch12:memory}
+
+Training a 7B model far exceeds its 14 × $10^{9}$ B (13.04 GiB) BF16 weight footprint.
+Mixed-precision Adam maintains five tensors per parameter: BF16 forward/backward weights and gradients, an FP32 master weight copy, and two FP32 running averages (momentum = gradient mean; variance = squared-gradient mean):
+
+\begin{itemize}
+\item BF16 weight: 2 B;\quad BF16 gradient: 2 B
+\item FP32 master weight: 4 B;\quad Adam momentum: 4 B;\quad Adam variance: 4 B
+\end{itemize}
+
+Writing parameter count as $\Psi$, these five tensors sum to $2\Psi + 2\Psi + K\Psi = 16\Psi$ bytes with $K = 12$ B of FP32 optimizer state:
+
+\begin{formula}
+$\text{bytes per parameter} = 2\;(\text{BF16 weight}) + 2\;(\text{BF16 gradient}) + 12\;(\text{FP32 master, momentum and variance}) =$ \textbf{16 B}
+\end{formula}
+
+Adding a separate 4 B FP32 gradient-accumulation buffer alongside the 2 B BF16 gradient raises the footprint to 16 + 4 = 20 B/parameter (or 2 + 4 + 4 + 4 + 4 = 18 B if gradients are stored directly in FP32):
+
+\begin{itemize}
+\item 1B parameters: 16 × $10^{9}$ B (14.9 GiB) at 16 B, and 20 × $10^{9}$ B (18.6 GiB) at 20 B
+\item 7B parameters: 112 × $10^{9}$ B (104.3 GiB) at 16 B, and 140 × $10^{9}$ B (130.4 GiB) at 20 B
+\item 70B parameters: 1,120 × $10^{9}$ B (1,043.1 GiB) at 16 B, and 1,400 × $10^{9}$ B (1,303.9 GiB) at 20 B
+\item 405B parameters: 6,480 × $10^{9}$ B (6,035.0 GiB) at 16 B, and 8,100 × $10^{9}$ B (7,543.7 GiB) at 20 B
+\end{itemize}
+
+\begin{callout}{Why mixed precision requires FP32 master weights}
+For 7 × $10^{9}$ parameters, BF16 weights and gradients take 14 × $10^{9}$ B each while master weights, momentum, and variance take 28 × $10^{9}$ B each, totaling 112 × $10^{9}$ B—8× the 14 × $10^{9}$ B inference weight footprint.
+Because BF16 has only 7 mantissa bits, its unit in the last place (ULP) near 1.0 is $2^{-7} = 0.0078125$: adding an update of 0.0001 to 1.0 in BF16 rounds straight back to 1.0 (stagnating training), whereas 23-mantissa-bit FP32 master weights accumulate sub-ULP updates across steps before casting back to BF16.
+\textbf{Common mistake:} Counting only 2 B/parameter because forward and backward run in BF16.
+\end{callout}
+
+Forward \textbf{activations}—retained until backward computes gradients—scale separately with sequence length, batch size, and hidden dimension.
+Full activation checkpointing trades 30 to 40\% extra compute to recompute activations, whereas selective recomputation cuts activation memory by 70\% on GPT-3 175B at just 2.7\% compute overhead (Ultra-Scale Playbook).
+
+\subsection{DP, ZeRO and FSDP: from copies to shards}\label{ch12:dp-zero-and-fsdp-from-copies-to-shar}
+
+Plain DDP replicates all 16 B/parameter on every GPU (112 × $10^{9}$ B = 104.3 GiB before activations for a 7B model across 8 GPUs) and all-reduces gradients, requiring full state plus activations to fit on one GPU (and typically capping DP degree $\le 512$ before global batch size hurts convergence).
+\textbf{ZeRO} partitions the replicated state across \texttt{dp\_gpus} ($N_{\text{dp}}$) ranks while FSDP materializes only one layer unit at a time:
+
+\begin{formula}
+ZeRO-1: $2\Psi + 2\Psi + \dfrac{12\Psi}{N_{\text{dp}}}$ \; $|$ \; ZeRO-2: $2\Psi + \dfrac{2\Psi + 12\Psi}{N_{\text{dp}}}$ \; $|$ \; ZeRO-3: $\dfrac{2\Psi + 2\Psi + 12\Psi}{N_{\text{dp}}}$ \; ($\Psi = \text{params}$, $N_{\text{dp}} = \text{dp\_gpus}$)
+\end{formula}
+
+For 7B parameters on \texttt{dp\_gpus = 8}, per-GPU model state drops from 112 × $10^{9}$ B to (14 + 14 + 10.5) × $10^{9}$ B = 38.5 × $10^{9}$ B (35.9 GiB) under ZeRO-1, (14 + (14 + 84) / 8) × $10^{9}$ B = 26.25 × $10^{9}$ B (24.4 GiB) under ZeRO-2, and ((14 + 14 + 84) / 8) × $10^{9}$ B = 14 × $10^{9}$ B (13.0 GiB) under ZeRO-3.
+
+\begin{callout}{Memory sharding vs.\ collective volume across ZeRO stages}
+Partitioning state across \texttt{dp\_gpus} replaces persistent replicas with on-demand \texttt{AllGather} reconstruction.
+Measured in parameter elements $\Psi$: plain DDP all-reduce (reduce-scatter $\Psi$ + all-gather $\Psi$) moves $2\Psi$; ZeRO-1 (sharding 12 B optimizer state) and ZeRO-2 (also sharding 2 B gradients) likewise move $2\Psi$ via backward gradient reduce-scatter plus post-optimizer parameter all-gather (which runs after \texttt{opt.step()} and cannot overlap backward; section~\ref{ch12:lab}, Practice~\ref{ch12:p07}).
+ZeRO-3 / FSDP \texttt{FULL\_SHARD} also shards the 2 B weights, executing a forward all-gather ($\Psi$), backward all-gather ($\Psi$), and gradient reduce-scatter ($\Psi$)—$3\Psi$ total (1.5× DP, 50\% more traffic, and $2L - 1$ extra all-gathers across $L$ layers), with all-gathers repeating on every microbatch under gradient accumulation.
+\textbf{Common mistake:} ZeRO shards model state only; activations still require checkpointing, TP+SP, or CP.
+\end{callout}
+
+In PyTorch, \textbf{FSDP1} flattens each wrapped module into a single \texttt{FlatParameter} for copy-free collectives, prefetches the next all-gather ahead of the current reduce-scatter, and caps in-flight prefetches at 2 via a rate limiter.
+\textbf{FSDP2} (\texttt{fully\_shard}, section~\ref{ch12:nccl-nvshmem}) shards dim 0 of each parameter directly as a \texttt{DTensor} without \texttt{FlatParameter}, bounding peak parameter memory to $\mathcal{O}(\Psi / F + \Psi_{\max\text{-unit}})$.
+Arranged on a 2D \texttt{DeviceMesh} (intra-node × inter-node), \texttt{HYBRID\_SHARD} shards within a node ($1 < F < W$) and replicates across nodes to keep parameter all-gathers off InfiniBand.
+
+\begin{practice}{2}{Choosing a ZeRO stage before an OOM: a 60B model on eight B300 GPUs}
+\label{ch12:p02}
+A team trains a 60B model (Ψ = 60 × $10^{9}$ parameters) with mixed-precision Adam on one node of 8 B300 GPUs, with data parallel size dp = 8.
+Each GPU has 268.6 GiB of memory.
+With plain DDP, which keeps a full model copy on each GPU, the first step runs out of memory (OOM).
+
+After the team turns on activation checkpointing, the measured activation memory is 18 × $10^{9}$ B per GPU. The team wiki says: “If you see OOM, always use ZeRO-3 (FSDP).”
+
+Solve these five questions.
+
+\begin{itemize}
+\item (a) Use 16 B per parameter for DDP. Explain the OOM with the memory on one GPU.
+\item (b) Find the memory per GPU for ZeRO-1, 2, and 3.
+Split it into parameters, gradients, and optimizer state, and include the 18 × $10^{9}$ B of activation.
+\item (c) Which is the lowest stage that fits in 268.6 GiB?
+\item (d) What is the communication difference between that choice and ZeRO-3?
+\item (e) How much memory is left in the chosen setup?
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is to find the lowest ZeRO stage that fits in memory.
+ZeRO-3 sends more traffic than the lower stages, so the lowest stage that fits is the better choice, and this fact tests the wiki rule.
+
+\textbf{Values used.} Each parameter has three parts (section~\ref{ch12:memory}).
+The BF16 weight and the BF16 gradient take 2 B each.
+
+The optimizer state takes 12 B: a 4 B FP32 master copy, a 4 B Adam momentum, and a 4 B Adam variance.
+
+The total is 16 B per parameter.
+With Ψ = 60 × $10^{9}$, the param part = 60 × $10^{9}$ × 2 B = 120 × $10^{9}$ B, the gradient part = 120 × $10^{9}$ B, and the optimizer part = 60 × $10^{9}$ × 12 B = 720 × $10^{9}$ B. The activation is 18 × $10^{9}$ B per GPU in every stage.
+
+The budget per GPU is 268.6 GiB = 275,040 MiB = 275,040 × $2^{20}$ B = 288.4 × $10^{9}$ B. Use 288.4 × $10^{9}$ B for all comparisons.
+
+\textbf{(a)} The goal is to explain the OOM with the memory of one GPU. Plain DDP copies all three parts on every GPU, so each GPU needs the full state.
+Compare that total with the budget.
+
+The state = 60 × $10^{9}$ × 16 B = 960 × $10^{9}$ B. Adding the activation gives (960 + 18) × $10^{9}$ B = 978 × $10^{9}$ B. That is 978 ÷ 288.4 = 3.4 times the budget.
+
+\textbf{Result: DDP needs 978 × $10^{9}$ B on each GPU, and the budget is 288.4 × $10^{9}$ B. It runs out of memory.}
+
+\textbf{(b)} The goal is the memory per GPU for each ZeRO stage.
+ZeRO splits the copies across the dp = 8 GPUs (section~\ref{ch12:dp-zero-and-fsdp-from-copies-to-shar}), and each higher stage splits one more part.
+Check each part and see whether 8 divides it.
+
+ZeRO-1 splits only the optimizer state.
+The optimizer part is (720 × $10^{9}$ B) ÷ 8 = 90 × $10^{9}$ B per GPU, so the total is (120 + 120 + 90 + 18) × $10^{9}$ B = \textbf{348 × $10^{9}$ B} per GPU (param + gradient + optimizer + activation).
+
+ZeRO-2 also splits the gradients.
+The gradient part is (120 × $10^{9}$ B) ÷ 8 = 15 × $10^{9}$ B per GPU, so the total is (120 + 15 + 90 + 18) × $10^{9}$ B = \textbf{243 × $10^{9}$ B} per GPU.
+
+ZeRO-3 also splits the parameters.
+The param part is (120 × $10^{9}$ B) ÷ 8 = 15 × $10^{9}$ B per GPU, so the total is (15 + 15 + 90 + 18) × $10^{9}$ B = \textbf{138 × $10^{9}$ B} per GPU.
+
+\textbf{Result: ZeRO-1 348 × $10^{9}$ B, ZeRO-2 243 × $10^{9}$ B, ZeRO-3 138 × $10^{9}$ B per GPU.}
+
+\textbf{(c)} The goal is the lowest stage that fits.
+A lower stage sends no more traffic than a higher one, and it is simpler to run, so you choose the lowest stage that fits.
+Start at the lowest stage and compare each total from (b) with the budget of 288.4 × $10^{9}$ B.
+
+ZeRO-1 needs 348 × $10^{9}$ B, which is more than 288.4 × $10^{9}$ B, so it does not fit.
+ZeRO-2 needs 243 × $10^{9}$ B, which is less than 288.4 × $10^{9}$ B, so it fits.
+
+\textbf{Result: the lowest stage that fits is ZeRO-2.}
+
+\textbf{(d)} The goal is to test the wiki rule, “always use ZeRO-3,” by comparing communication.
+Section~\ref{ch12:dp-zero-and-fsdp-from-copies-to-shar} counts traffic in units of Ψ parameters, so use that unit for each choice.
+
+DP, ZeRO-1, and ZeRO-2 send 2Ψ: they reduce-scatter the gradients (Ψ) and all-gather the updated parameters (Ψ).
+ZeRO-3 also gathers the parameters in the forward pass and again in the backward pass, so it sends 3Ψ. The ratio is 3Ψ ÷ 2Ψ = 1.5 times more traffic.
+
+This ratio assumes one forward and backward pass per step.
+With gradient accumulation, the all-gather repeats for each microbatch, so the ratio grows.
+
+ZeRO-3 saves (243 − 138) × $10^{9}$ B = 105 × $10^{9}$ B per GPU more than ZeRO-2.
+It also costs 50 \% more traffic on every step, with an all-gather for each layer.
+ZeRO-2 already fits, so the extra saving is not needed.
+
+\textbf{Result: ZeRO-2 sends 2Ψ, the same as DDP. ZeRO-3 sends 3Ψ, which is 1.5 times more.}
+
+\textbf{(e)} The goal is the memory left as a margin.
+Real training also needs memory for fragmentation and communication buffers, so the margin matters.
+
+The remaining memory is (288.4 − 243) × $10^{9}$ B = \textbf{45.4 × $10^{9}$ B} per GPU. The use is 243 ÷ 288.4 = 84 \%.
+If the activation grows past about 63 × $10^{9}$ B (18 + 45.4), ZeRO-2 no longer fits, so check ZeRO-3 then.
+
+\textbf{Result: 45.4 × $10^{9}$ B is left, which is 84 \% used.}
+
+\textbf{Check.} The totals fall at each stage: 978 → 348 → 243 → 138 × $10^{9}$ B. The gap between ZeRO-1 and ZeRO-2 is (348 − 243) × $10^{9}$ B = 105 × $10^{9}$ B per GPU, which equals the gradient saving (120 − 15) × $10^{9}$ B = 105 × $10^{9}$ B per GPU.
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item “If OOM, always use ZeRO-3.” This ignores the communication cost.
+\item Counting only the 2-byte weights. 60 × $10^{9}$ × 2 B = 120 × $10^{9}$ B looks like it fits, but the gradients and the 12-byte optimizer state are missing.
+\item Thinking that ZeRO also cuts the activation.
+It does not, so the 18 × $10^{9}$ B stays on each GPU in every stage.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\subsection{TP: split inside each layer, and talk at every layer}\label{ch12:tp-split-inside-each-layer-and-talk-}
+
+Consider a two-layer MLP / FFN block $Y = \operatorname{ReLU}(X A) B$ (Chapter 10):
+
+\begin{callout}{Worked 2-GPU column-then-row split}
+With $X = [1, 2]$, $A = [[1, -1, 1, 2], [1, 1, 0, 1]]$ (2×4), and $B = [[1, 0], [2, 1], [0, 1], [1, -1]]$ (4×2), single-GPU execution gives $X A = [3, 1, 1, 4] \rightarrow [3, 1, 1, 4]$ and $Y = [9, -2]$.
+Splitting $A$ columnwise and $B$ rowwise across 2 GPUs: GPU 0 computes $[3, 1] \to \text{ReLU} \to [3, 1]\cdot B[0:2] = [3\cdot 1 + 1\cdot 2, 3\cdot 0 + 1\cdot 1] = [5, 1]$, GPU 1 computes $[1, 4] \to \text{ReLU} \to [1, 4]\cdot B[2:4] = [1\cdot 0 + 4\cdot 1, 1\cdot 1 + 4\cdot(-1)] = [4, -3]$, and one final all-reduce sums $[5 + 4, 1 - 3] = [9, -2]$.
+Column-splitting $A$ lets elementwise ReLU execute independently before communication (row-splitting $A$ would require communicating before ReLU since $\operatorname{ReLU}(3 + (-5)) = 0 \neq \operatorname{ReLU}(3) + \operatorname{ReLU}(-5) = 3$).
+\textbf{Common mistake:} Thinking one all-reduce is cheap—TP executes 4 all-reduces per Transformer layer (2 forward, 2 backward).
+\end{callout}
+
+Megatron-LM (arXiv 1909.08053; Megatron 2021) pairs column-parallel and row-parallel projections in both attention and MLP via conjugate boundary operators $f$ (forward identity, backward all-reduce) and $g$ (forward all-reduce, backward identity), capping TP degree $t$ at the attention head count and moving $8 b s h \frac{t-1}{t}$ elements per layer per microbatch.
+For s = 4,096, b = 1, h = 8,192, and t = 8 in BF16 (4 all-reduces × ring factor $2(t-1)/t = 1.75$):
+
+\begin{formula}
+activation tensor $= s \cdot b \cdot h \cdot 2\text{ B} =$ 67,108,864 B $(67.1 \times 10^{6}\text{ B}) = 64\text{ MiB} \;\rightarrow\; 4 \times \dfrac{2(t - 1)}{t} \times 64\text{ MiB} = 4 \times 1.75 \times 64\text{ MiB} =$ \textbf{448 MiB/GPU/layer/microbatch (469.8 × $10^{6}$ B)} \; ($s=\text{seq\_len},\; b=\text{microbatch},\; h=\text{hidden\_size},\; t=\text{tp\_gpus}$)
+\end{formula}
+
+At 720 GB/s/GPU NVLink (section~\ref{ch12:the-kinds-of-links-and-their-numbers}), 469.8 × $10^{6}$ B takes 0.65 ms/layer (52 ms across 80 layers, or 1.30 ms/layer and 0.10 s at 360 GB/s), whereas crossing onto 40 GB/s InfiniBand balloons to 11.7 ms/layer and 0.94 s per microbatch—explaining why TP stays within a $g$-GPU node and why raising TP from 8 to 16 cuts throughput by ≈43\% (Ultra-Scale Playbook).
+
+\textbf{Sequence Parallelism (SP)} shards the non-TP regions (LayerNorm, dropout, and residuals) along sequence length to \texttt{s/t} per GPU: an \textbf{AllGather} reconstructs the sequence before column-parallel GEMM, and a \textbf{ReduceScatter} reduces and reshards to \texttt{s/t} after row-parallel GEMM.
+Because \texttt{AllGather + ReduceScatter} transfers the exact same $8 b s h \frac{t-1}{t}$ elements as \texttt{AllReduce}, \textbf{TP + SP} cuts those activation footprints to $1/t$ at zero extra communication volume.
+
+\begin{practice}{3}{TP vs TP + SP: activation memory and communication volume on a 70B layer}
+\label{ch12:p08}
+
+Consider one Transformer layer of a 70B model with hidden size \texttt{h = 8,192}, sequence length \texttt{s = 16,384}, microbatch size \texttt{b = 1}, BF16 (2 bytes/element), and Tensor Parallelism \texttt{t = 8} on one HGX B300 node (NVLink planning bandwidth \texttt{720 GB/s}).
+
+\textbf{(a)} Compute the per-GPU communication volume per layer (forward + backward) under plain TP and under TP + Sequence Parallelism (SP).
+Do they differ?
+
+\textbf{(b)} Using the FlashAttention activation estimate \texttt{34 · s · b · h} bytes per layer (unsharded), calculate the activation memory saved across 80 layers when moving from plain TP (assume 10 · s · b · h bytes per layer stay replicated in LayerNorm/dropout/residuals) to TP + SP (all 34 · s · b · h bytes sharded by \texttt{t = 8}).
+
+\textbf{(c)} How many milliseconds of NVLink communication does this layer take per microbatch?
+
+\begin{solution}
+\textbf{(a)} One activation tensor has size \texttt{s · b · h · 2 B = 16,384 × 1 × 8,192 × 2 B = 268,435,456 B = 256 MiB}.
+Plain TP runs 4 AllReduces per layer (2 forward, 2 backward), each moving \texttt{2(t − 1)/t = 1.75×} the tensor size: \texttt{4 × 1.75 × 256 MiB = 1,792 MiB = 1.75 GiB} per GPU.
+
+TP + SP replaces each AllReduce with one AllGather (\texttt{(t−1)/t}) plus one ReduceScatter (\texttt{(t−1)/t}).
+The total factor is identical: \texttt{2(t − 1)/t} per pair, so TP + SP moves the exact same \textbf{1.75 GiB (1,879.0 MB) per GPU per layer}.
+
+\textbf{(b)} Under plain TP, the replicated part per layer is \texttt{10 × 16,384 × 8,192 = 1,342,177,280 B = 1.25 GiB}.
+Under TP + SP, that part is sharded by \texttt{t = 8} to \texttt{0.15625 GiB}, saving \texttt{(7/8) × 1.25 GiB = 1.09375 GiB} per layer.
+
+Across 80 layers, TP + SP saves \texttt{80 × 1.09375 GiB = 87.5 GiB} of activation memory per GPU with zero extra communication volume.
+
+\textbf{(c)} Communication time per layer = \texttt{1,879,048,192 B ÷ (720 × }$10^{9}$\texttt{ B/s) = }\texttt{2.61 ms} per microbatch (or \texttt{208.8 ms} across 80 layers).
+
+\end{solution}
+\end{practice}
+
+\subsection{PP: split the layers, and expect bubbles}\label{ch12:pp-split-the-layers-and-expect-bubbl}
+
+Pipeline parallelism (PP) partitions layers across $p$ stages and streams $m$ microbatches per step, sending only one activation tensor across stage boundaries so PP tolerates InfiniBand.
+Its overhead is the pipeline \textbf{bubble}: Megatron 2021 gives bubble time $t_{\text{pb}} = (p - 1)(t_f + t_b)$ (ratio $\frac{p-1}{m}$ against ideal compute $m(t_f + t_b)$), while the fraction of total step time is $\frac{p-1}{m + p - 1}$ (used in our simulator and Exercise ex12).
+At $p = 8, m = 32$, the ideal-basis ratio is $7/32 = 0.219$ and the total-time share is $7/39 = 0.179$; bounding the total-time bubble to $\le 5\%$ requires $\frac{7}{m+7} \le 0.05 \Rightarrow m \ge 133$ microbatches.
+
+\textbf{1F1B} alternates one forward and one backward microbatch per stage; \textbf{Interleaved 1F1B} assigns $v$ layer chunks per GPU, cutting the bubble to $\frac{p-1}{v m}$ at the cost of $v\times$ P2P traffic and requiring $m$ to be a multiple of $p$.
+DeepSeek-V3 reduces 1F1B’s $(\text{PP}-1)(F+B)$ bubble to $(\text{PP}/2 - 1)(F\&B + B - 3W)$ via bidirectional \textbf{DualPipe} (section~\ref{ch12:why-overlap-is-never-complete-in-pra}; $F$ forward, $B$ backward, $W$ weight-grad, $F\&B$ overlapped block) at $2\times$ parameter storage, while \textbf{ZeroBubble} splits backward into input-gradient \textbf{B} and local weight-gradient \textbf{W} kernels to pack \texttt{W} into idle slots for near-zero bubble when $m \ge p$.
+
+\begin{tablewrap}
+\begin{tabular}{llll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{PP Schedule} & \textbf{Bubble ratio (ideal basis)} & \textbf{Peak in-flight activations} & \textbf{P2P comm volume} & \textbf{Key trade-off} \\
+\midrule
+GPipe & \texttt{(p − 1) / m} & \texttt{m} microbatches & 1× & Simple, but high activation memory \\
+1F1B & \texttt{(p − 1) / m} & \texttt{p} microbatches & 1× & Same bubble as GPipe; caps activation memory at \texttt{p} \\
+Interleaved 1F1B (\texttt{v} chunks) & \texttt{(p − 1) / (v · m)} & \texttt{p · (1 + (v−1)/v)} & \texttt{v×} & Cuts bubble by \texttt{1/v}; multiplies stage-to-stage sends by \texttt{v} \\
+ZeroBubble (B/W split) & Near 0 (fills slots with \texttt{W}) & \texttt{p} to \texttt{2p} & 1× & Requires splitting backward into input-grad and weight-grad \\
+DualPipe (bidirectional) & \texttt{(p/2 − 1)(F\&B + B − 3W)} & \texttt{p} & 2× (bidirectional) & Overlaps MoE AllToAll with compute; stores 2× weights \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{The bubble as a grid: GPipe forward (p = 4, m = 4) and 1F1B (p = 4, m = 8)}
+In a 4-stage pipeline, stage $s$ executes microbatch $t - s + 1$ in time slot $t$ (and idles when out of range):
+
+\begin{tablewrap}
+\begin{tabular}{llllllll}
+\toprule
+\textbf{} & \textbf{t1} & \textbf{t2} & \textbf{t3} & \textbf{t4} & \textbf{t5} & \textbf{t6} & \textbf{t7} \\
+\midrule
+stage 1 & mb1 & mb2 & mb3 & mb4 & · & · & · \\
+stage 2 & · & mb1 & mb2 & mb3 & mb4 & · & · \\
+stage 3 & · & · & mb1 & mb2 & mb3 & mb4 & · \\
+stage 4 & · & · & · & mb1 & mb2 & mb3 & mb4 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Out of $p(m + p - 1) = 4 \times 7 = 28$ grid slots, $p m = 16$ do work and 12 (\texttt{·}) sit idle in fill/drain triangles: idle share $12/28 = 3/7 = (p-1)/(m+p-1)$, dropping to $3/11 = 27\%$ at $m = 8$ and $3/35 = 8.6\%$ at $m = 32$.
+Under 1F1B ($p = 4, m = 8$, $F = B = 1$ slot), stage $s$ runs $p - s + 1$ warm-up forwards before alternating $B$ and $F$:
+
+\begin{tablewrap}
+\begin{tabular}{lllllllllllllllllllllll}
+\toprule
+\textbf{} & \textbf{t1} & \textbf{t2} & \textbf{t3} & \textbf{t4} & \textbf{t5} & \textbf{t6} & \textbf{t7} & \textbf{t8} & \textbf{t9} & \textbf{t10} & \textbf{t11} & \textbf{t12} & \textbf{t13} & \textbf{t14} & \textbf{t15} & \textbf{t16} & \textbf{t17} & \textbf{t18} & \textbf{t19} & \textbf{t20} & \textbf{t21} & \textbf{t22} \\
+\midrule
+stage 1 & F1 & F2 & F3 & F4 & · & · & · & B1 & F5 & B2 & F6 & B3 & F7 & B4 & F8 & B5 & · & B6 & · & B7 & · & B8 \\
+stage 2 & · & F1 & F2 & F3 & · & · & B1 & F4 & B2 & F5 & B3 & F6 & B4 & F7 & B5 & F8 & B6 & · & B7 & · & B8 & · \\
+stage 3 & · & · & F1 & F2 & · & B1 & F3 & B2 & F4 & B3 & F5 & B4 & F6 & B5 & F7 & B6 & F8 & B7 & · & B8 & · & · \\
+stage 4 & · & · & · & F1 & B1 & F2 & B2 & F3 & B3 & F4 & B4 & F5 & B5 & F6 & B6 & F7 & B7 & F8 & B8 & · & · & · \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Total duration is $2m + 2(p-1) = 16 + 6 = 22$ slots with $22 - 16 = 6$ idle slots per stage ($6/22 = 3/11$, matching GPipe at $m = 8$), but stage 1 caps live activations at 4 microbatches (F1–F4 before B1) versus 8 in GPipe.
+\textbf{Common mistake:} Adding stages $p$ at fixed $m$ increases $p - 1$ and raises the idle fraction.
+\end{callout}
+
+\dualfigureunnumbered{ch12-pp-schedule}{GPipe forward ($p = 4$, $m = 4$) leaves 12 of 28 slots idle. 1F1B ($p = 4$, $m = 8$) starts with $p - s + 1$ warm-up forwards per stage and ends after 22 slots with 6 idle per stage. The HTML edition animates the slots.}
+
+\subsection{CP and EP: split the sequence and the experts}\label{ch12:cp-and-ep-split-the-sequence-and-the}
+
+\textbf{Context parallelism (CP)} shards long sequences across $\text{cp}$ GPUs, circulating K and V blocks of length $d_{\text{kv}}$ (\texttt{kv\_dim}): forward traffic per GPU per layer is $(\text{cp} - 1)\frac{s}{\text{cp}} \cdot b \cdot d_{\text{kv}} \cdot 2 \cdot \text{bytes}$.
+At s = 32,768, cp = 4 (8,192 tokens/GPU), b = 1, kv\_dim = 1,024 in BF16, that is 3 × 8,192 × 1,024 × 2 × 2 B = 100,663,296 B (96 MiB).
+
+\textbf{Expert parallelism (EP)} distributes MoE FFN experts across $\text{ep}$ GPUs, routing each token to its $\text{top\_k}$ experts via all-to-all \textbf{dispatch} and \textbf{combine} (4 all-to-alls per layer across forward and backward).
+Under uniform routing, per-GPU traffic per all-to-all is $N_{\text{tok}} \cdot k_{\text{top}} \cdot h \cdot \text{bytes} \cdot \frac{\text{ep}-1}{\text{ep}}$: for 8,192 tokens, h = 4,096, top\_k = 2, ep = 8 in BF16, each call sends 117,440,512 B (112 MiB).
+Production trainers pair CP with zig-zag token partitioning to balance causal-mask FLOPs and pair EP with node-limited routing—DeepSeek-V3 caps routing at 4 nodes and dedicates 20 SMs to saturate InfiniBand + NVLink simultaneously.
+
+\begin{callout}{Step-by-step check of the EP and CP lower bounds}
+\textbf{EP:} 8,192 tokens × top\_k = 2 produce 16,384 token copies of h × 2 B = 8,192 B, or 134,217,728 B total; under uniform 8-GPU routing, $1/8$ stays local and $(\text{ep}-1)/\text{ep} = 7/8$ crosses links, yielding 117,440,512 B (Practice~\ref{ch12:p04} extends this across nodes).
+
+\textbf{CP:} At 32,768 / 4 = 8,192 tokens/GPU, one K tensor is 8,192 × 1,024 × 2 B = 16,777,216 B (33,554,432 B for K+V), passed across $\text{cp} - 1 = 3$ ring hops for 3 × 33,554,432 = 100,663,296 B; each incoming K/V block merges into local attention via Chapter 11’s online softmax rescaling $(m, l, O)$.
+Router skew raises the busiest GPU’s traffic above these uniform bounds.
+\end{callout}
+
+Long-context CP relies on \textbf{Ring Attention} (overlapping P2P K/V ring shifts with FlashAttention in $\mathcal{O}(1)$ extra buffer for any head count) or \textbf{DeepSpeed Ulysses} (sequence-to-head AllToAll before local FlashAttention, moving less data at high CP but capped at $\text{cp} \le \texttt{num\_kv\_heads}$ without KV head replication):
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.31\linewidth}}
+\toprule
+\textbf{CP Method} & \textbf{Collective} & \textbf{Max CP degree} & \textbf{Overlap \& memory} \\
+\midrule
+Ring Attention & P2P ring send/recv of K, V & Limited only by sequence length & Overlaps K/V ring pass with FlashAttention; \texttt{O(1)} buffer per step \\
+DeepSpeed Ulysses & AllToAll (sequence $\leftrightarrow$ heads) & \texttt{≤ num\_kv\_heads} (without KV replication) & Single-shot AllToAll; lower volume for large CP when heads allow \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In MoE EP, \textbf{DeepEP} issues one-sided NVSHMEM RDMA/NVLink dispatch and combine directly from SMs, auxiliary losses or dynamic expert replication mitigate popular-expert \textbf{stragglers}, and a \textbf{GB300 NVL72} rack keeps 64- to 72-way EP entirely inside one NVLink 5 domain (\xref{ch15}{Chapter 15} unpacks MoE routing, NVFP4 quantization, and grouped GEMM on Blackwell).
+
+\begin{practice}{3}{Context Parallelism: Ring Attention vs DeepSpeed Ulysses at 128K context}
+\label{ch12:p09}
+
+You are training a 70B GQA model with \texttt{num\_kv\_heads = 8}, \texttt{head\_dim = 128} (so \texttt{kv\_dim = 1,024}), BF16, at sequence length \texttt{s = 131,072} (128K) and \texttt{b = 1} on a GB300 NVL72 rack.
+You want to use Context Parallelism degree \texttt{cp = 16}.
+
+\textbf{(a)} Can you run pure DeepSpeed Ulysses with \texttt{cp = 16} without replicating KV heads?
+Explain why or why not.
+
+\textbf{(b)} Compute the forward K and V communication volume per GPU per layer for Ring Attention at \texttt{cp = 16}.
+
+\textbf{(c)} At the NVLink 5 planning bandwidth of \texttt{720 GB/s} per GPU on GB300 NVL72, how long does the Ring Attention forward K/V transfer take per layer, and how can a hybrid Ulysses + Ring layout work on 16 GPUs?
+
+\begin{solution}
+\textbf{(a)} \textbf{No.} DeepSpeed Ulysses partitions attention heads across the CP group via AllToAll.
+Because \texttt{num\_kv\_heads = 8} is smaller than \texttt{cp = 16}, pure Ulysses cannot assign a distinct KV head to each of the 16 GPUs without duplicating KV heads across pairs of GPUs.
+
+\textbf{(b)} Each GPU holds \texttt{s / cp = 131,072 / 16 = 8,192} local tokens.
+One K+V chunk is \texttt{8,192 × 1,024 × 2 (K, V) × 2 B = 33,554,432 B = 32 MiB}.
+
+Ring Attention passes K and V for \texttt{cp − 1 = 15} steps: \texttt{15 × 32 MiB = 480 MiB (503.3 MB)} per GPU per layer in forward.
+
+\textbf{(c)} Transfer time = \texttt{503,316,480 B ÷ (720 × }$10^{9}$\texttt{ B/s) = }\texttt{0.70 ms} per layer, which overlaps cleanly with FlashAttention compute over 128K tokens.
+A hybrid layout uses \textbf{Ulysses = 8} (matching the 8 KV heads) nested inside \textbf{Ring = 2}, combining low AllToAll overhead with zero KV head duplication.
+
+\end{solution}
+\end{practice}
+
+\subsection{Activation memory and selective activation checkpointing}\label{ch12:activation-memory}
+
+Without checkpointing, one BF16 Transformer layer stores $s b h (34 + \frac{5 a s}{h})$ bytes of activations ($a$ attention heads): $34 s b h$ for linear/LayerNorm/MLP intermediates plus $5 a s^{2} b$ for materialized attention scores and dropout masks.
+FlashAttention eliminates the $s \times s$ term and TP + SP shards the remainder to $\frac{34 s b h}{t}$: on an 80-layer 70B model ($h = 8{,}192, b = 1, s = 32{,}768, t = 8$), activations still consume $80 \times 34 \times 32{,}768 \times 8{,}192 / 8 = 85.0\text{ GiB}$ ($91.3\text{ GB}$)/GPU, which \textbf{selective activation checkpointing} (recomputing cheap LayerNorm/SwiGLU/attention ops) trims by 50–70\% for <5\% compute overhead.
+
+\subsection{At a glance: what each method saves and what it costs}\label{ch12:at-a-glance-what-each-method-saves-a}
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.15\linewidth}}
+\toprule
+\textbf{Method} & \textbf{What it saves (per GPU)} & \textbf{Communication cost (example, with denominator)} & \textbf{Where to place it} \\
+\midrule
+DP / ZeRO-1, 2 & (ZeRO) optimizer state and gradient copies & gradient all-reduce \texttt{2(N−1)/N · 2Ψ} B per GPU per step & Across nodes is possible (overlap is required) \\
+ZeRO-3 / FSDP & Shards the parameters too (7B on 8 GPUs: 112 → 14 × $10^{9}$ B per GPU) & About 1.5 times DP (3Ψ vs 2Ψ) & HYBRID\_SHARD shards inside a node \\
+TP (+ SP: sequence parallel, the partner technique that splits the activations outside the TP parts along the sequence) & Parameters and activations & 469.8 × $10^{6}$ B per GPU per layer per microbatch (t = 8, the setup above) & \textbf{Inside a node} (NVLink) \\
+PP & Parameters (split into stages) & Activation tensor between stages, plus the bubble \texttt{(p−1)/(m+p−1)} & Across nodes is possible \\
+CP & Activations of a long sequence & K and V about 101 × $10^{6}$ B per GPU per layer per microbatch (example) & NVLink first \\
+EP & Expert parameters & all-to-all about 117 × $10^{6}$ B per GPU, 4 times per layer per microbatch (example) & Consider node-limited routing \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{Fitting a 70B model onto 64 GPUs}\label{ch12:fitting-a-70b-model-onto-64-gpus}
+
+On 64 B300 GPUs (268.6 GiB/GPU vs.\ H100’s 80 × $10^{9}$ B = 74.5 GiB) under ZeRO-1, each GPU holds $\text{shard} = \frac{P}{\text{tp}\cdot\text{pp}}$ parameters and consumes $4\,\text{shard} + \frac{12\,\text{shard}}{\text{dp}} + M_{\text{act}}$ bytes (4 B BF16 weights+gradients, 12 B sharded FP32 optimizer, and $M_{\text{act}} = 20 \times 10^{9}\text{ B} = 18.6\text{ GiB}$ fixed activations; Practice~\ref{ch12:p07}).
+Choosing \texttt{(tp, pp, dp) = (8, 1, 8)} gives $\text{shard} = 8.75 \times 10^{9}$ and $(35 + 13.125 + 20) \times 10^{9}\text{ B} = 68.125 \times 10^{9}\text{ B}$ (63.4 GiB/GPU), fitting both B300 and H100; pure ZeRO-1 \texttt{(1, 1, 64)} leaves $\text{shard} = 70 \times 10^{9}$ unsharded at $(280 + 13.125 + 20) \times 10^{9}\text{ B} = 313.125 \times 10^{9}\text{ B}$ (291.6 GiB/GPU, simulator preset), overflowing both.
+Production layouts vary with architecture: DeepSeek-V3 pairs 16-way PP, 64-way EP across 8 nodes, and ZeRO-1 DP, while LLaMA-3 used 8-way TP, 16-way PP, and 128-way ZeRO-1 DP.
+
+\section{Overlapping communication and compute: the gain is the time you hide}\label{ch12:overlap}
+
+\subsection{Compute time: $6P$ and MFU (this chapter’s assumptions)}\label{ch12:compute-assumptions}
+
+Take P = 70 × $10^{9}$ parameters, T = $10^{6}$ tokens/step, W = 64 GPUs, and an assumed compute-only utilization $\text{MFU}_{\text{comp}} = 0.4$ (covering matrix math before communication or pipeline bubbles; whole-step utilization is $\text{MFU}_{\text{eff}} = \text{MFU}_{\text{comp}} \cdot \frac{t_{\text{comp}}}{t_{\text{step}}}$, section~\ref{ch12:lab}).
+Transformer training executes $\approx 6P$ FLOP/token ($2P$ forward + $4P$ backward), so backward accounts for 2/3 of compute—the window available to overlap gradient collectives:
+
+\begin{formula}
+$t_{\text{comp}} = \dfrac{6 \cdot P \cdot T}{W \cdot P_{\text{peak}} \cdot \text{MFU}}$ \; $|$ \; $t_{\text{bwd}} = \dfrac{2}{3}\,t_{\text{comp}}$ \; (assumption; $P = \text{params},\; T = \text{tokens\_per\_step},\; W = \text{GPUs}$)
+\end{formula}
+
+\begin{callout}{Where 6·P comes from, and what 40 \% MFU means}
+Per parameter $w$ and token $x$, forward executes one FMA ($y \leftarrow y + w \cdot x$, 2 FLOP $\Rightarrow 2P$/token), while backward computes input gradient $dx = w \cdot dy$ (2 FLOP) and weight gradient $dw = x \cdot dy$ (2 FLOP), totaling $2 + 4 = 6$ FLOP (2/6 forward, 4/6 = 2/3 backward, omitting sequence-quadratic attention terms).
+A 0.4 compute-only MFU reflects memory-bound and non-GEMM ops rather than 60 \% idle time, and excludes DP/TP waits added separately by the estimator; because $t_{\text{comp}} \propto 1/\text{MFU}$, raising MFU from 0.4 to 0.5 cuts $t_{\text{comp}}$ to 5.83 s on B300 (13.3 s on H100).
+\end{callout}
+
+With 6 × 70 × $10^{9}$ × $10^{6}$ = 4.2 × $10^{17}$ FLOP/step and B300’s 2,250 TFLOP/s/GPU dense BF16 peak (64 × 2,250 × $10^{12}$ × 0.4 = 5.76 × $10^{16}$ FLOP/s), t\textsubscript{comp} = \textbf{7.29 s} (versus 16.6 s at H100’s 989 TFLOP/s/GPU peak, denominator 2.53 × $10^{16}$ FLOP/s).
+Across 15 × $10^{12}$ tokens on LLaMA-3 70B (6 × 70 × $10^{9}$ = 4.2 × $10^{11}$ FLOP/token, 6.3 × $10^{24}$ FLOP total) on 4,096 GPUs at 45 \% MFU (typical 40 to 50 \% range), B300 finishes in ≈1.52 × $10^{6}$ s (17.6 days) versus ≈3.5 × $10^{6}$ s (40 days) on 4,096 H100s at 990 TFLOP/s/GPU (rounded from 989 in \emph{How to Scale Your Model}).
+
+\subsection{The FIFO model}\label{ch12:the-fifo-model}
+
+Backward emits gradient buckets every 10 ms across 4 buckets (ready at 10, 20, 30, 40 ms):
+\begin{itemize}
+\item \textbf{Case (a), 12 ms comm/bucket:} transfers finish at 22, 34, 46, and 58 ms—saving 30 ms over 40 + 48 = 88 ms serial, with 58 − 40 = 18 ms \textbf{exposed} after compute ends.
+\item \textbf{Case (b), 6 ms comm/bucket:} transfers finish at 16, 26, 36, and 46 ms (versus 64 ms serial), exposing only the final bucket’s 6 ms.
+\end{itemize}
+
+Because a single communication stream executes transfers in FIFO order, bucket $i$ starts at $\max(\text{ready}_i, \text{finish}_{i-1})$ and finishes at $\text{finish}_i = \max(\text{ready}_i,\, \text{finish}_{i-1}) + \text{comm}_i$ (Exercise ex12 problem 5):
+
+\begin{formula}
+$\text{finish}_{i} = \max(\text{ready}_{i},\, \text{finish}_{i-1}) + \text{comm}_{i}$ \; $|$ \; $\text{total time (overlapped)} = \max(T_{\text{comp}},\, \text{finish}_{\text{last}})$ \; $|$ \; $\text{serial} = T_{\text{comp}} + T_{\text{comm}}$
+\end{formula}
+
+When per-bucket communication exceeds per-bucket compute, the stream never idles after bucket 1, so total time equals $\text{ready}_1 + \sum_i \text{comm}_i$.
+
+\begin{callout}{Tracing the two-stream FIFO recurrence}
+Backward on the compute stream produces bucket $i$ at \texttt{ready\_i}, while the communication stream serializes transfers so bucket $i$ cannot launch until both \texttt{ready\_i} and \texttt{finish\_\{i−1\}} have passed:
+
+\begin{tablewrap}
+\begin{tabular}{lr>{\raggedright\arraybackslash}p{0.34\linewidth}l}
+\toprule
+\textbf{Bucket} & \textbf{ready (ms)} & \textbf{(a) 12 ms comm: start → end} & \textbf{(b) 6 ms comm: start → end} \\
+\midrule
+1 & 10 & max(10, 0) = 10 → 22 & 10 → 16 \\
+2 & 20 & max(20, 22) = 22 → 34 (pushed back by the earlier transfer) & max(20, 16) = 20 → 26 \\
+3 & 30 & max(30, 34) = 34 → 46 & 30 → 36 \\
+4 & 40 & max(40, 46) = 46 → \textbf{58} & 40 → \textbf{46} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In (a), communication lags compute so each transfer starts at $\text{finish}_{i-1}$ (58 − 40 = 18 ms exposed); in (b), the communication stream waits on compute so each transfer starts at $\text{ready}_i$ (46 − 40 = 6 ms exposed).
+\textbf{Common mistake:} Overlap never makes communication zero-cost—the final bucket finishes after backward ends and is always exposed.
+\end{callout}
+
+\dualfigureunnumbered{ch12-fifo-overlap}{Two-stream FIFO overlap across 4 backward buckets (10 ms compute each): Case (b) at 6 ms AllReduce/bucket hides buckets 1--3 behind backward compute for 46 ms total (6 ms exposed vs.\ 64 ms serial); Case (a) at 12 ms AllReduce/bucket finishes at 58 ms (18 ms exposed vs.\ 88 ms serial). The HTML edition animates the timeline.}
+
+\subsection{Why overlap is never complete in practice}\label{ch12:why-overlap-is-never-complete-in-pra}
+
+The 58 ms and 46 ms FIFO bounds are ideal ceilings because NCCL communication kernels share SMs and HBM/L2 bandwidth with compute kernels.
+DeepSeek-V3 faces a ≈1:1 compute-to-communication ratio without overlap, reserves 20 SMs (10 channels) exclusively for communication, and splits DualPipe chunks into four overlapped sub-blocks (attention, all-to-all dispatch, MLP, all-to-all combine) across forward and backward.
+In PyTorch DDP, \texttt{register\_post\_accumulate\_grad\_hook} triggers bucket all-reduce immediately upon gradient accumulation while \texttt{no\_sync()} suppresses syncs across intermediate microbatches; FSDP hides communication by prefetching the next layer’s all-gather during current compute.
+
+\begin{lstlisting}[language=Python,title={overlap\_fifo.py · overlap time calculation (plain Python, runs on any CPU)}]
+def overlap_times(compute, comm):
+    """compute[i], comm[i]: backward compute and communication time of bucket i. The communication stream is a FIFO."""
+    ready = finish = 0.0
+    for c, k in zip(compute, comm):
+        ready += c                              # time when gradient i is ready
+        finish = max(ready, finish) + k         # starts only after the earlier transfer ends
+    serial = sum(compute) + sum(comm)
+    return serial, max(sum(compute), finish)    # (serial, overlapped)
+
+print(overlap_times([10] * 4, [12] * 4))        # (88, 58.0)  communication is longer
+print(overlap_times([10] * 4, [6] * 4))         # (64, 46.0)  only the last bucket's communication is exposed
+\end{lstlisting}
+
+Here \texttt{ready += c} tracks cumulative sequential compute, \texttt{finish = max(ready, finish) + k} advances the FIFO communication stream, and \texttt{max(sum(compute), finish)} returns overlapped step time (40 + 48 = 88 vs.\ 58 ms for \texttt{[12]*4}; 40 + 24 = 64 vs.\ 46 ms for \texttt{[6]*4}).
+
+\begin{workedexample}{Suppressing intermediate collectives across $K = 4$ microbatches with \texttt{no\_sync()}}
+In a DDP job whose backward pass produces 4 buckets of $10\text{ ms}$ compute and $12\text{ ms}$ AllReduce each ($40\text{ ms}$ compute, $58\text{ ms}$ overlapped per synced backward from section~\ref{ch12:the-fifo-model}), compare total backward + gradient-sync time across $K = 4$ gradient-accumulation microbatches with and without \texttt{no\_sync()}.
+
+\textbf{Solution.} Synchronizing on every microbatch repeats the $58\text{ ms}$ FIFO schedule four times for $4 \times 58\text{ ms} = 232\text{ ms}$ ($72\text{ ms}$ total exposed communication).
+Wrapping microbatches $1\text{--}3$ in \texttt{no\_sync()} runs three pure-compute $40\text{ ms}$ backward passes and overlaps AllReduce only on microbatch 4, taking $3 \times 40\text{ ms} + 58\text{ ms} =$ \textbf{178 ms}—cutting exposed communication to $18\text{ ms}$ and saving $54\text{ ms}$ ($23.3\%$).
+\end{workedexample}
+
+\subsection{SM contention, copy engines, and fused GEMM + collective}\label{ch12:sm-contention-fusion}
+
+Standard NCCL kernels occupy 8 to 32 SMs and contend with concurrent GEMMs for SMs and L2, slowing GEMM by 10–25 \%; setting \texttt{CUDA\_DEVICE\_MAX\_CONNECTIONS=1} serializes hardware work-queue connections so collectives launch strictly ahead of dependent compute.
+Hardware \textbf{Copy Engines (CE)} run 0-SM DMA for point-to-point copies and AllGather, whereas ReduceScatter/AllReduce still need SM or NVSwitch SHARP arithmetic.
+In CuTe Python (\texttt{labs/ch12\_sm\_contention\_cute\_b300.py}), \texttt{cute.arch.smid()} reads each persistent CTA’s physical SM ID ($0..147$ on B300) to verify exact $K$-SM residency, while \texttt{cute.arch.clock64()} reads the 64-bit per-SM cycle counter to measure persistent spin duration across concurrent streams:
+
+\begin{lstlisting}[language=Python,title={sm\_contention\_cute.py · instrumenting SM stealing on a high-priority stream · full program: labs/ch12\_sm\_contention\_cute\_b300.py}]
+@cute.kernel
+def persistent_comm_cute_kernel(gSmid: cute.Tensor, gReady: cute.Tensor, gCycles: cute.Tensor, ...):
+    tidx, _, _ = cute.arch.thread_idx()
+    cta, _, _  = cute.arch.block_idx()
+    # Allocate 118.0 KiB dynamic SMEM (>50% of 228 KiB/SM) -> pins at most 1 CTA per physical SM
+    if tidx == 0:
+        gSmid[cta] = cute.arch.smid()                       # verify K distinct physical SMs
+        cute.arch.fence_acq_rel_gpu()
+        cute.arch.atomic_add(gReady.iterator, cutlass.Int32(1))
+    t0 = cute.arch.clock64()                                # 64-bit hardware cycle timestamp
+    while keep_spinning(...):                               # runs on torch.cuda.Stream(priority=-1)
+        ...
+    if tidx == 0:
+        gCycles[cta] = cute.arch.clock64() - t0
+\end{lstlisting}
+
+On our 148-SM B300 (\hyperref[ch12:b300-measured]{B300 measured results}), concurrent 0-SM Copy Engine pinned copies (\texttt{non\_blocking=True}) add virtually zero SM-stealing slowdown (+1.23\% on CuTe-paired \texttt{torch.mm} at $4096^{3}$ and +4.18\% at $8192^{3}$; 96.9–97.4 GB/s at +1.05\% and $-11.68\%$ clock/power drift in \texttt{labs/ch12\_sm\_contention\_b300.cu}).
+By contrast, pinning $K \in \{8, 16, 24, 32\}$ persistent CuTe Python CTAs (\texttt{Uniq smid = K/K}) slows $8192^{3}$ BF16 \texttt{torch.mm} (1,754.3 TFLOP/s standalone) by \textbf{+1.48\% to +34.39\%} from SM stealing alone and \textbf{+22.32\% to +43.67\%} when also streaming 220.1–870.5 GB/s through HBM (matching C++ \texttt{cublasGemmEx}’s \textbf{+6.8\% to +23.1\%} SM-only and \textbf{+23.7\% to +43.2\%} at 460–1,853 GB/s).
+Modern frameworks eliminate separate collective launches via \textbf{symmetric memory} (\texttt{torch.distributed.\_symmetric\_memory}) or \textbf{NVSHMEM}, fusing \textbf{GEMM + ReduceScatter} so completed output tiles write/reduce directly into peer symmetric buffers while other SMs compute subsequent tiles.
+
+\begin{workedexample}{Decomposing SM-stealing vs.\ L2/HBM contention on a 148-SM B300}
+On our 148-SM B300 (\texttt{labs/ch12\_sm\_contention\_b300.cu}), standalone $8192^{3}$ BF16 \texttt{cublasGemmEx} takes $0.6814\text{ ms}$, rising to $0.7858\text{ ms}$ when $K = 16$ SMs spin without memory traffic and to $0.8681\text{ ms}$ when those $16$ SMs also stream $939\text{--}1{,}125\text{ GB/s}$ through L2/HBM. Compare the pure SM-count scaling prediction against both measured slowdowns.
+
+\textbf{Solution.} Scaling purely by remaining SMs ($148 - 16 = 132$) predicts $0.6814 \times \frac{148}{132} = 0.7640\text{ ms}$ ($+12.12\%$), close to measured SM-only stealing at $0.7858\text{ ms}$ ($+15.32\%$, with $+3.20\%$ from CTA wave quantization).
+Adding L2/HBM ring traffic adds another $0.8681 - 0.7858 = 0.0823\text{ ms}$ of memory-system interference, pushing total GEMM slowdown to \textbf{$+27.40\%$}.
+\end{workedexample}
+
+\section{Inference systems: decode is memory-bound}\label{ch12:inference}
+
+LLM serving splits into compute-bound \textbf{prefill} (processing the full prompt in parallel to populate the past-token \textbf{KV cache} and emit the first token, governing \textbf{TTFT}) and memory-bandwidth-bound \textbf{decode} (generating one token per step while streaming all model weights and cached KV, like Chapter 1’s GEMV, governing \textbf{ITL}).
+
+\subsection{KV cache size, one token at a time}\label{ch12:kv-cache-size-one-token-at-a-time}
+
+Caching earlier tokens’ keys and values avoids recomputing them at every autoregressive step, requiring $M_{\text{KV}} = 2 \cdot \text{bytes} \cdot H \cdot K \cdot L \cdot T$ bytes (2 for K and V, head dim $H$, KV head count $K$, layers $L$, sequence length $T$—distinct from ZeRO’s $K$ and step-token count $T$).
+On OPT-13B (40 layers, head dim 128, 40 KV heads, BF16 = 2 B; PagedAttention paper, where weights take ≈65 \% of HBM and KV cache ≈30 \%), one token stores 2 × 2 B × 128 × 40 × 40 = 819,200 B = 800 KiB: a 2048-token request takes 819,200 B × 2048 = 1,677,721,600 B = 1.56 GiB (1.68 × $10^{9}$ B), while LLaMA 2-13B at T = 8192 takes 8192 × 40 × 128 × 40 × 2 × 2 B = 6,710,886,400 B = 6.25 GiB (6.71 × $10^{9}$ B).
+
+On one B300 with 268.6 GiB (288.4 × $10^{9}$ B) HBM, subtracting 24.2 GiB (26 × $10^{9}$ B) of 13B BF16 weights leaves 244.4 GiB (262.4 × $10^{9}$ B), fitting at most \textbf{156} concurrent 2048-token requests (versus 32 on an 80 GB = 74.5 GiB H100).
+Reading weights plus all 156 KV caches once sets a single-step HBM floor of \texttt{(26 × }$10^{9}$\texttt{ B + 156 × 1.6777 × }$10^{9}$\texttt{ B) ÷ 6,720.7 GB/s/GPU = 42.8 ms} at B300’s measured STREAM peak, or 36.0 ms at the 8 TB/s vendor spec (≈28 tokens/s/request = 1 ÷ 0.0360 s, ≈4,330 tokens/s total = 156 ÷ 0.0360 s; on an 80 GB H100 at 3.35 TB/s, 32 requests take 23.8 ms = 42 tokens/s/request and 1,345 tokens/s total).
+Decode attention at T = 1 sits near 1 FLOP/B, making decode strictly HBM-bandwidth-bound.
+
+\begin{callout}{Decode arithmetic intensity and GQA KV compression}
+Decoding 1 token on a 13B BF16 model executes 2 × 13 × $10^{9}$ = 26 GFLOP while reading 24.2 GiB (26 × $10^{9}$ B) of weights—an AI of 26 × $10^{9}$ FLOP ÷ (26 × $10^{9}$ B) = 1 FLOP/B, or just 1/263.5 = 0.38 \% of B300’s measured 263.5 FLOP/B ridge (1,770.6 TFLOP/s ÷ 6,720.7 GB/s; vendor ridge 2,250 × $10^{12}$ ÷ (8 × $10^{12}$) = 281.3 FLOP/B).
+Batching $N_{\text{req}}$ requests amortizes the weight read across $N_{\text{req}}$ tokens, lifting weight AI to $\text{AI} \approx N_{\text{req}}\;\text{FLOP/B}$, whereas per-request KV state is unshared and dominates both capacity and bandwidth.
+Each layer stores \texttt{2 (K and V) × KV heads × head\_dim × bytes} per token; \textbf{grouped-query attention (GQA)} shrinks KV heads from 64 to 8 (1/8th), cutting an 80-layer, head-dim 128 70B model’s KV cache to \texttt{2 × 8 × 128 × 2 B × 80 = 327,680 B = 320 KiB}/token.
+\end{callout}
+
+\subsection{PagedAttention: KV cache as operating system pages}\label{ch12:pagedattention-kv-cache-as-operating}
+
+Pre-allocating contiguous max-length KV buffers leaves only 20.4 to 38.2 \% holding active tokens due to internal fragmentation (unused reserved slots) and external fragmentation (unusable gaps between variable-length allocations).
+\textbf{PagedAttention} applies OS virtual-memory paging directly to KV tensors: each request’s logical KV sequence maps through a per-request \textbf{block table} (tracking physical block IDs and filled-slot counts) onto non-contiguous fixed-size physical KV blocks.
+
+\dualfigure{ch12-fig03}{The block table of PagedAttention.
+The logically contiguous KV cache sits in physically scattered blocks.
+The block table plays the same role as the page table of an operating system.}
+
+vLLM defaults to 16-token blocks (16 × 800 KiB = 12.5 MiB = 13.1 × $10^{6}$ B on OPT-13B)—large enough to coalesce GPU loads yet small enough to bound internal waste—and shares blocks across shared prompt prefixes and beam-search candidates via \textbf{copy-on-write}.
+Block sharing alone saves 6.1 to 9.8 \% (parallel sampling) and 37.6 to 55.2 \% (beam search) of KV memory on Alpaca, and 16.2 to 30.5 \% and 44.3 to 66.3 \% on ShareGPT, delivering 2 to 4× higher serving throughput than FasterTransformer and Orca.
+
+\begin{lstlisting}[language=Python,title={kv\_budget.py · KV cache size and decode floor on B300 (plain Python, runs on any CPU)}]
+def kv_bytes_per_token(layers, kv_heads, head_dim, bpe=2):
+    return 2 * bpe * kv_heads * head_dim * layers           # K and V: two tensors
+
+def decode_floor_ms(weight_bytes, kv_bytes_total, bw_tbs=6.7207):
+    return (weight_bytes + kv_bytes_total) / (bw_tbs * 1e12) * 1e3   # one step reads the weights and the KV once; 6.7207 TB/s = measured B300 HBM peak
+
+tok = kv_bytes_per_token(layers=40, kv_heads=40, head_dim=128)      # OPT-13B like: 2*2*40*128*40 = 819,200
+seq = 2048 * tok                                                     # 1,677,721,600 B = 1.56 GiB (1.68 GB)
+free = 288.4e9 - 26e9                                                # B300 device 275040 MiB = 288.4 GB, minus 13B bf16 weights (26 GB)
+n = int(free // seq)                                                 # 156
+print(tok, seq, n, decode_floor_ms(26e9, n * seq))                   # 819200 1677721600 156 42.81... ms
+\end{lstlisting}
+
+\begin{callout}{Fragmentation in numbers, and kv\_budget.py}
+At 40 generated tokens on OPT-13B (819,200 B/token), a 2048-slot static reservation wastes \texttt{2008 × 819,200 B = 1,644,953,600 B = 1.53 GiB}, whereas PagedAttention allocates \texttt{⌈40/16⌉ = 3} blocks (48 slots) and wastes only 8 trailing slots: \texttt{8 × 819,200 B = 6,553,600 B = 6.25 MiB} (≈251× less waste), growing one block at a time.
+\textbf{Common mistake:} PagedAttention targets memory capacity (enabling larger batches), while fused block-table gather kernels keep HBM bandwidth near contiguous speed.
+In \texttt{kv\_budget.py}, \texttt{2 * bpe * kv\_heads * head\_dim * layers} computes per-token K+V bytes, \texttt{free // seq} counts fitting requests, and \texttt{decode\_floor\_ms} divides single-pass weight + KV bytes by measured HBM bandwidth.
+\end{callout}
+
+\dualfigureunnumbered{ch12-paged-kv}{A request's logical KV blocks map through a block table to scattered physical blocks (block placement is schematic). At 40 tokens, 3 blocks of 16 slots hold the cache and 8 slots are wasted (6.25 MiB on OPT-13B), against 2008 wasted slots (1.53 GiB) for a 2048-slot static reservation. The HTML edition animates the growth.}
+
+\subsection{Continuous batching and splitting prefill from decode}\label{ch12:continuous-batching-and-splitting-pr}
+
+Static batching locks batch membership until the longest sequence finishes: if requests A, B, and C have 1, 4, and 2 tokens left, A’s slot idles after iteration 1 while waiting for B.
+\textbf{Continuous (iteration-level) batching} retires completed requests and admits queued requests (e.g., D) at every decode iteration boundary:
+
+\begin{callout}{Slot utilization: static vs.\ continuous (3 slots)}
+Across 4 iterations on 3 slots (\texttt{3 × 4 = 12} slot-steps), static batching produces only \texttt{1 + 4 + 2 = 7} tokens (\texttt{7/12 = 58.3 \%} utilization), whereas continuous batching immediately slots waiting requests D, E (2 tokens each), and F toward a 100 \% ceiling (bounded in practice by KV capacity and prefill stalls):
+
+\begin{tablewrap}
+\begin{tabular}{llll}
+\toprule
+\textbf{iteration} & \textbf{slot 1} & \textbf{slot 2} & \textbf{slot 3} \\
+\midrule
+1 & A (done) & B & C \\
+2 & D & B & C (done) \\
+3 & D (done) & B & E \\
+4 & F & B (done) & E (done) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+\end{callout}
+
+\dualfigureunnumbered{ch12-continuous-batching}{Three decode slots over four iterations. Static batching leaves the slots of finished requests idle (5 of 12 slot-steps; 7 hold a token); continuous batching admits D, E and F at iteration boundaries. The HTML edition animates the iterations.}
+
+Admitting a new request still requires sufficient KV memory and prefill compute: an unsplit 80 ms prefill inserted between 10 ms decode steps spikes \textbf{ITL} (inter-token latency) to ≈90 ms.
+\textbf{Chunked prefill} (Orca, Sarathi-Serve, vLLM) slices long prompts into smaller chunks (e.g., four 20 ms chunks) piggybacked onto active decode steps, trading slightly lower GEMM tile efficiency and longer \textbf{TTFT} (time to first token) for smooth ITL, while attending over prior chunks’ cached KV.
+
+\subsection{CUDA Graphs: the fix when many small kernels run}\label{ch12:cuda-graphs-the-fix-when-many-small-}
+
+Decode steps launch hundreds of microsecond-scale kernels where host CPU dispatch dominates execution time.
+In NVIDIA’s 2019 V100 (CUDA 10.1) microbenchmark, a 2.9 µs kernel took 9.6 µs with per-kernel sync, 3.8 µs launched asynchronously back-to-back, and 3.4 µs replayed inside \textbf{one CUDA Graph} (9.6 ms vs.\ 3.4 ms across 1000 kernels, after ≈400 µs instantiation and a ≈33 \% slower first replay).
+On our B300 (\texttt{labs/ch12\_inference\_and\_overlap\_b300.py}; \hyperref[ch12:b300-measured]{B300 measured results}), a 1,000-kernel 128 KiB BF16 chain drops from \textbf{16.43 µs/kernel} (16.43 ms, per-kernel sync) and \textbf{8.24 µs/kernel} (8.24 ms, async) to \textbf{1.29 µs/kernel} (1.29 ms, \textbf{6.37× faster} than async) under \texttt{CUDAGraph} replay, and an 8-layer GQA decode step (72 kernels, $B=1$) drops from 899.7 µs to \textbf{467.3 µs} (\textbf{1.93× faster}).
+
+Building on Chapter 10’s single-GPU graph capture, multi-GPU decode steps capture both custom CuTe Python kernels and \texttt{dist.all\_reduce} collectives into one \texttt{torch.cuda.CUDAGraph} on an explicit non-default \texttt{torch.cuda.Stream}.
+(Under the hood, \texttt{torch.cuda.graph} drives the CUDA Runtime \texttt{cudaStreamBeginCapture}, \texttt{cudaGraphInstantiate}, and \texttt{cudaGraphLaunch} lifecycle—which requires a non-default stream because legacy stream 0 cannot be captured.)
+
+\begin{lstlisting}[language=Python,title={graph\_decode\_cute.py · multi-GPU decode step (@cute.kernel + GEMM + all\_reduce) in a CUDAGraph · full program: labs/ch12\_symm\_mem\_and\_graph\_cute\_b300.py}]
+capture_stream = torch.cuda.Stream(device=dev)              # explicit non-default stream required for capture
+cu_stream = cuda_drv.CUstream(capture_stream.cuda_stream)
+compiled_norm = cute.compile(launch_decode_rmsnorm, mx, mw, my, cutlass.Int32(B), cutlass.Int32(H), cu_stream)
+
+def decode_step():
+    compiled_norm(mx, mw, my, cutlass.Int32(B), cutlass.Int32(H), cu_stream)  # CuTe Python RMSNorm
+    torch.mm(norm_y, proj_w, out=out_buf)                                     # BF16 projection
+    dist.all_reduce(out_buf, op=dist.ReduceOp.SUM)                            # NCCL 2.9+ graph-capturable TP sum
+
+# Warm up JIT caches & NCCL communicator buffers on capture_stream before recording
+with torch.cuda.stream(capture_stream):
+    for _ in range(3):
+        decode_step()
+torch.cuda.synchronize(dev)
+
+graph = torch.cuda.CUDAGraph()
+with torch.cuda.graph(graph, stream=capture_stream):        # records kernels + NCCL collective without executing
+    decode_step()
+
+for step in range(num_steps):
+    static_x.copy_(next_tokens[step])                       # mutate fixed-address input buffer in place
+    graph.replay()                                          # replays entire multi-kernel + collective DAG in 1 launch
+\end{lstlisting}
+
+\begin{callout}{Reading graph\_decode\_cute.py and break-even steps}
+\texttt{with torch.cuda.graph(graph, stream=capture\_stream):} records \texttt{compiled\_norm}, \texttt{torch.mm}, and \texttt{dist.all\_reduce} into \texttt{graph} without executing them and instantiates the hardware launch descriptors once.
+Because the instantiated graph bakes in \textbf{static pointer addresses and tensor shapes} (\texttt{mx = from\_dlpack(static\_x, ...)}), each decode step copies new tokens or page tables into \texttt{static\_x} in place (\texttt{static\_x.copy\_(...)}), and distinct batch buckets require distinct pre-captured graphs.
+On B300 (\texttt{labs/ch12\_symm\_mem\_and\_graph\_cute\_b300.py}, $B = 8, H = 4096$), \texttt{graph.replay()} cuts \texttt{decode\_step()} from \textbf{42.37 µs} (eager async) to \textbf{12.46 µs} (\textbf{3.40× faster}, $\max|\Delta| = 0.0$).
+Against V100’s 3.8 µs async baseline, saving \texttt{(3.8 − 3.4) µs × 1000 = 0.4 ms}/step repays 0.4 ms + 1.1 ms (33 \% of 3.4 ms) in \texttt{(0.4 + 1.1) ms ÷ 0.4 ms ≈ 4} steps; on B300, saving $8.237 - 1.293 = 6.944$ ms/step repays 9.38 ms capture + 0.29 ms first-replay overhead in \textbf{1.4 steps (2 steps)}, and in \textbf{2.7 steps (3 steps)} on the 8-layer GQA stack.
+\textbf{Common mistake:} CUDA Graphs eliminate CPU launch overhead only; per-kernel GPU execution is unchanged.
+\end{callout}
+
+NCCL supports graph capture starting in version 2.9 / CUDA 11.3 (requiring one GPU per process to avoid multi-GPU single-process capture deadlocks).
+vLLM’s v1 engine exposes five capture modes (defaulting to \texttt{FULL\_AND\_PIECEWISE} when piecewise compilation is enabled, or \texttt{NONE} otherwise):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{vLLM mode} & \textbf{What is captured as a graph} \\
+\midrule
+\texttt{NONE} & No graph. Every kernel runs eagerly, one launch at a time. \\
+\texttt{PIECEWISE} & The model is split into pieces, and each piece gets its own graph. Operations that cannot be captured, such as attention, stay eager. \\
+\texttt{FULL} & One whole step is captured as one graph. \\
+\texttt{FULL\_DECODE\_ONLY} & Only a uniform decode batch (every request makes one token) is captured as a full graph. Other batches run without a graph. \\
+\texttt{FULL\_AND\_PIECEWISE} & A uniform decode batch gets a full graph. The rest is captured piece by piece. Operations that cannot be captured, such as attention, stay eager. \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection{Speculative decoding, chunked prefill, prefix caching, and FP8/NVFP4 KV cache}\label{ch12:speculative-chunked-fp8kv}
+
+At batch size 1, streaming 70B FP8 weights (70 GB = 65.2 GiB; decimal $70 \times 10^{9}\text{ B}$) from B300 HBM3e (8 TB/s) takes 8.75 ms/token while Tensor Cores idle.
+\textbf{Speculative decoding} uses a small \textbf{draft model} (or multi-token head) to propose \texttt{k} tokens and verifies all \texttt{k + 1} positions in one target forward pass—reading target weights once—yielding exact target distributions via rejection sampling at 2× to 3× higher tokens/s:
+
+\begin{formula}
+$E[\text{accepted tokens}] \approx \dfrac{1 - \alpha^{k+1}}{1 - \alpha}$ \; (for $\alpha = \text{accept\_rate} < 1$); \; for $\alpha = 0.8,\; k = 4 \;\rightarrow\;$ \textbf{3.36 tokens per pass}
+\end{formula}
+
+Three complementary techniques maximize serving throughput and capacity on B300:
+\begin{itemize}
+\item \textbf{Chunked prefill} slices long prompts (e.g., a 200 ms, 32,768-token prompt into 512- or 2,048-token chunks) and co-schedules one chunk with active decode tokens to prevent head-of-line ITL spikes while saturating Tensor Cores.
+\item \textbf{Prefix caching} hashes KV blocks by token prefix so shared system prompts or few-shot contexts (e.g., 4,096 tokens) reuse physical HBM blocks and skip redundant prefill compute.
+\item \textbf{FP8 / NVFP4 KV cache quantization} shrinks KV state from 2 B (BF16) to 1 B (FP8, 2× capacity and half decode KV bandwidth) or 0.5 B + block scales (NVFP4, ≈4× capacity); \texttt{labs/ch12\_inference\_and\_overlap\_b300.py} (\hyperref[ch12:b300-measured]{B300 measured results}) benchmarks shuffled PagedAttention (pages 16, 64, 128 across FlashInfer \texttt{cute-dsl} and Triton Split-K) and FP8 KV decode on Llama-3-70B GQA.
+\end{itemize}
+
+\begin{practice}{4}{Speculative decoding and FP8 KV cache on B300}
+\label{ch12:p10}
+
+You serve a 70B FP8 model on a single NVIDIA B300 GPU (288 GiB HBM3e, \texttt{8 TB/s} memory bandwidth).
+Model weights use \texttt{70 GiB}, and runtime overhead reserves \texttt{18 GiB}, leaving \texttt{200 GiB} for KV cache.
+The model has 80 layers, \texttt{num\_kv\_heads = 8}, \texttt{head\_dim = 128}, and average context length is \texttt{8,192} tokens.
+
+\textbf{(a)} Calculate the KV cache size per request in BF16 (2 bytes/element) and in FP8 (1 byte/element).
+What is the maximum concurrent batch size in each precision?
+
+\textbf{(b)} For batch size 1, compute the ideal memory-bound decode time per token for the 70B FP8 target model (ignoring KV read for 1 request).
+
+\textbf{(c)} Now add a 3B FP8 draft model that proposes \texttt{k = 4} tokens per step with acceptance rate \texttt{$\alpha$ = 0.8}.
+Assume drafting 4 tokens takes \texttt{4 × 0.45 ms = 1.80 ms} total and verifying all 5 tokens on the 70B target model takes \texttt{9.50 ms}.
+Compute the expected accepted tokens per step, effective ms/token, and speedup over standard decode.
+
+\begin{solution}
+\textbf{(a)} One token’s KV cache across 80 layers in BF16 is \texttt{80 × 2 (K, V) × 8 × 128 × 2 B = 327,680 B = 320 KiB}.
+For \texttt{8,192} tokens, one request needs \texttt{8,192 × 320 KiB = 2,621,440 KiB = 2.5 GiB} in BF16.
+
+In FP8 (1 byte/element), each request needs half as much: \texttt{1.25 GiB}.
+With \texttt{200 GiB} available, max batch size is \texttt{200 / 2.5 = 80 requests} in BF16 and \texttt{200 / 1.25 = 160 requests} in FP8.
+
+\textbf{(b)} Reading \texttt{70 GB} of FP8 weights at \texttt{8 TB/s} takes \texttt{70 × }$10^{9}$\texttt{ B ÷ (8 × }$10^{12}$\texttt{ B/s) = }\texttt{8.75 ms/token} (about 114 tokens/s).
+
+\textbf{(c)} Expected accepted tokens per step (including the bonus token) = \texttt{(1 − 0.8}$^{5}$\texttt{) / (1 − 0.8) = (1 − 0.32768) / 0.2 = 3.36 tokens}.
+
+Total step time = \texttt{1.80 ms + 9.50 ms = 11.30 ms}.
+Effective latency = \texttt{11.30 ms / 3.36 = 3.36 ms/token} (297 tokens/s).
+Speedup over standard decode = \texttt{8.75 / 3.36 = 2.60×}.
+
+\end{solution}
+\end{practice}
+
+\section{Interactive lab: comm-compute overlap and a parallelism memory and bandwidth estimator}\label{ch12:lab}
+
+The estimator below evaluates sections~\ref{ch12:memory} and~\ref{ch12:overlap}’s equations—per-GPU memory, collective bytes and time, pipeline bubble, and serial vs.\ overlapped step time—from model dimensions, parallelism degrees ($W$ total GPUs, \texttt{tp}, \texttt{pp}, and ZeRO stage 0–3), and link speeds.
+Defaults match our B300 planning constants: 720 GB/s/GPU NVLink (900 GB/s unidirectional × 0.8 from 1.8 TB/s bidirectional), 40 GB/s/GPU InfiniBand, 2250 TFLOP/s/GPU dense BF16 peak, and 0.4 compute utilization (inputs in GiB; integer $W$, \texttt{tp}, \texttt{pp}, $L$, and bucket count; utilization in $(0, 1]$; activations $\ge 0$ GiB).
+Built-in presets reproduce the chapter’s 68.125 × $10^{9}$ B (63.4 GiB)/GPU 70B layout and 4.86 ms 720 GB/s ring all-reduce.
+
+\textbf{Equations evaluated by the lab:}
+\begin{itemize}
+\item \textbf{Sharding \& memory:} $\text{shard} = \frac{P}{\text{tp}\cdot\text{pp}}$ and $\text{dp} = \frac{W}{\text{tp}\cdot\text{pp}}$; 16 B/parameter (2 B weights + 2 B gradients + 12 B optimizer) plus activations, dividing optimizer (ZeRO-1), +gradients (ZeRO-2), and +weights (ZeRO-3) by $\text{dp}$.
+\item \textbf{DP collectives \& FIFO overlap:} DP moves $\frac{2(\text{dp}-1)}{\text{dp}} \cdot 2\,\text{shard}$ bytes/step ($1.5\times$ for ZeRO-3, counting one forward all-gather, one backward all-gather, and one reduce-scatter without per-microbatch accumulation repeats).
+Across gradient buckets (section~\ref{ch12:the-fifo-model}), DDP (ZeRO-0) overlaps the full all-reduce with backward, whereas ZeRO-1/2 overlap only the $\frac{\text{dp}-1}{\text{dp}} \cdot 2\,\text{shard}$ reduce-scatter half and leave the post-optimizer parameter all-gather fully exposed (section~\ref{ch12:dp-zero-and-fsdp-from-copies-to-shar}, Practice~\ref{ch12:p07}).
+\item \textbf{TP, PP, \& compute:} TP sends $\frac{L}{\text{pp}} \cdot m \cdot 4 \cdot \frac{2(\text{tp}-1)}{\text{tp}} \cdot 2 s b h\text{ B}$ (over NVLink for $\text{tp} \le 8$ and InfiniBand for $\text{tp} > 8$, assuming 8 GPUs/node); PP bubble fraction is $\frac{\text{pp}-1}{m + \text{pp} - 1}$ of total time; compute time is $t_{\text{comp}} = \frac{6 P T}{W \cdot P_{\text{peak}} \cdot \text{MFU}}$ ($2/3$ backward, section~\ref{ch12:compute-assumptions}), using continuous $m = \frac{T}{\text{dp}\cdot s \cdot b}$ (e.g., 122.07; real runs require an integer multiple of $\text{pp}$).
+\end{itemize}
+
+\duallab{ch12-fig04}{Parallelism estimator (arithmetic model · change the assumed values as inputs)}
+
+\section{Self-check}\label{ch12:quiz}
+
+\begin{quiz}{Q1.
+How many bytes does each GPU send in a ring all-reduce of a 2 × $10^{9}$ B gradient across N = 8 GPUs?}
+\correct{3.5 × $10^{9}$ B/GPU}{Ring all-reduce sends $2(N-1)/N \cdot S = 2 \times 7/8 \times 2 \times 10^{9}\text{ B} = 3.5 \times 10^{9}\text{ B}$/GPU across 7 reduce-scatter steps and 7 all-gather steps of $S/N = 0.25 \times 10^{9}\text{ B}$ each.}
+\incorrect{2 × $10^{9}$ B/GPU}{2 × $10^{9}$ B is the message size $S$; reduce-scatter and all-gather each send $(N-1)/N \cdot S$, approaching $2S$ total.}
+\incorrect{16 × $10^{9}$ B/GPU}{16 × $10^{9}$ B ($N \times S$) is naive all-to-everybody broadcast; ring chunking makes per-GPU volume nearly independent of $N$.}
+\end{quiz}
+
+\begin{quiz}{Q2.
+In an 80-layer model, why is putting TP outside the node (on InfiniBand) such a severe bottleneck?
+(TP sends 448 MiB, or 469.8 × $10^{6}$ B, per GPU per layer per microbatch.
+Assume NVLink is 720 GB/s/GPU and InfiniBand is 40 GB/s/GPU.)}
+\incorrect{Communication happens only once, so the delay is large}{TP communicates 4 all-reduces in every layer across all 80 layers and microbatches.}
+\correct{Communication in every layer runs on a link 18 times slower}{Four all-reduces per layer compound across 80 layers: 11.7 ms × 80 ≈ 0.94 s/microbatch on IB vs.\ 0.65 ms × 80 ≈ 52 ms on NVLink, which is why Megatron (2021) and the Playbook keep TP $\le 8$ intra-node.}
+\incorrect{A larger TP makes memory grow}{Higher TP shrinks per-GPU shards; communication latency/bandwidth, not memory, is the bottleneck.}
+\end{quiz}
+
+\begin{quiz}{Q3.
+A 7B model, DP = 8, activation not counted.
+What changes in memory per GPU and in communication with ZeRO-3 (FSDP)?}
+\correct{13.0 GiB (14 × $10^{9}$ B), about 1.5 times the communication}{With $\Psi = 7 \times 10^{9}$, $(2\Psi + 2\Psi + 12\Psi)\text{ B} / 8 = 112 \times 10^{9}\text{ B} / 8 = 14 \times 10^{9}\text{ B} = 13.0\text{ GiB}$/GPU, while forward and backward parameter all-gathers raise communication ≈50 \% ($3\Psi$ vs.\ $2\Psi$).}
+\incorrect{35.9 GiB (38.5 × $10^{9}$ B), same communication}{38.5 × $10^{9}$ B (35.9 GiB) is ZeRO-1 (optimizer sharding only); ZeRO-3 shards gradients and weights too.}
+\incorrect{13.0 GiB (14 × $10^{9}$ B), and the communication also goes down}{Sharding weights requires all-gathering them in forward and backward, trading lower memory for higher communication.}
+\end{quiz}
+
+\begin{quiz}{Q4.
+In a pipeline with p = 8 stages and m = 32 microbatches, what fraction of the total time is idle?
+(Do not confuse it with the ratio to the ideal time, (p−1)/m.)}
+\correct{About 0.179}{Total-time bubble share is $(p-1)/(m+p-1) = 7/39 \approx 0.179$ (versus ideal-time ratio $(p-1)/m = 7/32 \approx 0.219$); reaching $\le 5\%$ requires $m \ge 133$.}
+\incorrect{About 0.219}{0.219 divides $(p-1)/m$ by ideal compute $m(t_f+t_b)$ rather than total time $(m+p-1)(t_f+t_b)$.}
+\incorrect{7}{$p - 1 = 7$ is the unnormalized bubble slot count, missing denominator $m + p - 1$.}
+\end{quiz}
+
+\begin{quiz}{Q5.
+Four communication buckets (12 ms each) overlap four backward compute buckets (10 ms each).
+What is the total time?
+(FIFO communication stream)}
+\incorrect{88 ms}{88 ms is the unoverlapped serial sum (40 + 48).}
+\correct{58 ms}{Buckets ready at 10, 20, 30, 40 ms finish on the FIFO stream at 22, 34, 46, and 58 ms, leaving $58 - 40 = 18\text{ ms}$ exposed.}
+\incorrect{40 ms}{40 ms assumes zero exposed communication, impossible when 12 ms transfers exceed 10 ms compute slices (and the final bucket is always exposed).}
+\end{quiz}
+
+\begin{quiz}{Q6.
+Serve a 13B BF16 model (819,200 B of KV cache per token) on one B300 GPU (268.6 GiB of HBM).
+After the 26 × $10^{9}$ B (24.2 GiB) of weights, how many requests of 2048 tokens can run at the same time?
+(Assume no overhead.)}
+\correct{About 156 requests}{Free HBM is $268.6 - 24.2 = 244.4\text{ GiB}$ (weights 26e9 B = 24.2 GiB); at 819,200 B × 2048 = 1,677,721,600 B = 1.5625 GiB/request, $244.4 / 1.5625 = 156.4 \Rightarrow 156$ requests (PagedAttention reclaims the 62 to 80 \% fragmentation waste of contiguous reservations).}
+\incorrect{About 171 requests}{$268.6 / 1.5625 = 171$ omits the resident 24.2 GiB weights.}
+\incorrect{Hundreds of requests}{200 to 500 requests would limit each to $\le 244.4 / 200 = 1.22\text{ GiB}$, below 1.5625 GiB.}
+\end{quiz}
+
+\begin{quiz}{Q7.
+Which cost does a CUDA Graph cut the most in a decode step?}
+\incorrect{Bytes read from HBM}{Captured kernels read identical HBM bytes.}
+\correct{CPU kernel launch overhead}{One graph launch replaces hundreds of CPU launches; on V100 (2019), per-kernel time dropped from 9.6 µs to 3.4 µs (2.9 µs GPU execution, cutting launch overhead from 6.7 µs to 0.5 µs).}
+\incorrect{Bytes sent in an NCCL all-reduce}{Graph capture (NCCL 2.9+) leaves collective byte volume unchanged.}
+\end{quiz}
+
+\section{Drills and exercises}\label{ch12:drills}
+
+Walk through the interactive lab presets and parameter sweeps before tackling the automated drills:
+\begin{enumerate}
+\item Load presets “7B / 8 GPU ZeRO-1” (38.5 × $10^{9}$ B/GPU = 35.9 GiB) and “70B (tp 8, pp 1, dp 8)” (68.125 × $10^{9}$ B/GPU = 63.4 GiB).
+\item Sweep ZeRO stages (memory vs.\ DP traffic), raise \texttt{tp} to 16 (cross-node IB penalty), and vary bucket count + DP link to locate zero-excess exposure.
+\item Work the integrative \hyperref[ch12:practice]{practice problems}, then populate Capstone 3’s sizing table (\xref{ch12:capstone}{Chapter 17, section 12}).
+\end{enumerate}
+
+\begin{lstlisting}[language=bash,title={Commands, from the book root}]
+# Lab (pure Python, runs on a CPU)
+python labs/ch12_parallelism_estimator.py
+
+# Exercise tests (check the hand-calculated answers)
+python -m pytest -q exercises/test_part2.py -k ex12
+\end{lstlisting}
+
+\begin{callout}{Reading the lab output}
+\texttt{python labs/ch12\_parallelism\_estimator.py} uses exact Llama-3-70B dimensions (70.55B parameters, formula-derived activations of 22.8 × $10^{9}$ B/GPU = 21.2 GiB) and prints 71.3 × $10^{9}$ B/GPU (66.4 GiB) at ZeRO-1 (\texttt{tp=8, dp=8}), whereas section~\ref{ch12:fitting-a-70b-model-onto-64-gpus} and the web estimator use 70B parameters + fixed 20 × $10^{9}$ B/GPU (18.6 GiB) activations for 68.125 × $10^{9}$ B (63.4 GiB) from the identical equations.
+\end{callout}
+
+\textbf{Companion files:} \texttt{labs/ch12\_parallelism\_estimator.py} (pure-Python CPU link/ZeRO/ring/FIFO/MoE oracle), \texttt{labs/ch12\_symm\_mem\_and\_graph\_cute\_b300.py} and \texttt{labs/ch12\_sm\_contention\_cute\_b300.py} (CuTe Python B300 verification programs, plus retained C/PyTorch companions \texttt{labs/ch12\_*\_b300.*}), and this chapter’s seven automated exercises covering ZeRO sizing, ring/TP/PP/EP/CP volumes, FIFO overlap, and 64-GPU 70B layout search (\texttt{exercises.html}, \texttt{ex12\_parallelism\_sizing.md}, reference solution module).
+
+\subsection*{Measured on NVIDIA B300 (one GPU)}\label{ch12:b300-measured}
+
+\begin{callout}{B300 verification environment}
+NVIDIA B300 SXM6 (compute capability 10.3, sm\_103a), 148 SMs, 275040 MiB (268.6 GiB) HBM3e; Driver 580.178.04; CUDA 13.4 (\texttt{nvcc} 13.4.92, \texttt{-arch=sm\_103a}); PyTorch 2.13.0+cu130 (cuDNN 9.20, NCCL 2.29.7); Triton 3.7.1; NVSHMEM 3.4.5 (pip); nccl-tests 2.18.3; \texttt{nvidia-cutlass-dsl} 4.8.0 / 4.9.0; Python 3.13.5, gcc 11.4.0, Ubuntu 22.04.5, Nsight Compute 2025.3.1.0.
+\end{callout}
+
+Multi-rank programs below ran across processes sharing a single B300 GPU to verify numerical correctness and API constraints rather than physical multi-GPU link speed:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.21\linewidth}ll>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+\textbf{Program (lab file)} & \textbf{Backend} & \textbf{Ranks on one GPU} & \textbf{Check} & \textbf{Result} \\
+\midrule
+CuTe Python symm-mem + graph, \texttt{ch12\_symm\_mem\_and\_graph\_cute\_b300.py} & NCCL + \texttt{\_symmetric\_memory} + CuTe 4.9.0 & 1 & 256 MiB all-reduce + group, 4 MiB \texttt{@cute.kernel} ring-put, \texttt{CUDAGraph} decode & PASS; ring-put 0.0163 ms (257.3 GB/s); graph 42.37 $\to$ 12.46 µs (\textbf{3.40×}) \\
+CuTe Python SM contention, \texttt{ch12\_sm\_contention\_cute\_b300.py} & PyTorch + CuTe 4.9.0 & 1 & \texttt{arch.smid()} $K/K$ residency + \texttt{clock64()} vs CE DMA \& \texttt{torch.mm} & PASS; CE +1.23\%/+4.18\%; $K=32$ SM+HBM +44.24\%/+43.67\% \\
+NCCL C, \texttt{ch12\_nccl\_allreduce\_b300.cu} & NCCL 2.29.7 & 1 & all-reduce, group and graph replay: max error 0 & PASS \\
+NCCL C, same program & NCCL 2.29.7 & 4 & communicator start-up & Refused: duplicate GPU \\
+NVSHMEM ring, \texttt{ch12\_nvshmem\_ring\_b300.cu} & NVSHMEM 3.4.5 & 1 PE & received from PE 0, max error 0 & PASS \\
+NVSHMEM ring, same program & NVSHMEM 3.4.5 & 4 PEs & multicast (NVLS) setup & Failed at setup \\
+DDP, \texttt{ch12\_ddp\_fsdp\_b300.py ddp} & gloo & 4 & max difference from the single-GPU reference & PASS, 2.445e-07 \\
+DDP, same program & NCCL & 1 & same check & PASS, 0.000e+00 \\
+FSDP, same program & NCCL & 1 & same check (one shard) & PASS, 0.000e+00 \\
+FSDP, same program & gloo & 4 & sharding across ranks & Crashed, exit −11 \\
+all-reduce benchmark, same program & gloo & 4 & every element equals N(N+1)/2 & PASS; 16,000,000 B row: 11662 µs \\
+Desync demo, \texttt{ch12\_desync\_b300.py} & gloo & 4 & fixed and bug modes & fixed PASS; bug stops on timeout (Practice~\ref{ch12:p06}, Exercise ex12 Practice 6) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Run commands for the primary CuTe Python / PyTorch labs (followed by the retained C/NVSHMEM diagnostic runs that expose low-level \texttt{NCCL WARN Duplicate GPU} and \texttt{cuMulticastAddDevice} driver checks when multiple processes share one GPU; \texttt{\$T} = temp dir, \texttt{\$NCCL}/\texttt{\$NV} = \texttt{nvidia-nccl-cu13}/\texttt{nvidia-nvshmem-cu13} paths):
+
+\begin{lstlisting}[language=bash,title={Build and run commands (B300, sm\_103a)}]
+# Primary CuTe Python labs: collectives + _symmetric_memory ring-put + CUDAGraph decode, and SM contention
+torchrun --standalone --nproc_per_node=1 labs/ch12_symm_mem_and_graph_cute_b300.py
+python labs/ch12_sm_contention_cute_b300.py
+
+# NCCL C program (one rank per GPU; a multi-rank NCCL run needs one GPU per rank)
+nvcc -O2 -arch=sm_103a -I$NCCL/include labs/ch12_nccl_allreduce_b300.cu -o build/ch12_nccl_allreduce -L$NCCL/lib -l:libnccl.so.2
+./build/ch12_nccl_allreduce 0 1 $T/u1.bin
+
+# NVSHMEM ring program
+nvcc -O2 -rdc=true -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK -arch=sm_103a -I$NV/include labs/ch12_nvshmem_ring_b300.cu -o build/ch12_nvshmem_ring -L$NV/lib -l:libnvshmem_host.so.3 -lnvshmem_device -lcuda
+NVSHMEM_BOOTSTRAP=UID ./build/ch12_nvshmem_ring 0 1 $T/n1.bin
+
+# PyTorch lab: DDP, FSDP, all-reduce benchmark (NCCL by default, gloo with DIST_BACKEND=gloo)
+torchrun --standalone --nproc_per_node=1 labs/ch12_ddp_fsdp_b300.py ddp
+env DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch12_ddp_fsdp_b300.py allreduce
+\end{lstlisting}
+
+\begin{lstlisting}[title={NCCL C program · 1 rank · labs/ch12\_nccl\_allreduce\_b300.cu}]
+$ ./build/ch12_nccl_allreduce 0 1 $T/u1.bin
+rank 0/1 gpu 0: allreduce fp32 256 MiB max|err|=0.0e+00; group(2 collectives) max|err|=0.0e+00; graph-captured kernel+allreduce bf16 max|err|=0.0e+00 -> PASS
+rank 0 timing: allreduce fp32 256 MiB/rank x1 ranks: median 0.088 ms [min 0.087, max 0.090] -> algbw 3043.8 GB/s, busbw 0.0 GB/s (busbw = 2(N-1)/N*S/t)
+[exit=0]
+\end{lstlisting}
+
+At $N = 1$, 0.088 ms reflects kernel launch overhead only and \texttt{busbw} is 0 by definition.
+
+\begin{lstlisting}[title={NCCL C program · 4 ranks on the same GPU · labs/ch12\_nccl\_allreduce\_b300.cu}]
+$ for r in 0 1 2 3; do ./build/ch12_nccl_allreduce $r 4 $T/u4.bin & done; wait
+NCCL WARN Duplicate GPU detected : rank 1 and rank 0 both on CUDA device 9a000
+NCCL error invalid usage (run with NCCL_DEBUG=WARN for details) at ../labs/ch12_nccl_allreduce_b300.cu:40
+(ranks 2 and 3 print the same error)
+\end{lstlisting}
+
+NCCL requires dedicated GPUs per rank ($\ge 2$ GPUs for multi-rank runs).
+
+\begin{lstlisting}[title={NVSHMEM ring program · 1 PE · labs/ch12\_nvshmem\_ring\_b300.cu}]
+$ NVSHMEM_BOOTSTRAP=UID ./build/ch12_nvshmem_ring 0 1 $T/n1.bin
+PE 0/1 gpu 0: received from PE 0, max|err| = 0.000e+00 -> PASS | ring_put+barrier n=1048576 floats (4.0 MiB sent per PE): median 0.021 ms [min 0.020, max 0.041] -> 198.3 GB/s per PE
+[exit=0]
+\end{lstlisting}
+
+\begin{lstlisting}[title={NVSHMEM ring program · 4 PEs on the same GPU · labs/ch12\_nvshmem\_ring\_b300.cu}]
+$ for r in 0 1 2 3; do NVSHMEM_BOOTSTRAP=UID ./build/ch12_nvshmem_ring $r 4 $T/n4.bin & done; wait
+team_internal_nvls.cpp:174: non-zero status: 999 cuMulticastAddDevice failed
+team_internal.cpp:841: non-zero status: 7 NVLS resource initialization failed for team ID: 0
+(the same lines repeat for the other PEs, and the ring never runs)
+\end{lstlisting}
+
+NVLS multicast initialization likewise rejects multiple PEs sharing one GPU.
+
+\begin{lstlisting}[title={DDP · 4 gloo ranks on the same GPU · labs/ch12\_ddp\_fsdp\_b300.py ddp}]
+$ env DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch12_ddp_fsdp_b300.py ddp
+[rank 0/4] DDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 2.445e-07 -> PASS; step ms median 107.22 [min 102.83, max 172.46] (steps 2..5)
+(ranks 1 to 3 print the same check)
+[exit=0]
+\end{lstlisting}
+
+(Host-side gloo staging explains the ≈107 ms step time.)
+
+\begin{lstlisting}[title={DDP · 1 rank, NCCL · labs/ch12\_ddp\_fsdp\_b300.py ddp}]
+$ torchrun --standalone --nproc_per_node=1 labs/ch12_ddp_fsdp_b300.py ddp
+[rank 0/1] DDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 0.000e+00 -> PASS; step ms median 2.44 [min 2.29, max 3.78] (steps 2..5)
+[exit=0]
+\end{lstlisting}
+
+\begin{lstlisting}[title={FSDP · 1 rank, NCCL · labs/ch12\_ddp\_fsdp\_b300.py fsdp}]
+$ torchrun --standalone --nproc_per_node=1 labs/ch12_ddp_fsdp_b300.py fsdp
+[rank 0/1] FSDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 0.000e+00 -> PASS; step ms median 5.50 [min 5.47, max 5.81] (steps 2..5)
+[exit=0]
+\end{lstlisting}
+
+\begin{lstlisting}[title={FSDP · 4 gloo ranks on the same GPU · labs/ch12\_ddp\_fsdp\_b300.py fsdp}]
+$ env DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch12_ddp_fsdp_b300.py fsdp
+E1207 05:27:09 torch/distributed/elastic/multiprocessing/api.py:1002] failed (exitcode: -11) local_rank: 3 of binary: python
+\end{lstlisting}
+
+Single-rank NCCL FSDP passes trivially (0.000e+00), whereas 4-rank gloo FSDP on one GPU segfaults (exit −11; multi-rank sharding requires $\ge 2$ GPUs).
+
+\begin{lstlisting}[title={all-reduce benchmark · 4 gloo ranks, FP32 sum · labs/ch12\_ddp\_fsdp\_b300.py allreduce}]
+$ env DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch12_ddp_fsdp_b300.py allreduce
+      size   median us    min us    max us  algbw GB/s  busbw GB/s
+  16000000     11662.0   10553.5   14697.0        1.37        2.06
+result check (every element == N(N+1)/2): PASS
+\end{lstlisting}
+
+(Host-staged gloo row derived in section~\ref{ch12:algbw-and-busbw-making-the-numbers-c}; Practice~\ref{ch12:p06} shows \texttt{ch12\_desync\_b300.py}.)
+
+\subsubsection*{Single-GPU inference and overlap ground truth: B300 CUDA Graphs, PagedAttention GQA, and SM contention}
+
+Single-GPU B300 benchmarks (\texttt{labs/ch12\_evidence/raw/}) directly measure sections~\ref{ch12:sm-contention-fusion} and~\ref{ch12:inference}: \texttt{labs/ch12\_inference\_and\_overlap\_b300.py} tests CUDA Graph replay (Part 1) and Llama-3-70B GQA PagedAttention + FP8 KV decode (Part 2; \texttt{flashinfer} 0.7.6.post1 \texttt{cute-dsl}, \texttt{nvidia-cutlass-dsl} 4.9.0, Triton 3.7.1, PyTorch 2.13.0+cu130), while \texttt{labs/ch12\_sm\_contention\_b300.cu} (\texttt{nvcc} 13.4.92) contrasts SM-stealing collectives against 0-SM Copy-Engine DMA:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.28\linewidth}rrrrr}
+\toprule
+\textbf{B300 workload (kernels/step)} & \textbf{Eager sync (µs)} & \textbf{Eager async (µs)} & \textbf{Graph replay (µs)} & \textbf{Async / graph} & \textbf{Capture + break-even} \\
+\midrule
+BF16 elementwise chain (200 kernels, 128 KiB) & 3,311.5 (16.56/k) & 1,659.7 (8.30/k) & 225.5 (1.13/k) & \textbf{7.36×} & 1,730.7 µs (2 steps) \\
+BF16 elementwise chain (1,000 kernels, 128 KiB) & 16,427.1 (16.43/k) & 8,236.9 (8.24/k) & 1,292.6 (1.29/k) & \textbf{6.37×} & 9,378.4 µs (2 steps) \\
+8-layer GQA decode ($B=1$, 72 kernels) & 1,890.8 (26.26/k) & 899.7 (12.50/k) & 467.3 (6.49/k) & \textbf{1.93×} & 1,123.8 µs (3 steps) \\
+8-layer GQA decode ($B=8$, 72 kernels) & 1,884.6 (26.17/k) & 901.8 (12.52/k) & 464.5 (6.45/k) & \textbf{1.94×} & 1,245.3 µs (3 steps) \\
+8-layer GQA decode ($B=32$, 72 kernels) & 1,914.4 (26.59/k) & 897.0 (12.46/k) & 490.5 (6.81/k) & \textbf{1.83×} & 1,146.2 µs (3 steps) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+On Llama-3-70B GQA decode ($H_{q} = 64, H_{kv} = 8, d = 128$, random page permutation, cosine similarity $\ge 0.999996$ BF16 and $\ge 0.99962$ FP8), FlashInfer’s Blackwell \texttt{cute-dsl} paged kernel matches or beats contiguous SDPA at $B = 32, T_{kv} \ge 8192$, reaching 6,786.9–7,058.5 GB/s (exceeding STREAM Add’s 6,720.7 GB/s read+write mark because read-only KV avoids HBM write turnaround):
+
+\begin{tablewrap}
+\begin{tabular}{rr>{\raggedright\arraybackslash}p{0.28\linewidth}rrrr}
+\toprule
+\textbf{$B$} & \textbf{$T_{kv}$} & \textbf{KV layout / kernel} & \textbf{Median (µs)} & \textbf{Eff. BW (GB/s)} & \textbf{\% of 6,720.7 GB/s} & \textbf{Max $|$err$|$} \\
+\midrule
+8 & 8192 & Contiguous BF16 (PyTorch SDPA) & 46.9 & 5,727.7 & 85.2\% & 8.33e-05 \\
+8 & 8192 & Paged BF16, page=64 (FlashInfer \texttt{cute-dsl}) & 50.0 & 5,373.6 & 80.0\% & 1.22e-04 \\
+8 & 8192 & Paged BF16, page=128 (Triton Split-K) & 60.2 & 4,465.4 & 66.4\% & 8.31e-05 \\
+32 & 1024 & Paged BF16 / FP8, page=16 (Triton Split-K) & 43.6 / \textbf{40.1} & 3,103.1 / 1,698.2 & 46.2\% / 25.3\% & 2.53e-04 / 1.94e-03 \\
+32 & 8192 & Contiguous BF16 (PyTorch SDPA) & 168.1 & 6,393.9 & 95.1\% & 8.87e-05 \\
+32 & 8192 & Paged BF16, page=64 (FlashInfer \texttt{cute-dsl}) & \textbf{158.4} & \textbf{6,786.9} & \textbf{101.0\%} & 8.67e-05 \\
+32 & 32768 & Contiguous BF16 (PyTorch SDPA) & 609.6 & 7,047.2 & 104.9\% & 3.96e-05 \\
+32 & 32768 & Paged BF16, page=16 / 64 (FlashInfer \texttt{cute-dsl}) & 617.4 / \textbf{608.6} & 6,958.4 / \textbf{7,058.5} & 103.5\% / \textbf{105.0\%} & 3.99e-05 \\
+32 & 32768 & Paged BF16 / FP8, page=16 (Triton Split-K) & 680.7 / 729.4 & 6,311.0 / 2,945.7 & 93.9\% / 43.8\% & 4.44e-05 / 3.43e-04 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In Triton Split-K, FP8 KV doubles capacity everywhere and runs $1.09\times$ faster at $(B=32, T_{kv}=1024, \text{page}=16)$, but narrow 1 B loads plus in-register \texttt{fp8 -> bf16} upcasting before BF16 \texttt{tl.dot} drop to $0.93\times$ at $T_{kv}=32768$—highlighting the advantage of TMA loads into native FP8 \texttt{tcgen05} MMA.
+
+In \texttt{labs/ch12\_sm\_contention\_b300.cu}, stream \texttt{priority = -5} pins $K \in \{8, 16, 24, 32\}$ persistent CTAs (512 threads, 118.0 KiB dynamic SMEM = 1 CTA/SM, verified via \texttt{\%smid}) alongside \texttt{cublasGemmEx} on stream \texttt{priority = 0}:
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.31\linewidth}rrrrr}
+\toprule
+\textbf{Concurrent overlap mode} & \textbf{Stolen SMs ($K$)} & \textbf{$4096^{3}$ ms (TFLOP/s)} & \textbf{$4096^{3}$ slowdown} & \textbf{$8192^{3}$ ms (TFLOP/s)} & \textbf{$8192^{3}$ slowdown} \\
+\midrule
+Standalone \texttt{cublasGemmEx} baseline & 0 (0.0\%) & 0.0788 (1,744.3) & 0.00\% & 0.6814 (1,613.6) & 0.00\% \\
+Case A: Copy Engine DMA (H2D + D2H, 97 GB/s) & 0 (DMA) & 0.0796 (1,726.2) & +1.05\% & 0.6018 (1,827.1) & $-11.68\%$ (clk/power var.) \\
+Case B(i): SM-only ring spin & 8 (5.4\%) & 0.0789 (1,743.0) & +0.07\% & 0.7280 (1,510.3) & +6.84\% \\
+Case B(i): SM-only ring spin & 16 (10.8\%) & 0.0792 (1,736.2) & +0.46\% & 0.7858 (1,399.2) & +15.33\% \\
+Case B(i): SM-only ring spin & 24 (16.2\%) & 0.0943 (1,457.3) & +19.69\% & 0.8113 (1,355.2) & +19.07\% \\
+Case B(i): SM-only ring spin & 32 (21.6\%) & 0.1108 (1,241.0) & +40.55\% & 0.8384 (1,311.4) & +23.05\% \\
+Case B(ii): SM + 128 MiB L2/HBM ring (460–583 GB/s) & 8 (5.4\%) & 0.0875 (1,569.9) & +11.11\% & 0.8425 (1,305.0) & +23.65\% \\
+Case B(ii): SM + 128 MiB L2/HBM ring (939–1,125 GB/s) & 16 (10.8\%) & 0.0904 (1,519.9) & +14.76\% & 0.8681 (1,266.6) & +27.40\% \\
+Case B(ii): SM + 128 MiB L2/HBM ring (1,396–1,706 GB/s) & 24 (16.2\%) & 0.1060 (1,296.7) & +34.51\% & 0.9221 (1,192.4) & +35.32\% \\
+Case B(ii): SM + 128 MiB L2/HBM ring (1,853–2,065 GB/s) & 32 (21.6\%) & 0.1441 (954.0) & \textbf{+82.83\%} & 0.9757 (1,126.9) & \textbf{+43.19\%} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At $4096^{3}$, $K \in \{8, 16\}$ hides inside the GEMM’s idle tail wave (+0.07\%, +0.46\%) before $K = 24$ forces an extra wave (+19.69\%); at $8192^{3}$, SM stealing scales monotonically (+6.84\% to +23.05\%), and adding 460–1,853 GB/s of L2/HBM ring traffic pushes total slowdown to +23.65\%–+43.19\%.
+Our CuTe Python companion \texttt{labs/ch12\_sm\_contention\_cute\_b300.py} (\texttt{labs/ch12\_evidence/raw/ch12\_sm\_contention\_cute\_b300.log}) reproduces the identical hardware curve using \texttt{persistent\_comm\_cute\_kernel} (\texttt{cute.arch.smid()} confirming $8/8, 16/16, 24/24, 32/32$ unique SMs and \texttt{cute.arch.clock64()} recording 2.91M–4.28M cycles at $4096^{3}$ and 20.07M–23.94M cycles at $8192^{3}$) on \texttt{torch.cuda.Stream(priority=-1)} against BF16 \texttt{torch.mm} (0.0797 ms / 1,724.8 TFLOP/s at $4096^{3}$; 0.6268 ms / 1,754.3 TFLOP/s at $8192^{3}$): 0-SM Copy Engine DMA (36.0 GB/s bidirectional pinned H2D+D2H) adds only +1.23\% ($4096^{3}$) and +4.18\% ($8192^{3}$), whereas $K = 8 \to 32$ CuTe Python CTAs add +2.24\%, +1.10\%, +19.49\%, +39.77\% ($4096^{3}$ SM-only) and +1.48\%, +26.64\%, +30.63\%, +34.39\% ($8192^{3}$ SM-only), rising to +4.06\%..+44.24\% ($4096^{3}$) and +22.32\%..+43.67\% ($8192^{3}$) when streaming 220.1–1,001.8 GB/s through the 128 MiB HBM ring.
+
+\section{Practice problems}\label{ch12:practice}
+
+Having worked the inline drills under sections~\ref{ch12:collectives}, \ref{ch12:memory}, and~\ref{ch12:inference}, solve the integrative multi-GPU overlap, MoE routing, collective-desync, and 64-GPU sizing problems below on paper before opening each solution; every solution states the motivation, intermediate values, units, and constant provenance.
+All problems use NVIDIA B300 constants: 268.6 GiB ($288.4 \times 10^{9}$ B) HBM, 2250 TFLOP/s BF16 dense peak, 6.72 TB/s measured HBM bandwidth, 720 GB/s/GPU unidirectional NVLink (900 GB/s × 0.8, section~\ref{ch12:the-kinds-of-links-and-their-numbers}), and 40 GB/s/GPU assumed InfiniBand.
+
+\begin{callout}{Check the arithmetic}
+Every step uses plain arithmetic verifiable with a calculator; see Exercise ex12 for additional automated drills.
+\end{callout}
+
+\begin{practice}{3}{DDP bucket size: why bucket\_cap\_mb=1 can be slower}
+\label{ch12:p03}
+A DDP job runs on 2 nodes with 16 GPUs.
+The nodes are linked by InfiniBand at an assumed speed of 40 GB/s per GPU.
+
+The gradient is 2 × $10^{9}$ B in BF16, and the backward pass produces the gradients evenly over 0.4 s.
+Assume that one ring step has a latency of $\alpha$ = 10 µs.
+
+A teammate says, “Smaller buckets start the communication earlier, so more of it overlaps.” They set \texttt{bucket\_cap\_mb=1}, and the step became slower.
+In this problem, bucket sizes are decimal: a bucket of 1 means 1 × $10^{6}$ B. The real \texttt{bucket\_cap\_mb} setting counts MiB ($2^{20}$ B).
+
+Solve these five questions.
+
+\begin{itemize}
+\item (a) Write the time of a ring all-reduce for one bucket of b bytes, including $\alpha$.
+\item (b) For bucket sizes of 1, 5, 25, 100, 500, and 2000 × $10^{6}$ B, find the number of buckets, the communication time per bucket, and the \textbf{exposed communication time}.
+The exposed time is the total time minus 0.4 s.
+\item (c) Why is the table U-shaped?
+Find the boundary bucket size where communication just catches up with backward, and explain it.
+\item (d) Write a function that computes (a) and (b), using the FIFO formula of section~\ref{ch12:the-fifo-model}.
+\item (e) If $\alpha$ is 10 times larger (100 µs), how do the 5 × $10^{6}$ B and 25 × $10^{6}$ B buckets change?
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is to find the bucket size that gives the least exposed communication.
+A bucket that is too small pays the latency too many times, and a bucket that is too large waits for backward to finish, so the best size is in between.
+
+\textbf{Values used.} The number of GPUs is N = 16, and the slowest link is 40 GB/s.
+The latency is $\alpha$ = 10 µs.
+
+The whole gradient is 2 × $10^{9}$ B, and the backward pass takes 0.4 s = 400 ms.
+
+A bucket is a group of gradients that are all-reduced together.
+When backward makes the gradients of one bucket, the communication for that bucket starts.
+The communication stream works like a first-in, first-out (FIFO) queue, so the previous bucket must finish before the next one starts (section~\ref{ch12:the-fifo-model}).
+
+\textbf{(a)} The goal is a formula for one bucket, so the bucket sizes can be compared.
+The time has a latency part, which is paid at every step, and a transfer part, which grows with the bytes.
+
+A ring all-reduce has a reduce-scatter with N − 1 steps and an all-gather with N − 1 steps, so 2(N − 1) steps in total.
+Each step adds the latency $\alpha$. The bytes that one GPU sends are 2(N − 1)/N × b (section~\ref{ch12:derivation-why-2-n-1-n-s}), so the formula is:
+
+\texttt{t(b) = 2(N−1)·$\alpha$ + 2(N−1)/N · b / bw} \; $\left(t(b) = 2(N-1)\alpha + \dfrac{2(N-1)}{N}\dfrac{b}{B_{\text{link}}}\right)$
+
+With N = 16, the latency part = 2 × 15 × 10 µs = 300 µs.
+This part is fixed and does not depend on b.
+The transfer part = 1.875 × b ÷ 40 × $10^{9}$ B/s = 4.6875 × $10^{-11}$ s/B × b.
+
+\textbf{Result: t(b) = 300 µs + 1.875 · b / (40 × $10^{9}$ B/s).}
+
+\textbf{(b)} The goal is the exposed time for each bucket size.
+Exposed time is the time after backward ends while communication is still running.
+To find it, compare the communication time per bucket with the backward slice, which is the backward time that makes one bucket.
+
+The slice = 400 ms ÷ the number of buckets.
+If the communication per bucket is less than or equal to the slice, communication keeps up, and only the last bucket’s communication is exposed.
+If it is longer, the stream stays busy from the first bucket to the end, so the total time = the first slice + the sum of all the communication times.
+
+\textbf{1 × $10^{6}$ B.} There are 2 × $10^{9}$ ÷ 1 × $10^{6}$ = 2000 buckets.
+The transfer part is 1.875 × $10^{6}$ B ÷ (40 × $10^{9}$ B/s/GPU) = 4.6875 × $10^{-5}$ s = 46.875 µs, so the communication time is 300 µs + 46.875 µs = 346.875 µs.
+
+The slice = 400 ms ÷ 2000 = 0.2 ms = 200 µs.
+Because 346.9 µs is longer than 200 µs, communication falls behind.
+
+The sum of the communication = 2000 × 346.875 µs = 693.75 ms, and the total = 0.2 ms + 693.75 ms = 693.95 ms.
+So the exposed time = 693.95 − 400 = \textbf{293.95 ms}.
+
+Without overlap, the time is 400 + 693.75 = 1093.75 ms, so overlap helps, but only a little.
+
+\textbf{5 × $10^{6}$ B.} There are 2 × $10^{9}$ ÷ 5 × $10^{6}$ = 400 buckets.
+The transfer part is 9.375 × $10^{6}$ B ÷ (40 × $10^{9}$ B/s/GPU) = 234.375 µs, so the communication time is 300 µs + 234.375 µs = 534.4 µs.
+
+The slice = 400 ms ÷ 400 = 1 ms.
+The communication is shorter than the slice, so it keeps up, and the exposed time is the last bucket’s communication: \textbf{0.53 ms}.
+
+\textbf{25 × $10^{6}$ B.} The DDP default is 25 MiB, but this problem uses 25 × $10^{6}$ B to keep the arithmetic simple.
+There are 80 buckets, because 2 × $10^{9}$ ÷ 25 × $10^{6}$ = 80.
+
+The transfer part is 46.875 × $10^{6}$ B ÷ (40 × $10^{9}$ B/s/GPU) = 1,171.875 µs, so the communication time is 300 µs + 1,171.875 µs = 1,471.875 µs ≈ 1.472 ms.
+The slice is 5 ms, which is longer, so communication keeps up, and the exposed time = \textbf{1.47 ms}.
+
+\textbf{100 × $10^{6}$ B and 500 × $10^{6}$ B.} For 100 × $10^{6}$ B there are 20 buckets, and the communication = 300 µs + 4,687.5 µs = 4,987.5 µs ≈ 4.988 ms.
+The slice is 20 ms, so the exposed time is \textbf{4.99 ms}.
+
+For 500 × $10^{6}$ B there are 4 buckets, and the communication = 300 µs + 23,437.5 µs = 23,737.5 µs ≈ 23.74 ms.
+The slice is 100 ms, so the exposed time is \textbf{23.74 ms}.
+
+\textbf{2000 × $10^{6}$ B.} There is only one bucket, with the transfer part 3.75 × $10^{9}$ B ÷ (40 × $10^{9}$ B/s/GPU) = 0.09375 s = 93.75 ms, so the communication time is 0.3 ms + 93.75 ms = 94.05 ms.
+This bucket is ready only when backward ends at 400 ms, so nothing overlaps.
+
+The total = 400 + 94.05 = 494.05 ms, which is the same as no overlap.
+So the exposed time = \textbf{94.05 ms}.
+
+Here is the table for all six sizes.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{Bucket size (× $10^{6}$ B)} & \textbf{Number of buckets} & \textbf{Communication per bucket (ms)} & \textbf{Backward slice per bucket (ms)} & \textbf{Exposed communication (ms)} \\
+\midrule
+1 & 2000 & 0.347 & 0.2 & 293.95 \\
+5 & 400 & 0.534 & 1 & \textbf{0.53} \\
+25 & 80 & 1.472 & 5 & 1.47 \\
+100 & 20 & 4.988 & 20 & 4.99 \\
+500 & 4 & 23.74 & 100 & 23.74 \\
+2000 & 1 & 94.05 & 400 & 94.05 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Result: the exposed communication for 1, 5, 25, 100, 500, and 2000 × $10^{6}$ B is 293.95, 0.53, 1.47, 4.99, 23.74, and 94.05 ms.}
+
+\textbf{(c)} The goal is to explain the U shape.
+The exposed time grows at both ends of the table, and both ends follow one rule: communication must catch up with backward.
+
+Communication catches up when the backward slice per bucket is longer than the communication per bucket.
+The number of buckets is 2 × $10^{9}$ ÷ b, so the backward slice = 0.4 s ÷ (2 × $10^{9}$ ÷ b) = 2 × $10^{-10}$ s/B × b.
+The communication = 3 × $10^{-4}$ s + 4.6875 × $10^{-11}$ s/B × b.
+
+Solve 2 × $10^{-10}$ · b > 3 × $10^{-4}$ + 4.6875 × $10^{-11}$ · b for b.
+The result is b > 3 × $10^{-4}$ s ÷ 1.53125 × $10^{-10}$ s/B ≈ 1.96 × $10^{6}$ B.
+
+A bucket smaller than this boundary is held back by the fixed 300 µs per bucket, so communication falls behind and the exposed time grows.
+A bucket larger than the boundary lets communication catch up.
+
+But the last bucket’s communication cannot hide behind anything, and that cost grows with b.
+At 500 × $10^{6}$ B, it is 23.74 ms.
+Together, the two effects make the U shape.
+
+In this model, the 5 × $10^{6}$ B buckets are the best choice (0.53 ms).
+The 25 × $10^{6}$ B buckets cost 1.47 ms, which is 0.94 ms more and only 1.47 ms ÷ 400 ms = 0.37 \% of the backward time.
+So the default size is a reasonable choice.
+
+\textbf{Result: the boundary is about 1.96 × $10^{6}$ B. Below it, the fixed latency makes the exposed time grow.
+Above it, the last bucket makes the exposed time grow.}
+
+\textbf{(d)} The goal is code that gives the whole table for any bucket size, so you do not repeat the arithmetic by hand.
+Write the formula from (a) and the FIFO rule from section~\ref{ch12:the-fifo-model} as code.
+
+The code first finds the number of buckets with a round-up, and then the real size of one bucket.
+Next it uses the formula from (a) to get the communication time per bucket.
+The loop adds one slice to the ready time for each bucket.
+
+A bucket’s communication ends at the later of two times: when the bucket is ready, or when the previous communication ends.
+Then it adds the communication time.
+The exposed time is the total time minus the 0.4 s of backward.
+
+\begin{lstlisting}[language=Python,title={Bucket sweep (plain Python, CPU)}]
+import math
+
+def bucket_overlap(total, bucket, n, bw, alpha, backward):
+    nb = math.ceil(total / bucket)                      # number of buckets
+    b = total / nb                                      # real size of one bucket
+    comm = 2 * (n - 1) * alpha + 2 * (n - 1) / n * b / bw   # latency + transfer (formula t(b))
+    slice_ = backward / nb                              # backward time that makes one bucket
+    ready = finish = 0.0
+    for _ in range(nb):
+        ready += slice_                                 # time when the i-th gradient is ready
+        finish = max(ready, finish) + comm              # waits for the earlier communication (FIFO, section 5.1)
+    total_time = max(backward, finish)
+    return nb, comm, total_time - backward              # (number of buckets, comm per bucket, exposed time)
+
+for mb in (1, 5, 25, 100, 500, 2000):
+    nb, c, exposed = bucket_overlap(2e9, mb * 1e6, 16, 40e9, 10e-6, 0.4)
+    print(f"{mb:5d} MB  buckets={nb:5d}  comm_each={c*1e3:8.3f} ms  exposed={exposed*1e3:8.2f} ms")
+\end{lstlisting}
+
+\textbf{Result: running this code gives the same bucket counts, communication times, and exposed times as the table in (b).}
+
+\textbf{(e)} The goal is to see how a higher latency changes the answer.
+The latency depends on the cluster.
+When $\alpha$ changes, the fixed part and the boundary size change too, so you must compute them again.
+
+With $\alpha$ = 100 µs, the fixed part = 30 × 100 µs = 3 ms.
+The boundary = 3 × $10^{-3}$ s ÷ 1.53125 × $10^{-10}$ s/B ≈ \textbf{19.6 × $10^{6}$ B}.
+
+The 5 × $10^{6}$ B buckets are now below the boundary.
+Their communication = 3 ms + 0.234 ms = 3.234 ms, which is longer than the 1 ms slice, so communication falls behind.
+
+The total = 1 ms + 400 × 3.234375 ms = 1294.75 ms.
+The exposed time = 1294.75 − 400 = \textbf{894.75 ms}.
+
+The 25 × $10^{6}$ B buckets are above the boundary.
+Their communication = 3 ms + 1.172 ms = 4.17 ms, which is shorter than the 5 ms slice, so communication keeps up.
+
+The exposed time = the last bucket’s communication = \textbf{4.17 ms}.
+Of these two sizes, 25 × $10^{6}$ B is the better choice.
+
+\textbf{Result: with $\alpha$ = 100 µs, the boundary is about 19.6 × $10^{6}$ B. The 5 × $10^{6}$ B buckets expose 894.75 ms, and the 25 × $10^{6}$ B buckets expose 4.17 ms.
+The best size depends on the latency of your cluster, so measure it.}
+
+\textbf{Check.} For 2000 × $10^{6}$ B, the total 494.05 ms = backward 400 ms + communication 94.05 ms, which equals no overlap.
+For 1 × $10^{6}$ B, the communication sum 693.75 ms is longer than the 400 ms of backward, so communication falls behind, as the table says.
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item “Smaller buckets are always better.” The latency is paid once per bucket, so 2(N − 1)$\alpha$ is multiplied by the number of buckets.
+\item Leaving out the latency term.
+Then the 1 × $10^{6}$ B bucket takes only 46.9 µs, which is shorter than its 200 µs slice, and the problem disappears.
+\item Treating the model as a real prediction.
+It assumes that backward splits evenly, and it ignores SM contention (section~\ref{ch12:why-overlap-is-never-complete-in-pra}), where communication and compute kernels compete for the same streaming multiprocessors (SMs).
+It is an ideal lower bound, so measure the best size on your cluster.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{EP all-to-all across a node boundary: ep = 8 to 16}
+\label{ch12:p04}
+An MoE (mixture-of-experts) model has several expert FFNs, and each token goes to its top\_k = 2 experts.
+The hidden size is h = 4096 in BF16.
+Each GPU trains 8192 tokens per microbatch, and the model has 60 layers.
+
+The experts are spread evenly over ep GPUs with expert parallelism (EP), and the routing is even.
+So one copy of a token goes to each GPU with probability 1/ep.
+
+Today the job runs on one node with ep = 8.
+The team wants to add experts by moving to two nodes (ep = 16).
+A node has 8 GPUs, with NVLink at 720 GB/s per GPU and InfiniBand at 40 GB/s per GPU.
+
+Solve these five questions.
+
+\begin{itemize}
+\item (a) For ep = 8 and ep = 16, find the bytes that one GPU sends in one all-to-all to itself, to a GPU in the same node over NVLink, and to a GPU in another node over InfiniBand.
+\item (b) Assume NVLink and InfiniBand work at the same time.
+Find the all-to-all time.
+\item (c) Each layer has 4 all-to-alls (dispatch and combine, in forward and backward).
+Find the time difference over 60 layers.
+\item (d) Suppose the routing sends only 25 \% of the copies to other nodes.
+This is an assumption, similar to the node-limited routing in DeepSeek-V3.
+What is the time now?
+\item (e) For ep = 16, the InfiniBand share is only half of the bytes.
+Why does InfiniBand still set the time?
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is the all-to-all time on one node and on two nodes, since a small change in one call grows with every layer.
+The node boundary is where the link changes from NVLink to InfiniBand.
+
+\textbf{Values used.} NVLink is 720 GB/s per GPU in one direction, and InfiniBand is 40 GB/s per GPU.
+
+One node has 8 GPUs, and each BF16 element is 2 B. In this solution, the decimal prefixes are $10^{6}$ and $10^{9}$, and MiB = $2^{20}$ B.
+
+\textbf{(a)} The goal is the bytes that one GPU sends to each destination.
+The time on a link = the bytes on that link ÷ the speed of that link, so first find the total that one GPU sends.
+Then split the total by destination: itself, another GPU in the same node, or a GPU in another node.
+
+In an all-to-all, every GPU sends a different piece to every other GPU (section~\ref{ch12:algbw-and-busbw-making-the-numbers-c}).
+Each token goes to top\_k = 2 experts, so it makes 2 copies, which gives 8192 × 2 = 16,384 copies.
+
+One copy is one hidden vector of 4096 elements × 2 B = 8192 B. So the total = 16,384 × 8192 B = 134,217,728 B, which is exactly 128 MiB, the same value as the callout in section~\ref{ch12:cp-and-ep-split-the-sequence-and-the}.
+
+Let $k = \min(\text{ep}, 8)$ be the number of GPUs in the same node, including the GPU itself.
+The share to itself is $1/\text{ep}$, the share over NVLink is $\frac{k-1}{\text{ep}}$, and the share over InfiniBand is $\frac{\text{ep}-k}{\text{ep}}$.
+When ep ≤ 8, k = ep, so the InfiniBand share is 0.
+
+ep = 8: k = 8.
+The share to itself = 134,217,728 B ÷ 8 = 16,777,216 B, which does not use a link.
+
+The NVLink share = 134,217,728 B × 7/8 = 117,440,512 B, and the InfiniBand share = 0 B. The factor 7/8 is (ep − 1)/ep from section~\ref{ch12:cp-and-ep-split-the-sequence-and-the}.
+
+ep = 16: k = 8, and the share to itself = 134,217,728 B ÷ 16 = 8,388,608 B. The NVLink share = 134,217,728 B × 7/16 = 58,720,256 B, for the other 7 GPUs in the same node.
+
+The InfiniBand share = 134,217,728 B × 8/16 = 67,108,864 B, for the 8 GPUs in the other node.
+
+\textbf{Result: ep = 8 gives 16,777,216 B to itself, 117,440,512 B over NVLink, and 0 B over InfiniBand. ep = 16 gives 8,388,608 B to itself, 58,720,256 B over NVLink, and 67,108,864 B over InfiniBand.}
+
+\textbf{(b)} The goal is the all-to-all time.
+NVLink and InfiniBand are different links, so they can work at the same time.
+The all-to-all then ends when the slower link ends, so the time = max(NVLink time, InfiniBand time).
+
+ep = 8: NVLink time = 117,440,512 B ÷ 720 × $10^{9}$ B/s = 0.163 ms.
+The InfiniBand time is 0 ms, so the time = \textbf{0.163 ms}.
+
+ep = 16: NVLink time = 58,720,256 B ÷ 720 × $10^{9}$ B/s = 0.082 ms.
+InfiniBand time = 67,108,864 B ÷ 40 × $10^{9}$ B/s = 1.678 ms.
+The time = max(0.082, 1.678) = \textbf{1.678 ms}, which is 1.678 ÷ 0.163 = 10.3 times the ep = 8 time.
+
+\textbf{Result: ep = 8 takes 0.163 ms, and ep = 16 takes 1.678 ms (10.3 times).}
+
+\textbf{(c)} The goal is the all-to-all time per step, because one call is small but the layer repeats it many times.
+Multiply one time by the number of calls to see the total in a step.
+
+In each layer, dispatch (send tokens to the expert GPUs) and combine (send results back to the original GPUs) both happen in the forward pass and in the backward pass.
+That makes 2 × 2 = 4 all-to-alls per layer (section~\ref{ch12:cp-and-ep-split-the-sequence-and-the}).
+Over 60 layers, that is 4 × 60 = 240 all-to-alls.
+
+ep = 8: 240 × 0.1631 ms = 39.1 ms. ep = 16: 240 × 1.6777 ms = 402.7 ms, both for one microbatch.
+
+The difference is 402.7 − 39.1 = 363.5 ms, which is about 0.36 s.
+If compute cannot hide this time, it adds to the step time.
+
+\textbf{Result: 39.1 ms for ep = 8 and 402.7 ms for ep = 16, per microbatch.
+The difference is about 0.36 s.}
+
+\textbf{(d)} The goal is the time when the routing sends fewer copies across nodes.
+The time in (b) is set by the InfiniBand share, so fewer cross-node copies cut the time directly.
+Here the cross-node share is set to 25 \% as an assumption.
+
+The InfiniBand share = 134,217,728 B × 0.25 = 33,554,432 B. The InfiniBand time = 33,554,432 B ÷ 40 × $10^{9}$ B/s = \textbf{0.839 ms}.
+
+The other 75 \% stays in the node: 134,217,728 B − 33,554,432 B = 100,663,296 B. That is split evenly over the 8 GPUs of the node, so one eighth (12,582,912 B) stays on the GPU itself.
+The other 7/8 uses NVLink: 100,663,296 B × 7/8 = 88,080,384 B, which takes 0.122 ms.
+
+The time = max(0.122, 0.839) = 0.839 ms, so InfiniBand still sets the time.
+That time is half of the unlimited 1.678 ms, because the InfiniBand time is proportional to the share that leaves the node.
+
+\textbf{Result: 0.839 ms, which is half of the unlimited ep = 16 time.}
+
+\textbf{(e)} The goal is to explain why InfiniBand sets the time when it carries similar bytes.
+When the bytes are similar but the times are very different, the cause is the speed of the link.
+Put the bytes and the times of the two links side by side.
+
+For ep = 16, the InfiniBand share is 67.1 × $10^{6}$ B and the NVLink share is 58.7 × $10^{6}$ B, which are close.
+But InfiniBand is 720 ÷ 40 = 18 times slower per GPU.
+
+Its share is also 67.1 ÷ 58.7 = 1.14 times larger, so the InfiniBand time is 18 × 1.14 = 20.6 times the NVLink time (1.678 ms against 0.082 ms).
+
+\textbf{Result: the bytes are similar, but the InfiniBand link is 18 times slower, so InfiniBand takes about 20 times as long.}
+
+\textbf{Check.} The shares add up to the total in both cases, 8,388,608 + 58,720,256 + 67,108,864 = 134,217,728 B for ep = 16.
+For the node limit, 12,582,912 + 88,080,384 + 33,554,432 = 134,217,728 B.
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item Dividing the total bytes by the sum of the two link speeds (720 + 40 = 760 GB/s).
+Each byte uses only the link on its own path, and the slower link decides when the all-to-all ends.
+\item Thinking that doubling ep doubles the time.
+The link changes at the node boundary, so the time grows much more.
+\item Trusting even routing.
+If some experts are popular, one GPU’s receive link fills up, and the time is worse than this estimate, so this model gives an ideal lower bound.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{70B serving capacity: how much KV cache does GQA save?}
+\label{ch12:p05}
+A 70B model has 80 layers, 64 attention (query) heads, and 8 KV heads.
+GQA (grouped-query attention) lets several query heads share one K head and one V head.
+The head dimension is 128, and the weights are BF16 and take 140 × $10^{9}$ B.
+
+The team wants to serve it on 8 B300 GPUs with 268.6 GiB each, using TP = 8 (tensor parallelism, which splits each layer across the GPUs).
+They use only 90 \% of each GPU memory, and they ignore activation and workspace memory.
+
+The KV cache stores the keys and values of earlier tokens.
+Each request is 1500 tokens long (prompt plus output), and the longest allowed request is 4096 tokens.
+
+The first method reserves 4096 token slots for every request before it starts.
+PagedAttention (a KV cache layout that uses small memory blocks, like memory pages) reserves only the blocks that a request needs, one block of 16 tokens at a time.
+
+Solve these five questions.
+
+\begin{itemize}
+\item (a) Find the KV bytes per token, and the KV bytes per request for each method.
+\item (b) Find the total bytes available for KV.
+\item (c) Find the maximum number of requests for each method, and the ratio.
+\item (d) At the maximum number of PagedAttention requests, find the lower-bound time of one decode step.
+Assume the HBM (high-bandwidth memory) bandwidth is 6.72 TB/s per GPU (measured), and the weights and the KV are split evenly by TP. Then find the upper limit of tokens per second.
+\item (e) If the model had 64 KV heads (MHA, multi-head attention, where each query head has its own K and V), what is the answer to (c)?
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is to compare how many requests fit with each method, and how fast a decode step can run at that size.
+The KV cache takes most of the memory after the weights, so the bytes per request decide how many users one server can serve.
+
+\textbf{Values used.} The KV formula per token is in section~\ref{ch12:kv-cache-size-one-token-at-a-time}: 2 (K and V) × bytes × KV heads × head dimension × layers.
+The measured HBM bandwidth is 6.72 TB/s per GPU, and the vendor value is 8 TB/s.
+
+Each GPU has 268.6 GiB = 288.4 × $10^{9}$ B, and a BF16 element is 2 B. Here KiB = $2^{10}$ B. The BF16 dense peak is 2250 TFLOP/s per GPU.
+
+\textbf{(a)} The goal is the KV bytes per token, and then the KV bytes per request for each method.
+Find how many bytes one token leaves in the KV cache, and then multiply by the number of token slots that one request takes.
+
+KV per token = 2 (K and V) × 2 B × 8 KV heads × 128 head dimension × 80 layers = \textbf{327,680 B}, which is 320 KiB. The formula uses the 8 KV heads, not the 64 attention heads, and that choice is the core of GQA.
+
+The reservation method takes 4096 slots for every request, so per request = 4096 tokens × 327,680 B = 1,342,177,280 B = 1.342 × $10^{9}$ B.
+
+PagedAttention uses blocks of 16 tokens.
+A 1500-token request needs ⌈1500/16⌉ = 94 blocks, because 93 blocks give only 1488 slots, which is too few.
+
+So 94 blocks = 94 × 16 = 1504 slots, and per request = 1504 tokens × 327,680 B = 492,830,720 B = 0.493 × $10^{9}$ B. Only the 4 empty slots in the last block are wasted.
+
+\textbf{Result: 327,680 B per token.
+Per request: 1,342,177,280 B with reservation, and 492,830,720 B with paging.}
+
+\textbf{(b)} The goal is the bytes left for the KV cache.
+The space for KV = the usable memory − the weights.
+TP = 8 splits both the weights and the KV over the 8 GPUs, so you can add the memory of all 8 GPUs.
+
+Usable memory = 8 GPUs × 288.4 × $10^{9}$ B × 0.9 = 2076.5 × $10^{9}$ B. Subtracting the weights gives 2076.5 × $10^{9}$ B − 140 × $10^{9}$ B = \textbf{1936.5 × $10^{9}$ B}.
+
+\textbf{Result: 1936.5 × $10^{9}$ B for KV, across all 8 GPUs.}
+
+\textbf{(c)} The goal is the maximum number of requests for each method.
+A request cannot be partly stored, so the number = the budget ÷ the bytes per request, rounded down.
+
+Reservation: 1936.5 × $10^{9}$ B ÷ 1.342 × $10^{9}$ B = 1442.8, so \textbf{1442} requests.
+Paged: 1936.5 × $10^{9}$ B ÷ 0.493 × $10^{9}$ B = 3929.3, so \textbf{3929} requests.
+The ratio = 3929 ÷ 1442 = \textbf{2.72 times}.
+
+The gain comes from waste in the reservation method.
+Real requests are 1500 tokens long, but the reservation method holds 4096 slots for each one.
+
+\textbf{Result: 1442 requests with reservation, 3929 with paging, a ratio of 2.72.}
+
+\textbf{(d)} The goal is a lower bound on the time of one decode step, and the highest rate in tokens per second.
+Decode is the phase that makes one new token per request in each step.
+A decode step reads all the weights and the KV of every request from HBM once (section~\ref{ch12:kv-cache-size-one-token-at-a-time}), so the bytes read divided by the HBM bandwidth is a lower bound on the time.
+
+Also find the compute time, so you can see which one sets the step time.
+
+First, the KV read.
+The blocks hold 1504 slots, but the 4 empty slots in the last block have no values, so the kernel does not read them.
+The read counts 1500 real tokens per request: 3929 × 1500 × 327,680 B = 1.931 × $10^{12}$ B.
+
+The weights add 140 × $10^{9}$ B, so the total = 2.071 × $10^{12}$ B, and each GPU reads one eighth of it.
+
+HBM lower bound = 2.071 × $10^{12}$ B ÷ (8 × 6.72 × $10^{12}$ B/s) = 0.0385 s = \textbf{38.5 ms}.
+
+Next, the compute lower bound.
+A decode step uses about 2 FLOP per parameter per token (the forward pass, section~\ref{ch12:compute-assumptions}).
+One step makes one token per request.
+
+The compute = 2 × 70 × $10^{9}$ × 3929 = 5.50 × $10^{14}$ FLOP. On 8 GPUs at 2,250 TFLOP/s per GPU and efficiency 1.0, the time is 5.50 × $10^{14}$ FLOP ÷ (8 GPUs × 2.25 × $10^{15}$ FLOP/s/GPU) = 0.0306 s = 30.6 ms, which is 79 \% of the HBM time.
+
+At efficiency 0.4 (the assumption from section~\ref{ch12:compute-assumptions}), the time = 30.6 ÷ 0.4 = 76.4 ms, which is about twice the HBM time.
+So with a large batch, compute can set the step time.
+
+The upper limit of tokens per second, using only the HBM bound, = 3929 tokens ÷ 0.0385 s = about \textbf{102,000 tokens/s}.
+
+\textbf{Result: the HBM lower bound is 38.5 ms per step, and the HBM-only limit is about 1.02 × $10^{5}$ tokens/s.
+Compute needs 30.6 ms at efficiency 1.0, and 76.4 ms at efficiency 0.4.}
+
+\textbf{(e)} The goal is the effect of 64 KV heads on the answer to (c).
+The KV heads multiply the formula in (a) directly, so 8 times more KV heads means 8 times the bytes per token and about one eighth of the requests.
+
+KV per token with MHA = 2 × 2 B × 64 × 128 × 80 = 2,621,440 B, which is 8 times the GQA value.
+Paged: 1936.5 × $10^{9}$ B ÷ (1504 × 2,621,440 B) = 491.2, so \textbf{491} requests.
+
+Reservation: 1936.5 × $10^{9}$ B ÷ (4096 × 2,621,440 B) = 180.4, so \textbf{180} requests.
+
+\textbf{Result: 491 requests with paging and 180 with reservation.
+GQA gives 8 times more capacity.}
+
+\textbf{Check.} 3929 × 492,830,720 B = 1.9363 × $10^{12}$ B, which is less than the budget of 1.93648 × $10^{12}$ B. With 3930 requests the total is 1.9368 × $10^{12}$ B, which is more than the budget.
+
+Real kernels, all-reduce, and launch overhead make the actual step longer than these lower bounds.
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item Forgetting the factor 2 for K and V. This gives half the bytes.
+\item Multiplying by the 64 attention heads instead of the 8 KV heads.
+That is 8 times too large.
+\item Reading all 140 × $10^{9}$ B of weights on one GPU. TP splits the weights, so each GPU reads 17.5 × $10^{9}$ B.
+\item Assuming that every request is 1500 tokens long.
+Real traffic varies, so count ⌈length/16⌉ blocks for each request and keep room for long requests.
+Preemption (pausing a running request when memory runs short, and resuming it later) is one way to handle the peaks.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{A stuck training job: when one rank skips a backward pass}
+\label{ch12:p06}
+A DDP smoke test (a short run that checks the basic training path) uses 4 GPUs, rank 0 to rank 3.
+A rank is one process that drives one GPU. The test runs five steps (step 0 to 4), then it hangs at the end.
+
+In each step, the backward pass makes four all-reduce calls, one for each 25 × $10^{6}$ B bucket.
+The log below is an invented example.
+
+\begin{lstlisting}[title={train.log (example)}]
+[rank3] step 2: loss is nan -> skipping batch          # code: if not torch.isfinite(loss): continue
+[rank0] step 3 done  loss=2.31      [rank3] step 3 done  loss=2.29
+[rank0] step 4 ... (no output)      [rank3] step 4 done  loss=2.30   [rank3] training finished
+[rank0] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=17, OpType=ALLREDUCE, ... Timeout(ms)=600000) ran for 600001 ms
+[rank1] ... SeqNum=17 ...      [rank2] ... SeqNum=17 ...
+\end{lstlisting}
+
+A teammate says, “The InfiniBand link flickered.
+Raise the timeout to one hour.” Solve these six questions to test that claim.
+
+\begin{itemize}
+\item (a) How does NCCL pair the collective calls of the ranks?
+\item (b) Write the call sequence of each rank, and find the first place where they differ.
+Use SeqNum to convert the position.
+\item (c) Why did the job stop at step 4, and not at step 2?
+\item (d) What happened during the steps between?
+\item (e) Write a function that finds the first difference.
+\item (f) Show the correct fix as code.
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is to find the first point where the ranks disagree about their collective calls.
+A single rank that skips one call can leave every later call paired with the wrong partner, so the first mismatch matters more than the step where the job stopped.
+
+\textbf{Facts used.} A collective is a communication call that all ranks make together (section~\ref{ch12:collectives}).
+SeqNum is the serial number that NCCL gives each collective in one communicator, starting at 1.
+
+The timeout of 600000 ms is 10 minutes, and each bucket is 25 × $10^{6}$ B.
+
+\textbf{(a)} The goal is the rule that pairs the calls.
+Every comparison in this solution depends on that rule, so state it first.
+
+NCCL collectives have no name tags.
+Calls are matched by their order inside one communicator, which is the NCCL object for one group of GPUs, so every rank must make the same operations in the same order.
+If one rank skips a call, the calls after it shift by one place and no longer match.
+
+\textbf{Result: the k-th call of every rank matches the k-th call of every other rank.}
+
+\textbf{(b)} The goal is to see where the ranks first disagree.
+Write the calls of each rank in order, then compare the rows at the same position.
+The first position where the rows differ is the place to look at.
+
+A normal rank (0, 1, or 2) makes 5 steps × 4 buckets = 20 calls.
+Step 0 makes calls 1 to 4, step 1 makes calls 5 to 8, step 2 makes calls 9 to 12, step 3 makes calls 13 to 16, and step 4 makes calls 17 to 20.
+
+Rank 3 used \texttt{continue} in step 2, so it skipped the backward pass.
+It makes 4 steps × 4 buckets = 16 calls.
+
+Count the positions from 0, so positions 0 to 15 match on every rank, and each one is an all-reduce of 25 × $10^{6}$ B. At position 16, rank 3 has no call (MISSING).
+Because SeqNum starts at 1, position 16 is SeqNum 17 (16 + 1), which matches the log.
+
+This sequence is a simplified example, because it counts only the backward all-reduce calls in one process group.
+Real DDP can issue other collectives, for example at start-up or in the buffer broadcast.
+Those calls move the SeqNum, so check the number 17 in your real log.
+
+\textbf{Result: a normal rank makes 20 calls, and rank 3 makes 16.
+The first difference is at position 16, which is SeqNum 17.}
+
+\textbf{(c)} The goal is to explain why the hang appears at step 4 and not at step 2.
+The cause is in step 2, but the damage shows up later.
+To see why, follow the partners of rank 3’s calls.
+
+Rank 3’s step 3 calls are its calls 9 to 12.
+The other ranks’ calls 9 to 12 are their step 2 calls.
+Both are all-reduce calls of the same size, so NCCL finishes them without a complaint.
+
+Rank 3’s step 4 calls (13 to 16) pair with the other ranks’ step 3 calls.
+Then rank 3 finishes training and exits.
+The normal ranks’ step 4 call (call 17) has no partner left, so it waits forever.
+
+\textbf{Result: one missing call shifted the pairs by one step.
+The hang appears two steps after the cause, and rank 3 looks normal because it exited cleanly.}
+
+\textbf{(d)} The goal is to find the damage that happened before the hang.
+The two steps before the hang finished without an error, so check what they computed.
+
+In steps 3 and 4, the gradients of rank 3 were averaged with the gradients of the other ranks from a different step.
+So the model of rank 3 was updated with values from one step earlier.
+
+If the job continued, rank 3 stays one step behind, with no error and no hang.
+The training is wrong, and no sign shows it.
+A hang or a data error appears only when collectives of different sizes or kinds get mixed, so a job that does not stop can be more dangerous.
+
+\textbf{Result: for two steps, rank 3 learned from mismatched gradients, and no error was reported.}
+
+\textbf{(e)} The goal is to turn the manual comparison from (b) into code.
+The function compares the call lists of the ranks position by position, and it returns the first position where the values differ.
+A shorter list fills its missing positions with MISSING.
+
+\begin{lstlisting}[language=Python,title={Collective check (plain Python, CPU)}]
+def first_collective_mismatch(seqs):
+    # seqs: rank -> [(op, bytes), ...]. Returns the first position where the ranks' calls differ, as (position, call of each rank).
+    longest = max(len(v) for v in seqs.values())
+    for i in range(longest):
+        row = {r: (v[i] if i < len(v) else "MISSING") for r, v in seqs.items()}
+        if len(set(row.values())) > 1:               # the calls differ between ranks
+            return i, row
+    return None
+\end{lstlisting}
+
+With three normal call lists (20 calls each) and the call list of rank 3 (16 calls), the function returns \texttt{(16, \{0: ('allreduce', 25000000), 1: ..., 2: ..., 3: 'MISSING'\})}.
+That means only rank 3 is MISSING at position 16.
+
+The function also finds a different kind of call.
+Comparing \texttt{[("allreduce",100),("allgather",50)]} with \texttt{[("allreduce",100),("allreduce",50)]} reports a difference at position 1.
+If all the ranks match, it returns None.
+
+\textbf{Result: position 16, where rank 3 is MISSING (SeqNum 17).}
+
+\textbf{(f)} The goal is a fix in which every rank takes the same skip decision.
+The cause is that one rank decided by itself whether to skip, so the fix must share that decision.
+
+\begin{lstlisting}[title={Collective check (continued): fix (sketch for a multi-GPU job)}]
+# Fix: do not let each rank decide alone whether to skip. All ranks make the same decision.
+#   bad = torch.tensor([0. if torch.isfinite(loss) else 1.], device="cuda")
+#   dist.all_reduce(bad, op=dist.ReduceOp.MAX)            # if any rank has nan, every rank gets 1
+#   if bad.item() > 0:
+#       opt.zero_grad(set_to_none=True); continue        # every rank skips the same step
+\end{lstlisting}
+
+The MAX all-reduce gives every rank the largest value among the ranks.
+If one rank has nan, every rank receives 1 and skips the step together.
+Another option is to let the rank with nan still call backward, with its gradients set to 0, so that the calls still match.
+
+The teammate’s idea, a one-hour timeout, is not a fix.
+The partner of call 17 never arrives, so the wait never ends.
+Call 17 being exactly “rank 3’s 16 calls + 1” shows that the calls are out of step, and a network fault does not produce that pattern.
+
+Any code that skips a collective with a local \texttt{if} has the same trap.
+For example, during evaluation, only some ranks call a logging all\_reduce, or only some ranks exit early.
+Debug modes such as \texttt{TORCH\_DISTRIBUTED\_DEBUG=DETAIL} can help find this kind of mismatch, but check the documentation of your PyTorch version for the exact behavior.
+
+\textbf{Result: all ranks share the skip decision through all\_reduce(MAX).
+A longer timeout does not solve the problem.}
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item Raising the timeout, or blaming NCCL or InfiniBand.
+\item Saying “rank 3 exited normally, so it is fine.”
+\item Looking at the step where the job stopped (step 4) instead of the first step where the calls diverged.
+Always find the first mismatch.
+\end{itemize}
+
+\end{solution}
+
+\textbf{Try it.} Run both modes of the desync lab on 4 gloo ranks from the book root, and compare the last lines.
+
+\begin{lstlisting}[title={labs/ch12\_desync\_b300.py · B300 · 4 gloo ranks · last lines of each run}]
+$ DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch12_desync_b300.py bug
+[rank 3] finished loop, completed 4 gradient all-reduces
+[rank2]: RuntimeError: [.../gloo/transport/tcp/unbound_buffer.cc:78] Timed out waiting 20000ms for recv operation to complete
+$ DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch12_desync_b300.py fixed
+[rank 0] finished loop, completed 4 gradient all-reduces
+PASS: all ranks finished
+\end{lstlisting}
+
+The bug run stops after about 31 s, when gloo’s own 20000 ms timeout fires.
+The fixed run ends with PASS on every rank.
+
+\end{practice}
+
+\begin{practice}{4}{70B on 64 GPUs: step time for seven (tp, pp, dp) choices}
+\label{ch12:p07}
+Section~\ref{ch12:fitting-a-70b-model-onto-64-gpus} checked that the (8, 1, 8) layout fits in memory.
+The team chose (8, 1, 8) because “TP stays inside NVLink, so a larger TP is faster.” Here you compare the step times of several layouts under the same conditions.
+
+A layout (tp, pp, dp) sets the tensor, pipeline, and data parallel sizes, and tp × pp × dp = 64.
+The model is 70B with 80 layers and a hidden size of 8192.
+The job uses 64 GPUs in 8 nodes.
+
+The global batch is 256 sequences of 4096 tokens, which is about 1.05 M tokens.
+The microbatch is 1 sequence, and the compute utilization (the share of peak compute that the matrix math uses) is 0.4.
+
+The B300 BF16 dense peak is 2250 TFLOP/s per GPU. The memory uses ZeRO-1 with a fixed activation of 20 × $10^{9}$ B per GPU (section~\ref{ch12:fitting-a-70b-model-onto-64-gpus}).
+The NVLink speed is 720 GB/s per GPU, and the InfiniBand speed is 40 GB/s per GPU.
+
+The solution uses a simple model.
+The pipeline multiplies the compute time by $1 + \frac{p-1}{m}$, giving $t_{\text{pipe}} = t_{\text{comp}}(1 + \frac{p-1}{m})$, and the compute time t\textsubscript{comp} comes from section~\ref{ch12:compute-assumptions}.
+
+TP communication runs over NVLink and is \emph{not} overlapped, so all of it is exposed.
+Ignore the traffic between pipeline stages, the latency, and the optimizer time.
+
+DP communication (InfiniBand, with ZeRO-1) splits into two halves.
+The gradient reduce-scatter half overlaps with backward in 20 buckets (FIFO, section~\ref{ch12:the-fifo-model}).
+The all-gather half of the updated parameters runs after the optimizer step, so it cannot overlap and it is fully exposed.
+
+Solve these five questions.
+
+\begin{itemize}
+\item (a) Find the step time of (8, 1, 8) by hand.
+\item (b) Find the step time of (4, 2, 8).
+\item (c) Make a table for the seven layouts (8, 1, 8), (4, 2, 8), (2, 4, 8), (1, 8, 8), (8, 2, 4), (4, 4, 4), and (8, 4, 2), and pick the fastest.
+\item (d) Show why the TP time depends only on tp.
+\item (e) How far can you trust the result?
+\end{itemize}
+
+\begin{solution}
+\textbf{Goal and why.} The goal is to rank seven layouts by step time, since that number decides the team’s choice.
+The pipeline bubble (idle time while the pipeline fills and drains) also costs time, so tp alone does not decide the answer.
+
+\textbf{Model and constants.} The compute peak is 2250 TFLOP/s of BF16 dense per GPU, which is the NVIDIA HGX value for B300.
+The measured best GEMM (general matrix multiply, the main matrix kernel) reached 1770.6 TFLOP/s, but that is an achieved value, not the peak.
+
+The compute utilization of 0.4 is an assumption (section~\ref{ch12:compute-assumptions}), and the NVLink and InfiniBand speeds are 720 GB/s and 40 GB/s.
+
+Here s is the sequence length, b is the microbatch size, and h is the hidden size.
+The TP traffic per layer and per microbatch is $4 \cdot \frac{2(t-1)}{t} \cdot 2 s b h\text{ B}$ (section~\ref{ch12:tp-split-inside-each-layer-and-talk-}).
+
+With t = 8, the activation tensor is 4096 × 1 × 8192 × 2 B = 67,108,864 B, so the TP traffic = 4 × 2 × 7/8 × 67,108,864 B = 469,762,048 B.
+
+The memory uses the ZeRO-1 formula from section~\ref{ch12:fitting-a-70b-model-onto-64-gpus}: 4 B × shard + 12 B × shard/dp + 20 × $10^{9}$ B.
+
+The step time sums four parts: $t_{\text{step}} = t_{\text{pipe}} + t_{\text{RS,exp}} + t_{\text{AG,exp}} + t_{\text{TP}}$ (pipeline time plus exposed reduce-scatter, exposed all-gather, and tensor-parallel communication). The t\textsubscript{pipe} includes forward and backward, and backward is 2/3 of t\textsubscript{pipe}.
+
+\textbf{(a)} The goal is the step time of the team’s choice, (8, 1, 8), because every other layout is compared with it.
+Find each part of the step time, then add them.
+
+\emph{Compute time.} The tokens per step are T = 256 × 4096 = 1,048,576, so the work is 6 × 70 × $10^{9}$ × 1,048,576 = 4.404 × $10^{17}$ FLOP.
+
+The 64 GPUs run at 64 × 2250 × $10^{12}$ FLOP/s × 0.4 = 5.76 × $10^{16}$ FLOP/s.
+So t\textsubscript{comp} = 4.404 × $10^{17}$ FLOP ÷ (5.76 × $10^{16}$ FLOP/s) = 7.646 s, and this value does not depend on the layout.
+
+\emph{Parallel sizes.} dp = 64 ÷ (8 × 1) = 8, and m = 256 ÷ 8 = 32 microbatches per data-parallel rank.
+
+Since pp = 1, there is no pipeline bubble, so t\textsubscript{pipe} = 7.646 s.
+Backward is 2/3 of that, which is 5.097 s, and forward is 7.646 − 5.097 = 2.549 s.
+
+\emph{DP communication.} The parameter share of one GPU is shard = 70 × $10^{9}$ ÷ (8 × 1) = 8.75 × $10^{9}$ parameters.
+
+The BF16 gradients take 2 B each, so the share is 17.5 × $10^{9}$ B. The ring traffic = 2 × 7/8 × 17.5 × $10^{9}$ B = 30.625 × $10^{9}$ B.
+
+Over InfiniBand that takes 30.625 × $10^{9}$ B ÷ 40 × $10^{9}$ B/s = 0.766 s.
+Half of it is 0.383 s for the reduce-scatter and 0.383 s for the all-gather.
+
+\emph{Exposed reduce-scatter.} The reduce-scatter is split into 20 buckets, so each bucket takes 0.383 s ÷ 20 = 0.0191 s to communicate.
+
+Backward makes 5.097 s ÷ 20 = 0.255 s of gradients per bucket, which is much longer, so the stream keeps up.
+Only the last bucket’s communication is exposed: \textbf{0.0191 s}.
+
+\emph{Exposed all-gather.} The all-gather of the updated parameters starts only after the optimizer step (section~\ref{ch12:dp-zero-and-fsdp-from-copies-to-shar}), so nothing is left to overlap with, and all of its \textbf{0.383 s} is exposed.
+The total exposed DP time = 0.0191 + 0.383 = 0.402 s.
+
+\emph{TP communication.} Each of the 80 layers sends 469,762,048 B for each of the 32 microbatches.
+The total = 80 × 32 × 469,762,048 B = 1.2026 × $10^{12}$ B.
+
+Over NVLink, 1.2026 × $10^{12}$ B ÷ 720 × $10^{9}$ B/s = 1.670 s.
+
+\emph{Sum.} Step = 7.646 + 0.0191 + 0.383 + 1.670 = 9.718 s.
+
+The effective MFU is the FLOP needed divided by (all GPU peak × the real step time), which is 0.4 × 7.646 ÷ 9.718 = 0.315.
+
+The memory is (4 B/param × 8.75 × $10^{9}$ param) + (12 B/param × 8.75 × $10^{9}$ param ÷ 8) + 20 × $10^{9}$ B = (35 + 13.125 + 20) × $10^{9}$ B = 68.125 × $10^{9}$ B (63.4 GiB) per GPU. The budget is 288.4 × $10^{9}$ B, so the layout fits.
+
+\textbf{Result: (8, 1, 8) takes about 9.72 s per step, with an effective MFU of 0.315 and 68.1 × $10^{9}$ B per GPU.}
+
+\textbf{(b)} The goal is the step time of (4, 2, 8).
+Lowering tp to 4 and raising pp to 2 cuts the TP traffic, but it adds a pipeline bubble.
+Compare the two effects with numbers.
+
+\emph{Parallel sizes.} dp = 64 ÷ (4 × 2) = 8, and m = 256 ÷ 8 = 32, which is the same as in (a).
+With p = 2 stages, the bubble adds (p − 1)/m = 1/32 of the compute, so the factor is 1 + 1/32 = 1.03125.
+
+So t\textsubscript{pipe} = 7.646 × 1.03125 = 7.885 s.
+Backward is 2/3 of that, which is 5.257 s, and forward is 2.628 s.
+
+\emph{DP communication.} The share = 70 × $10^{9}$ ÷ (4 × 2) = 8.75 × $10^{9}$, which is the same as in (a).
+So the exposed DP time is the same, 0.0191 + 0.383 = 0.402 s.
+
+\emph{TP communication.} With tp = 4, each layer sends 4 × 2 × 3/4 × 67,108,864 B = 402,653,184 B per microbatch.
+One GPU has 80/2 = 40 layers, so the total = 40 × 32 × 402,653,184 B = 5.154 × $10^{11}$ B.
+
+Over NVLink, that is 5.154 × $10^{11}$ B ÷ 720 × $10^{9}$ B/s = 0.716 s.
+
+\emph{Sum.} Step = 7.885 + 0.402 + 0.716 = 9.003 s.
+The effective MFU = 0.4 × 7.646 ÷ 9.003 = 0.340.
+
+The bubble costs 7.885 − 7.646 = 0.239 s, and TP saves 1.670 − 0.716 = 0.954 s.
+The net gain is 9.718 − 9.003 = 0.715 s, so (4, 2, 8) is 7.4 \% faster than (8, 1, 8).
+
+\textbf{Result: (4, 2, 8) takes about 9.00 s per step, with an effective MFU of 0.340.
+The bubble costs 0.24 s, and TP saves 0.95 s.}
+
+\textbf{(c)} The goal is one table that puts all seven layouts side by side.
+Two layouts are not enough to see the pattern, so apply the same formulas to every row.
+The DP exposure is the reduce-scatter exposure plus the all-gather.
+
+\begin{tablewrap}
+\begin{tabular}{lrrrlrr}
+\toprule
+\textbf{(tp, pp, dp)} & \textbf{t\textsubscript{pipe} (s per step)} & \textbf{TP comm (s per step)} & \textbf{DP exposed (s per step)} & \textbf{Step (s)} & \textbf{Effective MFU (0 to 1)} & \textbf{Memory (× $10^{9}$ B per GPU)} \\
+\midrule
+(8, 1, 8) & 7.646 & 1.670 & 0.402 & 9.718 & 0.315 & 68.1 \\
+\textbf{(4, 2, 8)} & 7.885 & 0.716 & 0.402 & 9.003 & 0.340 & 68.1 \\
+(2, 4, 8) & 8.363 & 0.239 & 0.402 & 9.003 & 0.340 & 68.1 \\
+(1, 8, 8) & 9.318 & 0 & 0.402 & 9.720 & 0.315 & 68.1 \\
+(8, 2, 4) & 7.765 & 1.670 & 0.172 & 9.608 & 0.318 & 50.6 \\
+\textbf{(4, 4, 4)} & 8.004 & 0.716 & 0.172 & \textbf{8.892} & 0.344 & 50.6 \\
+(8, 4, 2) & 7.825 & 1.670 & 0.057 & 9.553 & 0.320 & 41.9 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+To check this table in the lab, choose the preset “Practice 7” and change tp and pp for the other rows.
+The preset uses T = 1.048576 M tokens and 20 buckets, and it gives the (8, 1, 8) step of 9.72 s.
+
+The DP exposure gets smaller as dp gets smaller.
+It is 0.402 s at dp = 8, 0.172 s at dp = 4, and 0.057 s at dp = 2.
+A smaller dp means a larger tp × pp, so each shard is smaller, and the ring factor 2(dp − 1)/dp is also smaller.
+
+At the tp = 8 end, TP traffic costs 1.670 s.
+At the pp = 8 end, the bubble costs 9.318 − 7.646 = 1.672 s.
+The best answer is in the middle, where the two costs add up to the least.
+
+\textbf{Result: the fastest layout is (4, 4, 4) at 8.89 s.
+Next are (4, 2, 8) and (2, 4, 8), both at 9.00 s.
+(8, 1, 8) takes 9.3 \% longer than (4, 4, 4).}
+
+\textbf{(d)} The goal is to show that the TP time depends only on tp.
+The rows with the same tp share one TP time, and the formula explains why.
+
+TP time is $t_{\text{TP}} = \frac{L}{\text{pp}} \cdot m \cdot \frac{S_{\text{TP}}}{B_{\text{NVLink}}}$.
+Here m = global batch ÷ dp, and dp = 64 ÷ (tp × pp), so $m = \frac{B_{\text{global}} \cdot \text{tp} \cdot \text{pp}}{64}$.
+
+Put this into the formula: (layers ÷ pp) × (global batch × tp × pp ÷ 64) × bytes = layers × global batch × tp × bytes ÷ 64.
+The pp cancels, and dp cancels with it.
+
+The TP bytes per layer are $8\frac{\text{tp}-1}{\text{tp}} \cdot 2 s b h\text{ B}$. Multiplying by tp turns the factor into 8(tp − 1).
+So the TP time = 80 × 256 × 8 × (tp − 1) × 67,108,864 B ÷ (64 × 720 × $10^{9}$ B/s) = 0.2386 s × (tp − 1).
+
+For tp = 8, that is 7 × 0.2386 = 1.670 s.
+For tp = 4, it is 3 × 0.2386 = 0.716 s.
+For tp = 2, it is 0.239 s.
+
+\textbf{Result: the TP time depends only on tp, through the factor (tp − 1).
+That is why the three rows with tp = 8 all show 1.670 s.}
+
+\textbf{(e)} The goal is to know the limits of the model before you use its numbers.
+The model makes several simplifications, and each one changes the answer in a known direction.
+
+First, it does not overlap any TP communication.
+Real code overlaps part of it, so the true TP cost is smaller.
+Second, it exposes the whole ZeRO-1 parameter all-gather after the optimizer step, while real frameworks overlap part of it with the next forward pass.
+
+Third, it ignores the traffic between pipeline stages and the latency $\alpha$. Fourth, it counts the bubble only as (p − 1)/m.
+
+Because of these simplifications, the top three layouts differ by only about 0.1 s, which is less than the error of the model.
+So the model can show the trend, such as “too much tp costs more than a bubble,” but it cannot give exact times.
+Run the top two or three layouts on the real cluster before you choose.
+
+\textbf{Result: trust the trend, not the exact step times.
+Measure the top candidates.}
+
+\textbf{Check.} All the step values are between 8.89 s and 9.72 s, and each step is longer than t\textsubscript{pipe}.
+In every row, tp × pp × dp = 64.
+
+The memory of (8, 1, 8) is 68.125 × $10^{9}$ B, which matches section~\ref{ch12:fitting-a-70b-model-onto-64-gpus}.
+
+\textbf{Common mistakes.}
+
+\begin{itemize}
+\item “TP inside NVLink costs nothing.” For (8, 1, 8), the TP time of 1.670 s is 17 \% of the 9.718 s step.
+\item “A larger pp only adds a bubble.” A larger pp lets you lower tp.
+The TP saving (0.95 s from tp = 8 to tp = 4) is larger than the bubble it adds (0.24 s).
+\item “The same memory means the same speed.” Four rows use 68.1 × $10^{9}$ B, and their steps range from 9.00 s to 9.72 s.
+\end{itemize}
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary}\label{ch12:summary}
+
+Multi-GPU scaling obeys the same bytes-over-bandwidth roofline as single-GPU kernels: ring all-reduce transfers $\frac{2(N-1)}{N} S$ bytes/GPU, and an 18× intra- vs.\ inter-node gap (720 vs.\ 40 GB/s/GPU) keeps high-volume TP inside NVLink while placing PP and DP across nodes.
+Mixed-precision Adam requires 16 B/parameter; ZeRO-3 shrinks model state by $1/N$ at ≈1.5× DP collective volume ($3\Psi$ vs.\ $2\Psi$), while PP introduces a $\frac{p-1}{m+p-1}$ bubble.
+Stream-level overlap follows a FIFO recurrence where communication exceeding backward compute—or running post-optimizer, as in ZeRO-1/2 parameter all-gather—remains exposed, and concurrent SM/L2 contention further trims ideal overlap.
+In LLM serving, KV cache capacity governs batch size (819,200 B = 800 KiB/token and 1.56 GiB = $1.68 \times 10^{9}$ B per 2048-token OPT-13B request), HBM bandwidth sets the decode floor, PagedAttention eliminates contiguous fragmentation, continuous batching packs freed slots, and CUDA Graphs amortize CPU launch overhead; across programming models, benchmark host-stream NCCL against kernel-side PGAS NVSHMEM on your target workload.
+
+\section{Bridge to the next chapter}\label{ch12:bridge}
+
+Across Chapters 1 through 14, one roofline question has governed every layer of the stack—is execution limited by compute, bytes, or launch/network latency?
+\begin{itemize}
+\item Express layouts, swizzles, async TMA/\texttt{mbarrier} pipelines, and Blackwell \texttt{tcgen05}/TMEM kernels directly in CuTe Python and tile DSLs (Chapters 2--13).
+\item Diagnose hardware stalls, bank conflicts, and register pressure with PTX/SASS inspection (Chapter 4), Nsight Compute and \texttt{compute-sanitizer} (Chapter 5), and bank-conflict analysis (Chapter 6).
+\item Size multi-GPU training and inference serving—ZeRO/FSDP/TP/PP/CP/EP traffic, FIFO overlap, symmetric-memory kernels, PagedAttention, and \texttt{CUDAGraph} decode—from bytes and bandwidth.
+\end{itemize}
+
+Next in Part VII, \xref{ch15}{Chapter 15} combines this chapter’s expert parallelism, stream overlap, and CUDA Graph invariants with Chapter 9’s \texttt{tcgen05} Ultra instructions to build Mixture-of-Experts routing, ragged token permutation, dual-level \texttt{NVFP4} ($K = 96$) quantization, and grouped GEMM on Blackwell B300—before Part VIII closes the book with persistent megakernels (\xref{ch16}{Chapter 16}) and GPU compiler internals plus the full-book capstones (\xref{ch17}{Chapter 17}; \xref{ch12:retro}{section 12.2}).
+
+\section{Further reading}\label{ch12:further}
+
+\begin{refcards}
+\refcard{https://huggingface.co/spaces/nanotron/ultrascale-playbook}{Hugging Face}{The Ultra-Scale Playbook (Hugging Face)}{Consolidates DP, ZeRO, TP, PP, CP, and EP memory/traffic formulas and parallel layout selection (sections 4 and 5).}
+\refcard{https://jax-ml.github.io/scaling-book/}{Google DeepMind (JAX team)}{How to Scale Your Model}{Formulates network communication as a roofline and derives compute-bound batch thresholds for DP, FSDP, and TP (section~\ref{ch12:network-roofline}).}
+\refcard{https://arxiv.org/abs/1910.02054}{Microsoft}{ZeRO: Memory Optimizations Toward Training Trillion Parameter Models (arXiv:1910.02054)}{Introduces the $2\Psi + 2\Psi + K\Psi$ state breakdown and ZeRO-1/2/3 memory-communication trade-offs (section~\ref{ch12:dp-zero-and-fsdp-from-copies-to-shar}).}
+\refcard{https://arxiv.org/abs/2104.04473}{NVIDIA / Stanford / Microsoft}{Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM (arXiv:2104.04473)}{Derives TP volume $8bsh(t-1)/t$, pipeline bubble ratios, and interleaved 1F1B scheduling (sections 4.2 and 4.3).}
+\refcard{https://arxiv.org/abs/2304.11277}{Meta}{PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel (arXiv:2304.11277)}{Details FlatParameter, all-gather prefetching, rate limiting, and intra-node \texttt{HYBRID\_SHARD} (section~\ref{ch12:dp-zero-and-fsdp-from-copies-to-shar}).}
+\refcard{https://arxiv.org/abs/2412.19437}{DeepSeek-AI}{DeepSeek-V3 Technical Report (arXiv:2412.19437)}{Production 16-way PP + 64-way EP training with DualPipe overlap and 20 dedicated communication SMs (sections 4.4 and 5.2).}
+\refcard{https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/index.html}{NVIDIA}{NCCL User Guide}{Official reference for collectives, group launches, CUDA Graph capture, and \texttt{NCCL\_*} tuning (sections 2 and 3).}
+\refcard{https://docs.nvidia.com/nvshmem/api/index.html}{NVIDIA}{NVSHMEM API documentation}{Device-side PGAS API, symmetric heap rules, and ordering primitives (section~\ref{ch12:nccl-nvshmem}).}
+\refcard{https://arxiv.org/abs/2309.06180}{UC Berkeley / Stanford et al.}{Efficient Memory Management for LLM Serving with PagedAttention (arXiv:2309.06180)}{Quantifies KV fragmentation and introduces block tables and copy-on-write sharing (section~\ref{ch12:pagedattention-kv-cache-as-operating}).}
+\refcard{https://developer.nvidia.com/blog/cuda-graphs/}{NVIDIA}{NVIDIA Technical Blog — Getting Started with CUDA Graphs}{Benchmarks microsecond kernel launch overhead and walks through stream capture and replay (section~\ref{ch12:cuda-graphs-the-fix-when-many-small-}).}
+\end{refcards}

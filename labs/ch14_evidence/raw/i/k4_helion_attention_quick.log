@@ -1,0 +1,746 @@
+$ $T/v/bin/python tools/runwithdump.py k4_helion_attention kernels/official/helion_attention.py
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+Testing helion correctness...
+$T/v/lib/python3.13/site-packages/helion/_compiler/backend_registry.py:249: UserWarning: For better performance on NVIDIA B200/B300 GPUs, set HELION_BACKEND=cute (or @helion.kernel(backend='cute')). The CuTe backend requires PyTorch built with CUDA 13 or later and Helion's CuTe dependencies; see https://helionlang.com/backends.html.
+  warn_once(recommendation)
+[0s] Starting autotuning process, this may take a while...
+[0s] Autotune random seed: 1328825651
+[0s] Starting LFBOTreeSearch with initial_population=FROM_BEST_AVAILABLE, copies=2, max_generations=5, similarity_penalty=1.0
+[0s] Starting with seed/default configs
+[0s] Seed/default/cache population: 1 total
+Initial population generating code 100% ━━━━━━━━━━━━━━━━━━━━ 1/1   ... configs/s
+Initial population precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━ 1/1   ... configs/s
+[15s] Benchmark worker ready in 14.2s
+Initial population exploring neighbors 100% ━━━━━━━━━━━━━━━━ 1/1   ... configs/s
+[21s] Initial population: 1 of 1 configs measured in 22s (21.8s per config); 0 failed to compile or run; 0 not attempted within the autotune budget.
+[21s] Adaptive compile timeout: 30s (90% percentile=0.7s, bounds=[30.0s, 60s])
+[21s] All labels are identical, skip training surrogate.
+[21s] Qualified population of 1, 1 retained search paths: 
+ok=1 | min=0.3913 mid=0.3913 max=0.3913
+best:
+  block_sizes             = [1, 16, 16]
+  loop_orders             = [[0, 1]]
+  l2_groupings            = [1]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, None]
+  load_eviction_policies  = ['', '', '']
+  num_warps               = 4
+  num_stages              = 1
+  indexing                = ['pointer', 'pointer', 'pointer', 'pointer', 'pointer']
+  atomic_indexing         = []
+  pid_type                = 'flat'
+  host_tensor_descriptors = False
+[21s] Generation 1 starting: 11 neighbors, 1 active search path(s)
+Generation 1: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 11/11  22.9 configs/s
+Generation 1: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 11/11  34.4 configs/s
+Generation 1: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 11/11  13.1 configs/s
+[24s] Generation 1 complete: 
+ok=12 | min=0.1291 mid=0.2179 max=0.8324
+best:
+  block_sizes             = [1, 16, 64]
+  loop_orders             = [[0, 1]]
+  l2_groupings            = [1]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '', '']
+  num_warps               = 2
+  num_stages              = 2
+  indexing                = ['pointer', 'pointer', 'pointer', 'pointer', 'pointer']
+  atomic_indexing         = []
+  pid_type                = 'flat'
+  host_tensor_descriptors = False
+[24s] Fitting surrogate: 12 points, 12 targets
+[28s] Generation 2 starting: 10 neighbors, 1 active search path(s)
+Generation 2: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 10/10  22.9 configs/s
+Generation 2: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 10/10  12.6 configs/s
+Generation 2: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 10/10  13.4 configs/s
+[31s] Generation 2 complete: 
+ok=11 | min=0.0962 mid=0.1475 max=0.2420
+best:
+  block_sizes             = [1, 16, 64]
+  loop_orders             = [[0, 1]]
+  l2_groupings            = [1]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '', '']
+  num_warps               = 1
+  num_stages              = 2
+  indexing                = ['pointer', 'pointer', 'pointer', 'pointer', 'pointer']
+  atomic_indexing         = []
+  pid_type                = 'flat'
+  host_tensor_descriptors = False
+[31s] Fitting surrogate: 22 points, 22 targets
+[32s] Generation 3 starting: 15 neighbors, 1 active search path(s)
+Generation 3: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 15/15  22.8 configs/s
+Generation 3: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 15/15  13.0 configs/s
+Generation 3: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 15/15  13.5 configs/s
+[36s] Generation 3 complete: 
+ok=16 | min=0.0962 mid=0.1404 max=6.5740
+best:
+  block_sizes             = [1, 16, 64]
+  loop_orders             = [[0, 1]]
+  l2_groupings            = [1]
+  range_unroll_factors    = [0, 0]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '', '']
+  num_warps               = 1
+  num_stages              = 2
+  indexing                = ['pointer', 'pointer', 'pointer', 'pointer', 'pointer']
+  atomic_indexing         = []
+  pid_type                = 'flat'
+  host_tensor_descriptors = False
+[36s] Fitting surrogate: 37 points, 37 targets
+[36s] Generation 4 starting: 18 neighbors, 1 active search path(s)
+Generation 4: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 18/18  23.7 configs/s
+Generation 4: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 18/18   9.4 configs/s
+Generation 4: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 18/18  13.1 configs/s
+[41s] Generation 4 complete: 
+ok=19 | min=0.0805 mid=0.1084 max=1.5666
+best:
+  block_sizes             = [1, 32, 64]
+  loop_orders             = [[0, 1]]
+  l2_groupings            = [1]
+  range_unroll_factors    = [0, 1]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '', 'first']
+  num_warps               = 1
+  num_stages              = 2
+  indexing                = ['pointer', 'pointer', 'pointer', 'pointer', 'pointer']
+  atomic_indexing         = []
+  pid_type                = 'flat'
+  host_tensor_descriptors = False
+[41s] Fitting surrogate: 55 points, 55 targets
+[41s] Generation 5 starting: 16 neighbors, 1 active search path(s)
+Generation 5: generating code 100% ━━━━━━━━━━━━━━━━━━━━━━━ 16/16  23.4 configs/s
+Generation 5: precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━ 16/16   9.7 configs/s
+Generation 5: exploring neighbors 100% ━━━━━━━━━━━━━━━━━━━ 16/16  13.3 configs/s
+[46s] Generation 5 complete: 
+ok=17 | min=0.0655 mid=0.0861 max=0.1822
+best:
+  block_sizes             = [1, 32, 64]
+  loop_orders             = [[0, 1]]
+  l2_groupings            = [1]
+  range_unroll_factors    = [0, 1]
+  range_warp_specializes  = [None, None]
+  range_num_stages        = [0, 0]
+  range_multi_buffers     = [None, None]
+  range_flattens          = [None, False]
+  load_eviction_policies  = ['', '', 'first']
+  num_warps               = 1
+  num_stages              = 2
+  indexing                = ['pointer', 'pointer', 'tensor_descriptor', 'pointer', 'pointer']
+  atomic_indexing         = []
+  pid_type                = 'flat'
+  host_tensor_descriptors = False
+Polish round 1 generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 38/38  20.1 configs/s
+Polish round 1 precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 38/38  16.1 configs/s
+Polish round 1 exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 38/38  13.5 configs/s
+[54s] Polish round 1: 38 neighbors, best 0.0626ms
+Polish round 2 generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 37/37  23.3 configs/s
+Polish round 2 precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 37/37  15.3 configs/s
+Polish round 2 exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 37/37  13.8 configs/s
+[62s] Polish round 2: 37 neighbors, best 0.0615ms
+Polish round 3 generating code 100% ━━━━━━━━━━━━━━━━━━━━━━ 36/36  23.9 configs/s
+Polish round 3 precompiling 100% ━━━━━━━━━━━━━━━━━━━━━━━━━ 36/36  14.8 configs/s
+Polish round 3 exploring neighbors 100% ━━━━━━━━━━━━━━━━━━ 36/36  13.6 configs/s
+[69s] Polish round 3: 36 neighbors, best 0.0615ms
+Final verification top 9 configs 100% ━━━━━━━━━━━━━━ 12778/12778 580.4 configs/s
+[88s] Autotuning complete in 88.4s after searching 182 configs.
+One can hardcode the best config and skip autotuning with:
+    @helion.kernel(config=helion.Config(atomic_indexing=[], block_sizes=[1, 32, 64], host_tensor_descriptors=True, indexing=['pointer', 'pointer', 'tensor_descriptor', 'pointer', 'pointer'], l2_groupings=[1], load_eviction_policies=['', '', 'first'], loop_orders=[[0, 1]], num_stages=2, num_warps=1, pid_type='flat', range_flattens=[None, False], range_multi_buffers=[None, False], range_num_stages=[0, 0], range_unroll_factors=[0, 1], range_warp_specializes=[None, None]), static_shapes=True)
+
+[88s] Code of selected kernel: $T/cache/ic/x6/cx6wwyfc2ogkpmqas4qg5bsn7zyahgtueb6zuobexipb4bvgjn55.py
+from __future__ import annotations
+
+import torch
+import helion
+import triton
+import triton.language as tl
+from torch._inductor.runtime.triton_compat import libdevice
+from triton.tools.tensor_descriptor import TensorDescriptor as _helion_tensor_descriptor
+from helion.runtime import default_launcher as _default_launcher
+from triton.language.extra.libdevice import fast_dividef
+
+_BLOCK_SIZE_1 = tl.constexpr(32)
+_BLOCK_SIZE_0 = tl.constexpr(1)
+_BLOCK_SIZE_3 = tl.constexpr(64)
+# src[helion_attention.py:202]: def attention(
+# src[helion_attention.py:203]:     q_in: torch.Tensor,
+# src[helion_attention.py:204]:     k_in: torch.Tensor,
+# src[helion_attention.py:202-267]: ...
+helion.runtime.set_triton_allocator()
+
+@triton.jit
+def _helion_attention(q_view, k_view, v_view_desc, lse, out, _RDIM_SIZE_2: tl.constexpr):
+    # src[helion_attention.py:241]: for tile_b, tile_m in hl.tile([q_view.size(0), m_dim]):
+    num_blocks_0 = 64
+    pid_0 = tl.program_id(0) % num_blocks_0
+    pid_1 = tl.program_id(0) // num_blocks_0
+    offset_0 = pid_0
+    indices_0 = offset_0 + tl.zeros([1], tl.int32)
+    offset_1 = pid_1 * _BLOCK_SIZE_1
+    indices_1 = (offset_1 + tl.arange(0, _BLOCK_SIZE_1)).to(tl.int32)
+    indices_2 = tl.arange(0, _RDIM_SIZE_2).to(tl.int32)
+    # src[helion_attention.py:242]: m_i = hl.full([tile_b, tile_m], float("-inf"), dtype=torch.float32)
+    m_i = tl.full([_BLOCK_SIZE_0, _BLOCK_SIZE_1], float('-inf'), tl.float32)
+    # src[helion_attention.py:243]: l_i = torch.full_like(m_i, 1.0)
+    l_i = tl.full([_BLOCK_SIZE_0, _BLOCK_SIZE_1], 1.0, tl.float32)
+    # src[helion_attention.py:244]: acc = hl.zeros([tile_b, tile_m, head_dim], dtype=torch.float32)
+    acc = tl.full([_BLOCK_SIZE_0, _BLOCK_SIZE_1, _RDIM_SIZE_2], 0.0, tl.float32)
+    # src[helion_attention.py:245]: q = q_view[tile_b, tile_m, :]
+    q = tl.load(q_view + (indices_0[:, None, None] * 65536 + indices_1[None, :, None] * 64 + (0 + indices_2)[None, None, :] * 1), None)
+    # src[helion_attention.py:246]: for tile_n in hl.tile(v_view.size(1)):
+    # src[helion_attention.py:247]:     # scaling Q in-loop on-demand reduces spillage, faster than keeping pre-scaled Q
+    # src[helion_attention.py:248]:     q_scaled = q * qk_scale
+    # src[helion_attention.py:246-263]: ...
+    for offset_3 in tl.range(0, 1024, _BLOCK_SIZE_3, disallow_acc_multi_buffer=True, flatten=False):
+        indices_3 = offset_3 + tl.arange(0, _BLOCK_SIZE_3).to(tl.int32)
+        q_copy = q
+        m_i_copy = m_i
+        l_i_copy = l_i
+        acc_copy = acc
+        q_copy_0 = q_copy
+        m_i_copy_0 = m_i_copy
+        l_i_copy_0 = l_i_copy
+        acc_copy_0 = acc_copy
+        # src[helion_attention.py:248]: q_scaled = q * qk_scale
+        v_0 = tl.full([], 0.18033688, tl.float32)
+        v_1 = q_copy_0 * v_0
+        q_scaled = tl.cast(v_1, tl.float16)
+        # src[helion_attention.py:249]: k = k_view[tile_b, tile_n, :]
+        k = tl.load(k_view + (indices_0[:, None, None] * 65536 + indices_3[None, :, None] * 64 + (0 + indices_2)[None, None, :] * 1), None)
+        # src[helion_attention.py:252]: qk = torch.bmm(q_scaled, k.transpose(1, 2), torch.float32)
+        permute = tl.permute(k, [0, 2, 1])
+        qk = tl.reshape(tl.dot(tl.reshape(tl.cast(q_scaled, tl.float16), [_BLOCK_SIZE_1, _RDIM_SIZE_2]), tl.reshape(tl.cast(permute, tl.float16), [_RDIM_SIZE_2, _BLOCK_SIZE_3]), input_precision='tf32', out_dtype=tl.float32), [_BLOCK_SIZE_0, _BLOCK_SIZE_1, _BLOCK_SIZE_3])
+        # src[helion_attention.py:253]: m_ij = torch.maximum(m_i, torch.amax(qk, -1))
+        amax = tl.cast(tl.max(qk, 2), tl.float32)
+        v_2 = tl.maximum(m_i_copy_0, amax)
+        # src[helion_attention.py:254]: qk = qk - m_ij[:, :, None]
+        subscript = v_2[:, :, None]
+        v_3 = qk - subscript
+        # src[helion_attention.py:255]: p = torch.exp2(qk)
+        v_4 = libdevice.exp2(v_3)
+        # src[helion_attention.py:256]: l_ij = torch.sum(p, -1)
+        l_ij = tl.cast(tl.sum(v_4.to(tl.float32), 2), tl.float32)
+        # src[helion_attention.py:257]: alpha = torch.exp2(m_i - m_ij)
+        v_5 = m_i_copy_0 - v_2
+        v_6 = libdevice.exp2(v_5)
+        # src[helion_attention.py:258]: l_i = l_i * alpha + l_ij
+        v_7 = l_i_copy_0 * v_6
+        l_i = v_7 + l_ij
+        # src[helion_attention.py:259]: acc = acc * alpha[:, :, None]
+        subscript_1 = v_6[:, :, None]
+        v_9 = acc_copy_0 * subscript_1
+        # src[helion_attention.py:260]: v = v_view[tile_b, tile_n, :]
+        v = v_view_desc.load([tl.cast(offset_0, tl.int32), tl.cast(offset_3, tl.int32), tl.cast(0 + 0, tl.int32)])
+        # src[helion_attention.py:261]: p = p.to(v.dtype)
+        v_10 = tl.cast(v_4, tl.float16)
+        # src[helion_attention.py:262]: acc = torch.baddbmm(acc, p, v)
+        acc = tl.reshape(tl.dot(tl.reshape(tl.cast(v_10, tl.float16), [_BLOCK_SIZE_1, _BLOCK_SIZE_3]), tl.reshape(tl.cast(v, tl.float16), [_BLOCK_SIZE_3, _RDIM_SIZE_2]), acc=tl.reshape(v_9, [_BLOCK_SIZE_1, _RDIM_SIZE_2]), input_precision='tf32', out_dtype=tl.float32), [_BLOCK_SIZE_0, _BLOCK_SIZE_1, _RDIM_SIZE_2])
+        # src[helion_attention.py:263]: m_i = m_ij
+        m_i = v_2
+    # src[helion_attention.py:264]: acc = acc / l_i[:, :, None]
+    subscript_2 = l_i[:, :, None]
+    v_11 = fast_dividef(tl.cast(acc, tl.float32), tl.cast(subscript_2, tl.float32))
+    # src[helion_attention.py:265]: lse[tile_b, tile_m, :] = (m_i + torch.log2(l_i))[:, :, None]
+    v_12 = libdevice.log2(l_i)
+    v_13 = m_i + v_12
+    subscript_3 = v_13[:, :, None]
+    tl.store(lse + (indices_0[:, None, None] * 1024 + indices_1[None, :, None] * 1), subscript_3, None)
+    # src[helion_attention.py:266]: out[tile_b, tile_m, :] = acc.to(out.dtype)
+    v_14 = tl.cast(v_11, tl.float16)
+    tl.store(out + (indices_0[:, None, None] * 65536 + indices_1[None, :, None] * 64 + (0 + indices_2)[None, None, :] * 1), v_14, None)
+
+def attention(q_in: torch.Tensor, k_in: torch.Tensor, v_in: torch.Tensor, *, _launcher=_default_launcher):
+    """
+    Computes scaled dot-product attention.
+
+    Implements the attention mechanism: Attention(Q, K, V) = softmax(Q * K^T / sqrt(d_k)) * V
+
+    Args:
+        q_in: Query tensor of shape [..., seq_len_q, head_dim]
+        k_in: Key tensor of shape [..., seq_len_k, head_dim]
+        v_in: Value tensor of shape [..., seq_len_k, head_dim]
+
+    Returns:
+        Output tensor of shape [..., seq_len_q, head_dim] and base-2 LSE
+        tensor of shape [..., seq_len_q]
+    """
+    # src[helion_attention.py:221]: m_dim = q_in.size(-2)
+    m_dim = q_in.size(-2)
+    # src[helion_attention.py:222]: n_dim = k_in.size(-2)
+    n_dim = k_in.size(-2)
+    # src[helion_attention.py:223]: assert n_dim == v_in.size(-2)
+    assert n_dim == v_in.size(-2)
+    # src[helion_attention.py:224]: head_dim = hl.specialize(q_in.size(-1))
+    head_dim = 64
+    # src[helion_attention.py:225]: assert head_dim == k_in.size(-1) == v_in.size(-1)
+    assert head_dim == k_in.size(-1) == v_in.size(-1)
+    # src[helion_attention.py:226]: q_view = q_in.reshape([-1, m_dim, head_dim])
+    q_view = q_in.reshape([-1, m_dim, head_dim])
+    # src[helion_attention.py:227]: v_view = v_in.reshape([-1, n_dim, head_dim])
+    v_view = v_in.reshape([-1, n_dim, head_dim])
+    # src[helion_attention.py:228]: k_view = k_in.reshape([-1, n_dim, head_dim])
+    k_view = k_in.reshape([-1, n_dim, head_dim])
+    # src[helion_attention.py:229]: out = torch.empty_like(q_view)
+    out = torch.empty_like(q_view)
+    # src[helion_attention.py:236]: lse = torch.empty(
+    # src[helion_attention.py:237]:     [q_view.size(0), m_dim, 1], device=q_in.device, dtype=torch.float32
+    # src[helion_attention.py:238]: )
+    lse = torch.empty([q_view.size(0), m_dim, 1], device=q_in.device, dtype=torch.float32)
+    # src[helion_attention.py:241]: for tile_b, tile_m in hl.tile([q_view.size(0), m_dim]):
+    _RDIM_SIZE_2 = 64
+    # src[helion_attention.py:242]: m_i = hl.full([tile_b, tile_m], float("-inf"), dtype=torch.float32)
+    _BLOCK_SIZE_0 = 1
+    # src[helion_attention.py:246]: for tile_n in hl.tile(v_view.size(1)):
+    # src[helion_attention.py:247]:     # scaling Q in-loop on-demand reduces spillage, faster than keeping pre-scaled Q
+    # src[helion_attention.py:248]:     q_scaled = q * qk_scale
+    # src[helion_attention.py:246-263]: ...
+    _BLOCK_SIZE_3 = 64
+    # src[helion_attention.py:241]: for tile_b, tile_m in hl.tile([q_view.size(0), m_dim]):
+    # src[helion_attention.py:242]:     m_i = hl.full([tile_b, tile_m], float("-inf"), dtype=torch.float32)
+    # src[helion_attention.py:243]:     l_i = torch.full_like(m_i, 1.0)
+    # src[helion_attention.py:241-266]: ...
+    _launcher(_helion_attention, (2048,), q_view, k_view, _helion_tensor_descriptor(v_view, [v_view.size(0), v_view.size(1), v_view.size(2)], [v_view.stride(0), v_view.stride(1), 1], [_BLOCK_SIZE_0, _BLOCK_SIZE_3, 64]), lse, out, _RDIM_SIZE_2, num_warps=1, num_stages=2)
+    # src[helion_attention.py:267]: return out.view(q_in.size()), lse.reshape(q_in.size()[:-1])
+    return (out.view(q_in.size()), lse.reshape(q_in.size()[:-1]))
+# Output code written to: $T/cache/ic/x6/cx6wwyfc2ogkpmqas4qg5bsn7zyahgtueb6zuobexipb4bvgjn55.py
+from __future__ import annotations
+
+import torch
+import helion
+import triton
+import triton.language as tl
+from torch._inductor.runtime.triton_compat import libdevice
+from triton.tools.tensor_descriptor import TensorDescriptor as _helion_tensor_descriptor
+from helion.runtime import default_launcher as _default_launcher
+from triton.language.extra.libdevice import fast_dividef
+
+_BLOCK_SIZE_1 = tl.constexpr(32)
+_BLOCK_SIZE_0 = tl.constexpr(1)
+_BLOCK_SIZE_3 = tl.constexpr(64)
+# src[helion_attention.py:202]: def attention(
+# src[helion_attention.py:203]:     q_in: torch.Tensor,
+# src[helion_attention.py:204]:     k_in: torch.Tensor,
+# src[helion_attention.py:202-267]: ...
+helion.runtime.set_triton_allocator()
+
+@triton.jit
+def _helion_attention(q_view, k_view, v_view_desc, lse, out, _RDIM_SIZE_2: tl.constexpr):
+    # src[helion_attention.py:241]: for tile_b, tile_m in hl.tile([q_view.size(0), m_dim]):
+    num_blocks_0 = 64
+    pid_0 = tl.program_id(0) % num_blocks_0
+    pid_1 = tl.program_id(0) // num_blocks_0
+    offset_0 = pid_0
+    indices_0 = offset_0 + tl.zeros([1], tl.int32)
+    offset_1 = pid_1 * _BLOCK_SIZE_1
+    indices_1 = (offset_1 + tl.arange(0, _BLOCK_SIZE_1)).to(tl.int32)
+    indices_2 = tl.arange(0, _RDIM_SIZE_2).to(tl.int32)
+    # src[helion_attention.py:242]: m_i = hl.full([tile_b, tile_m], float("-inf"), dtype=torch.float32)
+    m_i = tl.full([_BLOCK_SIZE_0, _BLOCK_SIZE_1], float('-inf'), tl.float32)
+    # src[helion_attention.py:243]: l_i = torch.full_like(m_i, 1.0)
+    l_i = tl.full([_BLOCK_SIZE_0, _BLOCK_SIZE_1], 1.0, tl.float32)
+    # src[helion_attention.py:244]: acc = hl.zeros([tile_b, tile_m, head_dim], dtype=torch.float32)
+    acc = tl.full([_BLOCK_SIZE_0, _BLOCK_SIZE_1, _RDIM_SIZE_2], 0.0, tl.float32)
+    # src[helion_attention.py:245]: q = q_view[tile_b, tile_m, :]
+    q = tl.load(q_view + (indices_0[:, None, None] * 65536 + indices_1[None, :, None] * 64 + (0 + indices_2)[None, None, :] * 1), None)
+    # src[helion_attention.py:246]: for tile_n in hl.tile(v_view.size(1)):
+    # src[helion_attention.py:247]:     # scaling Q in-loop on-demand reduces spillage, faster than keeping pre-scaled Q
+    # src[helion_attention.py:248]:     q_scaled = q * qk_scale
+    # src[helion_attention.py:246-263]: ...
+    for offset_3 in tl.range(0, 1024, _BLOCK_SIZE_3, disallow_acc_multi_buffer=True, flatten=False):
+        indices_3 = offset_3 + tl.arange(0, _BLOCK_SIZE_3).to(tl.int32)
+        q_copy = q
+        m_i_copy = m_i
+        l_i_copy = l_i
+        acc_copy = acc
+        q_copy_0 = q_copy
+        m_i_copy_0 = m_i_copy
+        l_i_copy_0 = l_i_copy
+        acc_copy_0 = acc_copy
+        # src[helion_attention.py:248]: q_scaled = q * qk_scale
+        v_0 = tl.full([], 0.18033688, tl.float32)
+        v_1 = q_copy_0 * v_0
+        q_scaled = tl.cast(v_1, tl.float16)
+        # src[helion_attention.py:249]: k = k_view[tile_b, tile_n, :]
+        k = tl.load(k_view + (indices_0[:, None, None] * 65536 + indices_3[None, :, None] * 64 + (0 + indices_2)[None, None, :] * 1), None)
+        # src[helion_attention.py:252]: qk = torch.bmm(q_scaled, k.transpose(1, 2), torch.float32)
+        permute = tl.permute(k, [0, 2, 1])
+        qk = tl.reshape(tl.dot(tl.reshape(tl.cast(q_scaled, tl.float16), [_BLOCK_SIZE_1, _RDIM_SIZE_2]), tl.reshape(tl.cast(permute, tl.float16), [_RDIM_SIZE_2, _BLOCK_SIZE_3]), input_precision='tf32', out_dtype=tl.float32), [_BLOCK_SIZE_0, _BLOCK_SIZE_1, _BLOCK_SIZE_3])
+        # src[helion_attention.py:253]: m_ij = torch.maximum(m_i, torch.amax(qk, -1))
+        amax = tl.cast(tl.max(qk, 2), tl.float32)
+        v_2 = tl.maximum(m_i_copy_0, amax)
+        # src[helion_attention.py:254]: qk = qk - m_ij[:, :, None]
+        subscript = v_2[:, :, None]
+        v_3 = qk - subscript
+        # src[helion_attention.py:255]: p = torch.exp2(qk)
+        v_4 = libdevice.exp2(v_3)
+        # src[helion_attention.py:256]: l_ij = torch.sum(p, -1)
+        l_ij = tl.cast(tl.sum(v_4.to(tl.float32), 2), tl.float32)
+        # src[helion_attention.py:257]: alpha = torch.exp2(m_i - m_ij)
+        v_5 = m_i_copy_0 - v_2
+        v_6 = libdevice.exp2(v_5)
+        # src[helion_attention.py:258]: l_i = l_i * alpha + l_ij
+        v_7 = l_i_copy_0 * v_6
+        l_i = v_7 + l_ij
+        # src[helion_attention.py:259]: acc = acc * alpha[:, :, None]
+        subscript_1 = v_6[:, :, None]
+        v_9 = acc_copy_0 * subscript_1
+        # src[helion_attention.py:260]: v = v_view[tile_b, tile_n, :]
+        v = v_view_desc.load([tl.cast(offset_0, tl.int32), tl.cast(offset_3, tl.int32), tl.cast(0 + 0, tl.int32)])
+        # src[helion_attention.py:261]: p = p.to(v.dtype)
+        v_10 = tl.cast(v_4, tl.float16)
+        # src[helion_attention.py:262]: acc = torch.baddbmm(acc, p, v)
+        acc = tl.reshape(tl.dot(tl.reshape(tl.cast(v_10, tl.float16), [_BLOCK_SIZE_1, _BLOCK_SIZE_3]), tl.reshape(tl.cast(v, tl.float16), [_BLOCK_SIZE_3, _RDIM_SIZE_2]), acc=tl.reshape(v_9, [_BLOCK_SIZE_1, _RDIM_SIZE_2]), input_precision='tf32', out_dtype=tl.float32), [_BLOCK_SIZE_0, _BLOCK_SIZE_1, _RDIM_SIZE_2])
+        # src[helion_attention.py:263]: m_i = m_ij
+        m_i = v_2
+    # src[helion_attention.py:264]: acc = acc / l_i[:, :, None]
+    subscript_2 = l_i[:, :, None]
+    v_11 = fast_dividef(tl.cast(acc, tl.float32), tl.cast(subscript_2, tl.float32))
+    # src[helion_attention.py:265]: lse[tile_b, tile_m, :] = (m_i + torch.log2(l_i))[:, :, None]
+    v_12 = libdevice.log2(l_i)
+    v_13 = m_i + v_12
+    subscript_3 = v_13[:, :, None]
+    tl.store(lse + (indices_0[:, None, None] * 1024 + indices_1[None, :, None] * 1), subscript_3, None)
+    # src[helion_attention.py:266]: out[tile_b, tile_m, :] = acc.to(out.dtype)
+    v_14 = tl.cast(v_11, tl.float16)
+    tl.store(out + (indices_0[:, None, None] * 65536 + indices_1[None, :, None] * 64 + (0 + indices_2)[None, None, :] * 1), v_14, None)
+
+def attention(q_in: torch.Tensor, k_in: torch.Tensor, v_in: torch.Tensor, *, _launcher=_default_launcher):
+    """
+    Computes scaled dot-product attention.
+
+    Implements the attention mechanism: Attention(Q, K, V) = softmax(Q * K^T / sqrt(d_k)) * V
+
+    Args:
+        q_in: Query tensor of shape [..., seq_len_q, head_dim]
+        k_in: Key tensor of shape [..., seq_len_k, head_dim]
+        v_in: Value tensor of shape [..., seq_len_k, head_dim]
+
+    Returns:
+        Output tensor of shape [..., seq_len_q, head_dim] and base-2 LSE
+        tensor of shape [..., seq_len_q]
+    """
+    # src[helion_attention.py:221]: m_dim = q_in.size(-2)
+    m_dim = q_in.size(-2)
+    # src[helion_attention.py:222]: n_dim = k_in.size(-2)
+    n_dim = k_in.size(-2)
+    # src[helion_attention.py:223]: assert n_dim == v_in.size(-2)
+    assert n_dim == v_in.size(-2)
+    # src[helion_attention.py:224]: head_dim = hl.specialize(q_in.size(-1))
+    head_dim = 64
+    # src[helion_attention.py:225]: assert head_dim == k_in.size(-1) == v_in.size(-1)
+    assert head_dim == k_in.size(-1) == v_in.size(-1)
+    # src[helion_attention.py:226]: q_view = q_in.reshape([-1, m_dim, head_dim])
+    q_view = q_in.reshape([-1, m_dim, head_dim])
+    # src[helion_attention.py:227]: v_view = v_in.reshape([-1, n_dim, head_dim])
+    v_view = v_in.reshape([-1, n_dim, head_dim])
+    # src[helion_attention.py:228]: k_view = k_in.reshape([-1, n_dim, head_dim])
+    k_view = k_in.reshape([-1, n_dim, head_dim])
+    # src[helion_attention.py:229]: out = torch.empty_like(q_view)
+    out = torch.empty_like(q_view)
+    # src[helion_attention.py:236]: lse = torch.empty(
+    # src[helion_attention.py:237]:     [q_view.size(0), m_dim, 1], device=q_in.device, dtype=torch.float32
+    # src[helion_attention.py:238]: )
+    lse = torch.empty([q_view.size(0), m_dim, 1], device=q_in.device, dtype=torch.float32)
+    # src[helion_attention.py:241]: for tile_b, tile_m in hl.tile([q_view.size(0), m_dim]):
+    _RDIM_SIZE_2 = 64
+    # src[helion_attention.py:242]: m_i = hl.full([tile_b, tile_m], float("-inf"), dtype=torch.float32)
+    _BLOCK_SIZE_0 = 1
+    # src[helion_attention.py:246]: for tile_n in hl.tile(v_view.size(1)):
+    # src[helion_attention.py:247]:     # scaling Q in-loop on-demand reduces spillage, faster than keeping pre-scaled Q
+    # src[helion_attention.py:248]:     q_scaled = q * qk_scale
+    # src[helion_attention.py:246-263]: ...
+    _BLOCK_SIZE_3 = 64
+    # src[helion_attention.py:241]: for tile_b, tile_m in hl.tile([q_view.size(0), m_dim]):
+    # src[helion_attention.py:242]:     m_i = hl.full([tile_b, tile_m], float("-inf"), dtype=torch.float32)
+    # src[helion_attention.py:243]:     l_i = torch.full_like(m_i, 1.0)
+    # src[helion_attention.py:241-266]: ...
+    _launcher(_helion_attention, (2048,), q_view, k_view, _helion_tensor_descriptor(v_view, [v_view.size(0), v_view.size(1), v_view.size(2)], [v_view.stride(0), v_view.stride(1), 1], [_BLOCK_SIZE_0, _BLOCK_SIZE_3, 64]), lse, out, _RDIM_SIZE_2, num_warps=1, num_stages=2)
+    # src[helion_attention.py:267]: return out.view(q_in.size()), lse.reshape(q_in.size()[:-1])
+    return (out.view(q_in.size()), lse.reshape(q_in.size()[:-1]))
+
+def call():
+    from torch._dynamo.testing import rand_strided
+    # src[helion_attention.py:202]: def attention(
+    # src[helion_attention.py:203]:     q_in: torch.Tensor,
+    # src[helion_attention.py:204]:     k_in: torch.Tensor,
+    # src[helion_attention.py:202-267]: ...
+    q_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    k_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    v_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    attention(q_in, k_in, v_in)
+if __name__ == '__main__':
+    call()
+Testing flex correctness...
+Testing ref correctness...
+Benchmarking 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 314/314 439.3 configs/s
+
+=================================================================
+Benchmark Results
+=================================================================
+Implementation       Time (ms)    Speedup        
+-----------------------------------------------------------------
+helion               0.0587       0.42x          
+torch                0.0245       1.00x (ref)    
+flex                 0.0608       0.40x          
+ref                  0.4073       0.06x          
+=================================================================
+
+Testing helion_autograd correctness...
+# Output code written to: $T/cache/ic/qm/cqmgtalu5b4k6ossrthucqvurqgl25df62eb3kgctferj5u6fqjr.py
+from __future__ import annotations
+
+import torch
+import triton
+import triton.language as tl
+from helion.runtime import default_launcher as _default_launcher
+
+_BLOCK_SIZE_0 = tl.constexpr(128)
+
+@triton.jit
+def _helion__attention_bwd_preprocess(o, do, delta, _RDIM_SIZE_1: tl.constexpr):
+    # src[helion_attention.py:706]: for tile in hl.tile(total_rows):
+    pid_0 = tl.program_id(0)
+    offset_0 = pid_0 * _BLOCK_SIZE_0
+    indices_0 = (offset_0 + tl.arange(0, _BLOCK_SIZE_0)).to(tl.int32)
+    indices_1 = tl.arange(0, _RDIM_SIZE_1).to(tl.int32)
+    # src[helion_attention.py:708]: o[tile, :].to(torch.float32) * do[tile, :].to(torch.float32), dim=-1
+    load = tl.load(o + (indices_0[:, None] * 64 + (0 + indices_1)[None, :] * 1), None)
+    v_0 = tl.cast(load, tl.float32)
+    load_1 = tl.load(do + (indices_0[:, None] * 64 + (0 + indices_1)[None, :] * 1), None)
+    v_1 = tl.cast(load_1, tl.float32)
+    v_2 = v_0 * v_1
+    # src[helion_attention.py:707]: delta[tile] = torch.sum(
+    # src[helion_attention.py:708]:     o[tile, :].to(torch.float32) * do[tile, :].to(torch.float32), dim=-1
+    # src[helion_attention.py:709]: )
+    sum_1 = tl.cast(tl.sum(v_2.to(tl.float32), 1), tl.float32)
+    tl.store(delta + indices_0 * 1, sum_1, None)
+
+def _attention_bwd_preprocess(o_in: torch.Tensor, do_in: torch.Tensor, *, _launcher=_default_launcher):
+    # src[helion_attention.py:701]: head_dim = hl.specialize(o_in.size(-1))
+    head_dim = 64
+    # src[helion_attention.py:702]: o = o_in.reshape(-1, head_dim)
+    o = o_in.reshape(-1, head_dim)
+    # src[helion_attention.py:703]: do = do_in.reshape(-1, head_dim)
+    do = do_in.reshape(-1, head_dim)
+    # src[helion_attention.py:704]: total_rows = o.size(0)
+    total_rows = o.size(0)
+    # src[helion_attention.py:705]: delta = torch.empty(total_rows, device=o.device, dtype=torch.float32)
+    delta = torch.empty(total_rows, device=o.device, dtype=torch.float32)
+    # src[helion_attention.py:706]: for tile in hl.tile(total_rows):
+    _RDIM_SIZE_1 = 64
+    # src[helion_attention.py:706]: for tile in hl.tile(total_rows):
+    # src[helion_attention.py:707]:     delta[tile] = torch.sum(
+    # src[helion_attention.py:708]:         o[tile, :].to(torch.float32) * do[tile, :].to(torch.float32), dim=-1
+    # src[helion_attention.py:706-709]: ...
+    _launcher(_helion__attention_bwd_preprocess, (512,), o, do, delta, _RDIM_SIZE_1, num_warps=4, num_stages=1)
+    # src[helion_attention.py:710]: return delta.reshape(o_in.size()[:-1])
+    return delta.reshape(o_in.size()[:-1])
+
+def call():
+    from torch._dynamo.testing import rand_strided
+    # src[helion_attention.py:697]: def _attention_bwd_preprocess(
+    # src[helion_attention.py:698]:     o_in: torch.Tensor,
+    # src[helion_attention.py:699]:     do_in: torch.Tensor,
+    # src[helion_attention.py:697-710]: ...
+    o_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    do_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    _attention_bwd_preprocess(o_in, do_in)
+if __name__ == '__main__':
+    call()
+WARNING[FastMathUnused]: This kernel computes exp2, which the fast_math setting lowers to faster approximate forms (div.approx fp32 division and reciprocal, ex2.approx exponentials, approximate erf/rsqrt, on CuTe also approximate sqrt, log, log2, sin, cos and tanh, and on Triton approximate sigmoid and max/min without NaN propagation) that typically change results by a few ulp, flush denormals or drop NaNs; without it the more accurate forms are used (fp32 division is then within 2 ulp). If the kernel's consumers tolerate that, set @helion.kernel(fast_math=True) or HELION_FAST_MATH=1. Silence with ignore_warnings=[helion.exc.FastMathUnused].
+While processing:
+  File "kernels/official/helion_attention.py", line 718, in attention_backward
+    def attention_backward(
+
+# Output code written to: $T/cache/ic/mq/cmq5wwtb7e6p52vqhpdn3putbtdcwin7q3ukndb6imtfzhane54z.py
+from __future__ import annotations
+
+import torch
+import triton
+import triton.language as tl
+from torch._inductor.runtime import triton_helpers
+from torch._inductor.runtime.triton_compat import libdevice
+from helion.runtime import default_launcher as _default_launcher
+
+_BLOCK_SIZE_1 = tl.constexpr(64)
+_BLOCK_SIZE_0 = tl.constexpr(64)
+
+@triton.jit
+def _helion_attention_backward(k, v, q, do, lse, delta, dq, dv, dk, sm_scale, _RDIM_SIZE_2: tl.constexpr):
+    # src[helion_attention.py:749]: for tile_n in hl.tile(total_n_rows, block_size=block_n):
+    pid_0 = tl.program_id(0)
+    offset_1 = pid_0 * _BLOCK_SIZE_1
+    indices_1 = (offset_1 + tl.arange(0, _BLOCK_SIZE_1)).to(tl.int32)
+    indices_2 = tl.arange(0, _RDIM_SIZE_2).to(tl.int32)
+    # src[helion_attention.py:750]: k_j = k[tile_n, :]
+    k_j = tl.load(k + (indices_1[:, None] * 64 + (0 + indices_2)[None, :] * 1), None)
+    # src[helion_attention.py:751]: v_j = v[tile_n, :]
+    v_j = tl.load(v + (indices_1[:, None] * 64 + (0 + indices_2)[None, :] * 1), None)
+    # src[helion_attention.py:752]: dv_acc = hl.zeros([tile_n, head_dim], dtype=torch.float32)
+    dv_acc = tl.full([_BLOCK_SIZE_1, _RDIM_SIZE_2], 0.0, tl.float32)
+    # src[helion_attention.py:753]: dk_acc = hl.zeros([tile_n, head_dim], dtype=torch.float32)
+    dk_acc = tl.full([_BLOCK_SIZE_1, _RDIM_SIZE_2], 0.0, tl.float32)
+    # src[helion_attention.py:754]: batch_idx = tile_n.begin // n_dim
+    floordiv = triton_helpers.div_floor_integer(offset_1, 1024)
+    # src[helion_attention.py:755]: start_m = batch_idx * m_dim
+    mul = 1024 * triton_helpers.div_floor_integer(offset_1, 1024)
+    # src[helion_attention.py:756]: end_m = start_m + m_dim
+    add = 1024 + 1024 * triton_helpers.div_floor_integer(offset_1, 1024)
+    # src[helion_attention.py:757]: for tile_m in hl.tile(start_m, end_m, block_size=block_m):
+    # src[helion_attention.py:758]:     q_i = q[tile_m, :]
+    # src[helion_attention.py:759]:     do_i = do[tile_m, :]
+    # src[helion_attention.py:757-769]: ...
+    for offset_0 in tl.range(tl.cast(mul, tl.int32), tl.cast(add, tl.int32), _BLOCK_SIZE_0):
+        indices_0 = offset_0 + tl.arange(0, _BLOCK_SIZE_0).to(tl.int32)
+        k_j_copy = k_j
+        v_j_copy = v_j
+        dv_acc_copy = dv_acc
+        dk_acc_copy = dk_acc
+        k_j_copy_0 = k_j_copy
+        v_j_copy_0 = v_j_copy
+        dv_acc_copy_0 = dv_acc_copy
+        dk_acc_copy_0 = dk_acc_copy
+        # src[helion_attention.py:758]: q_i = q[tile_m, :]
+        q_i = tl.load(q + (indices_0[:, None] * 64 + (0 + indices_2)[None, :] * 1), None)
+        # src[helion_attention.py:759]: do_i = do[tile_m, :]
+        do_i = tl.load(do + (indices_0[:, None] * 64 + (0 + indices_2)[None, :] * 1), None)
+        # src[helion_attention.py:760]: m_i = lse[tile_m]
+        m_i = tl.load(lse + indices_0 * 1, None)
+        # src[helion_attention.py:761]: di = delta[tile_m]
+        di = tl.load(delta + indices_0 * 1, None)
+        # src[helion_attention.py:762]: qk_t = hl.dot(k_j, q_i.T, out_dtype=torch.float32)
+        permute = tl.permute(q_i, [1, 0])
+        qk_t = tl.dot(tl.cast(k_j_copy_0, tl.float16), tl.cast(permute, tl.float16), input_precision='tf32', out_dtype=tl.float32)
+        # src[helion_attention.py:763]: p_t = torch.exp2(qk_t - m_i[None, :])
+        subscript = m_i[None, :]
+        v_0 = qk_t - subscript
+        v_1 = libdevice.exp2(v_0)
+        # src[helion_attention.py:764]: dp_t = hl.dot(v_j, do_i.T, out_dtype=torch.float32)
+        permute_1 = tl.permute(do_i, [1, 0])
+        dp_t = tl.dot(tl.cast(v_j_copy_0, tl.float16), tl.cast(permute_1, tl.float16), input_precision='tf32', out_dtype=tl.float32)
+        # src[helion_attention.py:765]: dv_acc = hl.dot(p_t.to(v.dtype), do_i, acc=dv_acc)
+        v_2 = tl.cast(v_1, tl.float16)
+        dv_acc = tl.dot(tl.cast(v_2, tl.float16), tl.cast(do_i, tl.float16), acc=dv_acc_copy_0, input_precision='tf32', out_dtype=tl.float32)
+        # src[helion_attention.py:766]: ds_t = (p_t * (dp_t - di[None, :])).to(q.dtype)
+        subscript_1 = di[None, :]
+        v_3 = dp_t - subscript_1
+        v_4 = v_1 * v_3
+        v_5 = tl.cast(v_4, tl.float16)
+        # src[helion_attention.py:767]: dq_acc = hl.dot(ds_t.T, k_j, out_dtype=torch.float32)
+        permute_2 = tl.permute(v_5, [1, 0])
+        dq_acc = tl.dot(tl.cast(permute_2, tl.float16), tl.cast(k_j_copy_0, tl.float16), input_precision='tf32', out_dtype=tl.float32)
+        # src[helion_attention.py:768]: hl.atomic_add(dq, [tile_m, slice(None)], dq_acc * LN2)
+        v_6 = tl.full([], 0.6931471824645996, tl.float32)
+        v_7 = dq_acc * v_6
+        tl.atomic_add(dq + (indices_0[:, None] * 64 + (0 + indices_2)[None, :] * 1), v_7, mask=None, sem='relaxed')
+        # src[helion_attention.py:769]: dk_acc = hl.dot(ds_t, q_i, acc=dk_acc)
+        dk_acc = tl.dot(tl.cast(v_5, tl.float16), tl.cast(q_i, tl.float16), acc=dk_acc_copy_0, input_precision='tf32', out_dtype=tl.float32)
+    # src[helion_attention.py:770]: dv[tile_n, :] = dv_acc.to(v.dtype)
+    v_8 = tl.cast(dv_acc, tl.float16)
+    tl.store(dv + (indices_1[:, None] * 64 + (0 + indices_2)[None, :] * 1), v_8, None)
+    # src[helion_attention.py:771]: dk[tile_n, :] = (dk_acc * sm_scale).to(k.dtype)
+    v_9 = dk_acc * sm_scale
+    v_10 = tl.cast(v_9, tl.float16)
+    tl.store(dk + (indices_1[:, None] * 64 + (0 + indices_2)[None, :] * 1), v_10, None)
+
+def attention_backward(q_in: torch.Tensor, k_in: torch.Tensor, v_in: torch.Tensor, o_in: torch.Tensor, lse_in: torch.Tensor, do_in: torch.Tensor, delta_in: torch.Tensor, sm_scale: float, *, _launcher=_default_launcher):
+    # src[helion_attention.py:728]: m_dim = q_in.size(-2)
+    m_dim = q_in.size(-2)
+    # src[helion_attention.py:729]: n_dim = k_in.size(-2)
+    n_dim = k_in.size(-2)
+    # src[helion_attention.py:730]: assert n_dim == v_in.size(-2)
+    assert n_dim == v_in.size(-2)
+    # src[helion_attention.py:731]: head_dim = hl.specialize(q_in.size(-1))
+    head_dim = 64
+    # src[helion_attention.py:732]: assert head_dim == k_in.size(-1) == v_in.size(-1)
+    assert head_dim == k_in.size(-1) == v_in.size(-1)
+    # src[helion_attention.py:733]: assert o_in.size(-2) == m_dim and o_in.size(-1) == head_dim
+    assert o_in.size(-2) == m_dim and o_in.size(-1) == head_dim
+    # src[helion_attention.py:734]: assert do_in.size(-2) == m_dim and do_in.size(-1) == head_dim
+    assert do_in.size(-2) == m_dim and do_in.size(-1) == head_dim
+    # src[helion_attention.py:735]: q = q_in.reshape(-1, head_dim)
+    q = q_in.reshape(-1, head_dim)
+    # src[helion_attention.py:736]: k = k_in.reshape(-1, head_dim)
+    k = k_in.reshape(-1, head_dim)
+    # src[helion_attention.py:737]: v = v_in.reshape(-1, head_dim)
+    v = v_in.reshape(-1, head_dim)
+    # src[helion_attention.py:738]: do = do_in.reshape(-1, head_dim)
+    do = do_in.reshape(-1, head_dim)
+    # src[helion_attention.py:739]: lse = lse_in.reshape(-1)
+    lse = lse_in.reshape(-1)
+    # src[helion_attention.py:740]: delta = delta_in.reshape(-1)
+    delta = delta_in.reshape(-1)
+    # src[helion_attention.py:741]: total_n_rows = k.size(0)
+    total_n_rows = k.size(0)
+    # src[helion_attention.py:742]: LN2: float = 0.6931471824645996
+    LN2: float = 0.6931471824645996
+    # src[helion_attention.py:743]: dq = torch.zeros((q.size(0), head_dim), device=q.device, dtype=torch.float32)
+    dq = torch.zeros((q.size(0), head_dim), device=q.device, dtype=torch.float32)
+    # src[helion_attention.py:744]: dk = torch.empty_like(k)
+    dk = torch.empty_like(k)
+    # src[helion_attention.py:745]: dv = torch.empty_like(v)
+    dv = torch.empty_like(v)
+    # src[helion_attention.py:746]: block_m = hl.register_block_size(m_dim)
+    block_m = 64
+    # src[helion_attention.py:747]: block_n = hl.register_block_size(n_dim)
+    block_n = 64
+    # src[helion_attention.py:748]: assert m_dim % block_m == 0 and n_dim % block_n == 0
+    assert m_dim % block_m == 0 and n_dim % block_n == 0
+    # src[helion_attention.py:749]: for tile_n in hl.tile(total_n_rows, block_size=block_n):
+    _RDIM_SIZE_2 = 64
+    # src[helion_attention.py:749]: for tile_n in hl.tile(total_n_rows, block_size=block_n):
+    # src[helion_attention.py:750]:     k_j = k[tile_n, :]
+    # src[helion_attention.py:751]:     v_j = v[tile_n, :]
+    # src[helion_attention.py:749-771]: ...
+    _launcher(_helion_attention_backward, (1024,), k, v, q, do, lse, delta, dq, dv, dk, sm_scale, _RDIM_SIZE_2, num_warps=4, num_stages=2)
+    # src[helion_attention.py:772]: return dq.reshape(q_in.size()), dk.reshape(k_in.size()), dv.reshape(v_in.size())
+    return (dq.reshape(q_in.size()), dk.reshape(k_in.size()), dv.reshape(v_in.size()))
+
+def call():
+    from torch._dynamo.testing import rand_strided
+    # src[helion_attention.py:718]: def attention_backward(
+    # src[helion_attention.py:719]:     q_in: torch.Tensor,
+    # src[helion_attention.py:720]:     k_in: torch.Tensor,
+    # src[helion_attention.py:718-772]: ...
+    q_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    k_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    v_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    o_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    lse_in = rand_strided(size=(2, 32, 1024), stride=(32768, 1024, 1), dtype=torch.float32, device='cuda:0')
+    do_in = rand_strided(size=(2, 32, 1024, 64), stride=(2097152, 65536, 64, 1), dtype=torch.float16, device='cuda:0')
+    delta_in = rand_strided(size=(2, 32, 1024), stride=(32768, 1024, 1), dtype=torch.float32, device='cuda:0')
+    sm_scale = 1.1
+    attention_backward(q_in, k_in, v_in, o_in, lse_in, do_in, delta_in, sm_scale)
+if __name__ == '__main__':
+    call()
+Benchmarking 100% ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 313/313 1623.7 configs/s
+
+=================================================================
+Benchmark Results
+=================================================================
+Implementation       Time (ms)    Speedup        
+-----------------------------------------------------------------
+helion_autograd      0.0580       0.41x          
+torch                0.0239       1.00x (ref)    
+=================================================================
+
+runwithdump triton cache newest: $T/cache/triton_k4_helion_attention/OIRCL6K3SYVYF253MPHDF36KEIXVMPZOUZW55YJZ2MVGXLMOTORA/_helion_attention_backward.ptx dump: ['ptx saved', 'sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k4_helion_attention.cubin']
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k4_helion_attention.cubin']
+[exit=0]

@@ -1,0 +1,6 @@
+$ python triton_06_fused_attention.py
+Traceback (most recent call last):
+  File "~/space/fleets/gpu-bible/notes/research/b300_ch14/kernels/official/triton_06_fused_attention.py", line 16, in <module>
+    import pytest
+ModuleNotFoundError: No module named 'pytest'
+[exit=1]

@@ -1,0 +1,2000 @@
+% PROSE-DIET: CARBON-CONVENTIONS rules 18-20 (math pass + prose diet; numbers, code blocks, headings, and labels preserved).
+% Draft written by scripts/html2tex_draft.py from ch05_cute_layout_algebra.html; hand-edited afterwards.
+\chapter{CuTe Layout Algebra \& Tensor Views: IntTuple, Colex, Shape:Stride, Composition, Divide \& TV-Layout}\label{ch05}
+
+\begin{chapterlead}
+Chapter 1 mapped 1-D vectors onto warps with \texttt{i = bidx * bdim + tidx}, yet real GPU workloads—2-D matrices, 4-D attention tensors, multi-level tiles, and vectorized per-thread fragments—turn hand-written offset math into an error-prone tangle.
+Most kernel indexing bugs come down to one question: which linear memory offset does a given thread read or write for a given logical coordinate?
+CuTe answers that question through the algebra of integer functions, progressing from \texttt{IntTuple}, colexicographic coordinates, \texttt{Shape:Stride}, and hierarchy to \texttt{coalesce}, composition, complement, logical divide/product, and thread-value (TV) layouts.
+\end{chapterlead}
+
+\begin{objectives}
+\textbf{After this chapter you can}\par
+\begin{itemize}
+\item Compute the 1-D index, colex coordinate, and memory offset of any hierarchical layout \texttt{(Shape):(Stride)} by hand, and distinguish \texttt{size} from \texttt{cosize} across padding, holes, and broadcast.
+\item Apply the four \texttt{coalesce} rules to simplify a layout and verify functional equivalence at every index.
+\item Evaluate composition \texttt{A $\circ$ B} via divide-out and mod-out, reproducing \texttt{20:2 $\circ$ (5,4):(4,1) = (5,4):(8,2)} and \texttt{(6,2):(8,2) $\circ$ (4,3):(3,1) = ((2,2),3):((24,2),8)}.
+\item Predict the mode structures of \texttt{complement}, \texttt{logical\_divide}, \texttt{logical\_product}, and their zipped, tiled, and flat variants for CTA tiling and thread partitioning.
+\item Explain \texttt{Tensor = Engine + Layout}, read an MMA atom’s TV layout, and determine which cell of the 16×8 accumulator lane 5 owns.
+\end{itemize}
+\end{objectives}
+
+\section{Why do we need layout algebra?}\label{ch05:why}
+
+As soon as a kernel moves beyond a 1-D vector to a 2-D matrix or tiled block, half the code becomes index arithmetic—expressions like \texttt{row * ld + col}, \texttt{(tidx \% 8) * 4}, and \texttt{bidy * BM + tidx // 16}.
+Changing a tile dimension from 64 to 128, transposing $A$ between row-major (contiguous rows) and column-major (contiguous columns), or padding a buffer stride forces edits across dozens of formulas.
+A single slip compiles cleanly and silently corrupts output elements.
+
+CuTe starts from one principle: \emph{“Layouts are functions from integers to integers”} (\href{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/02_layout_algebra.md}{CuTe layout algebra documentation}).
+Column-major storage of an $M$-row matrix is the function sending \texttt{(m,n)} to $L(m, n) = m + M \cdot n$; partitioning a 64×8 tile across 128 threads is another function mapping \texttt{(thread, value)} to a tile coordinate.
+Because layouts are functions, CuTe defines \texttt{coalesce}, \texttt{composition}, \texttt{complement}, \texttt{logical\_divide}, and \texttt{logical\_product} closed over a single \texttt{Layout} type: you specify “split $A$ into tiles of shape $B$,” and the algebra derives the exact offset formula.
+
+\begin{callout}{The idea in one picture: a layout is an address calculator}
+Linear memory—GMEM, SMEM, or a register array—is a 1-D sequence of addressable cells, whereas algorithms index multi-dimensional logical coordinates \texttt{(m, n)}.
+A layout is the pure integer mapping from logical coordinates to linear offsets.
+
+For a 4-row by 3-column column-major matrix, each 4-cell column advances the offset by 4, placing \texttt{(m, n)} at $m + 4n$ and \texttt{(2, 1)} at \texttt{2 + 4·1 = 6}.
+CuTe writes this mapping as \texttt{(4,3):(1,4)}: shape \texttt{(4,3)} (4 rows, 3 columns) paired with stride \texttt{(1,4)} (+1 cell per row, +4 cells per column).
+
+\textbf{Common mistake:} A \texttt{Layout} holds no tensor elements—only integer shapes and strides.
+A \texttt{Tensor} pairs a data pointer (its Engine) with a \texttt{Layout} (section~\ref{ch05:tensor}).
+\end{callout}
+
+Unlike NumPy and PyTorch tensors, which store a single flat stride per dimension, CuTe layouts are hierarchical, as formalized by Cris Cecka in \href{https://arxiv.org/abs/2603.02298}{CuTe Layout Representation and Algebra (arXiv 2603.02298)}.
+CuTe Python (\texttt{cutlass.cute}, introduced in \xref{ch01:sm-warp-simt}{Chapter 1, section 2}) builds every copy, tile partition, and Tensor Core descriptor on this single algebraic representation:
+\xref{ch02:vector}{Chapter 3} uses TV layouts to drive 128-bit vectorized \texttt{TiledCopy} transfers, \xref{ch06:compose}{Chapter 6} composes base shared-memory layouts with XOR swizzles (\texttt{cute.make\_composed\_layout(cute.make\_swizzle(3, 4, 3), 0, ...)}) to eliminate shared-memory bank conflicts, \xref{ch04:step3}{Chapter 7} climbs the tiled GEMM ladder, and \xref{ch08:cute-dsl}{Chapter 9} maps Blackwell \texttt{tcgen05} and Tensor Memory (TMEM) fragments with the exact same operations.
+
+\begin{callout}{Notation}
+Layouts follow CuTe print syntax \texttt{Shape:Stride}, such as \texttt{(4,8):(1,4)}.
+Composition is written \texttt{A $\circ$ B}, \texttt{cute.logical\_divide(A, B)} is \texttt{A $\oslash$ B}, and \texttt{cute.logical\_product(A, B)} is \texttt{A $\otimes$ B}.
+Literal integers inside \texttt{@cute.jit}/\texttt{@cute.kernel} (and \texttt{cutlass.Constexpr} parameters) are compile-time static constants, whereas \texttt{cutlass.Int32}/\texttt{Int64} values are runtime dynamic integers.
+Every example in this chapter is verified on B300 in \texttt{labs/ch05\_cute\_layout\_dsl\_b300.py}, on CPU in \texttt{labs/ch05\_cute\_layout\_cpu.py}, and in the interactive browser lab (section~\ref{ch05:lab}).
+\end{callout}
+
+\section{IntTuple: an integer, or a tuple of IntTuples}\label{ch05:inttuple}
+
+A \textbf{shape} specifies the extent along each mode, and a \textbf{stride} specifies the linear offset step when that mode’s coordinate increments by 1.
+On a 3×4 grid with \texttt{Shape = (3,4)} and \texttt{Stride = (1,3)}, stepping one row adds 1 and stepping one column adds 3, placing \texttt{(2,3)} at \texttt{2·1 + 3·3 = 11}.
+With stride \texttt{(1,3)}, shape \texttt{(3,4)} is column-major; with stride \texttt{(4,1)}, the same shape \texttt{(3,4)} is row-major.
+\textbf{Common mistake:} shape order fixes only coordinate order, never memory contiguity—only the stride determines which mode is unit-stride in memory.
+
+An \textbf{IntTuple}—such as \texttt{8}, \texttt{(4,8)}, \texttt{(2,(2,2))}, or \texttt{((2,2),(4,2))}—is recursively defined as either an integer or a tuple of IntTuples, letting a single logical dimension carry multiple stride levels.
+Four operations inspect any IntTuple:
+\begin{itemize}
+\item \texttt{rank}: number of top-level modes (\texttt{cute.rank(S)}).
+\item \texttt{S[i]}: the $i$-th top-level mode.
+\item \texttt{depth}: nesting depth (0 for a scalar integer, 1 for a flat tuple).
+\item \texttt{size}: product of all leaf integers ($\text{size}(S) = \prod_{k} s_k$, \texttt{cute.size(S)}).
+\end{itemize}
+
+For \texttt{(2,(2,2))}, there are 2 top-level modes (\texttt{rank = 2}), one nested tuple (\texttt{depth = 1 + 1 = 2}), and leaf product \texttt{2 · 2 · 2 = 8} (\texttt{size = 8}).
+Similarly, \texttt{((2,3),4)} has \texttt{rank = 2}, \texttt{depth = 2}, and \texttt{size = 2 · 3 · 4 = 24}.
+
+Two IntTuples are \textbf{congruent} when their tree structures match; \texttt{cute.make\_layout(shape, stride=...)} requires congruent shape and stride at compile time, rejecting pairs like shape \texttt{(2,(2,2))} with flat stride \texttt{(4,2,1)} even though both have three leaves.
+In \texttt{((2,2),(4,2))}, two top-level \textbf{modes} each split into two sub-modes, presenting an external 4×8 2-D interface while preserving multi-level internal strides for tiling.
+
+\begin{tablewrap}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.36\linewidth}l>{\raggedright\arraybackslash}p{0.24\linewidth}}
+\toprule
+\textbf{CuTe Python call} & \textbf{print output} & \textbf{How to read it} \\
+\midrule
+\texttt{cute.make\_layout(8)} & \texttt{8:1} & Rank 1, 8 contiguous elements \\
+\texttt{cute.make\_layout((2, 4))} & \texttt{(2,4):(1,2)} & No stride given $\to$ LayoutLeft (column-major) \\
+\texttt{cute.make\_ordered\_layout((2, n), order=(1, 0))} & \texttt{(2,?):(?,1)} & Row-major (LayoutRight), dynamic \texttt{n = Int32(4)} \\
+\texttt{cute.make\_layout((2, (2, 2)), stride=(4, (2, 1)))} & \texttt{(2,(2,2)):(4,(2,1))} & Hierarchical: mode 1 splits into $2 \times 2$ \\
+\texttt{cute.make\_layout((2, (2, 2)))} & \texttt{(2,(2,2)):(1,(2,4))} & Default stride of a hierarchical shape is column-major \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+When \texttt{stride=} is omitted in \texttt{cute.make\_layout((2, 4))}, CuTe constructs a \textbf{LayoutLeft} (column-major) compact stride in which the leftmost mode has stride $d_0 = 1$ and each subsequent stride equals the exclusive prefix product of all sizes to its left ($d_k = \prod_{j=0}^{k-1} M_j$), matching the colexicographic order of the next section: shape \texttt{(2,4)} receives stride \texttt{(1,2)}, and hierarchical shape \texttt{(2,(2,2))} receives stride \texttt{(1,(2,4))}.
+Conversely, \textbf{LayoutRight} (\texttt{cute.make\_ordered\_layout((2, 4), order=(1, 0))}, or explicit \texttt{stride=(4, 1)}) places unit stride $1$ on the rightmost mode so \texttt{(2,4)} receives stride \texttt{(4,1)}.
+In CuTe Python, Python integer literals inside \texttt{@cute.jit}/\texttt{@cute.kernel} (and \texttt{cutlass.Constexpr} arguments) fold into compile-time static integers, whereas \texttt{cutlass.Int32} values print as dynamic \texttt{?} placeholders bound at runtime; the warning box at the end of section~\ref{ch05:coalesce} shows how static vs.\ dynamic modes affect vectorization.
+
+\begin{workedexample}{Hierarchical IntTuple shape, LayoutLeft stride, and offset}
+Given nested shape $S = \texttt{((4,2),(2,(2,4)))}$, find \texttt{rank}$(S)$, \texttt{depth}$(S)$, \texttt{size}$(S)$, its default \texttt{LayoutLeft} stride, and the linear offset at coordinate $c = \texttt{((3,1),(1,(0,2)))}$.
+
+\textbf{Solution.} Top-level modes are \texttt{(4,2)} and \texttt{(2,(2,4))}, giving $\operatorname{rank}(S) = 2$, $\operatorname{depth}(S) = 3$, and $\operatorname{size}(S) = 4 \cdot 2 \cdot 2 \cdot 2 \cdot 4 = 128$.
+Exclusive prefix products $(d_k = \prod_{j < k} M_j)$ across leaf sizes $(4, 2, 2, 2, 4)$ produce congruent \texttt{LayoutLeft} stride \texttt{((1,4),(8,(16,32)))} ($\operatorname{cosize} = 128$).
+Dotting leaf coordinates $(3, 1, 1, 0, 2)$ with $(1, 4, 8, 16, 32)$ gives $L(c) = 3 \cdot 1 + 1 \cdot 4 + 1 \cdot 8 + 0 \cdot 16 + 2 \cdot 32 = 79$, matching colex index $i = 79$.
+\end{workedexample}
+
+\section{Colex: the bridge between a 1-D index and a coordinate}\label{ch05:colex}
+
+A layout accepts either a multi-dimensional coordinate or a single 1-D integer index \texttt{i}, unpacking \texttt{i} via \textbf{colexicographic (colex)} order—the reverse of dictionary order, with the leftmost coordinate advancing fastest.
+This is a mixed-radix representation with radices $(M_0, M_1, \dots)$ (just as base-10 extracts ones via \texttt{i mod 10} and tens via \texttt{⌊i/10⌋ mod 10}): for shape \texttt{(3,4)}, mode 0 cycles through 0, 1, 2 via \texttt{i mod 3} before mode 1 increments via \texttt{⌊i/3⌋ mod 4}.
+CuTe implements this bijection in \texttt{idx2crd}:
+
+\begin{tablewrap}
+\begin{tabular}{lllllllllllll}
+\toprule
+\textbf{i} & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 \\
+\midrule
+\textbf{Coordinate for shape (3,4)} & (0,0) & (1,0) & (2,0) & (0,1) & (1,1) & (2,1) & (0,2) & (1,2) & (2,2) & (0,3) & (1,3) & (2,3) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{formula}
+(mod = remainder after division)
+$\operatorname{idx2crd}(i, (M_0, M_1, M_2, \dots)) = \bigl(i \bmod M_0,\; \lfloor i / M_0 \rfloor \bmod M_1,\; \lfloor i / (M_0 \cdot M_1) \rfloor \bmod M_2,\; \dots\bigr)$
+\end{formula}
+
+\begin{itemize}
+\item \textbf{Shape \texttt{(4,8)}, i = 13}: \texttt{13 mod 4 = 1} and \texttt{⌊13/4⌋ = 3}, giving \texttt{(1,3)}.
+\item \textbf{Shape \texttt{(2,(2,2))}, i = 5}: top-level \texttt{5 mod 2 = 1}, quotient \texttt{⌊5/2⌋ = 2}; inside \texttt{(2,2)}, \texttt{2 mod 2 = 0} and \texttt{⌊2/2⌋ = 1}, giving \texttt{(1,(0,1))}.
+\item \textbf{Shape \texttt{((2,2),3)}, i = 7}: mode 0 has size 4, so \texttt{7 mod 4 = 3} (which unpacks in \texttt{(2,2)} to \texttt{(1,1)}) and \texttt{⌊7/4⌋ = 1}, giving \texttt{((1,1),1)}.
+\end{itemize}
+
+In the \texttt{(3,4)} table, \texttt{i = 7} yields \texttt{(7 mod 3, ⌊7/3⌋) = (1,2)}.
+\textbf{Common mistake:} C programmers expect row-major \texttt{(0,0), (0,1), (0,2), …} where the rightmost index varies fastest; forgetting CuTe’s colex convention is the \#1 source of layout bugs (section~\ref{ch05:pitfalls}, item 1).
+
+A hierarchical shape unpacks recursively from outer modes to inner sub-modes: top-level modes divide the 1-D index by each mode’s total size first, and each mode coordinate then unpacks across its sub-shape.
+Consequently, a 1-D index such as \texttt{7}, a rank-matched coordinate \texttt{(3,1)}, and a full hierarchical coordinate \texttt{((1,1),1)} are three interchangeable coordinates for the same logical element, allowing callers to index a deeply nested layout like a plain 2-D matrix via \texttt{tensor(m, n)} while colex unpacking resolves the inner levels.
+
+\subsection*{Worked example: colex on a 2×3 grid}
+
+Shape \texttt{(2,3)} has mode sizes 2 and 3 across indices 0 to 5:
+
+\begin{tablewrap}
+\begin{tabular}{lrrl}
+\toprule
+\textbf{i} & \textbf{i mod 2} & \textbf{⌊i/2⌋ mod 3} & \textbf{Coordinate (m, n)} \\
+\midrule
+0 & 0 & 0 & (0,0) \\
+1 & 1 & 0 & (1,0) \\
+2 & 0 & 1 & (0,1) \\
+3 & 1 & 1 & (1,1) \\
+4 & 0 & 2 & (0,2) \\
+5 & 1 & 2 & (1,2) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In reverse, \texttt{crd2idx} on shape \texttt{(M0, M1)} computes $\operatorname{crd2idx}((c_0, c_1), (M_0, M_1)) = c_0 + M_0 c_1$; with $M_0 = 2$, coordinate \texttt{(1,2)} maps back to \texttt{1 + 2 · 2 = 5}.
+
+\subsection*{Worked example: colex on a shape with three modes}
+
+Unpack \texttt{i = 7} on shape \texttt{(3,2,2)}:
+\begin{itemize}
+\item Mode 0 (size 3): \texttt{7 mod 3 = 1}, quotient \texttt{⌊7/3⌋ = 2}.
+\item Mode 1 (size 2): \texttt{2 mod 2 = 0}, quotient \texttt{⌊2/2⌋ = 1}.
+\item Mode 2 (last mode): takes quotient \texttt{1}.
+\end{itemize}
+The coordinate is \texttt{(1,0,1)}, verified by \texttt{1 + 0·3 + 1·6 = 7} under compact stride \texttt{(1,3,6)}.
+
+\subsection*{Worked example: a 16×8 tile, a realistic size}
+
+On a 128-element 16×8 tile at \texttt{i = 37}: \texttt{37 mod 16 = 5} and \texttt{⌊37/16⌋ = 2} (within mode-1 size 8), giving \texttt{(5,2)} (\texttt{5 + 16·2 = 37}).
+Column-major stride \texttt{(1,16)} maps \texttt{(5,2)} to offset \texttt{5·1 + 2·16 = 37}, whereas row-major stride \texttt{(8,1)} maps the same index 37 and coordinate \texttt{(5,2)} to offset \texttt{5·8 + 2·1 = 42}.
+
+\subsection*{Worked example: a nested shape}
+
+On shape \texttt{((2,3),4)} (mode sizes 6 and 4, total size 24) at \texttt{i = 17}:
+\begin{itemize}
+\item Top level: \texttt{17 mod 6 = 5} and \texttt{⌊17/6⌋ = 2} (mode 1 coordinate).
+\item Inside \texttt{(2,3)}: \texttt{5 mod 2 = 1} and \texttt{⌊5/2⌋ = 2}, giving \texttt{(1,2)}.
+\end{itemize}
+The full coordinate is \texttt{((1,2),2)}, and reversing gives \texttt{1 + 2·2 = 5} then \texttt{5 + 6·2 = 17}.
+
+\begin{callout}{Outside the shape, idx2crd does not wrap}
+CuTe’s \texttt{idx2crd} omits the modulo operation on the final top-level mode, so passing out-of-range index 30 to shape \texttt{(3,4)} silently returns \texttt{(0,10)} with no error.
+As Cecka notes, \texttt{crd2idx} and \texttt{idx2crd} are true inverses only for coordinates strictly inside the shape.
+Because CuTe adds no bounds guard automatically, an unguarded kernel reads or writes past the end of a buffer with no error; every kernel must guard boundary accesses itself via predication (testing whether each thread’s logical coordinate lies in bounds and masking off out-of-range loads and stores), and \xref{ch11:sanitizer}{Chapter 5, section 5} uses \texttt{compute-sanitizer} to catch unpredicated out-of-bounds accesses.
+\end{callout}
+
+\section{A layout is a function: offset = coordinate · stride}\label{ch05:function}
+
+Once \texttt{idx2crd} produces a coordinate, the memory offset is the inner product of the flattened coordinate and flattened stride—for example, coordinate \texttt{(2,1)} with stride \texttt{(1,4)} gives \texttt{2·1 + 1·4 = 6}:
+
+\begin{formula}
+$L(i) = \sum_{k} c_{k} \cdot d_{k}$,\quad $(c_{0}, c_{1}, \dots) = \operatorname{flatten}(\operatorname{idx2crd}(i, \text{Shape})), \; (d_{0}, d_{1}, \dots) = \operatorname{flatten}(\text{Stride})$
+\end{formula}
+
+Reading the formula symbol by symbol: $i$ is the 1-D input index, $c_k$ is the $k$-th leaf coordinate produced by colexicographic unpacking, $d_k$ is the $k$-th stride (the offset jump per unit step along that leaf mode), and $\sum_k$ sums the coordinate-stride products across all leaf modes.
+Tracing \texttt{((2,2),3):((1,6),2)} (Figure~\ref{ch05-fig02}, bottom) at \texttt{i = 7}:
+\begin{itemize}
+\item Top-level mode 0 has size 4: \texttt{7 mod 4 = 3}, \texttt{⌊7/4⌋ = 1}, giving rank-2 coordinate \texttt{(3,1)}.
+\item Unpacking 3 inside \texttt{(2,2)} (\texttt{3 mod 2 = 1}, \texttt{⌊3/2⌋ = 1}) gives \texttt{((1,1),1)}.
+\item Flattening \texttt{(1,1,1)} against \texttt{(1,6,2)} yields \texttt{1·1 + 1·6 + 1·2 = 9}.
+\end{itemize}
+
+On a 4×8 matrix, column-major \texttt{(4,8):(1,4)} and row-major \texttt{(4,8):(8,1)} share identical colex coordinates: at \texttt{i = 13}, coordinate \texttt{(1,3)} lands at \texttt{1·1 + 3·4 = 13} in column-major (which visits 0, 1, 2, 3, …) versus \texttt{1·8 + 3·1 = 11} in row-major (which visits 0, 8, 16, 24, 1, 9, 17, 25, 2, …).
+
+\subsection*{Worked example: a 2×4 tile in both orders}
+
+On shape \texttt{(2,4)} (8 indices), compare column-major stride \texttt{(1,2)} against row-major stride \texttt{(4,1)}:
+
+\begin{tablewrap}
+\begin{tabular}{llrr}
+\toprule
+\textbf{i} & \textbf{Coordinate (m, n)} & \textbf{Column-major offset 1·m + 2·n} & \textbf{Row-major offset 4·m + 1·n} \\
+\midrule
+0 & (0,0) & 0 & 0 \\
+1 & (1,0) & 1 & 4 \\
+2 & (0,1) & 2 & 1 \\
+3 & (1,1) & 3 & 5 \\
+4 & (0,2) & 4 & 2 \\
+5 & (1,2) & 5 & 6 \\
+6 & (0,3) & 6 & 3 \\
+7 & (1,3) & 7 & 7 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For \texttt{i = 0..7}, column-major visits 0..7 sequentially while row-major visits 0, 4, 1, 5, 2, 6, 3, 7; at \texttt{(1,2)}, column-major gives \texttt{1·1 + 2·2 = 5} and row-major gives \texttt{1·4 + 2·1 = 6} (Figure~\ref{ch05-fig01}).
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Offsets as a grid} & \textbf{n = 0} & \textbf{n = 1} & \textbf{n = 2} & \textbf{n = 3} \\
+\midrule
+Column-major, m = 0 & 0 & 2 & 4 & 6 \\
+Column-major, m = 1 & 1 & 3 & 5 & 7 \\
+Row-major, m = 0 & 0 & 1 & 2 & 3 \\
+Row-major, m = 1 & 4 & 5 & 6 & 7 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch05-fig01}{The same 2-by-4 logical grid with column-major \texttt{(2, 4):(1, 2)} (left) and row-major \texttt{(2, 4):(4, 1)} (right) strides, matching the worked example above.
+Each cell displays its linear memory offset (bold) and colex index \texttt{i0..i7} (top-left); the 1-D physical memory strip below shows which coordinate \texttt{(m, n)} lands in each slot \texttt{0..7}.}
+
+\subsection*{size and cosize: the input count and the output range}
+
+Viewed as a function, a layout $L$ has two fundamental extents: \texttt{size(L)} is the number of valid input coordinates in its domain ($\operatorname{size}(L) = \prod_{k} s_k$), and \texttt{cosize(L)} is the span of its output offset range (codomain), defined in CuTe as $\operatorname{cosize}(A) = A(\operatorname{size}(A) - 1) + 1$.
+When all strides are non-negative, the final coordinate attains the maximum offset, yielding $\operatorname{cosize}(L) = 1 + \sum_{k} (s_k - 1) d_k$ where $s_k$ is the $k$-th leaf shape: on \texttt{(4,8):(1,5)}, the last coordinate \texttt{(3,7)} lands at offset \texttt{3·1 + 7·5 = 38}, so \texttt{cosize = 1 + 3·1 + 7·5 = 39}.
+
+Three mapping properties classify any layout: it is \textbf{injective} when distinct coordinates never map to the same offset ($c \neq c' \Rightarrow L(c) \neq L(c')$), \textbf{surjective} when every integer offset in $[0, \operatorname{cosize}(L))$ is hit by at least one coordinate, and \textbf{compact} when it is injective and satisfies $\operatorname{size}(L) = \operatorname{cosize}(L)$ (covering every cell in its span exactly once).
+Equal size and cosize alone do not guarantee compactness—broadcast layout \texttt{(2,2):(0,3)} has size 4 and cosize 4, yet maps pairs of coordinates to colliding offsets 0, 0, 3, 3—whereas $\operatorname{cosize}(L) < \operatorname{size}(L)$ leaves fewer target offsets than input coordinates and therefore forces collisions.
+
+\subsection*{Worked example: compact, padded, and broadcast 2×4 layouts}
+
+Compare three strides on shape \texttt{(2,4)}:
+
+\begin{tablewrap}
+\begin{tabular}{lrl>{\raggedright\arraybackslash}p{0.34\linewidth}ll}
+\toprule
+\textbf{Layout} & \textbf{size} & \textbf{cosize} & \textbf{Offsets for (m,n), m = 0 to 1, n = 0 to 3} & \textbf{Holes} & \textbf{Injective} \\
+\midrule
+Compact \texttt{(2,4):(1,2)} & 8 & 1 + 1·1 + 3·2 = 8 & 0, 1, 2, 3, 4, 5, 6, 7 & none & yes \\
+Padded \texttt{(2,4):(1,3)} & 8 & 1 + 1·1 + 3·3 = 11 & 0, 1, 3, 4, 6, 7, 9, 10 & 2, 5, 8 & yes \\
+Broadcast \texttt{(2,4):(0,1)} & 8 & 1 + 1·0 + 3·1 = 4 & 0, 1, 2, 3, each used by two coordinates & none & no \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+An unhit offset inside $[0, \operatorname{cosize}(L))$—such as 2, 5, and 8 in \texttt{(2,4):(1,3)}—is a \textbf{hole}, while a stride-0 mode repeats offsets across coordinates:
+\begin{itemize}
+\item \textbf{Padding}: \texttt{(4,8):(1,5)} has size 32 and cosize \texttt{1 + 3·1 + 7·5 = 39}, leaving 7 holes (used in Chapter 06 to eliminate SMEM bank conflicts).
+\item \textbf{Holes}: \texttt{(4,2):(2,8)} hits even offsets 0, 2, 4, …, 14 (\texttt{8:2}), with size 8, cosize \texttt{1 + 3·2 + 1·8 = 15}, and 7 odd holes.
+\item \textbf{Broadcast}: \texttt{((2,2),(2,4)):((0,2),(0,4))} (Cecka’s blocked broadcast, typical of neural-network bias vectors) has size 32, cosize 15, and 8 distinct offsets (non-injective).
+\end{itemize}
+
+\subsection*{Worked example: a padded 32×32 tile}
+
+A 32×32 FP32 SMEM tile padded by 1 element per row has layout \texttt{(32,32):(33,1)}, size 1024, and cosize \texttt{1 + 31·33 + 31·1 = 1055}, leaving 31 holes at row-end offsets 32, 65, 98, …, 1022.
+At 4 B per FP32 element, unpadded storage is \texttt{1024 × 4 B = 4096 B} (4 KiB), whereas the padded buffer spans \texttt{1055 × 4 B = 4220 B} (4.12 KiB)—124 B extra to shift each row by one bank.
+
+\subsection*{Worked example: a nested layout with holes}
+
+Layout \texttt{((2,3),4):((1,2),8)} covers offsets 0..5, 8..13, 16..21, and 24..29: size is 24, cosize is \texttt{1 + 1·1 + 2·2 + 3·8 = 30} (since index 23 maps to \texttt{((1,2),3)} at offset 29, giving \texttt{L(size − 1) + 1 = 30}), and the 6 holes are 6, 7, 14, 15, 22, and 23.
+
+\dualfigure{ch05-fig02}{1-D index → colex coordinate → Σ(coordinate × stride) → offset.
+Top panel (a): flat \texttt{(4,2):(2,8)} (size 8, cosize 15, with 7 odd holes highlighted in rose on the 1-D memory strip).
+Bottom panel (b): hierarchical \texttt{((2,2),3):((1,6),2)} (size 12, cosize 12).
+For example, index 7 unpacks to \texttt{((1,1),1)}, and its offset is \texttt{1·1 + 1·6 + 1·2 = 9}.
+The interactive lab in section~\ref{ch05:lab} lets you step through the same calculation with sliders.}
+
+\begin{practice}{1}{Drill: holes in a 2x4 layout}
+\label{ch05:p01}
+Take the layout \texttt{L = (2,4):(1,4)}: shape \texttt{(2,4)} has 2 rows and 4 columns, stride \texttt{(1,4)} moves the offset by 1 along the first coordinate and by 4 along the second, and colex order (leftmost coordinate changes fastest) converts a linear index into a coordinate.
+
+(a) Find \texttt{size} and \texttt{cosize} of \texttt{L}.
+(b) Find the offset of the coordinate \texttt{(1,2)}.
+(c) Turn the index \texttt{i = 5} into a coordinate in colex order, then find its offset.
+(d) List the offsets in the memory range that no coordinate uses.
+
+\begin{solution}
+Because the layout has 2 rows and 4 columns, a full offset table fits by hand: column \texttt{n} holds \texttt{(0,n)} and \texttt{(1,n)} at offset 1·m + 4·n cells from the start of the layout.
+
+\begin{tablewrap}
+\begin{tabular}{lll}
+\toprule
+\textbf{n (column)} & \textbf{offset of (0,n)} & \textbf{offset of (1,n)} \\
+\midrule
+0 & 0 = 0·1 + 0·4 & 1 = 1·1 + 0·4 \\
+1 & 4 = 0·1 + 1·4 & 5 = 1·1 + 1·4 \\
+2 & 8 = 0·1 + 2·4 & 9 = 1·1 + 2·4 \\
+3 & 12 = 0·1 + 3·4 & 13 = 1·1 + 3·4 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{(a)} The size is the coordinate count: shape 2 × 4 = 8 gives size = 8.
+The cosize is the largest offset plus one: \texttt{(1,3)} attains the largest offset 13, giving cosize = 13 + 1 = 14 cells (in formula form, 1 + (2−1)·1 + (4−1)·4 = 1 + 1 + 12 = 14).
+Thus \textbf{size = 8 and cosize = 14}: the memory range spans 14 cells, of which 8 hold data.
+
+\textbf{(b)} Evaluating offset = 1·m + 4·n at m = 1 and n = 2 gives 1 + 8 = 9 cells: \textbf{the offset of (1,2) is 9}, matching row n = 2, second entry in the table.
+
+\textbf{(c)} In colex order, the first coordinate is \texttt{i} modulo the first size and the second coordinate is the quotient: for i = 5, 5 mod 2 = 1 and 5 ÷ 2 = 2 (remainder 1) give \texttt{(1,2)} (check: 2 × 2 + 1 = 5), with offset 9 as in part (b).
+Thus \textbf{i = 5 gives (1,2) and offset 9}.
+
+\textbf{(d)} The used offsets are 0, 1, 4, 5, 8, 9, 12, and 13 across the 14-cell range from 0 to 13.
+The unused cells are \textbf{2, 3, 6, 7, 10, and 11}, leaving 14 − 8 = 6 holes (two empty cells follow each column because the column stride is 4 while each column holds only 2 data cells).
+
+\textbf{Check.} Size 8, cosize 14, and 6 holes satisfy 8 + 6 = 14.
+
+\textbf{Common mistake.} Using \texttt{size} instead of \texttt{cosize} as the allocation footprint under-sizes the buffer: memory requires the cosize (14 cells, not 8).
+
+\end{solution}
+
+\end{practice}
+
+\section{Hierarchy: Shapes That a Flat Stride Cannot Describe}\label{ch05:hierarchy}
+
+Cecka’s rank-folding example shows why flat strides are insufficient.
+Given rank-3 tensor \texttt{(2,2,2):(2,1,4)}, where coordinate \texttt{(a,b,c)} sits at $2a + b + 4c$:
+\begin{itemize}
+\item Merging \texttt{c} into \texttt{a} via $m = a + 2c$ yields offset $2a + 4c = 2m$ (0, 2, 4, 6), which collapses to flat rank-2 layout \texttt{(4,2):(2,1)}.
+\item Merging \texttt{c} into \texttt{b} via $n = b + 2c$ (at $a = 0$) yields offset \texttt{b + 4c}:
+\end{itemize}
+
+\begin{tablewrap}
+\begin{tabular}{llr}
+\toprule
+\textbf{n} & \textbf{(b, c)} & \textbf{offset = b + 4c} \\
+\midrule
+0 & (0, 0) & 0 \\
+1 & (1, 0) & 1 \\
+2 & (0, 1) & 4 \\
+3 & (1, 1) & 5 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Because the offset steps +1, +3, and +1 across mode 1 are non-uniform, no single integer stride can represent the folded dimension.
+In flat-stride libraries such as NumPy and PyTorch, where every dimension carries exactly one stride, \texttt{reshape} copies data whenever the stride pattern does not allow a view—and folding this non-uniform dimension must copy, wasting GPU memory bandwidth.
+CuTe instead expresses the folded 2×4 matrix as a zero-copy hierarchical view \texttt{(2,(2,2)):(2,(1,4))}, decomposing column coordinate $n$ into sub-coordinates \texttt{(b, c)} that pair a stride-1 step inside each 2-element sub-block with a stride-4 jump between sub-blocks:
+
+\begin{tablewrap}
+\begin{tabular}{lll}
+\toprule
+\textbf{i} & \textbf{colex coordinate} & \textbf{offset} \\
+\midrule
+0 & \texttt{(0,(0,0))} & 0·2 + 0·1 + 0·4 = 0 \\
+1 & \texttt{(1,(0,0))} & 1·2 + 0·1 + 0·4 = 2 \\
+2 & \texttt{(0,(1,0))} & 0·2 + 1·1 + 0·4 = 1 \\
+3 & \texttt{(1,(1,0))} & 1·2 + 1·1 + 0·4 = 3 \\
+4 & \texttt{(0,(0,1))} & 0·2 + 0·1 + 1·4 = 4 \\
+5 & \texttt{(1,(0,1))} & 1·2 + 0·1 + 1·4 = 6 \\
+6 & \texttt{(0,(1,1))} & 0·2 + 1·1 + 1·4 = 5 \\
+7 & \texttt{(1,(1,1))} & 1·2 + 1·1 + 1·4 = 7 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At \texttt{i = 5}, \texttt{5 mod 2 = 1} and quotient 2 unpacks in \texttt{(2,2)} to \texttt{(0,1)}, giving \texttt{(1,(0,1))} and offset \texttt{1·2 + 0·1 + 1·4 = 6}; likewise \texttt{tensor(1, 3)} unpacks 3 to \texttt{(1,1)} and returns 7.
+Cecka’s Figure 3 illustrates six memory layouts on the same logical \texttt{(4,8)} domain:
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Name} & \textbf{Layout} & \textbf{What happens in memory} \\
+\midrule
+Col-Major & \texttt{(4,8):(1,4)} & Contiguous down each column \\
+Row-Major & \texttt{(4,8):(8,1)} & Contiguous along each row \\
+Col-Major Padded & \texttt{(4,8):(1,5)} & One padding cell after each column (cosize 39) \\
+Col-Major Interleave & \texttt{(4,(4,2)):(4,(1,16))} & Columns come in groups of 4. Inside a group the layout is a row-major 4x4 block (offset 4m + n0). Groups are 16 apart (offset 4m + n0 + 16·n1). \\
+Mixed & \texttt{((2,2),(4,2)):((1,8),(2,16))} & A 2x4 block (2 rows, 4 columns, offsets 0 to 7) is column-major and contiguous. Blocks sit 8 apart along the rows and 16 apart along the columns. \\
+Blocked Broadcast & \texttt{((2,2),(2,4)):((0,2),(0,4))} & Each 2x2 block shares one value (stride 0) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Tracing Cecka’s mixed layout \texttt{L = ((2,2),(4,2)):((1,8),(2,16))} at \texttt{i = 22}:
+\begin{enumerate}
+\item Mode 0 (size 4): \texttt{22 mod 4 = 2}, \texttt{⌊22/4⌋ = 5} $\to$ rank-2 coordinate \texttt{(2,5)}.
+\item Mode 0 sub-shape \texttt{(2,2)}: 2 unpacks to \texttt{(0,1)}.
+\item Mode 1 sub-shape \texttt{(4,2)}: 5 unpacks to \texttt{(1,1)}.
+\item Full coordinate \texttt{((0,1),(1,1))} $\to$ \texttt{0·1 + 1·8 + 1·2 + 1·16 = 26}, i.e., \texttt{L(22) = L(2,5) = L((0,1),(1,1)) = 26}.
+\end{enumerate}
+With size 32, cosize 32, and every offset 0..31 hit once, \texttt{L} is a compact permutation.
+
+\begin{callout}{Tip}
+Always split a hierarchical coordinate in two stages: unpack the top-level modes first, and then unpack each nested mode in turn.
+Although flattening the shape to \texttt{(2,2,4,2)} produces the identical leaf coordinate \texttt{(0,1,1,1)} at \texttt{i = 22} under colex order, preserving the nested tuple structure lets you evaluate partial slices such as \texttt{tensor[None, 3]} directly.
+\end{callout}
+
+All six layouts below have shape \texttt{(4,8)}: the same 32 coordinates, placed differently in memory.
+In the HTML edition, click a cell or move the slider to watch one index split into \texttt{(m, n)}, then into the nested coordinate, then into an offset; the figure shows the offset of every cell.
+
+\duallab{ch05-hierarchy}{The six \texttt{(4,8)} layouts of Cecka, Figure 3: Col-Major, Row-Major, Col-Major Padded, Col-Major Interleave, Mixed, and Blocked Broadcast (shape and stride in each panel title).
+Each cell shows its offset.
+Dashed memory slots are holes (the padded layout has cosize 39); rose cells and slots are offsets that several coordinates share (the broadcast layout has cosize 15).}
+
+\section{Flatten and Coalesce: Same Function, Simpler Form}\label{ch05:coalesce}
+
+Nested layout \texttt{(2,(1,6)):(1,(6,2))} maps \texttt{i = 0..11} to offsets 0..11—the exact same integer function as \texttt{12:1} (size 12, depth 0, rank 1).
+\textbf{Coalesce} (\texttt{cute.coalesce(L)}, with \texttt{cute.idx2crd} and \texttt{cute.crd2idx} completing the core layout inspection primitives) simplifies a layout to minimal flat form—distinct from \xref{ch02:transactions}{Chapter 3}’s hardware warp memory coalescing—subject to three postconditions on $R = \operatorname{coalesce}(L)$: $\operatorname{size}(R) = \operatorname{size}(L)$, $\operatorname{depth}(R) \le 1$, and $R(i) = L(i)$ for all $0 \le i < \operatorname{size}(L)$.
+
+Coalesce first runs \textbf{flatten} to strip nested parentheses—turning \texttt{(2,(1,6)):(1,(6,2))} into depth-1 \texttt{(2,1,6):(1,6,2)}—and then repeatedly applies four pairwise rules to adjacent modes \texttt{s0:d0} and \texttt{s1:d1} (\emph{02\_layout\_algebra}):
+
+\begin{formula}
+① $s_0{:}d_0 \mathbin{+\!+} 1{:}d_1 \Rightarrow s_0{:}d_0$ (drop a mode of size 1)\\
+② $1{:}d_0 \mathbin{+\!+} s_1{:}d_1 \Rightarrow s_1{:}d_1$\\
+③ $s_0{:}d_0 \mathbin{+\!+} s_1{:}(s_0 \cdot d_0) \Rightarrow (s_0 \cdot s_1){:}d_0$ (merge when the second mode starts where the first one ends)\\
+④ otherwise keep $(s_0, s_1){:}(d_0, d_1)$
+\end{formula}
+
+Rules 1 and 2 drop size-1 modes because their sole coordinate 0 contributes $0 \cdot d = 0$ (so \texttt{(2,1,6):(1,6,2)} drops \texttt{1:6} to become \texttt{(2,6):(1,2)}).
+Rule 3 merges two modes whenever mode 0’s span $s_0 \cdot d_0$ equals mode 1’s stride $d_1$: in \texttt{(2,6):(1,2)}, $2 \cdot 1 = 2$ merges to \texttt{12:1}; in \texttt{(4,2):(1,4)}, mode 0 covers offsets 0..3 and mode 1 starts right at $4 \cdot 1 = 4$, merging into one contiguous 8-element span \texttt{8:1}, whereas in \texttt{(4,2):(1,8)}, $4 \cdot 1 \neq 8$ leaves offsets 4..7 unhit so rule 4 preserves both modes.
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.34\linewidth}l}
+\toprule
+\textbf{Rule} & \textbf{Input} & \textbf{Check} & \textbf{Result} \\
+\midrule
+① drop size 1 & \texttt{(4,1):(1,7)} & The mode \texttt{1:7} has only the coordinate 0, so its offset is \texttt{0·7 = 0}. Drop it. & \texttt{4:1} \\
+② drop leading size 1 & \texttt{(1,4):(7,2)} & The mode \texttt{1:7} adds \texttt{0} for every input. Drop it. & \texttt{4:2} \\
+③ merge & \texttt{(4,2):(1,4)} & The first mode ends at \texttt{4·1 = 4}. The second stride is \texttt{4}. They match, so merge: \texttt{(4·2):1}. & \texttt{8:1} \\
+④ keep & \texttt{(4,2):(1,8)} & The first mode ends at \texttt{4·1 = 4}. The second stride is \texttt{8}. They differ, so keep both modes. & \texttt{(4,2):(1,8)} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\textbf{Common mistake:} \texttt{coalesce} moves no data in memory on its own; it rewrites the integer function in minimal form so that the compiler can recognize contiguous element runs and emit wider vector loads and stores.
+Because full \texttt{cute.coalesce(layout)} collapses hierarchy—dropping rank-2 \texttt{(4,2):(1,4)} to rank-1 \texttt{8:1} and discarding its 4×2 matrix rank—CuTe Python also provides \textbf{by-mode coalesce} via \texttt{cute.coalesce(layout, target\_profile=(1, 1))}.
+By-mode coalesce simplifies only within each top-level mode (the tuple entries in \texttt{target\_profile} mark outer mode boundaries), preserving outer rank 2 while reducing \texttt{(2,(1,6)):(1,(6,2))} to \texttt{(2,6):(1,2)}.
+
+Internally, CuTe’s backward-coalesce pass scans flattened modes right-to-left, testing \texttt{old\_shape[i] * old\_stride[i] == new\_stride[0]} at each step.
+On \texttt{(8,(4,2)):(1,(8,64))} (two 32-element contiguous runs at offsets 0..31 and 64..95, size 64), flattening gives \texttt{(8,4,2):(1,8,64)}: starting from \texttt{2:64}, \texttt{4·8 = 32 ≠ 64} keeps \texttt{(4,2):(8,64)}, then \texttt{8·1 = 8} merges into \texttt{(32,2):(1,64)}.
+Similarly, evenly spaced holes merge (\texttt{(4,2):(2,8)} $\to$ \texttt{8:2} since $4 \cdot 2 = 8$), row-major \texttt{(4,8):(8,1)} stays unchanged ($4 \cdot 8 = 32 \neq 1$), and Cecka’s \texttt{((4,3),5):((15,1),3)} flattens to \texttt{(4,3,5):(15,1,3)}, merges \texttt{3:1} with \texttt{5:3} ($3 \cdot 1 = 3$), and stops at $4 \cdot 15 \neq 1$ to yield \texttt{(4,15):(15,1)}.
+
+\begin{callout}{Deep Dive: why coalesce matters for speed}
+CuTe’s auto-vectorizing copy logic determines load/store width via \texttt{max\_common\_vector(src, dst)}, computed as $\operatorname{coalesce}(a \circ b^{\dagger})$ (\texttt{cute.coalesce(cute.composition(a, cute.right\_inverse(b)))}, using composition $\circ$ from section~\ref{ch05:composition}, where right-inverse $b^{\dagger}$ satisfies $b \circ b^{\dagger} = \mathrm{id}$), mapping destination index $i$ to its source offset.
+For \texttt{src = (2,4):(1,2)} and \texttt{dst = (2,4):(4,1)}, $b^{\dagger} = \texttt{(4,2):(2,1)}$ (inverting $4i + j$ via $a + 4b \mapsto 2a + b$) gives $a \circ b^{\dagger} = \texttt{(4,2):(2,1)}$ ($4 \cdot 2 = 8 \neq 1$, stride 2 $\neq 1$), so common vector width is 1; when \texttt{dst = (2,4):(1,2)}, $a \circ b^{\dagger}$ coalesces to \texttt{8:1} for a common vector of 8.
+
+The vector length is the size of mode 0 ($\operatorname{size}_0$) when mode 0 has compile-time static unit stride $1$ (otherwise vectorization falls back to width $1$, copying one element at a time) and respects pointer alignment via \texttt{align\_bits = gcd(max\_alignment(src), max\_alignment(dst), MaxVecBits)} and \texttt{vec\_bits = gcd(common\_elem·bits, align\_bits)}—for a 16 B aligned 2-D tile with leading dimension \texttt{ld}, element width is $w = \gcd(\text{contiguous\_run},\, \text{ld},\, \text{max\_vec\_elems})$.
+When a mode becomes dynamic or non-contiguous, copies silently degrade to scalar instructions, so inspect \texttt{coalesce(layout)} first whenever copy bandwidth drops.
+Note that \texttt{coalesce} preserves $L(i)$ only on its valid domain (e.g., static \texttt{(4,1):(1,0)} $\to$ \texttt{4:1}).
+\end{callout}
+
+\begin{callout}{Warning: static and dynamic integers}
+Because \texttt{coalesce} merges modes only when shapes and strides are compile-time constants, composing \texttt{(10,2):(16,4) $\circ$ (5,4):(1,5)} yields merged \texttt{(5,(2,2)):(16,(80,4))} with static constants versus unmerged \texttt{((5,1),(2,2)):((16,4),(80,4))} when dimensions are dynamic \texttt{cutlass.Int32} values.
+Both represent the exact same function—so if a printed layout looks unexpected, first check whether the integer function is unchanged—and keeping tile sizes static lets the compiler simplify layouts and select wide vector loads.
+\end{callout}
+\begin{practice}{1}{Drill: merge the modes of a column-major 2x4 layout}
+\label{ch05:p02}
+Take the unpadded column-major 2x4 tile \texttt{L = (2,4):(1,2)}; coalescing rewrites the same index-to-offset function with fewer modes.
+
+(a) Coalesce \texttt{L}. Is the new layout the same function as \texttt{L}?
+(b) Find \texttt{size} and \texttt{cosize} of \texttt{L}.
+(c) Find the coordinate and offset of the index \texttt{i = 6}.
+
+\begin{solution}
+\textbf{(a)} The first mode has size 2 and stride 1, so its span 2 × 1 = 2 matches the second stride 2.
+Two neighboring modes coalesce whenever the first size times its stride equals the next stride (meaning the first mode ends right where the next mode starts), merging into one mode of size 2 × 4 = 8 and stride 1: \textbf{8:1}.
+Both represent the same function: in \texttt{L}, \texttt{(m,n)} at colex index i = m + 2n has offset m + 2n = i for every index from 0 to 7, matching 8:1’s offset i.
+
+\textbf{(b)} Shape 2 × 4 = 8 gives size = 8, and cosize is 1 + (2−1)·1 + (4−1)·2 = 1 + 1 + 6 = 8 cells; because cosize equals size, this layout has no holes.
+
+\textbf{(c)} For i = 6, 6 mod 2 = 0 and 6 ÷ 2 = 3 give coordinate \texttt{(0,3)} and offset 0·1 + 3·2 = 6, matching the rule that the offset equals the index.
+
+\textbf{Check.} The coalesced layout is 8:1 with cosize 8, and index 6 maps to offset 6.
+
+\textbf{Common mistake.} Merging modes from shape values alone (such as 2 and 4 with strides 1 and 2) fails in general: the merge rule tests the first size times the first stride (here 2 × 1 = 2) against the second stride.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{Find the bug: a row-major tile in a copy that expects column-major}
+\label{ch05:p06}
+A copy routine stores a 4-row by 8-column FP16 tile in SMEM, intending each thread to write the 4 rows of one column with one 8 B (4-FP16) store in colex order \texttt{i = m + 4n}, but uses storage layout \texttt{(4,8):(8,1)} and drops to one value per store in the profiler.
+
+(a) Find the offsets of indices \texttt{i = 0} to \texttt{7} under \texttt{(4,8):(8,1)}.
+(b) Find \texttt{size} and \texttt{cosize}, and state whether \texttt{coalesce} changes the layout.
+(c) Find the vector width (contiguous FP16 values per thread load or store).
+(d) Write the fixed layout and verify (a)--(c) on it.
+
+\begin{solution}
+Vector stores require the four values of one column to sit at adjacent memory offsets.
+
+\textbf{(a)} Row-major \texttt{(4,8):(8,1)} maps \texttt{(m,n)} to offset 8m + n: column 0 (indices 0 to 3: (0,0), (1,0), (2,0), and (3,0)) lands at offsets \textbf{0, 8, 16, and 24}, and column 1 (indices 4 to 7) lands at \textbf{1, 9, 17, and 25}—spaced 8 elements (16 B) apart, not contiguous.
+
+\textbf{(b)} Shape 4 × 8 = 32 gives size = 32, and cosize = 1 + (4−1)·8 + (8−1)·1 = 1 + 24 + 7 = 32 cells (cosize equals size, so zero holes).
+Coalesce requires first size times stride to match the next stride, but 4 × 8 = 32 ≠ 1, so the modes do not merge and stay \textbf{(4,8):(8,1)}.
+
+\textbf{(c)} Because mode-0 stride is 8 rather than 1, each element must be stored separately, giving vector width \textbf{1 FP16 value (2 B)} and explaining the profiler’s one value per store.
+
+\textbf{(d)} Column-major \texttt{(4,8):(1,4)} places column 0 at offsets \textbf{0, 1, 2, and 3} and column 1 at \textbf{4, 5, 6, and 7}, with cosize 1 + 3·1 + 7·4 = 1 + 3 + 28 = 32 (zero holes).
+Because 4 × 1 = 4 equals next stride 4, coalesce produces \texttt{32:1} (one contiguous run of 32 elements = 64 B), letting each thread issue one 8 B store of vector width \textbf{4 FP16 values (8 B)}.
+
+\textbf{Check.} The buggy layout has size 32, cosize 32, and vector width 1; the fixed layout has size 32, cosize 32, coalesced form 32:1, and vector width 4.
+
+\textbf{Common mistake.} Assuming a hole-free layout (\texttt{cosize == size}) is fast—element stride order, not memory footprint, governs vectorization.
+
+\end{solution}
+
+\end{practice}
+
+\section{Composition A $\circ$ B: The Core of Layout Algebra}\label{ch05:composition}
+
+Composition, written \texttt{A $\circ$ B} ($(A \circ B)(c) = A(B(c))$), chains two layouts into one layout and drives four production GPU patterns:
+\begin{itemize}
+\item \textbf{SMEM bank-conflict swizzling:} composing XOR permutation \texttt{cute.make\_swizzle(3, 3, 3)} with $L_{\text{SMEM}}$ maps logical tile coordinates directly to conflict-free physical shared-memory offsets in GEMM and FlashAttention (\xref{ch06:compose}{Chapter 06, section 9}; \xref{ch09}{Chapter 11}).
+\item \textbf{Thread-value partitioning:} $L_{\text{tile}} \circ L_{\text{TV}}$ maps $(\text{thread\_id}, \text{val\_id}) \mapsto L_{\text{tile}}(L_{\text{TV}}(t, v))$ directly to physical offsets, adapting automatically when $A$ switches between row-major and column-major (section~\ref{ch05:tv}; \xref{ch08}{Chapter 09}).
+\item \textbf{Zero-copy GEMM and attention tiling:} $\operatorname{logical\_divide}(A, B) = A \circ (B,\; \operatorname{complement}(B, \operatorname{shape}(\operatorname{coalesce}(A))))$ (agreeing with $\operatorname{size}(A)$ on evenly divisible tiles) splits weight and activation matrices into $(\text{in-tile}, \text{tile-id})$ modes with zero copies (section~\ref{ch05:divide}; \xref{ch09}{Chapter 11}).
+\item \textbf{LLM KV-cache views and compiler constant folding:} paged/strided KV-cache views compose head, page, and token strides into one layout that CuTe Python and MLIR fold at compile time into a few integer multiply-add instructions (\xref{ch13}{Chapter 12}), with zero runtime descriptor overhead.
+\end{itemize}
+
+Start with \texttt{A = 20:2}, a vector of 20 cells with stride 2 (where stride is the change in offset per unit step in the index), and \texttt{B = (5,4):(4,1)}, a 5x4 row-major view of indices 0 to 19 (where the last index changes fastest).
+First, B maps coordinate \texttt{(m,n)} to the 1-D position index \texttt{j = 4m + n}.
+Second, A scales \texttt{j} by 2 to offset \texttt{2j}; combining both steps gives \texttt{2(4m + n) = 8m + 2n}, which is the layout \texttt{(5,4):(8,2)}.
+At coordinate \texttt{(3,2)}, B gives \texttt{j = 14} and A gives offset \texttt{8·3 + 2·2 = 28}, as Figure~\ref{ch05-fig03} shows as a pipeline.
+
+All composition steps follow one rule: $(A \circ B)(c) = A(B(c))$, passing coordinate \texttt{c} through B first and A second.
+B sets the result shape and coordinate domain, while A sets the codomain (the set of offsets A can output).
+Two postconditions must hold when the operation completes: the result shape must accept the coordinates of B (\texttt{compatible(layout\_b, result)}), and for every \texttt{i}, \texttt{result(i) == layout\_a(layout\_b(i))}.
+
+\dualfigure{ch05-fig03}{Composition is a function pipeline.
+A coordinate goes through B to become a 1-D index j.
+Then A sends j to an offset.
+The shape of the result comes from B. The offset values come from A.}
+
+\subsection*{The easy case: A has rank 1}
+
+The rank of a layout is its number of modes.
+When A has rank 1, \texttt{A = a:b} scales its input by $b$: $A(B(c)) = b \cdot B(c)$, multiplying every stride of B by $b$ via $a{:}b \circ s{:}d = s{:}(b \cdot d)$ across each mode of B.
+
+\begin{formula}
+$20{:}2 \circ (5,4){:}(4,1) = (5,4){:}(2 \cdot 4,\; 2 \cdot 1) = (5,4){:}(8,2)$
+\end{formula}
+
+For a second example, let \texttt{A = 8:3} and let \texttt{B = (2,4):(4,1)} be a row-major 2x4 layout.
+Multiplying B's strides by 3 gives \texttt{(2,4):(12,3)}, with strides \texttt{3·4 = 12} and \texttt{3·1 = 3} and offset \texttt{12m + 3n} via \texttt{j = 4m + n}:
+
+\begin{tablewrap}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{B coordinate (m,n)} & \textbf{j = 4m + n} & \textbf{A(j) = 3·j} & \textbf{R(m,n) = A$\circ$B} \\
+\midrule
+\texttt{(0,0)} & 0 & 0 & 0 \\
+\texttt{(0,1)} & 1 & 3 & 3 \\
+\texttt{(0,2)} & 2 & 6 & 6 \\
+\texttt{(0,3)} & 3 & 9 & 9 \\
+\texttt{(1,0)} & 4 & 12 & 12 \\
+\texttt{(1,1)} & 5 & 15 & 15 \\
+\texttt{(1,2)} & 6 & 18 & 18 \\
+\texttt{(1,3)} & 7 & 21 & 21 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\subsection*{General case: divide-out, then mod-out}
+
+When A has multiple modes, a multi-mode B splits across modes via $A \circ (B_0, B_1) = (A \circ B_0, A \circ B_1)$, reducing composition to the single-mode case \texttt{A $\circ$ s:d} (stepping through A's domain—the set of indices A accepts—with step $d$ for $s$ steps, such as \texttt{B = 4:3}).
+CuTe computes \texttt{A $\circ$ s:d} in two steps:
+
+\begin{enumerate}
+\item \textbf{Divide-out (\texttt{A / d}):} Divide the shape of A by $d$ from the left, consuming modes until $d$ is used up and scaling each consumed mode's stride by the factor taken.
+Examples: \texttt{(6,2) / 2 $\Rightarrow$ (3,2)}, \texttt{(6,2) / 3 $\Rightarrow$ (2,2)}, \texttt{(6,2) / 6 $\Rightarrow$ (1,2)}, \texttt{(6,2) / 12 $\Rightarrow$ (1,1)}, and \texttt{(3,6,2,8) / 72 $\Rightarrow$ (1,1,1,4)}.
+\item \textbf{Mod-out (\texttt{\% s}):} From the remaining shape, keep only the first $s$ elements from the left.
+Examples: \texttt{(6,2) \% 2 $\Rightarrow$ (2,1)}, \texttt{(6,2) \% 12 $\Rightarrow$ (6,2)}, and \texttt{(3,6,2,8) \% 9 $\Rightarrow$ (3,3,1,1)}.
+\end{enumerate}
+
+To see why divide-out multiplies strides, let \texttt{A = (6,2):(8,2)} and \texttt{B = 4:3}, which selects four 1-D indices \texttt{j = 0, 3, 6, 9}.
+A maps \texttt{j} to the colex coordinate \texttt{(j mod 6, ⌊j/6⌋)} (first mode fastest) and offset \texttt{8·(j mod 6) + 2·⌊j/6⌋}, producing 0 for \texttt{j = 0}, 24 for \texttt{j = 3}, 2 at \texttt{(0,1)} for \texttt{j = 6}, and 26 at \texttt{(3,1)} for \texttt{j = 9}.
+Result indices \texttt{i = 0} and \texttt{i = 1} stay inside A's first mode: each step of 3 in \texttt{j} adds \texttt{3·8 = 24} to the offset, and \texttt{6 ÷ 3 = 2} steps fit, giving shape 2 and stride 24 (matching \texttt{(6,2) / 3 = (2,2)}).
+From \texttt{i = 2} (\texttt{j = 6}), indexing enters A's second mode \texttt{2:2} at offset 2, forming \texttt{(2,2):(24,2)} with offsets 0, 24, 2, 26; divide-out counts how many size-$d$ steps fit per mode and scales strides accordingly, while mod-out trims the total count to $s$.
+
+In the symbolic example \texttt{(3,6,2,8):(w,x,y,z) $\circ$ 16:9 = (1,2,2,4):(9w,3x,y,z)} (with symbolic strides \texttt{w, x, y, z}), dividing by 9 takes 3 from the first mode (shape 1, stride \texttt{9w}) and the remaining factor 3 from the second mode 6 (shape 2, stride \texttt{3x}), leaving \texttt{(1,2,2,8)}.
+Mod-out to 16 elements keeps \texttt{1·2·2·4 = 16}, cutting the last mode from 8 to 4.
+
+\subsection*{Worked example by hand: (6,2):(8,2) $\circ$ (4,3):(3,1)}
+
+Let \texttt{A = (6,2):(8,2)} (whose offsets for \texttt{j = 0..11} are \texttt{0, 8, 16, 24, 32, 40, 2, 10, 18, 26, 34, 42}) and \texttt{B = (4,3):(3,1)}.
+Evaluating B(i) and A(B(i)) for \texttt{i = 0..11} directly gives (Figure~\ref{ch05-composition}):
+
+\begin{tablewrap}
+\begin{tabular}{lrrrrrrrrrrrr}
+\toprule
+\textbf{i} & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 \\
+\midrule
+\textbf{B(i)} & 0 & 3 & 6 & 9 & 1 & 4 & 7 & 10 & 2 & 5 & 8 & 11 \\
+\textbf{A(B(i))} & 0 & 24 & 2 & 26 & 8 & 32 & 10 & 34 & 16 & 40 & 18 & 42 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch05-composition}{Composition \texttt{(6,2):(8,2)} with \texttt{(4,3):(3,1)} one coordinate at a time.
+B picks the cell $j = B(i)$, A turns $j$ into the offset $A(j)$, and the 12 results form the layout \texttt{((2,2),3):((24,2),8)} (the HTML edition steps through \texttt{i = 0..11}).}
+
+To express these 12 values as one layout, distribute by mode via \texttt{A $\circ$ B = (A $\circ$ 4:3, A $\circ$ 3:1)}:
+
+\begin{itemize}
+\item \textbf{\texttt{A $\circ$ 4:3}:} Divide-out \texttt{(6,2) / 3 = (2,2)} gives first-mode shape 2 with stride \texttt{8·3 = 24} and second-mode shape 2 with stride 2; mod-out \texttt{\% 4} keeps all \texttt{2·2 = 4} elements, yielding \texttt{(2,2):(24,2)}.
+\item \textbf{\texttt{A $\circ$ 3:1}:} With step \texttt{d = 1}, divide-out changes nothing; mod-out \texttt{\% 3} keeps 3 elements of the size-6 first mode as \texttt{(3,1):(8,2)}, or \texttt{3:8} after dropping the size-1 mode.
+\end{itemize}
+
+Combining both modes produces \texttt{((2,2),3):((24,2),8)}.
+Checking against the table: at \texttt{i = 3}, coordinate (3, 0) splits in \texttt{(2,2)} into (1,1), giving offset \texttt{1·24 + 1·2 + 0·8 = 26 = A(B(3))}; at \texttt{i = 9}, coordinate \texttt{((1,0),2)} gives \texttt{24 + 16 = 40}.
+The result shape \texttt{((2,2),3)} is compatible with B's \texttt{(4,3)}: the size-4 mode splits into 2x2, yet every 4x3 coordinate still indexes it.
+
+\subsection*{A second case by hand: (6,4):(1,8) $\circ$ 4:3}
+
+Let \texttt{A = (6,4):(1,8)}—a 6x4 column-major matrix (first index fastest) with column stride 8, leaving 6 used cells and a 2-cell gap per column—and \texttt{B = 4:3}:
+
+\begin{enumerate}
+\item \textbf{The offsets of A.} A's image (output offsets) spans 0 to 5, 8 to 13, 16 to 21, and 24 to 29, with size 24 (number of coordinates) and cosize 30 (largest offset plus 1).
+\item \textbf{The values of B.} \texttt{B(i) = 3i} gives 0, 3, 6, 9 for \texttt{i = 0..3}.
+\item \textbf{Colex coordinates in A.} Values 0, 3, 6 (\texttt{6 mod 6 = 0} and \texttt{6 div 6 = 1}), and 9 map to \texttt{(0,0)}, \texttt{(3,0)}, \texttt{(0,1)}, and \texttt{(3,1)} at offsets 0, 3, 8, and 11.
+\item \textbf{Divide-out by 3 on mode 0.} Mode 0 has size 6, fitting \texttt{6 ÷ 3 = 2} steps, so it becomes shape 2 with stride \texttt{1·3 = 3} and uses 2 of B's 4 values.
+\item \textbf{Mod-out on mode 1.} The remaining \texttt{4 ÷ 2 = 2} values enter mode 1 (size 4, stride 8); mod-out keeps 2 of its 4 elements, giving \texttt{2:8}.
+\item \textbf{The result.} Combining both modes gives \texttt{(2,2):(3,8)}.
+\end{enumerate}
+
+\begin{tablewrap}
+\begin{tabular}{lrlrlr}
+\toprule
+\textbf{i} & \textbf{B(i) = 3i} & \textbf{A coordinate of j} & \textbf{A(j)} & \textbf{R coordinate of i} & \textbf{R(i)} \\
+\midrule
+0 & 0 & \texttt{(0,0)} & 0 & \texttt{(0,0)} & 0 \\
+1 & 3 & \texttt{(3,0)} & 3 & \texttt{(1,0)} & 3 \\
+2 & 6 & \texttt{(0,1)} & 8 & \texttt{(0,1)} & 8 \\
+3 & 9 & \texttt{(3,1)} & 11 & \texttt{(1,1)} & 11 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Stepping from \texttt{B(1) = 3} to \texttt{B(2) = 6} crosses from column 0 to column 1 in A, jumping across the 2-cell column gap so the second mode starts at offset 8.
+
+\subsection*{When the division does not fit: the divisibility conditions}
+
+When $d$ fails to align with A's mode boundaries during divide-out—for example \texttt{A = (6,4):(1,8)} and \texttt{B = 5:3}, where divide-out by 3 gives a first mode of shape 2 that cannot divide 5 values—no single layout represents \texttt{A $\circ$ B}.
+CuTe's composition implementation checks two per-mode conditions: stride divisibility (\texttt{rest\_stride \% curr\_shape == 0 or rest\_stride < curr\_shape}) and shape divisibility (the remaining shape must be a multiple of the cut shape).
+Static compile-time integers fail compilation immediately on violation, whereas dynamic run-time integers (\texttt{cutlass.Int32}) skip both checks entirely.
+
+The exact mathematical condition uses the exclusive prefix product $\bar{S}_r = \prod_{j=0}^{r-1} S_j$ of shapes before mode $r$: for each mode, either $\bar{S}_r \mid d$ or $d \mid \bar{S}_r$ (where $\mid$ means “divides”) must hold.
+Because the header checks inspect one mode at a time, they are weaker than this exact condition and miss some invalid cases, as three failure cases against the CPU oracle (which evaluates \texttt{A(B(i))} for every \texttt{i}) show:
+
+\begin{itemize}
+\item \textbf{Case 1, the shape check stops it.} Compose \texttt{A = (6,4):(1,8)} with \texttt{B = 5:3}: divide-out by 3 gives first-mode shape 2, and \texttt{5 mod 2 = 1} fails in the oracle with \texttt{Shape Divisibility Condition violated: 5 \% 2}.
+\item \textbf{Case 2, the stride check passes, but the answer is wrong.} Compose \texttt{A = (6,4):(1,8)} with \texttt{B = 4:4}: because rest stride 4 < shape 6, the stride check passes and divide-out returns \texttt{(2,2):(4,8)} (shape \texttt{⌈6/4⌉ = 2} with stride 4, then \texttt{4 ÷ 2 = 2} with stride 8), yet true \texttt{A(B(i))} values for \texttt{i = 0..3} are 0, 4, 10, 16—unevenly spaced and wrong from \texttt{i = 2}.
+\item \textbf{Case 3, the shape check stops it.} Compose row-major 4x6 \texttt{A = (4,6):(6,1)} with \texttt{B = 3:3}: stride 3 < shape 4 passes the stride check, \texttt{⌈4/3⌉ = 2} does not divide 3, and 1-D indices 0, 3, 6 map to \texttt{(0,0)}, \texttt{(3,0)}, \texttt{(2,1)} at unevenly spaced offsets 0, 18, 13; static shapes fail at compile time, while dynamic shapes silently miscompute.
+\end{itemize}
+
+\begin{tablewrap}
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{i} & \textbf{B(i)} & \textbf{A(B(i))} & \textbf{R(i)} & \textbf{same?} \\
+\midrule
+0 & 0 & 0 & 0 & yes \\
+1 & 4 & 4 & 4 & yes \\
+2 & 8 & 10 & 8 & no \\
+3 & 12 & 16 & 12 & no \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+In Case 2, \texttt{i = 2} (\texttt{B(2) = 8}) yields \texttt{A(8) = 10} versus \texttt{R(2) = 8}, and \texttt{i = 3} yields \texttt{A(12) = 16} versus \texttt{R(3) = 12}.
+A second silent failure occurs when composing \texttt{A = (3,6):(2,3)} with \texttt{B = 6:2}: the check passes because 2 < 3 and returns \texttt{(2,3):(4,3)}, yet at \texttt{i = 2} \texttt{R(2) = 3} disagrees with \texttt{A(B(2)) = A(4) = 5}:
+
+\begin{tablewrap}
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{i} & \textbf{B(i)} & \textbf{A(B(i))} & \textbf{R(i)} & \textbf{same?} \\
+\midrule
+0 & 0 & 0 & 0 & yes \\
+1 & 2 & 4 & 4 & yes \\
+2 & 4 & 5 & 3 & no \\
+3 & 6 & 6 & 7 & no \\
+4 & 8 & 10 & 6 & no \\
+5 & 10 & 11 & 10 & no \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Tip}
+Exhaustive verification is the only safe test: for every new layout combination, check \texttt{R(i) == A(B(i))} across all \texttt{i} in the domain, as \texttt{labs/ch05\_cute\_layout\_cpu.py} does.
+Spot-checking only a few inputs misses failures like Case 2.
+\end{callout}
+
+Composition is not always associative: $A \circ (B \circ C) = (A \circ B) \circ C$ holds only when the inner function's image stays inside the outer function's domain.
+For instance, \texttt{(5,3):(1,7) $\circ$ [4:1 $\circ$ 2:5] = 2:7}, whereas \texttt{[(5,3):(1,7) $\circ$ 4:1] $\circ$ 2:5 = 2:5} because \texttt{B $\circ$ C} reaches 5, outside the size-4 domain of \texttt{4:1}; always ensure B's image fits inside A's size.
+
+\begin{callout}{Danger: dynamic tile sizes and silent errors}
+Kernels taking tile sizes as dynamic run-time arguments bypass CuTe's static divisibility assertions and can silently miscompute on non-divisible shapes.
+Apply two defenses: keep tile sizes compile-time static via Python literals or \texttt{cutlass.Constexpr} (leaving only problem dimensions $M, N, K$ dynamic), and validate every new layout pairing exhaustively against \texttt{R(i) == A(B(i))} on CPU, as \texttt{labs/ch05\_cute\_layout\_cpu.py} does.
+\end{callout}
+
+\subsection*{By-mode composition and the tiler}
+
+To apply distinct transformations to rows and columns of a 2-D matrix, CuTe accepts a tiler \texttt{(B0, B1, …)}—a Layout, tuple of tilers, or Shape (interpreted as a stride-1 layout)—providing one B per top-level (outer) mode of A.
+For \texttt{A = (12,(4,8)):(59,(13,1))} and tiler \texttt{(3:4, 8:2)}, mode 0 computes \texttt{12:59 $\circ$ 3:4 = 3:236}, while mode 1 evaluates \texttt{(4,8):(13,1) $\circ$ 8:2} at 1-D indices \texttt{0, 2, 4, 6, 8, 10, 12, 14} via \texttt{(j mod 4, ⌊j/4⌋)} and strides 13 and 1 to get offsets \texttt{0, 26, 1, 27, 2, 28, 3, 29}, which is \texttt{(2,4):(26,1)}; combined, \texttt{(3,(2,4)):(236,(26,1))}.
+Passing Shape \texttt{(3,8)} acts as \texttt{(3:1, 8:1)}, returning the upper-left 3x8 submatrix \texttt{(3,(4,2)):(59,(13,1))}.
+
+In a GPU kernel, A represents physical memory layout (such as a 4096x4096 row-major matrix in GMEM) and B represents the logical tile view (such as a 128x64 tile owned by one CTA, or thread block).
+\texttt{A $\circ$ B} views A through B's coordinates without moving memory, unifying tiling, reshape, transpose, and thread partitioning into one operation.
+
+\section{Complement: The Leftover Pieces as a Layout}\label{ch05:complement}
+
+Given a tile layout A and target bound $M$, \textbf{complement} returns the repetition layout that fills the unused offsets left by A so shifted copies of A tile $[0, M)$ without overlap.
+Take contiguous \texttt{A = 2:1}, which has shape 2 and stride 1 and covers offsets 0 and 1.
+Because the next free offset is 2, copies of A start 2 cells apart, and 8 cells require \texttt{8 ÷ 2 = 4} copies starting at 0, 2, 4, and 6 to cover 0 to 7 exactly once: \textbf{\texttt{4:2}}.
+
+Next, consider \texttt{complement(6:4, 24)}, where strided \texttt{A = 6:4} covers offsets 0, 4, 8, 12, 16, and 20, leaving 3 unused offsets per stride-4 interval.
+Step 1 fills those gaps: covered width \texttt{last\_stride} starts at 1 and the next mode's stride \texttt{min\_stride} is 4, so the ratio \texttt{min\_stride / last\_stride = 4 ÷ 1 = 4} counts the shifted copies per interval (at offsets 0, 1, 2, and 3, including the original position) and emits mode \texttt{(4):(1)}.
+Step 2 notes that one group of \texttt{6·4 = 24} cells already spans the target (\texttt{⌈24/24⌉ = 1} repeat), giving \texttt{(4,1):(1,24)}—or \textbf{\texttt{4:1}} after dropping size 1—matching row 2 of the summary table below.
+
+Now compute \texttt{complement(4:2, 24)} for the strided tile \texttt{A = 4:2}, which covers even offsets 0, 2, 4, and 6 and leaves odd offsets 1, 3, 5, and 7 uncovered.
+Shifting the tile by 1 cell (mode \texttt{2:1}) fills 1, 3, 5, and 7 so offsets 0 to 7 are complete, and 3 groups of 8 cells at stride 8 cover all 24 cells (the table writes \texttt{last\_stride} as \texttt{last}, initialized to \texttt{last = 1}):
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.26\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
+\toprule
+\textbf{Step} & \textbf{Work} & \textbf{Result of this step} \\
+\midrule
+1 & Mode \texttt{4:2}, stride 2. The stride-to-span ratio across the gap is \texttt{2 ÷ last = 2 ÷ 1 = 2}. & Emit mode \texttt{(2):(1)}. A second copy at offset 1 fills the holes. \\
+2 & Update the covered width. It is \texttt{last = 2·4 = 8}, the stride of the next group. & Covered width is now 8. \\
+3 & The rest of the target is \texttt{⌈24 ÷ 8⌉ = 3} groups with stride 8. & Emit mode \texttt{(3):(8)}. \\
+4 & Coalesce \texttt{(2,3):(1,8)}. Nothing merges, because \texttt{2·1 = 2 ≠ 8}. & \textbf{\texttt{complement(4:2, 24) = (2,3):(1,8)}} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Steps 1 and 3 produce modes \texttt{(2):(1)} (inter-element holes) and \texttt{(3):(8)} (8-cell groups), forming the complement \texttt{R = A* = (2,3):(1,8)}.
+Evaluating \texttt{A*(j)} for \texttt{j = 0..5} in column-major colex order \texttt{(j\%2, j//2)} yields copy start offsets 0, 1, 8, 9, 16, and 17 (Figure~\ref{ch05-fig04}):
+
+\begin{tablewrap}
+\begin{tabular}{llrr}
+\toprule
+\textbf{j} & \textbf{colex (j\%2, j//2)} & \textbf{start A*(j)} & \textbf{offsets of this copy of 4:2} \\
+\midrule
+0 & \texttt{(0,0)} & 0 & 0, 2, 4, 6 \\
+1 & \texttt{(1,0)} & 1 & 1, 3, 5, 7 \\
+2 & \texttt{(0,1)} & 8 & 8, 10, 12, 14 \\
+3 & \texttt{(1,1)} & 9 & 9, 11, 13, 15 \\
+4 & \texttt{(0,2)} & 16 & 16, 18, 20, 22 \\
+5 & \texttt{(1,2)} & 17 & 17, 19, 21, 23 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch05-fig04}{\texttt{complement(4:2, 24) = (2,3):(1,8)}.
+Four cells of one color form one copy of A. Six copies of different colors cover [0, 24) exactly once.
+The complement lists the start of each copy.}
+
+Formally (\emph{02\_layout\_algebra}), \texttt{R = complement(A, M)} satisfies three postconditions:
+
+\begin{itemize}
+\item $\operatorname{cosize}(\texttt{make\_layout}(A, R)) \ge M$: cosize (largest offset plus 1) is at least $M$, which bounds the span without by itself proving every offset in $[0, M)$ is hit.
+\item R is strictly ordered: $R(i-1) < R(i)$; order and cosize alone do not determine R (for \texttt{A = 4:1} and $M = 24$, \texttt{R = 6:8} is ordered with cosize 44 yet misses offsets 4 to 7).
+\item Disjointness: $R(i) \neq A(j)$ for all $i \ge 1$ and all $j$, ensuring copies of A do not overlap.
+\end{itemize}
+
+Together with exact coverage of every offset in $[0, M)$, these properties uniquely fix R.
+In GPU kernels, when 32 threads process one tile in parallel, \texttt{complement} computes the exact repeat counts and strides needed to cover the full tensor without double-processing or missing elements, provided A is injective (no two inputs share an offset).
+
+CUTLASS computes \texttt{complement} by first applying \texttt{filter}—removing stride-0 modes (which visit no new offsets) and size-1 modes—and coalescing adjacent compatible modes.
+Walking the remaining modes in ascending stride order, each gap where \texttt{min\_stride / last\_stride > 1} emits a mode with \texttt{new\_shape = min\_stride / last\_stride} ($s_{\text{new}} = d_{\min} / d_{\text{last}}$) and \texttt{new\_stride = last\_stride} ($d_{\text{new}} = d_{\text{last}}$), then updates \texttt{last\_stride} to \texttt{min\_stride * shape} ($d_{\text{last}} \leftarrow d_{\min} \cdot s$).
+After the walk, $\lceil M / d_{\text{last}} \rceil$ repeats at stride \texttt{last\_stride} cover the remainder before final coalescing.
+
+As a check on \texttt{(2,2):(1,6)} with $M = 24$: mode \texttt{2:1} has ratio 1 (no hole) and advances \texttt{last\_stride} to 2; mode \texttt{2:6} has ratio \texttt{6 / 2 = 3}, emitting \texttt{(3):(2)} and advancing \texttt{last\_stride} to \texttt{6 · 2 = 12}; finally \texttt{⌈24 / 12⌉ = 2} emits \texttt{(2):(12)}, coalescing to \texttt{(3,2):(2,12)}, matching the table below (whose last two rows use target 8):
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Input} & \textbf{complement (target 24)} & \textbf{Meaning} \\
+\midrule
+\texttt{4:1} & \texttt{6:4} & A contiguous block of 4 cells, repeated every 4 cells, 6 times \\
+\texttt{6:4} & \texttt{4:1} & The holes between stride-4 elements are filled by stepping 1 cell at a time, 4 times \\
+\texttt{(4,6):(1,4)} & \texttt{1:0} & The input already covers all 24 cells, so no repeat is needed \\
+\texttt{4:2} & \texttt{(2,3):(1,8)} & Two steps to fill the holes, times 3 groups \\
+\texttt{(2,4):(1,6)} & \texttt{3:2} & The holes in the set \{0, 1, 6, 7, …, 18, 19\} are filled 3 times at a gap of 2 \\
+\texttt{(2,2):(1,6)} & \texttt{(3,2):(2,12)} & The cosize of \texttt{((2,2),(3,2)):((1,6),(2,12))} is 24 \\
+\texttt{2:1} (target 8) & \texttt{4:2} & Each copy covers 2 cells, so 4 copies start 2 cells apart to fill 8 cells \\
+\texttt{4:1} (target 8) & \texttt{2:4} & Each group of 4 repeats at offset 4, so 2 groups fill 8 cells \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Warning: complement can give a wrong answer without an error}
+An input layout A is admissible for \texttt{complement} only when two conditions hold: A is injective (no two inputs share an offset) and each sorted stride divides cleanly by the covered width \texttt{last\_stride}.
+CUTLASS stops with \texttt{"Non-injective Layout detected in complement."} only when \texttt{min\_stride / last\_stride} truncates to 0.
+
+For \texttt{(3,2):(3,1)} (offsets 0, 3, 6, 1, 4, and 7) with \texttt{M = 24}, stride 3 does not divide by covered width 2 (\texttt{3 mod 2 = 1}); CuTe's integer division silently returns \texttt{3:9}, whose copies avoid overlap yet leave uncovered holes in $[0, 24)$.
+Always inspect the memory strip of \texttt{(A, A*)} in the page lab and verify against the CPU oracle in \texttt{labs/ch05\_cute\_layout\_cpu.py}, which enforces exact stride divisibility.
+\end{callout}
+
+\begin{workedexample}{Warp strided-vector tile complement over a 256-element row}
+A 32-thread warp loads 2 contiguous elements per thread with stride 4 between threads, giving tile $A = \texttt{(2,32):(1,4)}$ ($\operatorname{size}(A) = 64$, $\operatorname{cosize}(A) = 126$).
+Find $R = \operatorname{complement}(A, 256)$ so $(A, R)$ covers $[0, 256)$ without overlap.
+
+\textbf{Solution.} Mode 0 (\texttt{2:1}) has gap ratio $1 / 1 = 1$ and advances covered width to $d_{\text{last}} = 2 \cdot 1 = 2$.
+Mode 1 (\texttt{32:4}) has ratio $d_{\min} / d_{\text{last}} = 4 / 2 = 2$, emitting hole-fill mode \texttt{2:2} and advancing $d_{\text{last}} = 32 \cdot 4 = 128$.
+Target $M = 256$ requires $\lceil 256 / 128 \rceil = 2$ outer repeats at stride 128 (\texttt{2:128}), yielding $R = \texttt{(2,2):(2,128)}$ with copy starts $0, 2, 128, 130$ and $\operatorname{cosize}((A, R)) = 256$.
+\end{workedexample}
+
+\section{Logical Divide and Logical Product: Two Sides of Tiling}\label{ch05:divide}
+
+Tiling partitions a layout into tiles via \texttt{logical\_divide} or replicates a tile across a grid via \texttt{logical\_product}.
+
+\subsection*{Divide: splitting into “inside the tile” and “between tiles”}
+
+Start by dividing the contiguous 8-cell layout \texttt{8:1} (offsets 0 to 7) by the 4-cell tile \texttt{4:1} (size 4, stride 1):
+
+\begin{enumerate}
+\item Compute the complement in size 8: \texttt{complement(4:1, 8) = 2:4}, placing tile starts at offsets 0 and 4.
+\item Pair the tile with its complement as \texttt{(4:1, 2:4) = (4,2):(1,4)}, where mode 0 indexes intra-tile position (0 to 3) and mode 1 indexes tile number (0 or 1).
+\item Compose with the identity layout \texttt{8:1} to obtain \textbf{\texttt{(4,2):(1,4)}}, partitioning the 8 contiguous offsets into two 4-element tiles at offset \texttt{position + 4·tile number}.
+\end{enumerate}
+
+Replacing the tiler with the strided tile \texttt{4:2} (every second element) gives \texttt{complement(4:2, 8) = 2:1} and \textbf{\texttt{logical\_divide(8:1, 4:2) = (4,2):(2,1)}}: tile 0 gathers even offsets (0, 2, 4, 6) and tile 1 gathers odd offsets (1, 3, 5, 7), demonstrating that a tiler need not select contiguous elements.
+For any layout A and tiler B, CuTe defines divide and product from complement and composition:
+
+\begin{formula}
+$\operatorname{logical\_divide}(A, B) := A \circ (B, B^*),\quad B^* = \operatorname{complement}(B, \operatorname{size}(A))$\\
+$\operatorname{logical\_product}(A, B) := (A, A^* \circ B),\quad A^* = \operatorname{complement}(A, \operatorname{size}(A) \cdot \operatorname{cosize}(B))$
+\end{formula}
+
+In \texttt{layout.hpp}, \texttt{logical\_divide} returns \texttt{composition(layout, make\_layout(tiler, complement(tiler, shape(coalesce(layout)))))} and \texttt{logical\_product} returns \texttt{make\_layout(block, composition(complement(block, size(block)*cosize(tiler)), tiler))}.
+One implementation detail differs from the formula: \texttt{logical\_divide} passes \texttt{shape(coalesce(A))} rather than integer \texttt{size(A)} as the complement cotarget (target shape or size).
+When B divides each mode of A evenly, both agree and \texttt{logical\_divide} bijectively reorders A into \texttt{(tile, rest)} modes; when B does not divide \texttt{size(A)} evenly, ceiling division inside \texttt{complement} silently extends tiles past the end of A without error (as Practice~\ref{ch05:p10} shows with 1000 and 128).
+
+Now trace a non-contiguous 1-D example: divide \texttt{A = (4,2,3):(2,1,8)} (offsets \texttt{0, 2, 4, 6, 1, 3, 5, 7, 8, 10, …} for \texttt{i = 0..23}) by \texttt{B = 4:2}:
+
+\begin{enumerate}
+\item \texttt{B* = complement(4:2, 24) = (2,3):(1,8)} gives tile repeat starts 0, 1, 8, 9, 16, and 17.
+\item \texttt{(B, B*) = (4,(2,3)):(2,(1,8))} factors the 24 indices into 4 intra-tile positions $\times$ 6 tile repeats.
+\item \texttt{A $\circ$ 4:2} takes every second element of A's size-4 first mode (\texttt{(2):(4)}) and 2 elements from A's second mode (\texttt{(2):(1)}), giving \texttt{(2,2):(4,1)}.
+\item \texttt{A $\circ$ (2,3):(1,8)} maps \texttt{2:1} to \texttt{2:2} and \texttt{3:8} (positions 0, 8 = \texttt{4·2}, and 16, entering A's third mode) to \texttt{3:8}.
+\end{enumerate}
+
+Combining both modes gives \textbf{\texttt{((2,2),(2,3)):((4,1),(2,8))}}, whose tile 0 (column 0) holds offsets \texttt{0, 4, 1, 5} and whose 24 coordinates traverse offsets 0 to 23 once in \texttt{(tile, rest)} order.
+
+\subsection*{Product: repeating a tile to build a larger layout}
+
+Operating in the reverse direction, \texttt{logical\_product} replicates block A across the arrangement specified by B.
+Let \texttt{A = (2,2):(4,1)} and \texttt{B = 6:1}: with cotarget \texttt{4·6 = 24} (size of A times cosize of B), \texttt{A* = complement((2,2):(4,1), 24) = (2,3):(2,8)} and \texttt{A* $\circ$ 6:1 = (2,3):(2,8)}, producing \textbf{\texttt{((2,2),(2,3)):((4,1),(2,8))}}—identical to the divide result because partitioning 24 elements into six 4-element tiles and repeating a 4-element tile 6 times describe the same hierarchy.
+Replacing B with \texttt{(4,2):(2,1)} (cosize 8, cotarget \texttt{4·8 = 32}) reorders the 8 tiles: \texttt{A* = complement((2,2):(4,1), 32) = (2,4):(2,8)} and \texttt{A* $\circ$ (4,2):(2,1) = (4,2):(8,2)}, giving \textbf{\texttt{((2,2),(4,2)):((4,1),(8,2))}}.
+
+Next, repeat a 2x5 row-major block \texttt{(2,5):(5,1)} (column stride 1, contiguous offsets 0 to 9) across a 3x4 column-major grid \texttt{(3,4):(1,3)} (row stride 1, cosize 12, cotarget \texttt{10·12 = 120}).
+The hole-free block has complement \texttt{12:10} (blocks spaced 10 apart), and \texttt{12:10 $\circ$ (3,4):(1,3) = (3,4):(10,30)}; three product functions group the resulting modes differently:
+
+\begin{itemize}
+\item \texttt{logical\_product} = \texttt{((2,5),(3,4)):((5,1),(10,30))}: places the 10 intra-block cells in mode 0 and grid block steps (10 and 30) in mode 1.
+\item \texttt{blocked\_product} = \texttt{((2,3),(5,4)):((5,10),(1,30))}: zips \texttt{logical\_product} mode-by-mode (\texttt{zip(P[0], P[1])}) with intra-block coordinates first; viewed as a 6x20 matrix, column 0 reads \texttt{0, 5, 10, 15, 20, 25} (both rows of one block before advancing to the next).
+\item \texttt{raked\_product} = \texttt{((3,2),(4,5)):((10,5),(30,1))}: interleaves modes into a cyclic distribution; column 0 reads \texttt{0, 10, 20, 5, 15, 25}, visiting row 0 of all three blocks before row 1.
+\end{itemize}
+
+For a 2x4 block \texttt{(2,4):(1,2)} (contiguous offsets 0 to 7) in a 2x2 grid \texttt{(2,2):(1,2)} (cosize \texttt{1 + 1·1 + 1·2 = 4}), \texttt{complement(block, 8·4 = 32)} gives \texttt{4:8} (\texttt{32 ÷ 8 = 4} copies spaced 8 apart), \texttt{4:8 $\circ$ (2,2):(1,2) = (2,2):(8,16)}, and the product is \textbf{\texttt{((2,4),(2,2)):((1,2),(8,16))}}:
+
+\begin{tablewrap}
+\begin{tabular}{lrr}
+\toprule
+\textbf{grid block (b0,b1)} & \textbf{start 8·b0 + 16·b1} & \textbf{P((0,0),(b0,b1))} \\
+\midrule
+\texttt{(0,0)} & 0 & 0 \\
+\texttt{(0,1)} & 16 & 16 \\
+\texttt{(1,0)} & 8 & 8 \\
+\texttt{(1,1)} & 24 & 24 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{callout}{Which function to use in practice}
+\texttt{blocked\_product} and \texttt{raked\_product} depend on input rank, so avoid passing a by-mode tiler directly to a 2-D product (which requires knowing both shape and stride of A).
+In practice, construct thread and value layouts (mapping threads to elements) with \texttt{cute.make\_layout} plus \texttt{cute.blocked\_product}, \texttt{cute.raked\_product}, or \texttt{cute.make\_layout\_tv}, and partition data tensors with \texttt{cute.zipped\_divide} or \texttt{cute.local\_tile}, which extracts one tile by coordinate using a shape-tuple tiler and is therefore not always an exact inverse of \texttt{blocked\_product}.
+\end{callout}
+
+\subsection*{2-D tiling and the zipped, tiled, and flat variants}
+
+Take a 4x8 column-major matrix \texttt{A = (4,8):(1,4)} (offset \texttt{r + 4c}, covering 0 to 31 once) and divide it into 2x4 tiles with by-mode tiler \texttt{(2:1, 4:1)}:
+
+\begin{enumerate}
+\item \textbf{Mode 0, the rows.} Dividing \texttt{4:1} by \texttt{2:1} uses \texttt{complement(2:1, 4) = 2:2} (second row-pair at offset 2), giving \texttt{(2,2):(1,2)}.
+\item \textbf{Mode 1, the columns.} Dividing \texttt{8:4} by \texttt{4:1} uses \texttt{complement(4:1, 8) = 2:4} (column 4 at offset 16); composing \texttt{8:4 $\circ$ 4:1 = 4:4} and \texttt{8:4 $\circ$ 2:4 = 2:16} gives \texttt{(4,2):(4,16)}.
+\item \textbf{Combine.} Together, \texttt{logical\_divide} yields \textbf{\texttt{((2,2),(4,2)):((1,2),(4,16))}}.
+\end{enumerate}
+
+Rest coordinate \texttt{(c,d)} selects one 8-offset tile starting at \texttt{2c + 16d} (Figure~\ref{ch05-logical-divide}):
+
+\begin{tablewrap}
+\begin{tabular}{lrr}
+\toprule
+\textbf{rest (c,d)} & \textbf{tile start 2c + 16d} & \textbf{the 8 offsets of this tile (sorted)} \\
+\midrule
+\texttt{(0,0)} & 0 & 0, 1, 4, 5, 8, 9, 12, 13 \\
+\texttt{(0,1)} & 16 & 16, 17, 20, 21, 24, 25, 28, 29 \\
+\texttt{(1,0)} & 2 & 2, 3, 6, 7, 10, 11, 14, 15 \\
+\texttt{(1,1)} & 18 & 18, 19, 22, 23, 26, 27, 30, 31 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\dualfigure{ch05-logical-divide}{\texttt{logical\_divide} of the 4×8 column-major matrix \texttt{(4,8):(1,4)} by the tiler \texttt{(2:1, 4:1)}.
+The rows split with \texttt{complement(2:1, 4) = 2:2}, the columns with \texttt{complement(4:1, 8) = 2:4}, and rest \texttt{(c,d)} selects the tile that starts at $2c + 16d$.
+The HTML edition steps through the four tiles.}
+
+Because \texttt{logical\_divide(A, (B0, B1))} leaves row and column splits separated as \texttt{((TileM, RestM), (TileN, RestN))}, CuTe provides \texttt{zipped\_divide}, \texttt{tiled\_divide}, and \texttt{flat\_divide} (\emph{02\_layout\_algebra}), along with matching \texttt{logical\_product}, \texttt{zipped\_product}, \texttt{tiled\_product}, and \texttt{flat\_product}.
+For the 4x8 matrix, \texttt{zipped\_divide} regroups modes into \texttt{((2,4),(2,2)):((1,4),(2,16))}, pairing tile \texttt{(2,4):(1,4)} with rest \texttt{(2,2):(2,16)} at offset \texttt{a + 4b + 2c + 16d}; for example, \texttt{((1,3),(1,1))} gives \texttt{1 + 12 + 2 + 16 = 31}, matching \texttt{A(3,7) = 3 + 4·7 = 31}.
+On the 8x24 matrix \texttt{(8,24):(1,8)} with tiler \texttt{(4:1, 8:1)}, the four divide variants are:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}l}
+\toprule
+\textbf{Function} & \textbf{Mode structure of the result} & \textbf{(8,24):(1,8) divided by (4:1, 8:1)} \\
+\midrule
+\texttt{logical\_divide} & \texttt{((TileM,RestM), (TileN,RestN), L, …)} & \texttt{((4,2),(8,3)):((1,4),(8,64))} \\
+\texttt{zipped\_divide} & \texttt{((TileM,TileN), (RestM,RestN,L,…))} & \texttt{((4,8),(2,3)):((1,8),(4,64))} \\
+\texttt{tiled\_divide} & \texttt{((TileM,TileN), RestM, RestN, L, …)} & \texttt{((4,8),2,3):((1,8),4,64)} \\
+\texttt{flat\_divide} & \texttt{(TileM, TileN, RestM, RestN, L, …)} & \texttt{(4,8,2,3):(1,8,4,64)} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For block \texttt{(2,4):(1,2)} repeated across a 2 x 2 grid \texttt{(2,2):(1,2)} (a single-layout tiler, so zipped and logical forms coincide), the four products are:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Function} & \textbf{Result for the 2 x 4 block in the 2 x 2 grid} \\
+\midrule
+\texttt{logical\_product} & \texttt{((2,4),(2,2)):((1,2),(8,16))} \\
+\texttt{zipped\_product} & \texttt{((2,4),(2,2)):((1,2),(8,16))} \\
+\texttt{tiled\_product} & \texttt{((2,4),2,2):((1,2),8,16)} \\
+\texttt{flat\_product} & \texttt{(2,4,2,2):(1,2,8,16)} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\texttt{zipped\_divide} (\texttt{Z}) is the primary workhorse: mode 0 indexes inside a tile and mode 1 indexes the tile, so \texttt{Z[(None, None), (bm, bn)]} extracts tile \texttt{(bm, bn)}, \texttt{Z[t, (None, None)]} extracts element \texttt{t} across all tiles, and \texttt{cute.zipped\_divide(a, b)[0] == cute.composition(a, b)}.
+All four variants produce the exact same set of offsets and differ only in coordinate grouping—use \texttt{zipped\_divide} to slice whole tiles and \texttt{logical\_divide} for per-mode splits—as compared for the 4x8 matrix:
+
+\begin{tablewrap}
+\begin{tabular}{ll>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{Variant} & \textbf{Layout} & \textbf{Coordinate for one element} \\
+\midrule
+\texttt{logical\_divide} & \texttt{((2,2),(4,2)):((1,2),(4,16))} & Row mode split (inside, between), then column mode split \\
+\texttt{zipped\_divide} & \texttt{((2,4),(2,2)):((1,4),(2,16))} & \texttt{((in-tile row, in-tile col), (tile row, tile col))} \\
+\texttt{tiled\_divide} & \texttt{((2,4),2,2):((1,4),2,16)} & Tile is one mode, then the two rest modes \\
+\texttt{flat\_divide} & \texttt{(2,4,2,2):(1,4,2,16)} & One flat list of the same four leaf modes (rank 4, depth 1) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Figure~\ref{ch05-fig05} illustrates \texttt{zipped\_divide} on column-major \texttt{(8,24):(1,8)} with tiler \texttt{(4:1, 8:1)}, producing \texttt{((4,8),(2,3)):((1,8),(4,64))}: six 32-cell tiles starting at offsets 0, 4, 64, 68, 128, and 132.
+Cell \texttt{(3,7)} of tile \texttt{(1,2)} evaluates to \texttt{3·1 + 7·8 + 1·4 + 2·64 = 191}, matching \texttt{7 + 23·8 = 191} at original coordinate \texttt{(7,23)}.
+
+\dualfigure{ch05-fig05}{An 8x24 column-major matrix cut into 4x8 tiles with \texttt{zipped\_divide}.
+Each color is one tile.
+The number in each cell is the original memory offset.
+Cell (3,7) of tile (1,2) is the same memory cell as cell (7,23) of the original matrix.
+Divide moves no data.
+It only renames the coordinates.}
+
+For a non-contiguous 2-D case, dividing \texttt{A = (9,(4,8)):(59,(13,1))} by \texttt{(3:3, (2,4):(1,8))} yields \texttt{logical\_divide = ((3,3),((2,4),(2,2))):((177,59),((13,2),(26,1)))}: \texttt{3 × 4 = 12} non-contiguous tiles of layout \texttt{(3,(2,4)):(177,(13,2))}, where row tiler \texttt{3:3} selects 3 rows spaced 3 apart at stride \texttt{59·3 = 177}.
+
+\section{Tensor = Engine + Layout}\label{ch05:tensor}
+
+\texttt{cute.make\_layout(shape, stride)} constructs a first-class mathematical map from coordinates to offsets; \texttt{composition}, \texttt{complement}, \texttt{logical\_divide}, and \texttt{local\_tile} transform layouts algebraically at compile time with zero runtime overhead.
+A Layout computes integer offsets (such as offset 132 for tile \texttt{(1,2)}) without accessing memory; reading or writing data requires pairing an \textbf{Engine} and a \textbf{Layout} inside a CuTe \textbf{Tensor}.
+An Engine holds a pointer-like iterator—tagged with its memory space (global memory via \texttt{from\_dlpack}, shared memory via \texttt{SmemAllocator().allocate\_tensor}, or a raw pointer bound via \texttt{cute.make\_tensor(ptr, layout)})—or owns register storage directly via \texttt{cute.make\_rmem\_tensor}, indexing element $c$ as $T(c) = \text{ptr}[L(c)]$.
+While the pointer tag records the storage space in the type, the hardware transfer instruction—universal 128-bit load/store (\xref{ch02:vector}{Chapter 03, section 3}), \texttt{cp.async} (Chapters 04, 07, and 08), \texttt{ldmatrix} (Chapter 06), or TMA/UMMA (Chapters 08–09)—is chosen separately via \texttt{cute.make\_copy\_atom}, which pairs one copy instruction with its \texttt{(thread, value)}-to-data mapping (formalized in section~\ref{ch05:tv} next).
+
+Every layout operation lifts directly to Tensors: \texttt{cute.zipped\_divide(tensor, tiler)} returns a new Tensor keeping the same Engine and attaching the divided Layout.
+
+\begin{lstlisting}[language=Python,title={partition\_dsl.py · CuTe Python (verified on B300, labs/ch05\_cute\_layout\_dsl\_b300.py)}]
+@cute.kernel
+def partition_demo_kernel(mA: cute.Tensor):
+    tidx, _, _ = cute.arch.thread_idx()
+    bidx, bidy, _ = cute.arch.block_idx()
+
+    # Split an 8 x 24 column-major tensor (8,24):(1,8) into 4 x 8 tiles: ((4,8),(2,3))
+    tiled_a = cute.zipped_divide(mA, (4, 8))
+
+    # Inner partition: the one 4 x 8 tile this CTA owns (equivalent to cute.local_tile)
+    cta_tile = tiled_a[(None, None), (bidx, bidy)]    # (4, 8)
+
+    # Outer partition: one element of every tile for this thread
+    thr_elems = tiled_a[tidx, (None, None)]           # (2, 3)
+
+    # TV partition: place 8 threads x 4 values on the 4x8 tile  "(T8,V4) -> (M4,N8)"
+    tv_layout = cute.make_layout(((2, 4), (2, 2)), stride=((8, 1), (4, 16)))  # (8, 4)
+    tv = cute.composition(cta_tile, tv_layout)        # (thread, value) -> data
+    v  = tv[tidx, None]                               # the 4 values of this thread (tidx < 8)
+\end{lstlisting}
+
+Line by line: \texttt{mA} wraps the column-major \texttt{(8,24):(1,8)} GMEM tensor via \texttt{from\_dlpack}, and \texttt{cute.zipped\_divide(mA, (4, 8))} re-views \texttt{mA} as \texttt{((4 x 8 intra-tile),(2 x 3 tiles))} without touching memory.
+\texttt{None} retains an entire mode uncut (mirroring C++ CuTe’s underscore \texttt{\_}): \texttt{tiled\_a[(None, None), (bidx, bidy)]} keeps mode 0 whole and fixes mode 1 to this CTA’s tile (advancing tile \texttt{(1,2)}’s base pointer by offset 132), whereas \texttt{tiled\_a[tidx, (None, None)]} fixes the intra-tile coordinate to \texttt{tidx} across all tiles.
+Finally, \texttt{cute.composition(cta\_tile, tv\_layout)} remaps \texttt{cta\_tile} by \texttt{(thread, value)}, and \texttt{tv[tidx, None]} slices that thread’s 4 values by pointer-offset arithmetic alone, moving no data.
+
+\subsection*{A toy Tensor by hand: a 2 x 4 Engine and Layout}
+
+Take a 2 x 4 Tensor whose Engine points to 8 contiguous values with column-major Layout \texttt{A = (2,4):(1,2)}; element \texttt{(1,2)} at row 1 and column 2 has offset \texttt{1 + 2·2 = 5} and reads \texttt{engine[5]}.
+Dividing into 2 x 2 tiles via \texttt{zipped\_divide(A, (2,2))} produces \texttt{Z = ((2,2),(1,2)):((1,2),(0,4))}: mode 0 holds intra-tile strides \texttt{(1,2)} matching the parent layout, the size-1 row-rest mode prints with stride 0 because a size-1 mode never moves the offset, and the size-2 column-rest mode has stride \texttt{2 · 2 = 4} so tile column 1 starts at offset 4 (2 columns wide at column stride 2).
+Assigning threads within each tile via \texttt{(2,2):(1,2)}, thread \texttt{3 = 1 + 2·1} has coordinate \texttt{(1,1)}, reading offset \texttt{1 + 2·1 = 3} in tile 0 and \texttt{3 + 4 = 7} in tile 1, which the CPU oracle confirms matches the parent Layout at every element:
+
+\begin{formula}
+$A(i + 2 \cdot t_0,\; j + 2 \cdot t_1) = Z((i,j),(t_0,t_1))$ \quad for $i, j \in \{0,1\}$ and $t_0 \in \{0\},\; t_1 \in \{0,1\}$
+\end{formula}
+
+\subsection*{The realistic case: an 8 x 24 matrix split into 4 x 8 tiles}
+
+Returning to \texttt{A = (8,24):(1,8)} with \texttt{zipped\_divide} = \texttt{((4,8),(2,3)):((1,8),(4,64))}, slicing across CTA modes splits work across CTAs (inner partition: fixing mode 1 gives one 4 x 8 tile, with tile \texttt{(1,2)} starting at \texttt{1·4 + 2·64 = 132}), whereas slicing across thread modes splits work across threads.
+CuTe wraps outer partitioning in \texttt{local\_partition(Tensor, Layout, Idx)} (whose behavior depends on the Layout's rank structure): fixing mode 0 assigns thread \texttt{t} element \texttt{t} of every tile, totaling \texttt{2 x 3 = 6} elements.
+For thread 5, colex order \texttt{5 = 1 + 4·1} gives coordinate \texttt{(1,1)} in \texttt{(4,8)} at base offset 9; adding \texttt{4a + 64b} for \texttt{a} in \{0,1\} and \texttt{b} in \{0,1,2\} produces \texttt{9 + 4a + 64b}:
+
+\begin{formula}
+$(a,b) = (0,0) \to 9 \;\cdot\; (0,1) \to 73 \;\cdot\; (0,2) \to 137 \;\cdot\; (1,0) \to 13 \;\cdot\; (1,1) \to 77 \;\cdot\; (1,2) \to 141$
+\end{formula}
+
+In matrix coordinates \texttt{(m,n)} with offset \texttt{m + 8n}, these six elements are \texttt{(1,1)}, \texttt{(1,9)}, \texttt{(1,17)}, \texttt{(5,1)}, \texttt{(5,9)}, and \texttt{(5,17)}—for instance, \texttt{(5,9)} gives \texttt{5 + 72 = 77}—matching the CPU oracle.
+\section{Thread-Value Layout: the bridge to hardware}\label{ch05:tv}
+
+Take a 1-D tile of 8 cells (where each cell is one data element) shared across 2 threads with 4 values per thread; a thread-value (TV) layout maps each \texttt{(thread\_id, value\_id)} pair to its logical coordinate in the tile.
+Under \texttt{(2,4):(1,2)}, thread t and value v map to cell \texttt{t + 2v}: for values 0 to 3, thread 0 gets \texttt{2v} (cells 0, 2, 4, and 6) and thread 1 gets \texttt{1 + 2v} (cells 1, 3, 5, and 7).
+Cell 0 goes to thread 0, cell 1 to thread 1, and cell 2 back to thread 0, interleaving in a cyclic split.
+
+Under \texttt{(2,4):(4,1)}, the offset \texttt{4t + v} gives thread 0 cells 0, 1, 2, and 3 and thread 1 cells 4, 5, 6, and 7—a blocked split where each thread owns one contiguous block.
+Both layouts cover all 8 cells once, and the key hardware difference is contiguity: neighboring cells let one vectorized load (a single instruction reading multiple values at once) fetch them together, such as a 128-bit (16 B) load reading 4 contiguous FP32 values (4 values × 4 B/value = 16 B) or 8 contiguous FP16 values (8 values × 2 B/value = 16 B) per thread.
+
+A lane is a thread number from 0 to 31 inside a 32-thread warp (Chapter 01; this section uses lane and thread interchangeably), and a Tensor Core matrix multiply-accumulate (MMA) instruction asks each lane for multiple elements in an instruction-defined pattern.
+CuTe describes that ownership pattern with a TV layout from \texttt{(thread\_id, value\_id)} to a tile coordinate; it specifies thread ownership rather than memory addresses, and composing it with a data layout produces physical offsets.
+
+Now take a 2 x 4 column-major tile of 8 cells, where cell (m,n) has offset \texttt{m + 2n} and four threads each own one column (n = t) with two values (v = 0 for row 0, v = 1 for row 1).
+Its TV layout is \texttt{(4,2):(2,1)} with column-major offset \texttt{2t + v}—for thread 2 and value 1, 2 × 2 + 1 = 5, cell (1, 2)—as listed for all eight (thread, value) pairs below.
+
+\begin{tablewrap}
+\begin{tabular}{lrrlr}
+\toprule
+\textbf{thread t} & \textbf{value v} & \textbf{TV offset 2t + v} & \textbf{cell (m, n)} & \textbf{row-major offset 4m + n} \\
+\midrule
+0 & 0 & 0 & (0, 0) & 0 \\
+0 & 1 & 1 & (1, 0) & 4 \\
+1 & 0 & 2 & (0, 1) & 1 \\
+1 & 1 & 3 & (1, 1) & 5 \\
+2 & 0 & 4 & (0, 2) & 2 \\
+2 & 1 & 5 & (1, 2) & 6 \\
+3 & 0 & 6 & (0, 3) & 3 \\
+3 & 1 & 7 & (1, 3) & 7 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+The eight distinct offsets cover 0 to 7, and thread t owns adjacent offsets 2t and 2t + 1, so one 32-bit load (2 values × 2 B/value = 4 B) reads both FP16 values.
+Composing the same TV layout with a row-major 2 x 4 data layout \texttt{(2,4):(4,1)} (offset \texttt{4m + n}) sends thread 0’s cells (0,0) and (1,0) to offsets 0 and 4 (stride 4 apart, preventing a vectorized load) and thread 1’s cells (0,1) and (1,1) to offsets 1 and 5—only the data layout changed, while the algorithm code stayed fixed.
+
+Next, take \texttt{tv\_layout = ((2,4),(2,2)):((8,1),(4,16))} from earlier: its size is 8 threads × 4 values = 32 (counting every (thread, value) pair), and its 32 offsets cover 0 to 31 once each with cosize 32 (one past the largest offset), covering a 4 x 8 column-major tile (\texttt{m + 4n}) exactly once.
+Under m + 4n, thread 0’s values 0 to 3 sit at offsets 0, 4, 16, and 20 (m = 0, n = 0, 1, 4, 5), owning cells (0,0), (0,1), (0,4), and (0,5); thread 1 sits at offsets 8, 12, 24, and 28, owning (0,2), (0,3), (0,6), and (0,7); and thread 2 sits at offsets 1, 5, 17, and 21 (offset 1 gives m = 1, n = 0), moving to row 1 at (1,0), (1,1), (1,4), and (1,5).
+Listing the owning thread across columns 0 to 7 for each row of the 4 x 8 grid gives:
+
+\begin{formula}
+row 0: 0 0 1 1 0 0 1 1 · row 1: 2 2 3 3 2 2 3 3 · row 2: 4 4 5 5 4 4 5 5 · row 3: 6 6 7 7 6 6 7 7
+\end{formula}
+
+Each thread owns two pairs of cells in its row (visible in the interactive lab by selecting \texttt{TV (from the docs)} and folding the memory strip at height 4).
+Composing with column-major \texttt{(4,8):(1,4)} returns \texttt{((2,4),(2,2)):((8,1),(4,16))}, whereas row-major \texttt{(4,8):(8,1)} gives \texttt{((2,4),(2,2)):((2,8),(1,4))}, placing thread 0’s (0,0) and (0,1) at contiguous offsets 0 and 1 so a vectorized load works.
+In CuTe Python, \texttt{tiler, tv = cute.make\_layout\_tv(thr\_layout, val\_layout)} constructs both the tile shape and the \texttt{(thread\_idx, val\_idx) -> tile\_coord} TV layout directly (for example, \texttt{thr\_layout = cute.make\_layout((8, 4), stride=(1, 16))} and \texttt{val\_layout = cute.make\_layout(2, stride=8)} return \texttt{tiler = (8, 8)} and \texttt{tv = ((8,4),2):((1,16),8)}).
+Cecka’s 8 x 8 table shows the same separation across three data layouts: \texttt{ThrValLayoutC ((4,8),2):((16,1),8)} stays unchanged under column-major \texttt{(8,8):(1,8)}, becomes \texttt{((4,8),2):((2,8),1)} under row-major \texttt{(8,8):(8,1)}, and becomes \texttt{((4,8),2):((18,1),9)} under padded \texttt{(8,8):(1,9)}—thread ownership stays fixed while addresses update automatically, enabling layout-generic CuTe Python kernels.
+
+\subsection*{The TV layout of an MMA atom: SM80 16x8x16}
+
+On SM80, the 16 x 8 x 16 MMA holds its accumulator tile C across 32 lanes—lane 0 holds (0,0), (0,1), (8,0), and (8,1) at row m, column n—using a hardware-fixed TV layout.
+CuTe wraps each MMA instruction in an \texttt{Operation} struct paired with a traits struct (holding single-instruction properties) that defines \texttt{ThrID} (the logical-thread-to-lane map), \texttt{Shape\_MNK} (the M × N × K matrix size of the smallest single-instruction MMA atom), \texttt{LayoutA\_TV}, \texttt{LayoutB\_TV}, and \texttt{LayoutC\_TV}, from which CuTe builds an Atom and a multi-atom \texttt{TiledMMA} (see \emph{0t\_mma\_atom}).
+Execution units grow across GPU generations: Volta uses 8-thread quadpairs (two 4-thread groups, such as lanes 0 to 3 and 16 to 19), Ampere uses one 32-thread warp, and Hopper uses one 128-thread warpgroup of 4 warps (\xref{ch07:warp-spec}{Chapter 8}).
+For the Ampere 16×8×16 FP16 Tensor Core atom (\href{https://leimao.github.io/blog/CuTe-Thread-Value-Layout/}{Lei Mao, CuTe Thread-Value Layout}), the TV layouts are:
+
+\begin{formula}
+ThrID = 32:1 \quad|\quad Shape\_MNK = (16, 8, 16)\\
+LayoutA\_TV = ((4, 8), (2, 2, 2)):((32, 1), (16, 8, 128))\\
+LayoutB\_TV = ((4, 8), (2, 2)):((16, 1), (8, 64))\\
+LayoutC\_TV = ((4, 8), (2, 2)):((32, 1), (16, 8))
+\end{formula}
+
+To derive \texttt{LayoutC\_TV} by hand on the 16 x 8 (M x N) column-major output tile (\texttt{m + 16n}), split lane $l$ by thread mode \texttt{(4,8)} into $(l \bmod 4,\, \lfloor l / 4 \rfloor)$ (remainder and quotient) and multiply by stride \texttt{(32,1)} for base offset $32(l \bmod 4) + \lfloor l / 4 \rfloor$.
+Because 32 = 16 × 2 and $\lfloor l/4 \rfloor$ is less than 16, each lane starts at row $m = \lfloor l/4 \rfloor$ and column $n = 2 \cdot (l \bmod 4)$.
+The value mode \texttt{(2,2):(16,8)} adds two bits—stride 16 advances n by 1, and stride 8 advances m by 8—placing values V0 to V3 at the base offset plus 0, 16, 8, and 24:
+
+\begin{tablewrap}
+\begin{tabular}{lrl}
+\toprule
+\textbf{lane} & \textbf{offsets of V0..V3} & \textbf{(m, n)} \\
+\midrule
+0 & 0, 16, 8, 24 & (0,0) (0,1) (8,0) (8,1) \\
+1 & 32, 48, 40, 56 & (0,2) (0,3) (8,2) (8,3) \\
+4 & 1, 17, 9, 25 & (1,0) (1,1) (9,0) (9,1) \\
+5 & 33, 49, 41, 57 & (1,2) (1,3) (9,2) (9,3) \\
+31 & 103, 119, 111, 127 & (7,6) (7,7) (15,6) (15,7) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For lane 2 (\texttt{l mod 4 = 2}, \texttt{⌊2/4⌋ = 0}), base \texttt{32·2 + 0 = 64} gives offsets \texttt{64 + (0,16,8,24) = 64, 80, 72, 88}, which map via m = offset mod 16 and n = ⌊offset/16⌋ to cells (0,4), (0,5), (8,4), and (8,5).
+Lane 3 has base \texttt{32·3 + 0 = 96} and offsets 96, 112, 104, and 120—cells (0,6), (0,7), (8,6), and (8,7)—while lane 8 (\texttt{l mod 4 = 0}, \texttt{⌊8/4⌋ = 2}, base 2) has offsets 2, 18, 10, and 26, giving (2,0), (2,1), (10,0), and (10,1).
+Across all 32 lanes, the 128 offsets cover 0 to 127 once each: every lane holds two adjacent columns in row \texttt{⌊l/4⌋} and the same two columns 8 rows lower.
+
+The same method gives operand A on the 16 x 16 M × K tile (\texttt{m + 16k}): its 256 offsets cover 0 to 255 once each, with lane 0’s V0 to V7 at 0, 16, 8, 24, 128, 144, 136, and 152—cells (0,0), (0,1), (8,0), (8,1), (0,8), (0,9), (8,8), and (8,9).
+Operand B on the N × K = 8 × 16 tile (offset \texttt{n + 8k}) follows \texttt{LayoutB\_TV}:
+
+\begin{tablewrap}
+\begin{tabular}{lrl}
+\toprule
+\textbf{lane} & \textbf{offsets of V0..V3} & \textbf{(n, k) of V0..V3} \\
+\midrule
+0 & 0, 8, 64, 72 & (0,0) (0,1) (0,8) (0,9) \\
+1 & 16, 24, 80, 88 & (0,2) (0,3) (0,10) (0,11) \\
+4 & 1, 9, 65, 73 & (1,0) (1,1) (1,8) (1,9) \\
+31 & 55, 63, 119, 127 & (7,6) (7,7) (7,14) (7,15) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Lane 0 holds column n = 0 at k = 0, 1, 8, and 9, as value strides 8 and 64 advance k by 1 and 8.
+Rather than deriving these TV layouts from a mathematical law, CuTe transcribes the register fragment placements directly from the PTX (GPU assembly) \texttt{mma} specification into \texttt{LayoutA\_TV}, \texttt{LayoutB\_TV}, and \texttt{LayoutC\_TV}.
+
+\dualfigure{ch05-fig06}{TV layout of the C accumulator of \texttt{SM80\_16x8x16}.
+Each cell shows the lane (T) and the value number (V) that hold that element.
+Every number comes from evaluating \texttt{LayoutC\_TV} directly.
+Columns of the same color share \texttt{lane \% 4}.
+Each lane holds columns 2·(lane\%4) and 2·(lane\%4)+1 in rows ⌊lane/4⌋ and ⌊lane/4⌋+8.}
+
+In \xref{ch02:vector}{Chapter 3, section 3}, \texttt{make\_layout\_tv} feeds directly into 128-bit vectorized \texttt{TiledCopy} transfers across a CTA, while \xref{ch04:step9}{Chapter 7, section 9} replicates hardware MMA atoms across warps with CuTe's tiled-MMA abstraction (for example, arranging four $8 \times 8 \times 4$ atoms in a $2 \times 2$ layout \texttt{(2,2):(2,1)} to form a $16 \times 16 \times 4$ tile).
+On Blackwell, \texttt{tcgen05} instructions keep the accumulator in tensor memory (TMEM) rather than per-lane registers: a 128 × 256 FP32 accumulator places row $m$ in TMEM lane $m$ and column $n$ in TMEM column $n$, using 128 lanes × 256 columns × 4 B/element = 131,072 B (128 KiB/CTA, half of the 512 TMEM columns = 256 KiB/SM) under the map $(\text{lane}, \text{column}) = (m, n)$ (\xref{ch08:tmem}{Chapter 9, section 3}).
+For TMEM instructions, Cecka writes $A^{\dagger} \circ T$ to map instruction coordinates to logical data coordinates via the right inverse $b^{\dagger}$ (satisfying $b(b^{\dagger}(x)) = x$, section~\ref{ch05:coalesce}), which \xref{ch08:tmem}{Chapter 9} continues.
+
+\begin{practice}{3}{Read a TV layout: which lane holds C[5][3]?}
+\label{ch05:p08}
+A 32-lane warp holds a column-major 16-row by 8-column FP32 (32-bit floating-point) accumulator tile (cell index \texttt{c = m + 16n} with row count 16, 4 values per lane indexed by \texttt{v = 0..3} with \texttt{v = v0 + 2·v1}, \texttt{v0, v1} in \{0, 1\}) under thread-value (TV) layout \texttt{((4,8),(2,2)):((32,1),(16,8))}, mapping \texttt{(lane, value)} (combined as \texttt{lane + 32·v}) to cell offset.
+
+(a) Find the four cells lane 0 holds, written as \texttt{(m,n)}.
+(b) Find the lane and value index holding \texttt{C[m=5][n=3]}.
+(c) Show that the layout uses each of the 128 cells exactly once.
+(d) Find the cells lane 21 holds.
+
+\begin{solution}
+Evaluate the thread and value modes separately, then convert each cell offset into row m = offset mod 16 and column n = offset ÷ 16 (where 16 is the row count).
+
+\textbf{(a)} Lane 0 has lane mod 4 = 0 and lane ÷ 4 = 0, so both thread terms are 0 (thread offset 0), and the value mode adds 16·v0 + 8·v1 cells:
+
+\begin{tablewrap}
+\begin{tabular}{lrrl}
+\toprule
+\textbf{value index v} & \textbf{v0, v1} & \textbf{cell offset} & \textbf{(m, n)} \\
+\midrule
+0 & 0, 0 & 0 & (0, 0) \\
+1 & 1, 0 & 16 & (0, 1) \\
+2 & 0, 1 & 8 & (8, 0) \\
+3 & 1, 1 & 24 & (8, 1) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For offset 24, 24 mod 16 = 8 and 24 ÷ 16 = 1 give cell (8, 1): lane 0 holds \textbf{(0,0), (0,1), (8,0), and (8,1)}.
+
+\textbf{(b)} Thread offset $32(\text{lane} \bmod 4) + \lfloor \text{lane} / 4 \rfloor$ and value offset $16 v_0 + 8 v_1$ give row $m = \lfloor \text{lane} / 4 \rfloor + 8 v_1$ (since $\lfloor \text{lane} / 4 \rfloor < 16$ and $8 v_1$ selects the lower half) and column $n = 2(\text{lane} \bmod 4) + v_0$ (since $32 = 2 \times 16$ spans two 16-cell columns and $16 v_0$ adds one column).
+For \texttt{C[m=5][n=3]} (cell index 5 + 16 × 3 = 53), solving ⌊lane / 4⌋ + 8·v1 = 5 and 2·(lane mod 4) + v0 = 3 gives v0 = 1 and lane mod 4 = 1 (since 2 × 1 + 1 = 3), plus v1 = 0 and ⌊lane / 4⌋ = 5 (since 5 < 8 forces v1 = 0).
+Thus lane = 4 × 5 + 1 = 21 and v = v0 + 2·v1 = 1: \textbf{lane 21 and value index 1 (V1) hold C[5][3]} at cell index 53 (check: lane 21, value 1 gives 32·1 + 5 + 16 = 53, matching \texttt{C[5][3]}).
+
+\textbf{(c)} In row formula ⌊lane / 4⌋ + 8·v1, ⌊lane / 4⌋ covers 0 to 7 and 8·v1 adds 0 or 8 to cover rows 0 to 15; in column formula 2·(lane mod 4) + v0, 2·(lane mod 4) covers even columns 0, 2, 4, 6 and v0 adds 0 or 1 to cover columns 0 to 7, so the 32 lanes × 4 values = 128 pairs (across all 32 lanes) cover every cell of the 16 × 8 tile once.
+
+\textbf{(d)} For lane 21, lane mod 4 = 1 and ⌊21 / 4⌋ = 5:
+
+\begin{tablewrap}
+\begin{tabular}{lrl}
+\toprule
+\textbf{value index v} & \textbf{cell offset} & \textbf{(m, n)} \\
+\midrule
+0 & 37 & (5, 2) \\
+1 & 53 & (5, 3) \\
+2 & 45 & (13, 2) \\
+3 & 61 & (13, 3) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Lane 21’s thread base is 32 × 1 + 5 = 37 cells, and adding value offsets 0, 16, 8, and 24 to 37 places lane 21 on rows 5 and 13, columns 2 and 3.
+
+\textbf{Check.} Lane 21, value 1 gives cell 53 (\texttt{C[5][3]}), and all 128 cells appear once.
+
+\textbf{Common mistake.} Reading thread mode shape \texttt{(4,8)} as row-major instead of colex order (leftmost index fastest).
+
+\end{solution}
+
+\end{practice}
+
+\section{Layout Algebra in Code: CuTe Python and the CPU Oracle}\label{ch05:code}
+
+The two listings below run the exact same layout algebra in CuTe Python (\texttt{nvidia-cutlass-dsl 4.9.0} on B300) and in this book’s pure-Python CPU oracle (\texttt{labs/ch05\_cute\_layout\_cpu.py}, runnable on any laptop without a GPU).
+
+\begin{lstlisting}[language=Python,title={layout\_algebra\_dsl.py · CuTe Python · verified on B300 (labs/ch05\_cute\_layout\_dsl\_b300.py)}]
+import cutlass.cute as cute
+
+@cute.jit
+def inspect():
+    # The same algebra in Python. print shows the layout at JIT staging (the compile step that runs the Python code and builds the GPU kernel code)
+    A = cute.make_layout((6, 2), stride=(8, 2))
+    B = cute.make_layout((4, 3), stride=(3, 1))
+    print(cute.composition(A, B))          # expected: ((2,2),3):((24,2),8)
+    print(cute.composition(cute.make_layout(20, stride=2),
+                           cute.make_ordered_layout((5, 4), order=(1, 0))))  # (5,4):(8,2)
+
+    print(cute.complement(cute.make_layout(4, stride=2), 24))   # expected: (2,3):(1,8)
+    L = cute.make_layout((4, 2, 3), stride=(2, 1, 8))
+    print(cute.logical_divide(L, cute.make_layout(4, stride=2)))  # ((2,2),(2,3)):((4,1),(2,8))
+    print(cute.coalesce(cute.make_layout((2, (1, 6)), stride=(1, (6, 2)))))  # 12:1
+    print(cute.coalesce(cute.make_layout(((2, 4), (1, 6)), stride=((1, 2), (8, 8))),
+                        target_profile=(1, 1)))                 # by-mode: (8,6):(1,8)
+
+    M = cute.make_layout((8, 24), stride=(1, 8))
+    print(cute.zipped_divide(M, (4, 8)))   # expected: ((4,8),(2,3)):((1,8),(4,64))
+    print(cute.size(A), cute.cosize(A))    # 12, 43
+    print(cute.crd2idx((2, 1), A), cute.idx2crd(5, (2, 4)))     # 18, (1, 2)
+    tiler, tv = cute.make_layout_tv(cute.make_layout((8, 4), stride=(1, 16)),
+                                    cute.make_layout(2, stride=8))
+    print(tiler, tv)                       # (8, 8), ((8,4),2):((1,16),8)
+
+inspect()
+# Verified on B300 with nvidia-cutlass-dsl 4.9.0. Run: python3 labs/ch05_cute_layout_dsl_b300.py
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,title={usage of labs/ch05\_cute\_layout\_cpu.py · runs on a plain CPU host}]
+import sys; sys.path.insert(0, "labs")
+from ch05_cute_layout_cpu import L, composition, complement, logical_divide, logical_product, coalesce
+
+A, B = L("(6,2):(8,2)"), L("(4,3):(3,1)")
+R = composition(A, B)
+print(R)                                         # ((2,2),3):((24,2),8)
+assert all(R(i) == A(B(i)) for i in range(12))   # check every index against the definition
+
+print(complement(L("4:2"), 24))                  # (2,3):(1,8)
+print(logical_divide(L("(4,2,3):(2,1,8)"), L("4:2")))   # ((2,2),(2,3)):((4,1),(2,8))
+print(logical_product(L("(2,2):(4,1)"), L("6:1")))      # same result
+print(coalesce(L("(2,(1,6)):(1,(6,2))")))               # 12:1
+\end{lstlisting}
+
+In CuTe Python (exit code 0 on B300, \texttt{labs/ch05\_cute\_layout\_dsl\_b300.log}), \texttt{import cutlass.cute as cute} exposes layout, Tensor, and copy calls under \texttt{cute}: because a Layout is pure compile-time metadata that allocates no device memory, \texttt{inspect()} needs only \texttt{@cute.jit} to stage and print \texttt{A $\circ$ B = ((2,2),3):((24,2),8)}, row-major \texttt{make\_ordered\_layout((5, 4), order=(1, 0))} composed with \texttt{20:2} $\to$ \texttt{(5,4):(8,2)}, by-mode \texttt{coalesce(..., target\_profile=(1, 1))} $\to$ \texttt{(8,6):(1,8)}, \texttt{zipped\_divide} on the 8 × 24 column-major layout of section~\ref{ch05:tensor} (\texttt{((4,8),(2,3)):((1,8),(4,64))}), \texttt{size(A) = 12} alongside \texttt{cosize(A) = 1 + 5·8 + 1·2 = 43}, and \texttt{make\_layout\_tv} $\to$ \texttt{((8,4),2):((1,16),8)}.
+Both CuTe Python and the pure-Python CPU oracle—along with the interactive JavaScript lab below and the preserved C++ reference \texttt{labs/ch05\_cute\_layout\_b300.cu}—match every hand derivation in this chapter.
+
+Finally, compare a hand-written shared-memory tile load against the declarative CuTe Python version:
+
+\begin{lstlisting}[language=Python,title={hand\_vs\_cute\_dsl.py · two versions of the same work · verified on B300 (labs/ch05\_cute\_layout\_dsl\_b300.py)}]
+# (a) Hand-written index inside @cute.kernel: 128x8 tile, 256 threads, mA is row-major (M, K)
+tidx, _, _ = cute.arch.thread_idx()
+_, bidy, _ = cute.arch.block_idx()
+row, col = tidx // 8, tidx % 8                            # choose the thread arrangement in your head
+for r in cutlass.range_constexpr(0, 128, 32):
+    sA[row + r, col] = mA[bidy * 128 + row + r, k0 + col]
+
+# (b) CuTe Python: declare the arrangement as a Layout and leave the arithmetic to the algebra
+gA = cute.local_tile(mA, (128, 8), (bidy, k_tile))        # (128, 8) CTA tile
+smem = cutlass.memory.SmemAllocator()
+sA = smem.allocate_tensor(cutlass.Float32, cute.make_layout((128, 8), stride=(8, 1)), 128)
+tA = cute.make_layout((32, 8), stride=(8, 1))             # 32x8 threads, row-major (LayoutRight)
+tAgA = cute.local_partition(gA, tA, tidx)                 # (4, 1): this thread's GMEM elements
+tAsA = cute.local_partition(sA, tA, tidx)                 # (4, 1): matching SMEM elements
+copy_atom = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), cutlass.Float32)
+cute.copy(copy_atom, tAgA, tAsA)                          # unchanged when you change tile size or transpose
+\end{lstlisting}
+
+\textbf{What each line of (b) does.} \texttt{mA} wraps the row-major M × K matrix (stride \texttt{(K,1)}), \texttt{cute.local\_tile(mA, (128, 8), (bidy, k\_tile))} selects this CTA’s 128 × 8 tile (fixing the tile coordinate in \texttt{zipped\_divide} from sections 9 and 10), and \texttt{sA} allocates the 128 × 8 row-major SMEM buffer via \texttt{SmemAllocator}.
+\texttt{cute.local\_partition(gA, tA, tidx)} maps each thread into the 32 × 8 row-major thread layout \texttt{tA} to slice out its $128 \div 32 = 4 \times 1$ (\texttt{(4,1)}) elements, leaving \texttt{cute.copy(copy\_atom, tAgA, tAsA)} unchanged when tile shapes or transpositions change.
+
+\begin{callout}{How a thread number becomes a coordinate: a trap}
+Although section~\ref{ch05:colex} unfolds integers in colex order, \texttt{local\_partition} unfolds a thread index along the stride order of the thread layout itself: each mode coordinate is $\lfloor \text{idx} / d_k \rfloor \bmod s_k$.
+For \texttt{tA = (32,8):(8,1)} (\texttt{make\_ordered\_layout((32, 8), order=(1, 0))}), thread 37 gets \texttt{(⌊37/8⌋ mod 32, 37 mod 8) = (4,5)} rather than colex \texttt{(5,1)}, matching \texttt{row = tidx // 8, col = tidx \% 8} in (a) since \texttt{4·8 + 5 = 37}.
+Omitting \texttt{stride=(8, 1)} falls back to column-major \texttt{(32,8):(1,32)} where $5 + 32 \cdot 1 = 37$ maps thread 37 to \texttt{(5,1)}; the copy still runs, but consecutive warp lanes scatter across columns instead of coalescing along rows (\xref{ch02:transactions}{Chapter 3, section 2}).
+\end{callout}
+
+Changing the tile to 64 x 16 in (a) forces manual edits to every \texttt{// 8}, \texttt{\% 8}, and \texttt{32}, whereas (b) changes two shape constants (or one \texttt{stride=} argument for column-major A).
+Tiled GEMM kernels (\xref{ch04:step3}{Chapter 7}) use this exact pattern: a CTA tiler \texttt{(128, 128, 8)}, $32 \times 8$ copy thread layouts \texttt{tA} and \texttt{tB}, and a $16 \times 16$ compute thread layout \texttt{tC} giving each thread an $8 \times 8$ register sub-tensor (\texttt{cute.make\_rmem\_tensor}) of \texttt{gC}.
+
+\begin{workedexample}{Retiling a shared-memory copy via LayoutRight thread partitioning}
+Retile \texttt{hand\_vs\_cute\_dsl.py} on row-major $m_A = \texttt{(4096,4096):(4096,1)}$ to a $64 \times 16$ CTA tile and 256-thread \texttt{LayoutRight} partition $t_A = \texttt{(16,16):(16,1)}$.
+For CTA $(\texttt{bidy}, k_{\text{tile}}) = (3, 5)$ and $\texttt{tidx} = 37$, find the thread coordinate and its four GMEM and SMEM offsets.
+
+\textbf{Solution.} CTA $(3, 5)$ starts at $(3 \cdot 64, 5 \cdot 16) = (192, 80)$ (base GMEM offset $192 \cdot 4096 + 80 = 786{,}512$).
+Stride-ordered unfolding $\lfloor \texttt{tidx} / d_k \rfloor \bmod s_k$ on \texttt{(16,16):(16,1)} maps $\texttt{tidx} = 37$ to $(t_r, t_c) = (\lfloor 37 / 16 \rfloor, 37 \bmod 16) = (2, 5)$ (whereas colex \texttt{LayoutLeft} would give $(5, 2)$).
+Partitioning $64 \times 16$ across $16 \times 16$ assigns $64 / 16 = 4$ rows $r_q = 2 + 16q$ ($q \in \{0,1,2,3\}$) at column 5: GMEM offsets $(194 + 16q) \cdot 4096 + 85 = 794{,}709,\; 860{,}245,\; 925{,}781,\; 991{,}317$ and row-major SMEM offsets $(2 + 16q) \cdot 16 + 5 = 37,\; 293,\; 549,\; 805$.
+\end{workedexample}
+
+\section{Interactive lab: CuTe Layout Playground}\label{ch05:lab}
+
+This browser calculator implements CuTe's layout algebra in JavaScript—colex \texttt{idx2crd}, dot-product \texttt{crd2idx}, \texttt{coalesce}, \texttt{composition} (with divisibility checks), \texttt{complement}, \texttt{logical\_divide}, \texttt{zipped\_divide}, and \texttt{logical\_product}—treating every integer as static to show compile-time simplification (section~\ref{ch05:coalesce}).
+Because per-mode composition uses the weak divisibility check of section~\ref{ch05:composition}, inspect the check line beneath the formula to confirm whether every index \texttt{i} matches \texttt{A(B(i))}.
+
+\begin{itemize}
+\item \textbf{Input syntax}: write \texttt{shape:stride}, e.g., \texttt{(4,(4,2)):(4,(1,16))} (omitting stride defaults to column-major LayoutLeft), with positive integer shapes, non-negative strides (negative strides cannot draw on a memory strip), and CuTe Python tuple tilers such as \texttt{(4:1, 8:1)} or \texttt{(4, 8)} in slot B.
+\item \textbf{Grid}: shows the result domain (mode 0 as rows, remaining modes flattened in colex order into columns, each cell showing its offset); click a cell or move slider \texttt{i} to update the formula trace.
+\item \textbf{Memory strip}: shows the codomain from 0 to cosize, with dotted cells for unreachable holes and red borders for offsets shared by two or more coordinates; fold into 2-D to view TV owner tables.
+\item \textbf{Console API}: call the engine from the browser console, e.g., \texttt{CuteLayout05.composition(CuteLayout05.parseLayout("(6,2):(8,2)"), CuteLayout05.parseLayout("(4,3):(3,1)"))}.
+\end{itemize}
+
+\duallab{ch05-fig07}{CuTe Layout Playground: colex, offset, coalesce, composition, complement, divide, product, TV}
+
+\begin{callout}{Lab mission}
+\begin{enumerate}
+\item In the “Mixed” preset, select i = 22 and verify coordinate \texttt{((0,1),(1,1))} and offset 26.
+\item In “Composition (6,2):(8,2) $\circ$ (4,3):(3,1)”, trace \texttt{B(i)} and \texttt{A(B(i))} in the check line to rebuild the table of section~\ref{ch05:composition} by hand.
+\item In “Composition failure”, read the error, test B = \texttt{2:3} (result \texttt{2:18}) and \texttt{3:4} (result \texttt{3:1}), and explain why \texttt{3:2} still fails.
+\item For complement, set A to \texttt{(3,2):(3,1)} and M to 24, and inspect the memory-strip holes (section~\ref{ch05:complement}).
+\item In “TV SM80 16x8 C”, fold at height 16 to rebuild Figure~\ref{ch05-fig06} and toggle lane vs.\ value coloring.
+\item Explain why \texttt{coalesce} of a \texttt{logical\_divide} result can differ from \texttt{coalesce} of A (hint: divide reorders modes).
+\end{enumerate}
+\end{callout}
+
+\section{Practical Pitfalls and Debugging Habits}\label{ch05:pitfalls}
+
+Layout algebra is exact, and its failure modes in practice are predictable:
+
+\textbf{① Row and column order mix-up}
+
+CuTe uses colex (left mode fastest), so \texttt{(4,8):(8,1)} and \texttt{(8,4):(1,8)} view the same memory with transposed coordinates; writing \texttt{(N,M)} out of row-major habit transposes the output (or hides the bug on square tiles).
+Always write shapes in logical coordinate order and encode memory order strictly in the stride.
+\textbf{Example:} at (1,0), \texttt{(4,8):(8,1)} gives offset 8 while \texttt{(8,4):(1,8)} gives offset 1, agreeing at swapped coordinates (\texttt{(8,4):(1,8)} gives 8 at (0,1)) across all 32 points.
+
+\textbf{② Same function, different printed output}
+
+Static integers print \texttt{(\_5,(\_2,\_2))} while dynamic integers print \texttt{((5,1),(2,2))}, so string-matching tests break; always assert \textbf{function equality} by comparing offsets across every index i (as in the lab’s check line).
+\textbf{Example:} \texttt{(5,1):(16,4)} and \texttt{5:16} print differently but both yield offsets 0, 16, 32, 48, and 64 for i = 0 to 4.
+
+\textbf{③ Writing through a layout that is not injective}
+
+A stride-0 broadcast layout is ideal for reading bias vectors, but storing through it in an epilogue writes multiple coordinates to the same address; \texttt{complement} is likewise undefined on non-injective inputs, and compile-time assertions catch only static cases.
+\textbf{Example:} \texttt{(4,8):(0,1)} maps 32 coordinates onto 8 distinct offsets, writing each cell four times.
+
+\textbf{④ Checks that vanish with dynamic sizes}
+
+CuTe verifies divisibility only on compile-time static integers, so invalid dynamic tile sizes produce silent wrong results (section~\ref{ch05:composition}); keep CTA tiles and thread layouts static (\texttt{cutlass.Constexpr} or Python literals) and make only problem sizes dynamic.
+\textbf{Example:} with M = 1000 and a 128-row tile, \texttt{ceil\_div(1000, 128) = 8} tiles span 8 · 128 = 1024 rows, extending 24 rows past the end.
+
+\textbf{⑤ Rank lost by coalesce}
+
+\texttt{cute.coalesce(layout)} flattens its result to depth at most 1, breaking downstream \texttt{layout[1]} mode indexing; preserve top-level rank with by-mode \texttt{cute.coalesce(layout, target\_profile=(1, 1))}.
+\textbf{Example:} rank-2 \texttt{(2,(1,6)):(1,(6,2))} coalesces to rank-1 \texttt{12:1}, which has no second mode \texttt{layout[1]}.
+
+\textbf{\textcircled{\footnotesize 6} Boundary tiles}
+
+Because Layouts perform no bounds checks (section~\ref{ch05:colex}), guard partially valid edge tiles with an explicit coordinate bounds predicate ($m < M \land n < N$, automated via coordinate identity tensors in \xref{ch02:vector}{Chapter 3, section 3}) before any load or store, preserving the exact-cover invariant (every in-bounds element processed once, out-of-bounds elements masked off).
+\textbf{Example:} for M = 1000 tiled by 128, the last tile spans rows 896 to 1023, with only rows 896 to 999 valid (1000 − 896 = 104 rows).
+
+\begin{callout}{Debug routine}
+Four CPU steps catch most layout bugs before touching a GPU (all run automatically in the Interactive Lab above (section~\ref{ch05:lab})): (1) \texttt{print(layout)} to inspect \texttt{shape:stride}; (2) \texttt{coalesce(layout)} to see true contiguous runs; (3) shrink to a small 8 x 8 case and inspect \texttt{print\_layout} or \texttt{print\_latex(mma)} for MMA TV layouts; and (4) enumerate every coordinate on the CPU to verify offsets.
+\end{callout}
+
+\begin{workedexample}{Coordinate boundary predication on a corner CTA tile}
+Row-major output $C$ of shape \texttt{(1000,500):(500,1)} is tiled into $128 \times 64$ CTA tiles across an $8 \times 8$ grid.
+In corner CTA $(7, 7)$, evaluate the coordinate bounds predicate $(m < 1000 \land n < 500)$ and linear GMEM offset at local coordinates $(103, 51)$, $(104, 51)$, and $(103, 52)$.
+
+\textbf{Solution.} CTA $(7, 7)$ starts at $(7 \cdot 128, 7 \cdot 64) = (896, 448)$, leaving $1000 - 896 = 104$ valid rows and $500 - 448 = 52$ valid columns ($104 \times 52 = 5{,}408$ valid cells).
+Local $(103, 51)$ maps to global $(999, 499)$, passing $999 < 1000 \land 499 < 500$ and writing final valid offset $999 \cdot 500 + 499 = 499{,}999$.
+Local $(104, 51) \mapsto (1000, 499)$ and $(103, 52) \mapsto (999, 500)$ both fail the predicate; unpredicated, $(103, 52)$ would write offset $999 \cdot 500 + 500 = 500{,}000$, one element past the end of $C$.
+\end{workedexample}
+
+\section{Self-check}\label{ch05:quiz}
+
+\begin{quiz}{Q1. For the row-major layout \texttt{(4,8):(8,1)}, what offset does the 1-D index i = 13 give?}
+\incorrect{13}{13 is the offset for column-major (4,8):(1,4), not stride (8,1).}
+\correct{11}{Correct. In colex order, 13 = (13 mod 4, floor(13/4)) = (1,3), giving offset 1·8 + 3·1 = 11.}
+\incorrect{25}{Flipping the coordinate to (3,1) gives 3·8 + 1·1 = 25; colex makes the left mode fastest, so 13 maps to (1,3).}
+\incorrect{104}{13·8 = 104 multiplies before unfolding; split 13 into coordinates first, then dot with the strides.}
+\end{quiz}
+
+\begin{quiz}{Q2. What are the size and the cosize of the padded layout \texttt{(4,8):(1,5)}?}
+\incorrect{32 / 32}{Size is 32, but one padding cell per column raises cosize to 3·1 + 7·5 + 1 = 39.}
+\correct{32 / 39}{Correct. Size = 4·8 = 32 and cosize = 1 + (4−1)·1 + (8−1)·5 = 39, leaving 7 padding holes.}
+\incorrect{32 / 40}{8·5 = 40 overcounts by adding padding after the last column; the true cosize is 39.}
+\incorrect{39 / 32}{Swapped: size depends only on shape and equals 32.}
+\end{quiz}
+
+\begin{quiz}{Q3. What is the result of \texttt{coalesce((4,2):(1,8))}?}
+\incorrect{8:1}{Rule 3 requires the second stride to equal 4·1 = 4; stride 8 leaves offsets 4 to 7 empty.}
+\incorrect{8:4}{8:4 yields 0, 4, 8, ..., whereas the original layout yields 0, 1, 2, 3, 8, 9, 10, 11.}
+\correct{(4,2):(1,8) unchanged}{Correct. Since s0·d0 = 4·1 = 4 ≠ 8 and no mode has size 1, it stays (4,2):(1,8).}
+\incorrect{(2,4):(8,1)}{coalesce preserves result(i) == layout(i) for every i and never reorders modes.}
+\end{quiz}
+
+\begin{quiz}{Q4. What is the result of the documented example \texttt{20:2 $\circ$ (5,4):(4,1)}?}
+\correct{(5,4):(8,2)}{Correct. Rank-1 a:b multiplies every stride of B by b = 2, giving (5,4):(8,2), i.e., 2(4m+n) = 8m+2n.}
+\incorrect{(5,4):(4,1)}{This is B before scaling its strides by 2 through A.}
+\incorrect{(5,4):(2,8)}{Swapped strides: mode 0’s stride 4 doubles to 8, and mode 1’s stride 1 doubles to 2.}
+\incorrect{20:8}{The result keeps B’s rank-2 shape (5,4); 20:8 has a different size and function.}
+\end{quiz}
+
+\begin{quiz}{Q5. What is \texttt{complement(4:2, 24)}?}
+\incorrect{6:4}{6:4 is complement(4:1, 24); 4:2 leaves holes at 1, 3, 5, 7 that must be filled first.}
+\correct{(2,3):(1,8)}{Correct. The copy with shape 2 and stride 1 fills 0 to 7, and 24/8 = 3 blocks of stride 8 give (A, A*) = (4,(2,3)):(2,(1,8)) covering [0, 24) once.}
+\incorrect{(2,3):(2,8)}{Stride 2 puts R(1) = 2 inside A’s image \{0, 2, 4, 6\}, making (A, R) non-injective.}
+\incorrect{3:8}{3:8 leaves holes at 1, 3, 5, 7: (A, 3:8) has cosize 23 and covers only 12 elements.}
+\end{quiz}
+
+\begin{quiz}{Q6. In \texttt{SM80\_16x8x16}, \texttt{LayoutC\_TV = ((4,8),(2,2)):((32,1),(16,8))}.
+Which cell of the 16×8 accumulator does V0 of lane 5 hold? (offset = m + 16n)}
+\incorrect{(5,0)}{Split lane 5 by thread mode (4,8) into (5 mod 4, floor(5/4)) = (1,1) rather than using 5 as the row.}
+\correct{(1,2)}{Correct. Lane 5 maps to (1,1), giving offset 32·1 + 1·1 = 33 = 1 + 16·2, so (m,n) = (1,2) via m = floor(l/4), n = 2·(l mod 4).}
+\incorrect{(4,1)}{33 gives (4,1) only under row-major 8m + n; this TV codomain is column-major m + 16n.}
+\incorrect{(1,3)}{(1,3) is V1 of lane 5 (first value bit stride 16 adds +1 to n); V0 is value coordinate (0,0).}
+\end{quiz}
+
+\section{Labs \& Exercises}\label{ch05:labs-drills}
+
+Run the CPU-only oracle first to verify every worked example with \texttt{assert} checks, then solve the practice problems on paper and check against \texttt{pytest}.
+
+\textbf{Code Companion}
+
+\texttt{labs/ch05\_cute\_layout\_cpu.py} implements coalesce, composition, complement, logical divide and product, and TV layouts in plain Python, asserting every official doc example plus \texttt{R(i) == A(B(i))} across thousands of random layouts.
+
+\begin{lstlisting}[language=bash,title={Run (from the book root)}]
+python3 labs/ch05_cute_layout_cpu.py
+# Last line: ALL CHECKS PASSED
+\end{lstlisting}
+
+\textbf{Exercise ex05: CuTe Layout algebra}
+
+Problems in \texttt{exercises/problems/ex05\_cute\_layout.md} (tracked on \texttt{exercises.html\#ex05}) progress from colex drills (★) to implementing composition (★★★★) and complement, while \texttt{exercises/test\_practice\_ch05\_extra.py} (\texttt{exercises/problems/ex05\_extra\_*.md}) tests the hand drills below.
+
+\begin{lstlisting}[language=bash,title={Check (from the book root)}]
+python3 -m pytest -q exercises/test_practice_ch05.py
+\end{lstlisting}
+
+Extra hand tasks: (a) tabulate \texttt{(2,(2,2)):(4,(2,1))} for i = 0 to 7 to obtain 0, 4, 2, 6, 1, 5, 3, 7 and verify 3-bit index bit-reversal; (b) compute \texttt{(4,8):(8,1) $\circ$ (4,8):(8,1) = (4,(4,2)):(2,(8,1))} by hand; and (c) verify \texttt{logical\_divide(24:3, 8:3) = (8,3):(9,3)} from Cecka’s paper.
+
+\subsection*{Hand drills: a small case first, then a realistic case}\label{ch05:hand-drills}
+
+Each paper drill writes out every intermediate value and is pinned by the CPU oracle and extra test suite.
+
+\textbf{Drill 1: colex and offsets on a 2×4 grid.} Row-major layout A = \texttt{(2,4):(4,1)} (2 rows, 4 columns) maps index i to row \texttt{m = i mod 2}, column \texttt{n = floor(i / 2)}, and offset \texttt{4m + n}:
+
+\begin{tablewrap}
+\begin{tabular}{llr}
+\toprule
+\textbf{i} & \textbf{colex (m,n)} & \textbf{offset = 4m + n} \\
+\midrule
+0 & (0,0) & 0 \\
+1 & (1,0) & 4 \\
+2 & (0,1) & 1 \\
+3 & (1,1) & 5 \\
+4 & (0,2) & 2 \\
+5 & (1,2) & 6 \\
+6 & (0,3) & 3 \\
+7 & (1,3) & 7 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+At i = 5, coordinate (1,2) gives 4·1 + 2·1 = 6; all eight offsets (0, 4, 1, 5, 2, 6, 3, 7) are distinct, so A is injective with cosize 8.
+
+\textbf{Drill 2: composition on the same grid.} Let R = A $\circ$ B with A = \texttt{8:2} ($k \mapsto 2k$) and B = \texttt{(2,4):(4,1)} from Drill 1, so R(i) = A(B(i)) = 2 · B(i) doubles B’s offsets (0, 4, 1, 5, 2, 6, 3, 7) into 0, 8, 2, 10, 4, 12, 6, 14.
+Keeping B’s shape (2,4) and doubling strides (4·2 = 8, 1·2 = 2) yields R = \texttt{(2,4):(8,2)} with cosize (2−1)·8 + (4−1)·2 + 1 = 15 (max offset 14).
+
+\textbf{Drill 3: a realistic case, a 128-value FP32 row in vectors of 4.} A 128-element FP32 row (\texttt{128:1}, 4 B/value = 512 B) tiled by 16 B / 128-bit vectors of 4 values (\texttt{4:1}) gives \texttt{logical\_divide(128:1, 4:1) = (4,32):(1,4)}.
+Mode 0 (shape 4, stride 1) indexes offsets 0, 1, 2, 3 within a vector, and mode 1 (shape 32, stride 4) selects vector v at 4v, giving offset k + 4v for (k, v): (0,1) $\to$ 4, (2,5) $\to$ 2 + 20 = 22, and (3,31) $\to$ 3 + 124 = 127 (the 128th element), with size 4 · 32 = 128 and cosize 128 (exact cover, zero holes).
+
+\subsection*{Measured: this lab on NVIDIA B300}\label{ch05:b300-measured}
+
+\texttt{labs/ch05\_cute\_layout\_dsl\_b300.py} stages every CuTe Python layout and Tensor operation in this chapter on B300 (\texttt{layout\_algebra\_dsl.py}, \texttt{partition\_dsl.py}, \texttt{hand\_vs\_cute\_dsl.py}, and Practices~\ref{ch05:p05} and~\ref{ch05:p09}) and executes GPU kernel checks verifying exact agreement with our hand derivations (\texttt{labs/ch05\_cute\_layout\_dsl\_b300.log}).
+
+\begin{callout}{B300 verification environment}
+\begin{itemize}
+\item GPU: NVIDIA B300 SXM6, one GPU, compute capability 10.3 (sm\_103a), maximum SM clock 2.032 GHz
+\item Driver: 580.178.04
+\item CUDA toolkit: 13.4 (V13.4.92), PyTorch 2.13.0+cu130
+\item CuTe Python (\texttt{nvidia-cutlass-dsl}): 4.9.0 (plus preserved CUTLASS C++ v4.6.1 reference \texttt{labs/ch05\_cute\_layout\_b300.cu})
+\item Python: 3.13.5
+\end{itemize}
+\end{callout}
+
+Run the CuTe Python GPU verification script from the book root:
+
+\begin{lstlisting}[language=bash,title={Run CuTe Python verification on B300 (from the book root)}]
+python3 labs/ch05_cute_layout_dsl_b300.py
+\end{lstlisting}
+
+\begin{lstlisting}[title={Output on B300 (labs/ch05\_cute\_layout\_dsl\_b300.log)}]
+device: NVIDIA B300 SXM6 PC cutlass: 4.9.0
+
+=== [1] Listing #3: layout_algebra_dsl.py ===
+composition(A, B)     = ((2,2),3):((24,2),8)
+composition(20:2, D)  = (5,4):(8,2)
+complement(4:2, 24)   = (2,3):(1,8)
+logical_divide(L,4:2) = ((2,2),(2,3)):((4,1),(2,8))
+logical_product       = ((2,2),(2,3)):((4,1),(2,8))
+coalesce              = 12:1
+coalesce by-mode      = (8,6):(1,8)
+zipped_divide(M,(4,8))= ((4,8),(2,3)):((1,8),(4,64))
+size(A), cosize(A)    = 12 43
+crd2idx((2, 1), A)    = 18
+idx2crd(5, (2, 4))    = (1, 2)
+make_layout_tv        = tiler (8, 8) tv ((8,4),2):((1,16),8)
+verify_algebra_kernel = [42, 28, 17, 22, 9] PASS
+
+=== [2] Listing #1: partition_dsl.py (8x24 col-major -> 4x8 tiles) ===
+partition_demo: CTA(1,2) base = 132 thr5 outer = [9, 73, 137, 13, 77, 141] PASS
+
+=== [3] Listing #5: hand_vs_cute_dsl.py (128x8 SMEM tile copy) ===
+hand_vs_cute: max|err_hand|=0.0, max|err_cute|=0.0 PASS
+
+=== [4] Listings #14 & #17: Practice 3 & Practice 4 ===
+p05 bias_layout: size = 32768 cosize = 256
+p05 out_layout:  size = 32768 cosize = 32768
+p09 tv_bug    = ((8,4),4):((1,8),24) cosize = 104
+p09 tv_fixed  = ((8,4),4):((1,8),32) comp(rm) = ((8,4),4):((16,1),4)
+p09 tv_vec    = ((8,4),4):((1,32),8) comp(rm) = ((8,4),4):((16,4),1)
+p09 tv_vec cm = ((8,4),4):((1,32),8)
+
+ALL CH05 CUTE PYTHON CHECKS PASSED
+\end{lstlisting}
+
+Run the CPU-only Python oracle on the same host:
+
+\begin{lstlisting}[language=bash,title={CPU oracle (from the book root)}]
+python3 labs/ch05_cute_layout_cpu.py
+\end{lstlisting}
+
+\begin{lstlisting}[title={Output of the CPU oracle (trimmed)}]
+  (4,2):(1,8) size=8 cosize=12   row-major (4,8):(8,1)(2,3)=19
+[worked] colex idx2crd/crd2idx, size/cosize, flatten OK
+
+  coalesce (2,(1,6)):(1,(6,2)) = 12:1
+  composition (20:2)∘((5,4):(4,1)) = (5,4):(8,2)
+  composition (10,2):(16,4)∘(5,4):(1,5) = (5,(2,2)):(16,(80,4))
+  composition (6,2):(8,2)∘(4,3):(3,1) = ((2,2),3):((24,2),8)
+  complement(4:2, 24) = (2,3):(1,8)
+  logical_divide((4,2,3):(2,1,8), 4:2) = ((2,2),(2,3)):((4,1),(2,8))
+  ... (lines omitted) ...
+     6  6 14 14 22 22 30 30
+     7  7 15 15 23 23 31 31
+
+ALL CHECKS PASSED
+[exit=0]
+\end{lstlisting}
+
+\textbf{Preserved C++ cross-check (\texttt{labs/ch05\_cute\_layout\_b300.cu}):} also verifies identical layout strings, \texttt{cosize(logical\_product(thr, val)) = 312}, \texttt{eval\_layout} (0 mismatches across 24 + 20 indices), and \texttt{tile\_copy} (\texttt{max|err| = 0}) on B300, while \texttt{python3 -m pytest -q exercises/test\_practice\_ch05.py} checks all practice solutions.
+
+\section{Practice problems}\label{ch05:practice}
+
+Work each problem on paper before opening its solution; these prompts cover layout algebra, a build log, a profiler report, and tile-design trade-offs from code review and kernel design.
+Focus on deriving why each number holds rather than only computing the final value, using the CPU layout reference in \texttt{labs/ch05\_cute\_layout\_cpu.py} to check every intermediate step.
+
+\begin{callout}{How to run}
+Run the CPU-only verification tests for this section from the book root:
+
+\begin{lstlisting}[language=bash,title={Practice tests, from the book root}]
+python3 -m pytest -q exercises/test_practice_ch05.py exercises/test_practice_ch05_extra.py
+\end{lstlisting}
+
+\end{callout}
+
+\begin{practice}{2}{Mixed: coalesce, composition, complement, and divide on a 4x2 tile}
+\label{ch05:p03}
+Take the packed column-major 4x2 tile \texttt{A = (4,2):(1,4)}, where each column holds 4 contiguous elements and the next column starts at offset 4.
+
+(a) Coalesce \texttt{A}.
+(b) Compose \texttt{A} with \texttt{B = 2:4}, and check the first two values of \texttt{A(B(i))}.
+(c) Find the complement of the tile \texttt{T = 4:1} inside a target size of 8.
+(d) Divide the vector \texttt{V = 8:1} by the tile \texttt{4:1}, and compare the result with \texttt{A}.
+
+\begin{solution}
+\textbf{(a)} The first mode has size 4 and stride 1, so its span 4 × 1 = 4 equals the second stride 4; the two modes merge into size 4 × 2 = 8 and stride 1, giving coalesced layout \textbf{8:1} (one contiguous run of 8 offsets).
+
+\textbf{(b)} Composition evaluates \texttt{A(B(i))} by applying \texttt{B} first and then \texttt{A}: for \texttt{B = 2:4}, \texttt{B(0) = 0} and \texttt{B(1) = 4}.
+At i = 0, \texttt{A(0) = 0}; at i = 1, \texttt{A(4)} has colex coordinate \texttt{(0,1)} (since 4 mod 4 = 0 and 4 ÷ 4 = 1) and offset 0·1 + 1·4 = 4 cells (\texttt{A(B(1)) = 4}), giving composed layout \textbf{(2):(4)} with offsets 0 and 4.
+
+\textbf{(c)} The complement lists non-overlapping tile start offsets that fill offsets 0 to 7: since \texttt{4:1} covers offsets 0 to 3, the next copy starts at offset 4, giving complement \textbf{(2):(4)} (starts 0 and 4, whose two copies cover offsets 0 to 7).
+
+\textbf{(d)} Logical divide splits the vector into tile mode \texttt{4:1} (first mode) and tile-start rest mode \texttt{2:4} (second mode), so \texttt{8:1} divided by \texttt{4:1} gives \textbf{(4,2):(1,4)}—identical to \texttt{A}, the divided form of the vector \texttt{8:1}.
+
+\textbf{Check.} Part (a) gives vector 8:1, parts (b) and (c) give starts 0 and 4, and part (d) recovers \texttt{A}.
+
+\textbf{Common mistake.} Writing the complement in part (c) as tile \texttt{4:1} itself rather than the list of tile starts \texttt{2:4}.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{2}{The SMEM log says 8,688 B: how much does a padded tile really use?}
+\label{ch05:p04}
+To avoid SMEM bank conflicts, a teammate appends 8 padding elements after each column of a column-major 128-row by 32-column FP16 tile \texttt{sA} in shared memory (SMEM), giving layout \texttt{(128,32):(1,136)} across a 3-stage pipeline.
+The design document budgets 8,192 B per tile and 24,576 B for three stages, whereas the build log reports:
+
+\begin{lstlisting}[title={build log (example)}]
+[smem] sA layout = (128,32):(1,136)   dtype=fp16   stages=3
+[smem] sA bytes/stage = 8688   total = 26064   (design doc: 8192 / 24576)
+\end{lstlisting}
+
+(a) Find \texttt{size} and \texttt{cosize}, and explain where 8,688 B comes from.
+(b) How many unused cells (holes) exist, and at which offsets?
+(c) How many extra bytes does the 3-stage pipeline use compared with the design document?
+(d) Find the offset of the coordinate \texttt{(100,5)}, then find the colex coordinate and offset of 1-D index \texttt{i = 700}.
+(e) If padding is removed so \texttt{ld = 128}, what does \texttt{coalesce} return, and what changes?
+
+\begin{solution}
+The design document counts logical data elements (8,192 B per tile), whereas the build log counts the reserved memory cells across the full offset span including padding (8,688 B per stage).
+
+\textbf{(a)} Shape 128 × 32 = 4,096 FP16 elements (16 bits = 2 B per element) gives 4,096 × 2 B = 8,192 B in the design document.
+However, the buffer must cover the entire offset range up to the largest offset at the last coordinate \texttt{(127,31)} (since all strides are positive): 127·1 + 31·136 = 127 + 4,216 = 4,343 cells.
+Because offsets start at 0, the cell count is 4,343 + 1 = 4,344 (cosize = 1 + 127·1 + 31·136 = 4,344 cells), so one stage reserves 4,344 × 2 B = 8,688 B: \textbf{size = 4,096 elements, cosize = 4,344 cells, and 8,688 B per stage.}
+
+\textbf{(b)} A hole is an unused cell inside the span: column n uses 128 cells from offset 136n to 136n + 127 before column n+1 starts at 136(n+1) = 136n + 136, leaving 8 empty cells at offsets 136n + 128 to 136n + 135.
+Across 32 columns there are 31 inter-column gaps (no gap follows the last column because cosize ends at offset 4,343), giving 31 × 8 = 248 holes (check: cosize − size = 4,344 − 4,096 = 248), with the first holes at offsets 128 to 135 and the next at 264 to 271.
+
+\textbf{(c)} Three stages reserve 3 × 8,688 B = 26,064 B versus 3 × 8,192 B = 24,576 B in the design document, an increase of 26,064 − 24,576 = 1,488 B total, or 8,688 − 8,192 = 496 B per tile (248 holes × 2 B per cell; 496 B ÷ 8,192 B = 6.05 \% relative to the unpadded tile): \textbf{the design uses 1,488 B more, which is 496 B per tile, or 6.05 \%.}
+
+\textbf{(d)} Multiplying each coordinate by its stride gives offset 100·1 + 5·136 = 100 + 680 = 780 for \texttt{(100,5)}.
+For \texttt{i = 700} in colex order, since 128 × 5 = 640 and 700 − 640 = 60, the remainder is 60 and the quotient is 5, giving coordinate \texttt{(60,5)} (check: 5 × 128 + 60 = 700) and offset 60·1 + 5·136 = 60 + 680 = 740 cells: \textbf{(100,5) gives offset 780, and i = 700 gives (60,5) and offset 740.}
+
+\textbf{(e)} Without padding, \texttt{(128,32):(1,128)} has mode-0 span 128 × 1 = 128 equal to next stride 128, coalescing into \texttt{4096:1} (size = cosize = 4,096, zero holes, 4,096 × 2 B = 8,192 B per stage); with padding, 128 ≠ 136 breaks inter-column contiguity, so removing padding saves 8,688 − 8,192 = 496 B per tile at the cost of warp bank conflicts.
+Across shared memory’s 32 banks of 4 B/bank (Chapter 06), unpadded column pitch is 128 × 2 B/element = 256 B = 256 B ÷ 4 B/word = 64 four-byte words; because 64 mod 32 = 0, all 32 columns hit the same bank, causing a 32-way conflict when 32 threads read one row across columns.
+With padding, column pitch is 136 × 2 B/element = 272 B = 272 B ÷ 4 B/word = 68 four-byte words; since $68 \bmod 32 = 4$ and $\gcd(68, 32) = 4$, the 32 columns span $32 / \gcd(68, 32) = 8$ banks with $\gcd(68, 32) = 4$ columns per bank (a 4-way conflict).
+
+\textbf{Check.} Size 4,096 ≤ cosize 4,344 (difference 248 = 31 × 8), and extra bytes are 26,064 − 24,576 = 1,488 B.
+
+\textbf{Common mistake.} Counting 32 × 8 = 256 holes instead of 31 × 8 = 248; the last column needs no trailing gap, as the cosize formula already reflects.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{Broadcast layout in an epilogue: a store that writes 256 addresses}
+\label{ch05:p05}
+A GEMM epilogue adds a per-column bias (shared across every row \texttt{m} via stride-0 broadcast layout \texttt{(128,256):(0,1)}) and stores to a row-major 128 × 256 output buffer (\texttt{ldc = 256}), but copy-pastes \texttt{bias\_layout} for \texttt{out}: only the first row changes (and varies from run to run), while the other 127 rows keep their initial values.
+
+\begin{lstlisting}[language=Python,title={epilogue\_bug\_dsl.py (part)}]
+bias_layout = cute.make_layout((128, 256), stride=(0, 1))
+bias = cute.make_tensor(bias_ptr, bias_layout)   # read: broadcast is correct
+out  = cute.make_tensor(out_ptr,  bias_layout)   # write: ???
+# ... each thread stores acc[m, n] + bias[m, n] to out[m, n] at its own (m, n) ...
+\end{lstlisting}
+
+(a) Find the \texttt{size} of \texttt{out}, the number of distinct offsets, and the number of writes per address.
+(b) Explain why the result changes from run to run and why the other 127 rows stay untouched.
+(c) Another teammate wrote tile layout \texttt{(4,8):(1,3)} instead of \texttt{(4,8):(1,4)}; find the first colliding index pair and the number of distinct offsets.
+(d) Explain why \texttt{cosize < size} forces two coordinates to share an offset, and give a small layout where \texttt{cosize ≥ size} does not prevent a collision.
+(e) Write a check function that counts collisions for a 2-D layout \texttt{(M,N):(dm,dn)}.
+
+\begin{solution}
+Stride 0 is valid for broadcast loads, but storing through a non-injective layout aliases multiple threads onto the same address.
+
+\textbf{(a)} Shape (128,256) has 128 × 256 = 32,768 coordinates, issuing 32,768 stores.
+Offset 0·m + 1·n = n has row stride 0, so row \texttt{m} does not affect the address; as column \texttt{n} runs from 0 to 255 there are 256 distinct offsets (cosize = 1 + 127·0 + 255·1 = 256), shared across all 128 rows at 32,768 ÷ 256 = 128 coordinates per address: \textbf{size = 32,768, there are 256 distinct offsets, and each address is written 128 times.}
+
+\textbf{(b)} All 128 threads sharing an address write distinct values \texttt{acc(m,n) + bias(n)}; hardware warp scheduling determines write order (last writer wins, varying from run to run), mutating offsets 0 to 255 (the first row under \texttt{ldc = 256}) while leaving the other 127 rows at offsets 256 and above unwritten.
+Whereas broadcast layouts are safe for loads, store layouts must be injective (each coordinate maps to its own offset).
+
+\textbf{(c)} In \texttt{(4,8):(1,3)}, \texttt{(m,n)} at colex index i = m + 4n has offset m + 3n: indices 0 to 3 give offsets 0 to 3, whereas index 4 at \texttt{(0,1)} gives offset 0 + 3 = 3, making indices 3 and 4 (\texttt{(3,0)} and \texttt{(0,1)}) the first colliding pair at offset 3.
+The largest offset occurs at \texttt{(3,7)}: 3 + 21 = 24 (offsets 0 to 24, cosize 25); \texttt{(3,n)} collides with \texttt{(0,n+1)} because 3 + 3n = 0 + 3(n+1) for n = 0 to 6, forming 7 pairs across 7 × 2 = 14 coordinates, while the remaining 32 − 14 = 18 coordinates have unique offsets, leaving 7 + 18 = \textbf{25} distinct offsets (multiplicity at most 2; fix \texttt{(4,8):(1,4)} maps injectively onto offsets 0 to 31).
+
+\textbf{(d)} Mapping 32 coordinates into offsets 0 to cosize − 1 when $\operatorname{cosize}(L) < \operatorname{size}(L)$ (e.g., 25 < 32 in part (c) and 256 < 32,768 in part (a)) leaves fewer offsets than coordinates, forcing a collision by the pigeonhole principle.
+The converse fails: \texttt{(2,2):(2,2)} produces offsets 0, 2, 2, 4 with cosize 1 + 2 + 2 = 5 ≥ size 4, yet \texttt{(1,0)} and \texttt{(0,1)} both hit offset 2, so cosize is only a fast filter and full verification enumerates all offsets.
+
+\textbf{(e)} Build every coordinate’s offset and count multiplicities directly:
+
+\begin{lstlisting}[language=Python,title={collision check (plain Python)}]
+from collections import Counter
+
+def count_collisions(M, N, dm, dn):
+    # offsets in index order i = 0..size-1 (m changes fastest)
+    offsets = [m * dm + n * dn for n in range(N) for m in range(M)]
+    uses = Counter(offsets)            # how many coordinates use each offset
+    return {"size": len(offsets), "distinct": len(uses),
+            "max_multiplicity": max(uses.values()),
+            "injective": len(uses) == len(offsets)}
+\end{lstlisting}
+
+This reports size 32,768, distinct 256, and max multiplicity 128 for \texttt{(128,256):(0,1)}, and size 32, distinct 25, and max multiplicity 2 for \texttt{(4,8):(1,3)}; run it on every store layout.
+
+\textbf{Fix.} Give the output its own row-strided layout \texttt{out\_layout = cute.make\_layout((128, 256), stride=(ldc, 1))}, keeping \texttt{bias\_layout} read-only.
+
+\textbf{Check.} \texttt{(128,256):(0,1)} has size 32,768, 256 distinct offsets, and max multiplicity 128; \texttt{(4,8):(1,3)} has 25 distinct offsets and first collides at indices 3 and 4.
+
+\textbf{Common mistake.} Assuming clean compilation or partial output correctness rules out write races, or expecting CuTe layouts to check injectivity automatically.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{3}{LDG.E.64 in the SASS: choose the vector width for K = 4100}
+\label{ch05:p07}
+An FP16 GMEM-to-SMEM tile copy uses layout \texttt{((8,16),64):((1,8),lda)} (128 contiguous FP16 values per column) with compile-time \texttt{cutlass.Constexpr} \texttt{lda = K = 4100}.
+Hardware vector load width must be verified directly in the emitted SM103 SASS machine instructions (\xref{ch03:sass}{Chapter 4}); dumping SASS shows 8 B \texttt{LDG.E.64} instructions instead of a 16 B \texttt{LDG.E.128} load (8 FP16 values):
+
+\begin{lstlisting}[title={cuobjdump -sass excerpt (example)}]
+/*0150*/  LDG.E.64 R4, [R2.64] ;
+/*0160*/  LDG.E.64 R6, [R2.64+0x8] ;
+\end{lstlisting}
+
+(a) Coalesce the layout.
+(b) Find the FP16 vector width for \texttt{lda = 4096, 4100, 4104, 4101} using the contiguous run length, column start address, and 128-bit load cap.
+(c) Explain why \texttt{lda = 4100} gives width 4 rather than 8.
+(d) Name one fix and its memory cost.
+(e) Find the vector width for the same layout with FP32 values at \texttt{lda = 4100}.
+
+\begin{solution}
+A vector load moves consecutive elements in one instruction only when the elements sit contiguously in memory and the start address aligns to the load width in bytes.
+
+\textbf{(a)} Flattening nested shape \texttt{(8,16,64)} and stride \texttt{(1,8,4100)} merges the first two modes since 8 × 1 = 8 equals next stride 8 (\texttt{128:1}), then stops since 128 × 1 = 128 ≠ 4100, yielding \textbf{(128,64):(1,4100)} (each column holds 128 contiguous elements, and the next column starts 4100 elements later).
+
+\textbf{(b)} Assuming a 16 B-aligned base pointer, element width \texttt{w} must divide run length 128, column-1 start \texttt{lda}, and the 128-bit hardware cap (for 16-bit FP16, 128 ÷ 16 = 8 elements per load), so $w = \gcd(128,\, \text{lda},\, 8)$:
+
+\begin{tablewrap}
+\begin{tabular}{l>{\raggedright\arraybackslash}p{0.34\linewidth}rl}
+\toprule
+\textbf{lda (elements per column)} & \textbf{gcd(128, lda, 8) = width (elements per load)} & \textbf{width (B per load)} & \textbf{Column start address (B)} \\
+\midrule
+4096 & 8 & 16 & 8,192·n B, a multiple of 16 B \\
+4100 & 4 & 8 & 8,200·n B, and 8,200 mod 16 = 8 \\
+4104 & 8 & 16 & 8,208·n B, and 8,208 = 16 × 513 \\
+4101 & 1 & 2 & 8,202·n B, only 2 B aligned \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+Factoring gives 4096 = $2^{12}$ (gcd = 8), 4100 = 4 × 1025 with 1025 odd (gcd = 4), 4104 = 8 × 513 with 513 odd (gcd = 8), and odd 4101 (gcd = 1): \textbf{the widths are 8, 4, 8, and 1 FP16 values per load for lda = 4096, 4100, 4104, and 4101.}
+
+\textbf{(c)} Because 4100 is a multiple of 4, not 8, column n starts at byte 2 × 4100 × n = 8,200·n B; since 8,200 = 8 × 1025 is a multiple of 8, not 16, odd n gives 8,200·n mod 16 = 8.
+A 16 B load requires a 16 B-aligned address and fails on odd columns, capping all columns at 8 B = 4 FP16 values and matching 8 B \texttt{LDG.E.64} in SASS.
+
+\textbf{(d)} Pad \texttt{lda} up to a multiple of 8: ⌈4100 / 8⌉ × 8 = 513 × 8 = 4,104 (+4 elements per column, 4 / 4100 ≈ 0.098 \% of the matrix), doubling width from 4 to 8 FP16 values per load and halving load instructions (if external tensors cannot be padded, peel the K tail separately; measure actual speedup with a profiler, \xref{ch11}{Chapter 5}).
+
+\textbf{(e)} In FP32 (4 B/value), a 128-bit load holds 128 ÷ 32 = 4 values, giving gcd(128, 4100, 4) = 4 values (4 × 4 B = 16 B/load): column n starts at 4 B × 4100 × n = 16,400·n B, and since 16,400 = 16 × 1025, every column is 16 B aligned—byte alignment scales with element size, so \texttt{lda = 4100} vectorizes to 16 B in FP32 despite failing in FP16.
+
+\textbf{Check.} FP16 widths are 8, 4, 8, and 1 values for lda = 4096, 4100, 4104, and 4101; FP32 width at 4100 is 4 values (16 B).
+
+\textbf{Common mistakes.} (1) Seeing 128 contiguous elements and assuming width 8 while ignoring column start alignment; (2) assuming any even \texttt{lda} suffices (at lda = 4100, odd columns are only 8 B aligned, breaking 16 B loads); (3) forgetting that runtime \texttt{lda} prevents compile-time proof and requires caller guarantees such as \texttt{max\_alignment}.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Design a TV layout: overlap, holes, and contiguity}
+\label{ch05:p09}
+One warp of 32 threads (\texttt{(tm, tn)} = 8 × 4, \texttt{tm = t mod 8}, \texttt{tn = ⌊t / 8⌋}, 4 values per thread) tiles an 8-row by 16-column FP32 block (register cell index \texttt{m + 8n}).
+For the TV layout below, QA reports 24 cells used twice and 24 cells untouched:
+
+\begin{lstlisting}[language=Python,title={tv\_bug\_dsl.py}]
+# (thread, value) -> cell index in the tile
+tv = cute.make_layout(((8, 4), 4), stride=((1, 8), 24))   # ((8,4),4):((1,8),24)
+\end{lstlisting}
+
+(a) Reproduce QA’s numbers with an exact-cover check: give distinct, duplicated, and missing cell counts, plus one duplicate example.
+(b) Identify the wrong stride and its corrected value.
+(c) Compose the corrected TV layout with row-major GMEM \texttt{(8,16):(16,1)} and find thread 0’s four global offsets.
+(d) Redesign TV so each thread’s four values sit adjacent in GMEM (enabling one 16 B vector load), compose it, and give offsets for thread 0 and thread 9.
+(e) Compose that redesigned TV layout with a column-major global tile and explain what happens.
+
+\begin{solution}
+A vectorized TV layout must satisfy two properties: exact cover (each of the 128 cells owned by one (thread, value) pair) and unit-stride GMEM composition (4 adjacent elements per thread for a single vector load).
+
+\textbf{(a)} Thread index \texttt{t = tm + 8·tn} (0 to 31) and value index \texttt{v} (0 to 3) map to \texttt{t + 24·v}: \texttt{v = 0} covers 0 to 31, \texttt{v = 1} covers 24 to 55, \texttt{v = 2} covers 48 to 79, and \texttt{v = 3} covers 72 to 103, spanning 0 to 103 (\textbf{104 distinct cells}, none above 127 in the 128-cell tile).
+Adjacent value ranges overlap on 24..31 for \texttt{v = 0, 1} (8 cells), 48..55 for \texttt{v = 1, 2} (8 cells), and 72..79 for \texttt{v = 2, 3} (8 cells), while \texttt{v = 0} and \texttt{v = 2} do not overlap: 8 + 8 + 8 = \textbf{24 duplicated cells}, and 128 − 104 = \textbf{24 missing cells} (104 to 127), matching QA; for example, cell 24 belongs to both \texttt{(t0, v1)} (0 + 24 × 1 = 24) and \texttt{(t24, v0)} (24 + 0 = 24).
+
+\textbf{(b)} Thread mode \texttt{(8,4)} covers 8 × 4 = 32 cells (four 8-cell columns), whereas value stride 24 steps by only 3 columns of 8 cells and overlaps column 3; setting value stride to 32 (matching the 32-cell thread mode) yields \textbf{((8,4),4):((1,8),32)} (\texttt{t + 32·v}, disjoint ranges 0..31, 32..63, 64..95, and 96..127 covering all 128 cells once).
+
+\textbf{(c)} Row-major \texttt{(8,16):(16,1)} maps colex cell \texttt{(i mod 8, ⌊i / 8⌋)} = \texttt{(m, n)} to \texttt{16·m + n}; for \texttt{i = tm + 8·tn + 32·v} (\texttt{m = tm}, \texttt{n = tn + 4·v}), offset \texttt{16·tm + tn + 4·v} gives composed layout \textbf{((8,4),4):((16,1),4)}.
+Thread 0 (\texttt{tm = 0}, \texttt{tn = 0}) reads offsets \textbf{0, 4, 8, and 12}—spaced 4 elements (16 B at 4 B/FP32) apart, preventing a single vector load.
+
+\textbf{(d)} Giving each thread four adjacent columns \texttt{n = 4·tn + v} (covering columns 0 to 15 without overlap) at \texttt{m = tm} sets \texttt{i = tm + 8·n = tm + 32·tn + 8·v}, yielding exact-cover TV \textbf{((8,4),4):((1,32),8)} (\texttt{tm + 8·v} covers 0 to 31, repeated four times by \texttt{32·tn}).
+Composing with row-major GMEM gives offset \texttt{16·tm + 4·tn + v}, i.e.\ \textbf{((8,4),4):((16,4),1)} (value stride 1): thread 0 gets \textbf{0, 1, 2, 3}, and thread 9 (\texttt{tm = 9 mod 8 = 1}, \texttt{tn = ⌊9 / 8⌋ = 1}, offset \texttt{16 + 4 + v}) gets \textbf{20, 21, 22, and 23} (four contiguous \texttt{Float32} values = 16 B 128-bit vector, aligned at 20 × 4 B = 80 B = 16 B × 5).
+
+\textbf{(e)} Column-major \texttt{(8,16):(1,8)} has offset \texttt{m + 8n = i}, so composition returns TV itself, \textbf{((8,4),4):((1,32),8)}, where thread 0 hits offsets 0, 8, 16, and 24 (stride 8, unvectorized): thread and data layouts must be designed together.
+
+\textbf{Check.} Buggy TV has 104 distinct, 24 duplicated, and 24 missing cells (0 out-of-bounds); corrected TV covers all 128 cells once, composing to \texttt{((8,4),4):((16,1),4)} and \texttt{((8,4),4):((16,4),1)} for thread 0 and thread 9.
+
+\textbf{Common mistakes.} (1) Writing value stride 24 for 4 columns instead of counting all 32 thread-mode cells; (2) stopping after exact cover without testing contiguity in part (c)—ownership and contiguity are separate checks.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{A 1000 by 500 matrix in 128 by 64 tiles: edge tiles and waste}
+\label{ch05:p10}
+Each CTA (thread block) computes a compile-time 128 by 64 tile of a runtime M = 1000 by N = 500 output matrix.
+A teammate claims \texttt{logical\_divide(1000:1, 128:1)} handles edges without bounds checks and that idle edge threads can be ignored.
+
+(a) Find the CTA grid and the valid size of the last tile along each direction.
+(b) Find covered cells, real cells, and wasted cells (including waste \%).
+(c) Find the layout, \texttt{size}, and out-of-range cell count of \texttt{logical\_divide(1000:1, 128:1)}, and state what it tells you.
+(d) Identify the edge tile with the lowest share of valid cells and verify valid cells sum to 500,000.
+(e) Give the line of code that makes edge accesses safe.
+
+\begin{solution}
+Non-divisible matrix dimensions produce partially filled edge tiles that still require full CTAs and explicit bounds predication.
+
+\textbf{(a)} Rounding up gives 1000 / 128 = 7.8125, so $\lceil M / B_M \rceil = \lceil 1000 / 128 \rceil = 8$ (7 full tiles cover 7 × 128 = 896 rows, leaving 1000 − 896 = \textbf{104 valid rows}) and 500 / 64 = 7.8125, so $\lceil N / B_N \rceil = \lceil 500 / 64 \rceil = 8$ (7 full tiles cover 7 × 64 = 448 columns, leaving 500 − 448 = \textbf{52 valid columns}), forming an \textbf{8 × 8 = 64 CTA} grid (8 tiles in each direction).
+
+\textbf{(b)} The grid covers (8 × 128) × (8 × 64) = 1,024 × 512 = \textbf{524,288 cells} versus 1000 × 500 = \textbf{500,000} real cells, wasting 524,288 − 500,000 = 24,288 cells: 24,288 ÷ 524,288 = \textbf{4.63 \%} of covered cells (4.63 \% is modest here, versus 24,288 ÷ 500,000 = 4.86 \% relative to valid cells—always name the denominator; edge waste grows rapidly on large tiles or small matrices).
+
+\textbf{(c)} Because \texttt{complement(128:1, 1000)} is \texttt{8:128} (eight tile copies strided by 128), \texttt{logical\_divide(1000:1, 128:1)} returns \textbf{(128,8):(1,128)} with size 128 × 8 = \textbf{1,024} (offsets 0 to 1023), placing \textbf{24 cells} (offsets 1000 to 1023) outside the 1000-row matrix without error: \textbf{CuTe does not clip edges for you}—it returns a 1,024-cell layout (unlike an evenly divisible size such as 1024 with tile 128).
+
+\textbf{(d)} Across the four tile classes—7 × 7 = 49 interior tiles (128 × 64 = 8,192 valid cells), 7 last-row tiles (104 × 64 = 6,656, 81.25 \%), 7 last-column tiles (128 × 52 = 6,656, 81.25 \%), and 1 corner tile (104 × 52 = 5,408)—the corner tile has the lowest share at 5,408 ÷ 8,192 = \textbf{66.0 \%} because both axes are clipped, and 49 × 8,192 + 7 × 6,656 + 7 × 6,656 + 1 × 5,408 = 401,408 + 46,592 + 46,592 + 5,408 = \textbf{500,000}.
+
+\textbf{(e)} Guard every load (zero-filling out-of-bounds reads) and store with \texttt{if m < M and n < N:} on the element's global coordinate \texttt{(m, n)} (automated via coordinate identity tensors in \xref{ch02:vector}{Chapter 3, section 3}); for vectorized loads, row tail 104 divides by 8, whereas column tail 52 divides only by 4, requiring width-4 vectors or element-wise cleanup (as in Practice~\ref{ch05:p07}).
+
+\textbf{Check.} Grid (8, 8) = 64 CTAs covers 524,288 cells versus 500,000 real cells (24,288 waste, 104 by 52 corner), and \texttt{(128,8):(1,128)} has size 1,024 with 24 out-of-range cells.
+
+\textbf{Common mistakes.} (1) Expecting an uneven \texttt{logical\_divide} to raise an error; (2) guarding loads while omitting store bounds checks, overwriting memory belonging to adjacent tensors.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{4}{Store an SM80 accumulator fragment row-major: why the sector efficiency is 40 \%}
+\label{ch05:p11}
+An FP16 epilogue converts a 16 by 8 SM80 16×8 MMA fragment (\texttt{LayoutC\_TV = ((4,8),(2,2)):((32,1),(16,8))}) and stores it to 32 B-aligned row-major \texttt{C[m*ldc + n]}: each lane writes neighboring columns \texttt{n, n+1} as one 4 B \texttt{fp16x2}, and memory accesses occur in 32 B sectors (\xref{ch02:transactions}{Chapter 03, section 2}).
+Compare \texttt{ldc} values 8, 4096, and 4100:
+
+(a) Write a formula for \texttt{(m,n)} written by lane \texttt{l} in the first store (values V0 and V1).
+(b) For the first store (V0 and V1 across 32 lanes), find touched sectors and sector efficiency ($\eta_{\text{sector}} = B_{\text{useful}} / (32 \cdot N_{\text{sectors}})$) for \texttt{ldc = 8, 4096, 4100}.
+(c) Explain via row start addresses why \texttt{ldc = 4100} touches more sectors than 4096.
+(d) What is the efficiency in FP32 with \texttt{ldc = 4096}?
+(e) State what this model omits and name a realistic fix.
+
+\begin{solution}
+Because the memory subsystem transacts in 32 B sectors, count the distinct 32 B sectors touched across all 32 lanes per store instruction.
+
+\textbf{(a)} Column-major 16-row cell \texttt{m + 16n} receives thread offset 32·(l mod 4) + ⌊l / 4⌋ for colex thread coordinates \texttt{(l mod 4, ⌊l / 4⌋)}: since 32 = 2 × 16 and ⌊l / 4⌋ < 16, \textbf{\texttt{m = ⌊l / 4⌋} and \texttt{n = 2·(l mod 4)}}, with V1 (stride 16) at column \texttt{n + 1}.
+
+\textbf{(b)} Store 1 covers rows 0 to 7 and columns 0 to 7: 4 lanes share each row (lanes 4·m, 4m+1, 4m+2, and 4m+3), and each lane writes 4 B (2 FP16 values), giving 4 × 4 B = 16 B per row and 8 × 16 B = 128 B of useful data across the 8 rows, with row m starting at 2 × ldc × m bytes (2 B/FP16):
+
+\begin{tablewrap}
+\begin{tabular}{llll}
+\toprule
+\textbf{ldc (elements per row)} & \textbf{Row start (B), 2 B × ldc × m} & \textbf{Sectors touched per store (32 B each)} & \textbf{Efficiency (useful B ÷ touched B)} \\
+\midrule
+8 & 16·m B, rows are packed & 4 (bytes 0 to 127) & \textbf{100 \%} (128 B ÷ 128 B) \\
+4096 & 8,192·m B, a multiple of 32 B & 8 (one per row) & \textbf{50 \%} (128 B ÷ 256 B) \\
+4100 & 8,200·m B & 10 & \textbf{40 \%} (128 B ÷ 320 B) \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For \texttt{ldc = 8}, the 8 packed rows occupy 128 B at bytes 0 to 127 across 4 sectors (4 × 32 B = 128 B, 100 \%); for \texttt{ldc = 4096}, each aligned row uses 16 B of one 32 B sector (wasting the other 16 B) across 8 rows = 8 sectors = 256 B (128 ÷ 256 = 50 \%); for \texttt{ldc = 4100}, the store touches 10 sectors.
+
+\textbf{(c)} Unlike sector-aligned \texttt{ldc = 4096}, \texttt{ldc = 4100} starts row m at 8,200·m B (since 8,200 = 256 × 32 + 8), cycling sector offsets $(2 \cdot \text{ldc} \cdot m) \bmod 32 = (8 m) \bmod 32$ through 0, 8, 16, 24, 0, 8, 16, 24 for m = 0 to 7.
+Writing 16 B from offsets 0, 8, or 16 stays within 1 sector (six rows), whereas offset 24 spans bytes 24 to 39 across boundary 32 (rows 3 and 7, 2 sectors each), totaling 6 × 1 + 2 × 2 = \textbf{10 sectors} (10 × 32 B = 320 B, efficiency 128 ÷ 320 = \textbf{40 \%}; store 2 on V2/V3 rows 8 to 15 follows the same math).
+
+\textbf{(d)} In FP32 (4 B per value), each lane writes 2 values = 8 B, and with 4 lanes sharing each row, each row writes 4 × 8 B = 32 B (exactly one 32 B sector); at \texttt{ldc = 4096}, row m starts at 4 B × 4,096 × m = 16,384·m B (a multiple of 32 B, 1 sector/row), so the 8 rows touch 8 sectors carrying 8 × 32 B = 256 B of useful data (\textbf{100 \%}): wider elements fill each sector completely.
+
+\textbf{(e)} This single-instruction model omits L2 cache write merging across neighboring atoms (measure actual sectors with the profiler, \xref{ch11}{Chapter 5}); two realistic fixes write full 32 B sectors per store:
+\begin{enumerate}
+\item Stage the fragment in SMEM (\xref{ch06}{Chapter 06}), gathering 32 contiguous B per row from two 16 B halves of neighboring atoms (16 FP16 columns) so lanes 2r and 2r + 1 write one aligned 32 B sector per row across 8 rows = 8 sectors (8 × 32 B = 256 B, 256 ÷ 256 = 100 \%).
+\item Issue a tile-wide TMA store (\xref{ch07}{Chapter 08}).
+\end{enumerate}
+
+\textbf{Check.} \texttt{ldc = 8} gives 4 sectors (100 \%), \texttt{ldc = 4096} gives 8 sectors (50 \%), \texttt{ldc = 4100} gives 10 sectors (40 \%), and FP32 with \texttt{ldc = 4096} gives 100 \%.
+
+\textbf{Common mistakes.} (1) Calling per-lane contiguity warp-coalesced when rows change every 4 lanes; (2) designing from toy \texttt{ldc = 8} instead of realistic matrix strides.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{5}{A composition that is wrong only for some tile sizes: a full scan sets the risk}
+\label{ch05:p12}
+On row-major 4 by 6 matrix \texttt{A = (4,6):(6,1)}, compose strided view \texttt{A $\circ$ (s:d)} with compile-time \texttt{cutlass.Constexpr} \texttt{s} (dynamic runtime \texttt{s} disables divisibility checks and fails silently): \texttt{s = 3} raises a compile-time divisibility error, whereas \texttt{s = 4} compiles and returns values, some of which are wrong.
+
+(a) Compute \texttt{A $\circ$ (4:3)} with the library, compare against \texttt{A(B(i))} by hand for \texttt{i = 0} to 3, and show where they disagree.
+(b) Classify every in-domain pair \texttt{(s, d)} for \texttt{d} in \{1, 2, 3, 4, 6\} as “raised” (rejected), “ok” (matches \texttt{A(B(i))} for all i), or “silent” (no error, wrong result), and report the counts.
+(c) List every silent case.
+(d) Explain why \texttt{3:3} is rejected while \texttt{4:3} is not.
+(e) Write one team rule that prevents silent cases.
+
+\begin{solution}
+Verify whether a library composition is trustworthy by comparing \texttt{(A$\circ$B)(i)} directly against \texttt{A(B(i))} at every index.
+
+\textbf{(a)} \texttt{B = 4:3} visits j = 0, 3, 6, and 9, which \texttt{A} maps via colex \texttt{(j mod 4, ⌊j / 4⌋)} to offset 6·(j mod 4) + ⌊j / 4⌋ (mode-0 stride 6): j = 0 gives (0,0) and offset 0; j = 3 gives (3,0) and offset 18; j = 6 gives (2,1) and offset 12 + 1 = \textbf{13}; j = 9 gives (1,2) and offset 6 + 2 = 8, so the true values are \textbf{0, 18, 13, 8}.
+In the library, dividing mode \texttt{4:6} by step 3 takes ⌈4 / 3⌉ = 2 elements at stride 6 × 3 = 18 (\texttt{2:18}), leaving residual shape 4 ÷ 2 = 2 and stride ⌈3 / 4⌉ = 1 onto mode \texttt{6:1} (\texttt{2:1}), returning \textbf{\texttt{(2,2):(18,1)}}.
+Evaluating colex coordinates (0,0), (1,0), (0,1), and (1,1) for i = 0 to 3 yields 0, 18, 1, and 19, disagreeing with 0, 18, 13, and 8 at i = 2 (1 vs.\ 13) and i = 3 (19 vs.\ 8).
+
+\textbf{(b)} Within \texttt{A}’s domain 0 to 23 (\texttt{(s − 1)·d} < 24), valid s counts are 24 for d = 1, 12 for d = 2, 8 for d = 3, 6 for d = 4, and 4 for d = 6, totaling \textbf{54 pairs}:
+
+\begin{lstlisting}[title={scan procedure (pseudocode)}]
+for d in (1, 2, 3, 4, 6):
+    for s in 1, 2, ...:                        # while (s-1)*d < 24
+        try composition(A, s:d)                # let the library compose
+        if the library rejects it (divisibility check):
+            add (s, d) to raised; go to the next pair
+        # do not trust the result. Compare every i with the definition.
+        if all(r(i) == A(d * i) for i in range(s)):
+            add (s, d) to ok
+        else:
+            add (s, d) to silent               # wrong value, no error
+\end{lstlisting}
+
+Comparing every index i against \texttt{A(B(i)) = A(d·i)} across all 54 pairs yields \textbf{27 raised, 24 ok, and 3 silent}.
+
+\textbf{(c)} All three silent cases occur at \textbf{d = 3}: \texttt{(4,3)} gives \texttt{(2,2):(18,1)}, \texttt{(6,3)} gives \texttt{(2,3):(18,1)}, and \texttt{(8,3)} gives \texttt{(2,4):(18,1)}.
+
+\textbf{(d)} Testing \texttt{3:3} and \texttt{4:3} against both library conditions: the stride check 3 < 4 passes for both; the shape check takes ⌈4 / 3⌉ = 2 elements in mode 0 and requires s to be divisible by 2, so \texttt{4:3} (s = 4, 4 mod 2 = 0) passes while \texttt{3:3} (s = 3, 3 mod 2 = 1) rejects with \texttt{Shape Divisibility Condition violated: 3 \% 2}.
+Nevertheless, \texttt{4:3} fails mathematically because step 3 does not divide mode size 4—exact admissibility requires step $d$ to divide mode size $M_0$ or $M_0$ to divide $d$, and neither holds for 4 and 3, so the composition is not defined—leaving a wrap-around remainder so offset 13 = 12 + 1 cannot be written with one stride: \textbf{a rejection catches an invalid pair, whereas passing does not prove correctness.}
+
+\textbf{(e)} Because the library divisibility assertion catches only a subset of invalid cases, enforce this team rule: \textbf{keep tile size and stride compile-time constants, and merge each new composition only after a CPU scan confirms \texttt{A(B(i)) == (A$\circ$B)(i)} for every i} (when runtime tile sizes are unavoidable, whitelist pre-scanned \texttt{(s, d)} pairs and reject every other pair at runtime).
+
+\textbf{Check.} The 54 pairs split into 27 raised, 24 ok, and 3 silent (\texttt{(4,3)}, \texttt{(6,3)}, \texttt{(8,3)}; \texttt{(3,3)} is raised).
+
+\textbf{Common mistakes.} (1) Equating “no compile error” with correctness; (2) checking one doc example instead of scanning all indices; (3) concluding from \texttt{3:3} that every step of 3 fails (\texttt{4:3} compiles and miscomputes); (4) scanning indices outside \texttt{A}’s domain.
+
+\end{solution}
+
+\end{practice}
+
+\begin{practice}{5}{Design: choose the leading dimension of a shared memory tile}
+\label{ch05:p13}
+A warp copies a column-major 64-row by 32-column FP16 tile \texttt{(64,32):(1,ld)} into SMEM on B300 (SM103, 228 KiB = 233,472 B SMEM per SM, measured on B300; \xref{ch01:memory-hierarchy}{Chapter 01, section 3}).
+In one step, thread \texttt{k} (k = 0 to 7) issues one 16 B (8-FP16) load from column \texttt{k}, rows 0 to 7; two of the 8 chunks conflict whenever they share 16 B bank group (byte address ÷ 16) mod 8.
+Choose \texttt{ld} from 64, 72, and 80:
+
+(a) For each \texttt{ld}, find thread \texttt{k}’s bank group and the conflict way count (max threads per group).
+(b) For each \texttt{ld}, find cosize, bytes per tile, and hole count.
+(c) Choose \texttt{ld}, and find 4-stage bytes and share of 228 KiB per SM.
+
+\begin{solution}
+Select \texttt{ld} to eliminate SMEM bank conflicts while keeping padding waste small.
+
+\textbf{(a)} Starting at row 0, thread k reads element offset \texttt{ld·k}, byte address $2 \cdot \text{ld} \cdot k$ (at 2 B/element), and bank group $\lfloor 2 \cdot \text{ld} \cdot k / 16 \rfloor \bmod 8$:
+
+\begin{tablewrap}
+\begin{tabular}{llr>{\raggedright\arraybackslash}p{0.34\linewidth}}
+\toprule
+\textbf{ld (elements)} & \textbf{Byte address of thread k} & \textbf{Group for k = 0 to 7} & \textbf{Largest number of threads in one group (way count)} \\
+\midrule
+64 & 128·k B & 0, 0, 0, 0, 0, 0, 0, 0 & \textbf{8} \\
+72 & 144·k B & 0, 1, 2, 3, 4, 5, 6, 7 & \textbf{1} (no conflict) \\
+80 & 160·k B & 0, 2, 4, 6, 0, 2, 4, 6 & \textbf{2} \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+For \texttt{ld = 64}, 2·64·k ÷ 16 = 8k and 8k mod 8 = 0 (all 8 threads hit group 0: 8-way); for \texttt{ld = 72}, 2·72·k ÷ 16 = 9k and 9k mod 8 = k (8 threads hit 8 distinct groups: conflict-free); for \texttt{ld = 80}, 2·80·k ÷ 16 = 10k and 10k mod 8 = 2k mod 8, cycling 0, 2, 4, 6, 0, 2, 4, 6 (2 threads per group: 2-way).
+
+\textbf{(b)} Cosize of \texttt{(64,32):(1,ld)} from offset 0 is $\operatorname{cosize} = 1 + (64-1) \cdot 1 + (32-1) \cdot \text{ld} = 64 + 31 \cdot \text{ld}$ versus size 64 × 32 = 2,048:
+\texttt{ld = 64} gives 64 + 31 × 64 = 2,048 cells (2 × 2,048 = 4,096 B, zero holes); \texttt{ld = 72} gives 64 + 31 × 72 = 2,296 cells (2 × 2,296 = \textbf{4,592 B}, 2,296 − 2,048 = 248 holes = 496 B, or 496 ÷ 4,096 = 12.11 \% over the 4,096 B \texttt{ld = 64} baseline); \texttt{ld = 80} gives 64 + 31 × 80 = 2,544 cells (2 × 2,544 = 5,088 B, 2,544 − 2,048 = 496 holes = 992 B, or 992 ÷ 4,096 = 24.22 \%).
+
+\textbf{(c)} Choose \textbf{ld = 72}: it eliminates bank conflicts at only 12.11 \% padding waste, whereas \texttt{ld = 64} suffers an 8-way conflict and \texttt{ld = 80} incurs both a 2-way conflict and double the waste. For a 4-stage pipeline (one tile of A per stage), total shared memory is 4 × 4,592 B = \textbf{18,368 B}, which occupies 18,368 ÷ 233,472 = \textbf{7.87 \%} of one SM’s 228 KiB budget across all 4 stages.
+Because 64, 72, and 80 are multiples of 8 (16 B-aligned columns), all 16 B loads align, and 3-D buffer layout \texttt{(64,32,4):(1,72,2296)} (stage stride 2,296 = 1-tile cosize, spanning 4 × 2,296 = 9,184 cells) aligns every stage base to 2,296 × 2 B = 4,592 B (4,592 ÷ 16 = 287, a multiple of 16 B).
+
+\textbf{Check.} \texttt{ld = 72} gives groups 0 to 7, cosize 2,296, 4,592 B per tile, and 18,368 B across 4 stages (7.87 \% of 233,472 B).
+
+\textbf{Common mistakes.} (1) Picking zero-waste 64 while overlooking its 8-way conflict; (2) treating 228 KiB as 228,000 B instead of 228 × 1,024 B = 233,472 B; (3) computing bank groups from raw byte addresses without dividing by 16 for the 16 B chunk.
+
+\end{solution}
+
+\end{practice}
+
+\section{Summary and the bridge to the next chapter}\label{ch05:summary}
+
+\textbf{A layout is an integer-to-integer function}: on \texttt{(2,4):(4,1)} from Drill 1, colex maps 1-D index 5 to (1,2) and the stride dot product gives 4·1 + 1·2 = 6.
+Comparing domain \texttt{size} against codomain \texttt{cosize} reveals padding, holes, and broadcast; \texttt{coalesce} simplifies a layout’s form without altering its function; composition \texttt{A $\circ$ B} views A through B’s shape via divide-out/mod-out and divisibility rules; and \texttt{complement} captures tile repetition so divide and product (in zipped, tiled, and flat forms) partition CTA and thread work.
+Pairing a pointer engine with a Layout forms a \texttt{Tensor}, MMA TV layouts express PTX register-fragment ownership in the same algebra, and every identity is CPU-provable by enumerating index \texttt{i}.
+
+\begin{callout}{Bridge to the next chapter}
+With \texttt{Layout}, \texttt{zipped\_divide}, and \texttt{make\_layout\_tv} in hand, \xref{ch02:transactions}{Chapter 3} connects layout algebra directly to GPU memory and warp hardware: how 32 warp lanes coalesce into 32 B sectors and 128 B cache lines, how \texttt{make\_tiled\_copy\_tv} turns a \texttt{TV-Layout} into 128-bit vectorized \texttt{CopyUniversalOp} transfers with predicated tail handling, and how lanes cooperate across registers and CTAs via warp shuffles, scans, and warp-aggregated atomics.
+Later in Part III, \xref{ch06:compose}{Chapter 6} composes shared-memory layouts with XOR swizzles (\texttt{cute.make\_composed\_layout(cute.make\_swizzle(3, 4, 3), 0, ...)}, formalized by Cecka over $F_{2} = (\mathbb{Z}, \text{XOR}, \cdot)$) to eliminate 32-bank conflicts with zero padding waste before \xref{ch04:step3}{Chapter 7} climbs the tiled GEMM optimization ladder.
+\end{callout}
+
+\begin{callout}{Self-check checklist}
+\begin{itemize}
+\item Compute i → coordinate → offset for any nested layout in 30 seconds.
+\item Explain \texttt{coalesce} rule 3 and re-derive \texttt{(6,2):(8,2) $\circ$ (4,3):(3,1)} on paper.
+\item Sketch \texttt{complement(4:2,24)} and name the two modes of \texttt{zipped\_divide} (inner vs.\ outer partition).
+\item Write the closed-form cell formula for lane l in the SM80 C TV layout.
+\end{itemize}
+\end{callout}
+
+\section{Further reading}\label{ch05:further}
+
+\begin{refcards}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/02_layout_algebra.md}{NVIDIA CUTLASS}{CuTe docs: 02\_layout\_algebra}{Primary source for the coalesce, composition, complement, logical divide, and product examples in this chapter.}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/01_layout.md}{NVIDIA CUTLASS}{CuTe docs: 01\_layout}{Foundational definitions of \texttt{IntTuple}, \texttt{Shape}, \texttt{Stride}, congruence, and layout print format.}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/03_tensor.md}{NVIDIA CUTLASS}{CuTe docs: 03\_tensor}{Tensor = Engine + Layout, inner and outer partitions, and the original TV partition example (pair with section~\ref{ch05:tensor}).}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/include/cute/layout.hpp}{NVIDIA CUTLASS}{include/cute/layout.hpp}{Header implementation of \texttt{composition\_impl}, \texttt{complement}, \texttt{bw\_coalesce}, and static divisibility assertions.}
+\refcard{https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/0x_gemm_tutorial.md}{NVIDIA CUTLASS}{CuTe docs: 0x\_gemm\_tutorial}{End-to-end SGEMM walkthrough combining \texttt{local\_tile}, \texttt{local\_partition}, and the 32×8 and 16×16 thread layouts.}
+\refcard{https://leimao.github.io/article/CuTe-Layout-Algebra/}{Lei Mao}{CuTe Layout Algebra}{Formal admissibility conditions, complement formula, and composition proofs.}
+\refcard{https://leimao.github.io/blog/CuTe-Thread-Value-Layout/}{Lei Mao}{CuTe Thread-Value Layout}{Diagrammed derivation of the SM80 16x8x16 MMA TV layout underlying section~\ref{ch05:tv}.}
+\refcard{https://leimao.github.io/blog/CuTe-Tilers/}{Lei Mao}{CuTe Tilers}{Concise worked example showing how by-mode tilers act independently on each mode.}
+\refcard{https://research.colfax-intl.com/a-note-on-the-algebra-of-cute-layouts/}{Colfax Research}{A note on the algebra of CuTe Layouts}{PDF monograph formalizing CuTe layout algebra and underlying Lei Mao’s proofs.}
+\refcard{https://jino-rohit.github.io/blogs/02_layout_primer.html}{Jino Rohit}{A Primer to Understanding Layouts in NVIDIA CuTe}{Accessible alternate walkthrough covering the material in sections 1 to 4.}
+\end{refcards}

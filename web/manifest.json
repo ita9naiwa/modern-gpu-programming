@@ -1,0 +1,350 @@
+{
+  "ch01-fig03": {
+    "type": "gif",
+    "file": "web/ch01-fig03.gif"
+  },
+  "ch01-fig04": {
+    "type": "lab",
+    "file": "web/ch01-fig04.html",
+    "height": 1250
+  },
+  "ch02-fig01": {
+    "type": "gif",
+    "file": "web/ch02-fig01.gif"
+  },
+  "ch02-fig04": {
+    "type": "lab",
+    "file": "web/ch02-fig04.html",
+    "height": 1250
+  },
+  "ch03-fig04": {
+    "type": "gif",
+    "file": "web/ch03-fig04.gif"
+  },
+  "ch03-fig05": {
+    "type": "lab",
+    "file": "web/ch03-fig05.html",
+    "height": 1250
+  },
+  "ch04-fig01": {
+    "type": "gif",
+    "file": "web/ch04-fig01.gif"
+  },
+  "ch04-fig06": {
+    "type": "lab",
+    "file": "web/ch04-fig06.html",
+    "height": 1250
+  },
+  "ch04-fig07": {
+    "type": "lab",
+    "file": "web/ch04-fig07.html",
+    "height": 1250
+  },
+  "ch05-fig02": {
+    "type": "gif",
+    "file": "web/ch05-fig02.gif"
+  },
+  "ch05-fig07": {
+    "type": "lab",
+    "file": "web/ch05-fig07.html",
+    "height": 1250
+  },
+  "ch06-fig04": {
+    "type": "gif",
+    "file": "web/ch06-fig04.gif"
+  },
+  "ch06-fig05": {
+    "type": "lab",
+    "file": "web/ch06-fig05.html",
+    "height": 1250
+  },
+  "ch07-fig04": {
+    "type": "gif",
+    "file": "web/ch07-fig04.gif"
+  },
+  "ch07-fig06": {
+    "type": "lab",
+    "file": "web/ch07-fig06.html",
+    "height": 1250
+  },
+  "ch07-fig07": {
+    "type": "lab",
+    "file": "web/ch07-fig07.html",
+    "height": 1250
+  },
+  "ch08-fig03": {
+    "type": "gif",
+    "file": "web/ch08-fig03.gif"
+  },
+  "ch08-fig04": {
+    "type": "lab",
+    "file": "web/ch08-fig04.html",
+    "height": 1250
+  },
+  "ch08-fig05": {
+    "type": "lab",
+    "file": "web/ch08-fig05.html",
+    "height": 1250
+  },
+  "ch09-fig02": {
+    "type": "gif",
+    "file": "web/ch09-fig02.gif"
+  },
+  "ch09-fig06": {
+    "type": "lab",
+    "file": "web/ch09-fig06.html",
+    "height": 1250
+  },
+  "ch10-fig02": {
+    "type": "gif",
+    "file": "web/ch10-fig02.gif"
+  },
+  "ch10-fig05": {
+    "type": "lab",
+    "file": "web/ch10-fig05.html",
+    "height": 1250
+  },
+  "ch11-fig03": {
+    "type": "gif",
+    "file": "web/ch11-fig03.gif"
+  },
+  "ch11-fig04": {
+    "type": "lab",
+    "file": "web/ch11-fig04.html",
+    "height": 1250
+  },
+  "ch12-fig02": {
+    "type": "gif",
+    "file": "web/ch12-fig02.gif"
+  },
+  "ch12-fig04": {
+    "type": "lab",
+    "file": "web/ch12-fig04.html",
+    "height": 1250
+  },
+  "ch13-fig08": {
+    "type": "lab",
+    "file": "web/ch13-fig08.html",
+    "height": 1250
+  },
+  "ch14-fig03": {
+    "type": "gif",
+    "file": "web/ch14-fig03.gif"
+  },
+  "ch14-fig08": {
+    "type": "lab",
+    "file": "web/ch14-fig08.html",
+    "height": 1250
+  },
+  "ch15-fig02": {
+    "type": "gif",
+    "file": "web/ch15-fig02.gif"
+  },
+  "ch15-fig06": {
+    "type": "lab",
+    "file": "web/ch15-fig06.html",
+    "height": 1150
+  },
+  "ch04-gemm-access": {
+    "type": "gif",
+    "file": "web/ch04-gemm-access.gif"
+  },
+  "ch04-gemm-access-b": {
+    "type": "static-only",
+    "note": "second static float of ch04-gemm-access; the HTML edition shows the GIF once, so this float is omitted there"
+  },
+  "ch04-tcgen05-dataflow": {
+    "type": "gif",
+    "file": "web/ch04-tcgen05-dataflow.gif"
+  },
+  "ch05-hierarchy": {
+    "type": "lab",
+    "file": "web/ch05-hierarchy-lab.html"
+  },
+  "ch04-dbuf-pipeline": {
+    "type": "gif",
+    "file": "web/ch04-dbuf-pipeline.gif"
+  },
+  "ch05-composition": {
+    "type": "gif",
+    "file": "web/ch05-composition.gif"
+  },
+  "ch05-logical-divide": {
+    "type": "gif",
+    "file": "web/ch05-logical-divide.gif"
+  },
+  "ch06-bank-toy": {
+    "type": "gif",
+    "file": "web/ch06-bank-toy.gif"
+  },
+  "ch06-ldmatrix-phases": {
+    "type": "gif",
+    "file": "web/ch06-ldmatrix-phases.gif"
+  },
+  "ch01-divergence": {
+    "type": "gif",
+    "file": "web/ch01-divergence.gif"
+  },
+  "ch01-latency-hiding": {
+    "type": "gif",
+    "file": "web/ch01-latency-hiding.gif"
+  },
+  "ch02-thread-index": {
+    "type": "gif",
+    "file": "web/ch02-thread-index.gif"
+  },
+  "ch02-grid-stride": {
+    "type": "gif",
+    "file": "web/ch02-grid-stride.gif"
+  },
+  "ch02-shfl-reduce": {
+    "type": "gif",
+    "file": "web/ch02-shfl-reduce.gif"
+  },
+  "ch02-scan-hillis-steele": {
+    "type": "gif",
+    "file": "web/ch02-scan-hillis-steele.gif"
+  },
+  "ch02-scan-blelloch": {
+    "type": "gif",
+    "file": "web/ch02-scan-blelloch.gif"
+  },
+  "ch03-cp-async": {
+    "type": "gif",
+    "file": "web/ch03-cp-async.gif"
+  },
+  "ch03-mbarrier": {
+    "type": "gif",
+    "file": "web/ch03-mbarrier.gif"
+  },
+  "ch07-stage-timeline": {
+    "type": "gif",
+    "file": "web/ch07-stage-timeline.gif"
+  },
+  "ch07-persistent-waves": {
+    "type": "gif",
+    "file": "web/ch07-persistent-waves.gif"
+  },
+  "ch07-pipelinestate-carry": {
+    "type": "gif",
+    "file": "web/ch07-pipelinestate-carry.gif"
+  },
+  "ch08-mcast-masks": {
+    "type": "gif",
+    "file": "web/ch08-mcast-masks.gif"
+  },
+  "ch08-tmem-lifecycle": {
+    "type": "gif",
+    "file": "web/ch08-tmem-lifecycle.gif"
+  },
+  "ch09-loop-order": {
+    "type": "gif",
+    "file": "web/ch09-loop-order.gif"
+  },
+  "ch10-triton-row": {
+    "type": "gif",
+    "file": "web/ch10-triton-row.gif"
+  },
+  "ch10-compile-guards": {
+    "type": "gif",
+    "file": "web/ch10-compile-guards.gif"
+  },
+  "ch09-fig03": {
+    "type": "gif",
+    "file": "web/ch09-fig03.gif"
+  },
+  "ch09-fig05": {
+    "type": "gif",
+    "file": "web/ch09-fig05.gif"
+  },
+  "ch11-fp-order": {
+    "type": "gif",
+    "file": "web/ch11-fp-order.gif"
+  },
+  "ch11-tree-reduce": {
+    "type": "gif",
+    "file": "web/ch11-tree-reduce.gif"
+  },
+  "ch12-pp-schedule": {
+    "type": "gif",
+    "file": "web/ch12-pp-schedule.gif"
+  },
+  "ch12-continuous-batching": {
+    "type": "gif",
+    "file": "web/ch12-continuous-batching.gif"
+  },
+  "ch12-paged-kv": {
+    "type": "gif",
+    "file": "web/ch12-paged-kv.gif"
+  },
+  "ch12-fifo-overlap": {
+    "type": "gif",
+    "file": "web/ch12-fifo-overlap.gif"
+  },
+  "ch13-2cta": {
+    "type": "gif",
+    "file": "web/ch13-2cta.gif"
+  },
+  "ch13-k4-pipeline": {
+    "type": "gif",
+    "file": "web/ch13-k4-pipeline.gif"
+  },
+  "ch13-swizzle": {
+    "type": "gif",
+    "file": "web/ch13-swizzle.gif"
+  },
+  "ch14-tile-add": {
+    "type": "gif",
+    "file": "web/ch14-tile-add.gif"
+  },
+  "ch14-load-paths": {
+    "type": "gif",
+    "file": "web/ch14-load-paths.gif"
+  },
+  "ch16-fig02": {
+    "type": "gif",
+    "file": "web/ch16-fig02.gif"
+  },
+  "ch16-fig06": {
+    "type": "lab",
+    "file": "web/ch16-fig06.html",
+    "height": 980
+  },
+  "ch17-fig02": {
+    "type": "gif",
+    "file": "web/ch17-fig02.gif"
+  },
+  "ch17-fig06": {
+    "type": "lab",
+    "file": "web/ch17-fig06.html",
+    "height": 980
+  },
+  "ch15-moe-permute": {
+    "type": "gif",
+    "file": "web/ch15-moe-permute.gif"
+  },
+  "ch15-grouped-tiles": {
+    "type": "gif",
+    "file": "web/ch15-grouped-tiles.gif"
+  },
+  "ch16-wave-streamk": {
+    "type": "gif",
+    "file": "web/ch16-wave-streamk.gif"
+  },
+  "ch17-triton-stages": {
+    "type": "gif",
+    "file": "web/ch17-triton-stages.gif"
+  },
+  "ch17-cli-lowering": {
+    "type": "gif",
+    "file": "web/ch17-cli-lowering.gif"
+  },
+  "ch06-swizzle-bits": {
+    "type": "gif",
+    "file": "web/ch06-swizzle-bits.gif"
+  },
+  "ch16-fig03": {
+    "type": "gif",
+    "file": "web/ch16-wave-streamk.gif"
+  }
+}

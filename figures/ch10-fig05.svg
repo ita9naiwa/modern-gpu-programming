@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 460" role="img" aria-label="Static default state of Interactive Lab ch10-fig05: Fusion HBM traffic calculator (RMSNorm + Residual, M=D=8192, BF16, B300) and Framework selection matrix" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="840" height="460" fill="#ffffff"/>
+  <rect x="12" y="12" width="816" height="436" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="28" y="38" font-size="14" font-weight="700" fill="#111827">Fusion HBM traffic calculator · Framework selection matrix (default B300 state)</text>
+
+  <!-- Section (A) -->
+  <text x="28" y="66" font-size="12" font-weight="700" fill="#1e40af">(A) Chain: RMSNorm + Residual · M = 8192, D = 8192, BF16 (2 B/elem), B300 at 0.8 × 8 TB/s = 6.4 TB/s</text>
+
+  <!-- Unfused bar: 5MD reads (blue) + 3MD writes (rose) -->
+  <text x="28" y="90" font-size="11.5" fill="#111827">Unfused (4 kernels: 5MD reads + 3MD writes)</text>
+  <text x="808" y="90" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end" fill="#111827">1024.0 MiB (1.074 GB) → 167.8 µs</text>
+  <rect x="28" y="96" width="488" height="16" rx="4" fill="#1e40af"/>
+  <rect x="516" y="96" width="292" height="16" rx="4" fill="#be123c"/>
+
+  <!-- Fused bar: 2MD reads (blue) + 2MD writes (rose), total 50% width -->
+  <text x="28" y="132" font-size="11.5" fill="#15803d" font-weight="600">Fused (1 kernel: 2MD reads + 2MD writes, intermediates in registers)</text>
+  <text x="808" y="132" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end" fill="#15803d" font-weight="700">512.0 MiB (536.9 MB) → 83.9 µs</text>
+  <rect x="28" y="138" width="195" height="16" rx="4" fill="#1e40af"/>
+  <rect x="223" y="138" width="195" height="16" rx="4" fill="#be123c"/>
+  <rect x="418" y="138" width="390" height="16" rx="4" fill="#f1f5f9" stroke="#cbd5e1"/>
+
+  <!-- 6 stat cards -->
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace">
+    <rect x="28"  y="166" width="122" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="89"  y="189" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">1024.0 MiB</text>
+    <text x="89"  y="208" font-size="10" font-family="sans-serif" text-anchor="middle" fill="#4b5563">unfused bytes</text>
+
+    <rect x="160" y="166" width="122" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="221" y="189" font-size="13" font-weight="700" text-anchor="middle" fill="#15803d">512.0 MiB</text>
+    <text x="221" y="208" font-size="10" font-family="sans-serif" text-anchor="middle" fill="#4b5563">fused bytes</text>
+
+    <rect x="292" y="166" width="122" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="353" y="189" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">2.00×</text>
+    <text x="353" y="208" font-size="10" font-family="sans-serif" text-anchor="middle" fill="#4b5563">byte ratio</text>
+
+    <rect x="424" y="166" width="122" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="485" y="189" font-size="13" font-weight="700" text-anchor="middle" fill="#111827">167.8 µs</text>
+    <text x="485" y="208" font-size="10" font-family="sans-serif" text-anchor="middle" fill="#4b5563">unfused time</text>
+
+    <rect x="556" y="166" width="122" height="54" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="617" y="189" font-size="13" font-weight="700" text-anchor="middle" fill="#15803d">83.9 µs</text>
+    <text x="617" y="208" font-size="10" font-family="sans-serif" text-anchor="middle" fill="#4b5563">fused time</text>
+
+    <rect x="688" y="166" width="120" height="54" rx="7" fill="#dcfce7" stroke="#15803d"/>
+    <text x="748" y="189" font-size="13" font-weight="700" text-anchor="middle" fill="#15803d">2.00×</text>
+    <text x="748" y="208" font-size="10" font-family="sans-serif" text-anchor="middle" fill="#111827">expected speedup</text>
+  </g>
+
+  <!-- Section (B) -->
+  <line x1="28" y1="234" x2="808" y2="234" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="28" y="256" font-size="12" font-weight="700" fill="#1e40af">(B) Framework selection matrix: Peak GEMM / Attention preset (min ceiling = 5 → CuTe Python #1)</text>
+
+  <!-- Ranked tool bars under Peak GEMM/Attention preset: w=[5,1,5,1,1,2], min=5 -->
+  <g font-size="11.5" fill="#111827">
+    <text x="28" y="282" font-weight="700" fill="#15803d">1. CuTe Python (CuTe DSL)</text>
+    <rect x="244" y="270" width="500" height="16" rx="4" fill="#f1f5f9"/>
+    <rect x="244" y="270" width="433" height="16" rx="4" fill="#15803d"/>
+    <text x="808" y="282" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="700" text-anchor="end" fill="#15803d">4.33 / 5</text>
+
+    <text x="28" y="306">2. C++ / inline PTX</text>
+    <rect x="244" y="294" width="500" height="16" rx="4" fill="#f1f5f9"/>
+    <rect x="244" y="294" width="393" height="16" rx="4" fill="#1e40af"/>
+    <text x="808" y="306" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">3.93 / 5</text>
+
+    <text x="28" y="330" fill="#64748b">3. Triton (ceiling 4 &lt; floor 5)</text>
+    <rect x="244" y="318" width="500" height="16" rx="4" fill="#f1f5f9"/>
+    <rect x="244" y="318" width="340" height="16" rx="4" fill="#94a3b8"/>
+    <text x="808" y="330" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end" fill="#64748b">3.40 / 5</text>
+
+    <text x="28" y="354" fill="#64748b">4. PyTorch eager (ceiling 2 &lt; 5)</text>
+    <rect x="244" y="342" width="500" height="16" rx="4" fill="#f1f5f9"/>
+    <rect x="244" y="342" width="267" height="16" rx="4" fill="#cbd5e1"/>
+    <text x="808" y="354" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end" fill="#64748b">2.67 / 5</text>
+
+    <text x="28" y="378" fill="#64748b">5. torch.compile (ceiling 3 &lt; 5)</text>
+    <rect x="244" y="366" width="500" height="16" rx="4" fill="#f1f5f9"/>
+    <rect x="244" y="366" width="253" height="16" rx="4" fill="#cbd5e1"/>
+    <text x="808" y="378" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end" fill="#64748b">2.53 / 5</text>
+  </g>
+
+  <rect x="28" y="396" width="780" height="38" rx="7" fill="#dcfce7" stroke="#15803d"/>
+  <text x="42" y="419" font-size="11" font-weight="600" fill="#111827">Custom memory-bound fusion → CuTe Python (@cute.kernel + TiledCopy) or Triton · Peak TMA/tcgen05 → CuTe Python</text>
+</svg>

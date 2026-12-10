@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Online softmax step tracer (same formulas as NumPy, computed in the browser)</title>
+<link rel="stylesheet" href="book.css">
+<style>
+.mini-note { font-size: 13px; color: var(--muted); }
+ .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
+ .lab-box.lab-input { width: 100%; }
+ .sim-svg { width: 100%; height: auto; display: block; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; }
+ .skip-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; font-size: 13px; }
+ .skip-row label { display: inline-flex; gap: 4px; align-items: center; }
+ .step-table td,.step-table th { font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap; }
+ .bad { color: var(--rose); font-weight: 700; }
+ .good { color: var(--green); font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="ch09-fig06"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Online softmax step tracer (same formulas as NumPy, computed in the browser)</span></div>
+        <div class="lab-controls">
+          <div class="control-group">
+            <label for="c9-preset">Preset</label>
+            <select class="lab-select" id="c9-preset">
+              <option value="two">Section 2.4 example (s=1,3,2,5 · tile 2)</option>
+              <option value="ex09">Exercise ex09-1 (2,5,3,7,1,4 · tile 3)</option>
+              <option value="gif">Three tiles (12 scores · tile 4)</option>
+              <option value="big">Scores in the 1000s (overflow comparison)</option>
+              <option value="skip">Skip tiles (block-sparse)</option>
+              <option value="allinf">Fully masked row (-inf)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="c9-scores">Scores s (comma-separated, up to 32, -inf allowed)</label>
+            <input class="lab-input" type="text" id="c9-scores" value="1,3,2,5">
+          </div>
+          <div class="control-group">
+            <label for="c9-vals">Values v (same count as the scores)</label>
+            <input class="lab-input" type="text" id="c9-vals" value="2,-1,4,0.5">
+          </div>
+          <div class="control-group">
+            <label for="c9-tile">Tile size</label>
+            <input class="lab-input" type="number" id="c9-tile" min="1" max="32" step="1" value="2">
+          </div>
+          <div class="control-group">
+            <label for="c9-rescale">Rescale factor α</label>
+            <label><input type="checkbox" id="c9-rescale" checked> Apply rescale (correct)</label>
+          </div>
+          <div class="control-group">
+            <label for="c9-step">Tiles processed: <span id="c9-step-val">0</span> / <span id="c9-step-max">0</span></label>
+            <input class="lab-input" type="range" id="c9-step" min="0" max="2" step="1" value="2">
+          </div>
+        </div>
+        <div class="skip-row" id="c9-skip"></div>
+        <p class="mini-note" id="c9-msg"></p>
+        <svg class="sim-svg" id="c9-svg" viewBox="0 0 960 230" role="img" aria-label="Score bars and running max"></svg>
+        <div class="grid-3">
+          <div class="stat-card"><div class="stat-value" id="c9-m">–</div><div class="stat-label">m (running max)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c9-l">–</div><div class="stat-label">l (running Σexp)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c9-o">–</div><div class="stat-label">O (unnormalized weighted sum)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c9-out">–</div><div class="stat-label">Online output O / l (after all tiles)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c9-naive">–</div><div class="stat-label">naive softmax · V</div></div>
+          <div class="stat-card"><div class="stat-value" id="c9-err">–</div><div class="stat-label">|online − naive|</div></div>
+        </div>
+        <div class="table-wrap"><table class="step-table"><thead><tr><th>Tile</th><th>Scores</th><th>Tile max</th><th>m_old → m_new</th><th>α</th><th>l_new</th><th>O_new</th></tr></thead><tbody id="c9-rows"></tbody></table></div>
+        <p id="c9-extra" class="mini-note"></p>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  "use strict";
+
+  // ---- Pure math (same formulas as Section 2.2; can be tested outside the browser) ----
+  function parseList(str) {
+    var parts = String(str).split(/[\s,]+/).filter(function (x) { return x.length; });
+    return parts.map(function (t) {
+      var x = t.toLowerCase();
+      if (x === "-inf" || x === "-infinity" || x === "−inf") return -Infinity;
+      var n = Number(x);
+      if (!isFinite(n)) throw new Error("Not a number: " + t);
+      return n;
+    });
+  }
+
+  // m_new = max(m_old, tile max);  alpha = e^{m_old - m_new};  l = alpha l + sum e^{s - m_new};  O = alpha O + sum e^{s - m_new} v
+  // rescale=false fixes alpha to 1. This is the wrong variant. A tile with skip[j]=true skips its load and compute (= -inf mask).
+  function onlineAttention(s, v, tile, opts) {
+    opts = opts || {};
+    var rescale = opts.rescale !== false, skip = opts.skip || [];
+    var steps = [], m = -Infinity, l = 0, O = 0, ntiles = Math.ceil(s.length / tile);
+    for (var j = 0; j < ntiles; j++) {
+      var lo = j * tile, hi = Math.min(s.length, lo + tile), sc = s.slice(lo, hi), vv = v.slice(lo, hi);
+      var st = { j: j, lo: lo, hi: hi, scores: sc, skipped: !!skip[j], mOld: m, lOld: l, Oold: O };
+      if (skip[j]) { st.tmax = -Infinity; st.mNew = m; st.alpha = 1; st.lNew = l; st.ONew = O; st.p = []; steps.push(st); continue; }
+      var tmax = Math.max.apply(null, sc), mNew = Math.max(m, tmax);
+      st.tmax = tmax; st.mNew = mNew;
+      if (mNew === -Infinity) { st.alpha = 1; st.lNew = l; st.ONew = O; st.p = sc.map(function () { return 0; }); steps.push(st); continue; }
+      var alpha = !rescale ? 1 : (m === -Infinity ? 0 : Math.exp(m - mNew));
+      var p = sc.map(function (x) { return x === -Infinity ? 0 : Math.exp(x - mNew); });
+      var ps = 0, pv = 0;
+      for (var k = 0; k < p.length; k++) { ps += p[k]; pv += p[k] * vv[k]; }
+      l = alpha * l + ps; O = alpha * O + pv; m = mNew;
+      st.alpha = alpha; st.p = p; st.lNew = l; st.ONew = O;
+      steps.push(st);
+    }
+    return { steps: steps, m: m, l: l, O: O, out: l > 0 ? O / l : 0, ntiles: ntiles };
+  }
+
+  // Softmax times V, computed in one pass. Scores of skipped tiles are masked to -inf.
+  function naive(s, v, tile, skip) {
+    skip = skip || [];
+    var ms = s.map(function (x, i) { return skip[Math.floor(i / tile)] ? -Infinity : x; });
+    var m = Math.max.apply(null, ms);
+    if (m === -Infinity) return { out: 0, probs: ms.map(function () { return 0; }), m: m, l: 0 };
+    var w = ms.map(function (x) { return x === -Infinity ? 0 : Math.exp(x - m); });
+    var l = w.reduce(function (a, b) { return a + b; }, 0), out = 0;
+    var probs = w.map(function (x) { return x / l; });
+    for (var i = 0; i < w.length; i++) out += probs[i] * v[i];
+    return { out: out, probs: probs, m: m, l: l };
+  }
+
+  if (typeof document === "undefined") {
+    if (typeof module !== "undefined") module.exports = { parseList: parseList, onlineAttention: onlineAttention, naive: naive };
+    return;
+  }
+
+  // ---- DOM ----
+  var $ = function (id) { return document.getElementById(id); };
+  var PRESETS = {
+    two:   { s: "1,3,2,5", v: "2,-1,4,0.5", tile: 2, skip: [] },
+    ex09:  { s: "2,5,3,7,1,4", v: "1,2,3,4,5,6", tile: 3, skip: [] },
+    gif:   { s: "0,0.24,-0.22,-0.71,1.24,0.81,1.65,2.67,2.61,2.5,3.39,3.29", v: "1,-1,2,0.5,-2,3,1,0,2,-1,0.5,1", tile: 4, skip: [] },
+    big:   { s: "1000,1001,999,1002", v: "1,2,3,4", tile: 2, skip: [] },
+    skip:  { s: "2,1,3,0,5,1,4,2,6,0,1,2", v: "1,2,3,4,5,6,7,8,9,10,11,12", tile: 4, skip: [false, true, false] },
+    allinf:{ s: "-inf,-inf,-inf,-inf", v: "1,2,3,4", tile: 2, skip: [] }
+  };
+  var COLORS = ["#1e40af", "#15803d", "#b45309", "#6d28d9", "#be123c", "#0f766e", "#a21caf", "#3f6212"];
+  var skipState = [];
+
+  function fmt(x) {
+    if (x === -Infinity) return "−∞";
+    if (x === Infinity) return "∞";
+    if (x !== x) return "NaN";
+    if (x === 0) return "0";
+    if (Math.abs(x) < 1e-4 || Math.abs(x) >= 1e7) return x.toExponential(3);
+    return String(parseFloat(x.toPrecision(7)));
+  }
+
+  function buildSkip(nt) {
+    var h = "";
+    for (var j = 0; j < nt; j++) {
+      h += '<label><input type="checkbox" data-j="' + j + '"' + (skipState[j] ? " checked" : "") + '> Skip tile ' + j + '</label>';
+    }
+    $("c9-skip").innerHTML = h;
+    var boxes = $("c9-skip").querySelectorAll("input");
+    for (var b = 0; b < boxes.length; b++) boxes[b].addEventListener("change", function () { skipState[+this.getAttribute("data-j")] = this.checked; render(false); });
+  }
+
+  var lastNt = -1;
+  function render(resetStep) {
+    var msg = $("c9-msg"), s, v;
+    try { s = parseList($("c9-scores").value); v = parseList($("c9-vals").value); }
+    catch (e) { msg.textContent = "Input error: " + e.message; return; }
+    if (!s.length || s.length > 32) { msg.textContent = "There must be 1 to 32 scores."; return; }
+    if (v.length !== s.length) { msg.textContent = "The count of v (" + v.length + ") differs from the count of s (" + s.length + ")."; return; }
+    if (v.some(function (x) { return !isFinite(x); })) { msg.textContent = "Every v value must be a finite number."; return; }
+    var tile = Math.max(1, Math.min(32, parseInt($("c9-tile").value, 10) || 1));
+    var nt = Math.ceil(s.length / tile);
+    if (nt !== lastNt) { lastNt = nt; buildSkip(nt); }
+    msg.textContent = "";
+    var rescale = $("c9-rescale").checked;
+    var skip = []; for (var q = 0; q < nt; q++) skip.push(!!skipState[q]);
+    var r = onlineAttention(s, v, tile, { rescale: rescale, skip: skip });
+    var nv = naive(s, v, tile, skip);
+    var slider = $("c9-step");
+    slider.max = nt;
+    if (resetStep) slider.value = nt;
+    var step = Math.min(nt, parseInt(slider.value, 10) || 0);
+    $("c9-step-val").textContent = step; $("c9-step-max").textContent = nt;
+
+    var cur = step === 0 ? { m: -Infinity, l: 0, O: 0 } : { m: r.steps[step - 1].mNew, l: r.steps[step - 1].lNew, O: r.steps[step - 1].ONew };
+    $("c9-m").textContent = fmt(cur.m); $("c9-l").textContent = fmt(cur.l); $("c9-o").textContent = fmt(cur.O);
+    $("c9-out").textContent = fmt(r.out); $("c9-naive").textContent = fmt(nv.out);
+    var err = Math.abs(r.out - nv.out);
+    var errEl = $("c9-err"); errEl.textContent = err.toExponential(2); errEl.className = "stat-value " + (err < 1e-9 ? "good" : "bad");
+
+    // Bar chart
+    var n = s.length, W = 870, x0 = 20, pitch = W / n, bw = Math.min(40, pitch * 0.7);
+    var fin = s.filter(function (x) { return isFinite(x); });
+    var lo = Math.min(0, fin.length ? Math.min.apply(null, fin) : 0), hi = Math.max(0, fin.length ? Math.max.apply(null, fin) : 0);
+    if (hi - lo < 1e-9) hi = lo + 1;
+    var yv = function (x) { return 175 - (x - lo) / (hi - lo) * 130; };
+    var svg = "";
+    for (var j = 0; j < nt; j++) {
+      var a = j * tile, b = Math.min(n, a + tile);
+      svg += '<rect x="' + (x0 + a * pitch) + '" y="18" width="' + ((b - a) * pitch) + '" height="190" fill="' + COLORS[j % 8] + '" opacity="' + (skip[j] ? 0.05 : 0.09) + '"/>';
+      svg += '<text x="' + (x0 + a * pitch + 4) + '" y="14" fill="var(--muted)" font-size="11">tile ' + j + (skip[j] ? " (skip)" : j < step ? " ✓" : "") + '</text>';
+    }
+    svg += '<line x1="' + x0 + '" x2="' + (x0 + W) + '" y1="' + yv(0) + '" y2="' + yv(0) + '" stroke="var(--border)"/>';
+    for (var i = 0; i < n; i++) {
+      var tj = Math.floor(i / tile), x = x0 + i * pitch + (pitch - bw) / 2, done = tj < step && !skip[tj];
+      var col = skip[tj] ? "#64748b" : COLORS[tj % 8], op = skip[tj] ? 0.35 : (done ? 1 : 0.3);
+      if (s[i] === -Infinity) {
+        svg += '<text x="' + (x + bw / 2) + '" y="' + (yv(0) - 4) + '" fill="#be123c" font-size="12" font-weight="700" text-anchor="middle">−∞</text>';
+      } else {
+        var y1 = yv(Math.max(0, s[i])), y2 = yv(Math.min(0, s[i]));
+        svg += '<rect x="' + x + '" y="' + y1 + '" width="' + bw + '" height="' + Math.max(1.5, y2 - y1) + '" fill="' + col + '" opacity="' + (done ? 0.78 : op) + '"/>';
+        svg += '<text x="' + (x + bw / 2) + '" y="' + (s[i] >= 0 ? y1 - 3 : y2 + 11) + '" fill="currentColor" font-size="10" text-anchor="middle">' + fmt(s[i]) + '</text>';
+      }
+      svg += '<text x="' + (x + bw / 2) + '" y="222" fill="var(--muted)" font-size="10" text-anchor="middle">' + i + '</text>';
+    }
+    if (isFinite(cur.m) && step > 0) {
+      var xe = x0 + Math.min(n, step * tile) * pitch;
+      svg += '<line x1="' + x0 + '" x2="' + xe + '" y1="' + yv(cur.m) + '" y2="' + yv(cur.m) + '" stroke="#b45309" stroke-width="2" stroke-dasharray="6 4"/>';
+      svg += '<text x="' + (xe + 6) + '" y="' + (yv(cur.m) + 4) + '" fill="#b45309" font-size="11.5" font-weight="700">m=' + fmt(cur.m) + '</text>';
+    }
+    $("c9-svg").innerHTML = svg;
+
+    // Step table
+    var rows = "";
+    for (var t = 0; t < step; t++) {
+      var st = r.steps[t];
+      rows += "<tr><td>" + st.j + (st.skipped ? " (skip)" : "") + "</td><td>" + st.scores.map(fmt).join(", ") + "</td><td>" + (st.skipped ? "–" : fmt(st.tmax)) +
+        "</td><td>" + fmt(st.mOld) + " → " + fmt(st.mNew) + "</td><td>" + (st.skipped ? "–" : fmt(st.alpha)) + "</td><td>" + fmt(st.lNew) + "</td><td>" + fmt(st.ONew) + "</td></tr>";
+    }
+    $("c9-rows").innerHTML = rows || '<tr><td colspan="7">Move the slider to process one tile at a time.</td></tr>';
+
+    // Extra info: unsafe exp, recover P with L
+    var unsafe = 0, maskedS = s.map(function (x, i) { return skip[Math.floor(i / tile)] ? -Infinity : x; });
+    maskedS.forEach(function (x) { unsafe += x === -Infinity ? 0 : Math.exp(x); });
+    var extra = "Sum of e^s without subtracting the max = " + fmt(unsafe) + (isFinite(unsafe) ? "" : " → overflow (∞): why we subtract the max") + ". ";
+    if (r.l > 0) {
+      var L = r.m + Math.log(r.l), md = 0;
+      for (var k2 = 0; k2 < n; k2++) { var pr = maskedS[k2] === -Infinity ? 0 : Math.exp(maskedS[k2] - L); md = Math.max(md, Math.abs(pr - nv.probs[k2])); }
+      extra += "L = m + ln l = " + fmt(L) + ", max|exp(s−L) − softmax| = " + md.toExponential(2) + " (how backward recomputes P).";
+    } else {
+      extra += "All scores are masked, so l = 0. The m_safe rule gives output 0 with no NaN (convention).";
+    }
+    if (!rescale) extra += " Note: this is the wrong variant with alpha fixed at 1. If the max changes between tiles, the error appears.";
+    $("c9-extra").textContent = extra;
+  }
+
+  function applyPreset(name) {
+    var p = PRESETS[name];
+    $("c9-scores").value = p.s; $("c9-vals").value = p.v; $("c9-tile").value = p.tile;
+    skipState = p.skip.slice(); lastNt = -1; $("c9-rescale").checked = true;
+  }
+
+  $("c9-preset").addEventListener("change", function () { applyPreset(this.value); render(true); });
+  ["c9-scores", "c9-vals", "c9-tile"].forEach(function (id) {
+    $(id).addEventListener("input", function () { if (id === "c9-tile") lastNt = -1; render(true); });
+  });
+  $("c9-rescale").addEventListener("change", function () { render(false); });
+  $("c9-step").addEventListener("input", function () { render(false); });
+  applyPreset("two"); render(true);
+})();
+
+</script>
+</body>
+</html>

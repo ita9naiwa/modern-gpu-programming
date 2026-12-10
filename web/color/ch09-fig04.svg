@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 176" role="img" aria-label="TMEM column map of one SM (allocated by 1 CTA) in FlashAttention-4 forward at d = 128: S0 cols 0-127, S1 cols 128-255, O0 cols 256-383, O1 cols 384-511, with BF16 P0 at cols 64-127 and P1 at cols 192-255" style="background:#ffffff;color:#111827;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <rect width="780" height="176" fill="#ffffff"/>
+  <text x="20" y="22" fill="#111827" font-size="12" font-weight="700">FlashAttention-4 TMEM map (d = 128): 512 cols × 128 lanes × 4 B = 256 KiB/SM (allocated by 1 CTA)</text>
+
+  <!-- Four 128-column FP32 tiles (64 KiB each = 256 KiB/SM total) -->
+  <rect x="20" y="36" width="184" height="46" rx="5" fill="#dbeafe" stroke="#1e40af" stroke-width="1.4"/>
+  <text x="112" y="56" font-size="12" font-weight="700" text-anchor="middle" fill="#1e40af">S0 (FP32, 64 KiB)</text>
+  <text x="112" y="73" font-size="11" text-anchor="middle" fill="#111827">cols 0–127</text>
+
+  <rect x="204" y="36" width="184" height="46" rx="5" fill="#dbeafe" stroke="#1e40af" stroke-width="1.4"/>
+  <text x="296" y="56" font-size="12" font-weight="700" text-anchor="middle" fill="#1e40af">S1 (FP32, 64 KiB)</text>
+  <text x="296" y="73" font-size="11" text-anchor="middle" fill="#111827">cols 128–255</text>
+
+  <rect x="388" y="36" width="184" height="46" rx="5" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+  <text x="480" y="56" font-size="12" font-weight="700" text-anchor="middle" fill="#15803d">O0 (FP32, 64 KiB)</text>
+  <text x="480" y="73" font-size="11" text-anchor="middle" fill="#111827">cols 256–383</text>
+
+  <rect x="572" y="36" width="184" height="46" rx="5" fill="#dcfce7" stroke="#15803d" stroke-width="1.4"/>
+  <text x="664" y="56" font-size="12" font-weight="700" text-anchor="middle" fill="#15803d">O1 (FP32, 64 KiB)</text>
+  <text x="664" y="73" font-size="11" text-anchor="middle" fill="#111827">cols 384–511</text>
+
+  <!-- Aliased BF16 P tiles over the right half of S0 and S1 (32 KiB = 64 cols each, 0 extra TMEM) -->
+  <rect x="112" y="90" width="92" height="38" rx="5" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/>
+  <text x="158" y="106" font-size="11" font-weight="700" text-anchor="middle" fill="#b45309">P0 (BF16)</text>
+  <text x="158" y="121" font-size="10.5" text-anchor="middle" fill="#111827">cols 64–127</text>
+
+  <rect x="296" y="90" width="92" height="38" rx="5" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/>
+  <text x="342" y="106" font-size="11" font-weight="700" text-anchor="middle" fill="#b45309">P1 (BF16)</text>
+  <text x="342" y="121" font-size="10.5" text-anchor="middle" fill="#111827">cols 192–255</text>
+
+  <text x="402" y="114" fill="#4b5563" font-size="11">← BF16 P aliases right half of S in place (0 extra TMEM cols)</text>
+
+  <!-- Axis ticks -->
+  <line x1="20" y1="142" x2="756" y2="142" stroke="#cbd5e1" stroke-width="1.2"/>
+  <g font-size="10.5" fill="#4b5563" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">
+    <text x="20" y="158">col 0</text>
+    <text x="112" y="158" text-anchor="middle">64</text>
+    <text x="204" y="158" text-anchor="middle">128</text>
+    <text x="296" y="158" text-anchor="middle">192</text>
+    <text x="388" y="158" text-anchor="middle">256</text>
+    <text x="572" y="158" text-anchor="middle">384</text>
+    <text x="756" y="158" text-anchor="end">col 511</text>
+  </g>
+</svg>

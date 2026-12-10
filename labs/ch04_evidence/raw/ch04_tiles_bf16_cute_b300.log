@@ -1,0 +1,19 @@
+=== Practice ch04:p01 Dynamic SMEM Limit Check (CuTe Python SmemAllocator) ===
+[device] NVIDIA B300 SXM6 PC  smem/SM = 233472 B  smem/block (opt-in max) = 232448 B
+[launch] SmemAllocator dynamic_smem = 245760 B -> FAILED (CompilerDiagnosticError: error: compiler pass failed)
+[launch] SmemAllocator dynamic_smem = 232448 B -> launch OK (out[0]=3.0)
+[launch] SmemAllocator dynamic_smem = 196608 B -> launch OK (out[0]=3.0)
+
+=== CuTe Python BF16-Storage Tile Proxy (M=N=K=2048, 11 trials x 5 calls) ===
+  T1 (128,128,16,8,8)   : numRegs=128, threads/CTA=256, grid= 256 CTAs, median=  553.1 us [  552.2,   586.3],  31.06 TFLOP/s, max|err|=0.00e+00 PASS
+  T2 (64,256,16,8,8)    : numRegs=128, threads/CTA=256, grid= 256 CTAs, median=  513.1 us [  511.3,   518.2],  33.48 TFLOP/s, max|err|=0.00e+00 PASS
+  T3 (128,64,16,8,8)    : numRegs=168, threads/CTA=128, grid= 512 CTAs, median=  748.1 us [  747.4,   754.4],  22.97 TFLOP/s, max|err|=0.00e+00 PASS
+  T4 (64,64,16,4,4)     : numRegs= 64, threads/CTA=256, grid=1024 CTAs, median=  678.4 us [  677.0,   681.6],  25.32 TFLOP/s, max|err|=0.00e+00 PASS
+
+=== CuTe Python BF16-Storage Tile Proxy (M=N=K=4096, 11 trials x 5 calls) ===
+  T1 (128,128,16,8,8)   : numRegs=128, threads/CTA=256, grid=1024 CTAs, median= 3798.6 us [ 3794.3,  3815.4],  36.18 TFLOP/s, max|err|=0.00e+00 PASS
+  T2 (64,256,16,8,8)    : numRegs=128, threads/CTA=256, grid=1024 CTAs, median= 3893.6 us [ 3888.7,  3896.2],  35.30 TFLOP/s, max|err|=0.00e+00 PASS
+  T3 (128,64,16,8,8)    : numRegs=168, threads/CTA=128, grid=2048 CTAs, median= 5242.3 us [ 5172.6,  5302.0],  26.22 TFLOP/s, max|err|=0.00e+00 PASS
+  T4 (64,64,16,4,4)     : numRegs= 64, threads/CTA=256, grid=4096 CTAs, median= 5198.1 us [ 5194.9,  5206.9],  26.44 TFLOP/s, max|err|=0.00e+00 PASS
+
+ALL CH04 TILE & SMEM CHECKS PASSED

@@ -1,0 +1,8 @@
+$ $T/v/bin/python tools/runwithdump.py k3_gemm_cutile kernels/k3_gemm_official_driver.py cutile
+runwithdump: cuda.core not patched: TypeError("cannot set 'compile' attribute of immutable type 'cuda.core._program.Program'")
+k3_gemm_cutile: M=N=K=4096 torch.bfloat16 (inputs randn), FLOP = 2MNK = 137.4 GFLOP, minimum traffic 100.7 MB -> arithmetic intensity 1365 FLOP/B
+check vs float64 matmul: max abs 9.981e-01, rel(max|ref|) 2.630e-03
+time: median 100.582 us [min 100.328, max 100.786] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1366.4 TFLOP/s (median), 1363.7..1369.9 TFLOP/s (min..max time)
+torch.matmul (cuBLAS) same shape: median 80.894 us [min 80.581, max 81.037] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised)  -> 1699.0 TFLOP/s; this kernel = 80 % of torch.matmul
+runwithdump tilelang: ['sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k3_gemm_cutile.cubin']
+[exit=0]

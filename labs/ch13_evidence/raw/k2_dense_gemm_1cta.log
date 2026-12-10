@@ -1,0 +1,47 @@
+$ (cd out/dump/k2_dense_gemm_1cta; CUTE_DSL_DUMP_DIR=. ~/scratch/gpu-bible-t114.eXY8AP/venv/bin/python ~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py --ab_dtype Float16 --c_dtype Float16 --acc_dtype Float32 --mma_tiler_mn 128,128 --cluster_shape_mn 1,1 --mnkl 4096,4096,4096,1 --warmup_iterations 10 --iterations 50 --use_tma_store)
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1127: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  c_layout: utils.LayoutEnum,
+Running Blackwell Dense GEMM test with:
+mnkl: (4096, 4096, 4096, 1)
+AB dtype: Float16, C dtype: Float16, Acc dtype: Float32
+Matrix majors - A: k, B: k, C: n
+Mma Tiler (M, N): (128, 128), Cluster Shape (M, N): (1, 1)
+2CTA MMA instructions: False
+Use TMA Store: True
+Tolerance: 0.1
+Warmup iterations: 10
+Iterations: 50
+Skip reference checking: False
+Use cold L2: False
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1472: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_a = utils.LayoutEnum.from_tensor(a).is_m_major_a()
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1473: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_n_major_b = utils.LayoutEnum.from_tensor(b).is_n_major_b()
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1474: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  is_m_major_c = utils.LayoutEnum.from_tensor(c).is_m_major_c()
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:356: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.a_major_mode = utils.LayoutEnum.from_tensor(a).mma_major_mode()
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:357: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.b_major_mode = utils.LayoutEnum.from_tensor(b).mma_major_mode()
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:358: DSLDeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+  self.c_layout = utils.LayoutEnum.from_tensor(c)
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:232: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:278: DSLDeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+  self.smem_capacity = utils.get_smem_capacity_in_bytes()
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1266: DSLDeprecationWarning: cutlass.utils.tmem_allocator.get_num_tmem_alloc_cols is deprecated; use cutlass.memory.get_num_tmem_alloc_cols instead. It will be removed in a future release.
+  return utils.get_num_tmem_alloc_cols(tCtAcc_fake)
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:367: DSLDeprecationWarning: make_trivial_tiled_mma with ab_dtype is deprecated, use the overload with separate a_dtype and b_dtype instead
+  tiled_mma = sm100_utils.make_trivial_tiled_mma(
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:523: DSLDeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+  smem = utils.SmemAllocator()
+~/scratch/gpu-bible-t114.eXY8AP/venv/lib/python3.13/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/pipeline/helpers.py:714: UserWarning: NamedBarrier ID 0 is used by sync_threads, avoid using.
+  warnings.warn("NamedBarrier ID 0 is used by sync_threads, avoid using.")
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:566: DSLDeprecationWarning: cutlass.utils.tmem_allocator.TmemAllocator is deprecated; use cutlass.memory.TmemAllocator instead. It will be removed in a future release.
+  tmem = utils.TmemAllocator(
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1690: DSLDeprecationWarning: cute.testing.benchmark is deprecated, use cutlass.testing.benchmark instead
+  exec_time = testing.benchmark(
+~/scratch/gpu-bible-t114.eXY8AP/cutlass/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py:1677: DSLDeprecationWarning: cute.testing.JitArguments is deprecated, use cutlass.testing.JitArguments instead
+  return testing.JitArguments(a_tensor, b_tensor, c_tensor, current_stream)
+PASS
+[exit=0]

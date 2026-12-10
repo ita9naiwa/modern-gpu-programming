@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nsight Compute Bottleneck &amp; Warp Stall Triage · Determinism Lab</title>
+<link rel="stylesheet" href="book.css">
+</head>
+<body>
+<div id="ch11-fig04"><div class="lab-box">
+        <div class="lab-header"><span class="lab-title">Nsight Compute Bottleneck &amp; Warp Stall Triage · Determinism Lab</span></div>
+
+        <div class="lab-sub">(A) ncu triage: enter the metrics to get a diagnosis</div>
+        <div class="lab-controls">
+          <button type="button" class="lab-btn" data-t-preset="A">A: elementwise copy</button>
+          <button type="button" class="lab-btn" data-t-preset="B">B latency-bound</button>
+          <button type="button" class="lab-btn" data-t-preset="C">C very short kernel</button>
+          <button type="button" class="lab-btn" data-t-preset="D">D poor coalescing</button>
+          <button type="button" class="lab-btn" data-t-preset="E">E compute-bound</button>
+        </div>
+        <div class="mini-note" id="t-note"></div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="t-sm">SM throughput (% of peak)</label><input class="lab-input" type="number" id="t-sm" value="35" min="0" max="100"></div>
+          <div class="control-group"><label for="t-dram">DRAM throughput (% of peak)</label><input class="lab-input" type="number" id="t-dram" value="30" min="0" max="100"></div>
+          <div class="control-group"><label for="t-dur">duration (µs)</label><input class="lab-input" type="number" id="t-dur" value="900" min="0" step="0.1"></div>
+          <div class="control-group"><label for="t-sec">sectors/request (for a 4 B load, the theoretical minimum is 4, the element size in B)</label><input class="lab-input" type="number" id="t-sec" value="4" min="1" step="0.5"></div>
+          <div class="control-group"><label for="t-ach">achieved occupancy (%)</label><input class="lab-input" type="number" id="t-ach" value="20" min="0" max="100"></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="o-thr">threads/CTA</label><input class="lab-input" type="number" id="o-thr" value="256" min="32" max="1024" step="32"></div>
+          <div class="control-group"><label for="o-regs">registers/thread</label><input class="lab-input" type="number" id="o-regs" value="128" min="16" max="255"></div>
+          <div class="control-group"><label for="o-smem">smem/CTA (KiB)</label><input class="lab-input" type="number" id="o-smem" value="48" min="0" max="227"></div>
+        </div>
+        <div class="lab-sub">Warp stall shares (arbitrary units, not required to add up to 100)</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="s-long_scoreboard"><code>long_scoreboard</code></label><input class="lab-input" type="range" id="s-long_scoreboard" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-short_scoreboard"><code>short_scoreboard</code></label><input class="lab-input" type="range" id="s-short_scoreboard" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-barrier"><code>barrier</code></label><input class="lab-input" type="range" id="s-barrier" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-mio_throttle"><code>mio_throttle</code></label><input class="lab-input" type="range" id="s-mio_throttle" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-lg_throttle"><code>lg_throttle</code></label><input class="lab-input" type="range" id="s-lg_throttle" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-math_pipe_throttle"><code>math_pipe_throttle</code></label><input class="lab-input" type="range" id="s-math_pipe_throttle" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-wait"><code>wait</code></label><input class="lab-input" type="range" id="s-wait" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-no_instructions"><code>no_instructions</code></label><input class="lab-input" type="range" id="s-no_instructions" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-branch_resolving"><code>branch_resolving</code></label><input class="lab-input" type="range" id="s-branch_resolving" min="0" max="100" value="0"></div>
+          <div class="control-group"><label for="s-not_selected"><code>not_selected</code></label><input class="lab-input" type="range" id="s-not_selected" min="0" max="100" value="0"></div>
+        </div>
+        <div class="two-col">
+          <div id="d-plane"></div>
+          <div>
+            <div id="d-stalls"></div>
+            <div class="lab-grid" style="margin-top:12px;">
+              <div class="stat-card"><div class="stat-value" id="d-kind">–</div><div class="stat-label">verdict</div></div>
+              <div class="stat-card"><div class="stat-value" id="d-top" style="font-size:15px;">–</div><div class="stat-label">top stall (not_selected excluded)</div></div>
+              <div class="stat-card"><div class="stat-value" id="d-eff">–</div><div class="stat-label">sector efficiency (%, 4 B load basis) = 4 / sectors</div></div>
+              <div class="stat-card"><div class="stat-value" id="o-occ">–</div><div class="stat-label">theoretical occupancy (%, B300 SM model)</div></div>
+              <div class="stat-card"><div class="stat-value" id="o-blocks">–</div><div class="stat-label">CTAs/SM</div></div>
+              <div class="stat-card"><div class="stat-value" id="o-limiter">–</div><div class="stat-label">limiter</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="stat-card"><div class="stat-value" id="d-fix" style="font-size:15px;font-family:var(--font-mono);">–</div><div class="stat-label">fix key (same as the exercise solution)</div></div>
+        <div id="d-report"></div>
+
+        <div class="lab-sub">(B) Coalescing and bank conflict calculator</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="c-stride">stride (elements per lane)</label><input class="lab-input" type="number" id="c-stride" value="2" min="1" max="64"></div>
+          <div class="control-group"><label for="c-elem">element size (B/element)</label><select class="lab-select" id="c-elem"><option value="4" selected>4 (FP32, 4 B)</option><option value="8">8 (2×FP32, 8 B)</option><option value="16">16 (4×FP32, 16 B)</option></select></div>
+        </div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="c-sec">–</div><div class="stat-label">sectors/request</div></div>
+          <div class="stat-card"><div class="stat-value" id="c-ideal">–</div><div class="stat-label">theoretical minimum (sectors/request)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c-eff">–</div><div class="stat-label">bandwidth efficiency (%)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c-moved" style="font-size:15px;">–</div><div class="stat-label">bytes moved / useful bytes (B/warp)</div></div>
+          <div class="stat-card"><div class="stat-value" id="c-bank">–</div><div class="stat-label">smem conflict (4 B: gcd(stride, 32), 8 and 16 B: phase rule)</div></div>
+        </div>
+
+        <div class="lab-sub">(C) Numeric error bounds &amp; determinism</div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="n-dtype">dtype</label>
+            <select class="lab-select" id="n-dtype"><option value="fp32" selected>FP32</option><option value="fp16">FP16</option><option value="bf16">BF16</option><option value="fp8_e4m3">FP8 E4M3</option><option value="fp8_e5m2">FP8 E5M2</option></select></div>
+          <div class="control-group"><label for="n-n">number of additions n</label><input class="lab-input" type="number" id="n-n" value="1000000" min="2" step="1000"></div>
+        </div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="n-eps">–</div><div class="stat-label">ε (gap near 1.0)</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-worst">–</div><div class="stat-label">worst-case absolute error factor (n−1)·u</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-typ">–</div><div class="stat-label">typical error factor √n·u</div></div>
+          <div class="stat-card"><div class="stat-value" id="n-pair">–</div><div class="stat-label">pairwise error factor ⌈log₂n⌉·u</div></div>
+        </div>
+        <div class="lab-controls">
+          <div class="control-group"><label for="e-n">array size (elements)</label><input class="lab-input" type="number" id="e-n" value="20000" min="10" max="200000" step="1000"></div>
+          <div class="control-group"><label for="e-trials">random-order trials</label><input class="lab-input" type="number" id="e-trials" value="30" min="2" max="200"></div>
+          <div class="control-group"><label for="e-seed">seed</label><input class="lab-input" type="number" id="e-seed" value="0" min="0"></div>
+          <div class="control-group"><label>&nbsp;</label><button type="button" class="lab-btn lab-btn-primary" id="e-run">Run experiment</button></div>
+        </div>
+        <div class="lab-grid">
+          <div class="stat-card"><div class="stat-value" id="e-distinct">–</div><div class="stat-label">distinct results (count)</div></div>
+          <div class="stat-card"><div class="stat-value" id="e-ulp">–</div><div class="stat-label">maximum distance between results (ULP)</div></div>
+          <div class="stat-card"><div class="stat-value" id="e-rel">–</div><div class="stat-label">maximum relative error, sequential sum (random order)</div></div>
+          <div class="stat-card"><div class="stat-value" id="e-tree" style="font-size:15px;">–</div><div class="stat-label">fixed-tree sum reproducibility</div></div>
+          <div class="stat-card"><div class="stat-value" id="e-treerel">–</div><div class="stat-label">tree sum relative error</div></div>
+        </div>
+        <p class="mini-note" id="e-verdict">Press Run experiment to see the results.</p>
+      </div></div>
+<script src="book.js"></script>
+<script>
+
+(function () {
+  // ======================= Pure logic (same rules as the chapter text and the exercise solution) =======================
+  // The thresholds (40, 60, 4.5, 10 µs) are adjustable rules of thumb. ncu does not set them.
+  const TH = { low: 40, high: 60, sectorsBad: 4.5, shortUs: 10 };
+  const SM = { regs: 65536, smemBytes: 233472, threads: 2048, blocks: 32, warps: 64, reserved: 1024 };   // B300 SM (MEASURED per-SM values: 65536 regs, 228 KiB SMEM, 2048 threads, 32 CTAs, 64 warps; 1 KiB reserved per CTA)
+
+  function classifyBound(sm, dram) {                // The rules apply in this order
+    if (sm < TH.low && dram < TH.low) return "latency-bound";
+    if (dram >= TH.high && dram > sm) return "memory-bound";
+    if (sm >= TH.high && sm >= dram) return "compute-bound";
+    return "balanced";
+  }
+  const STALLS = {   // Names are the Nsight Compute 'Warp State' stall reasons. The fix keys match the exercise solution.
+    long_scoreboard: { fix: "prefetch_cp_async_or_improve_locality", desc: "waiting for a result from L1TEX (global or local memory)", todo: "prefetch with cp.async or TMA, reuse data (tiling), check coalescing, raise request parallelism (vector loads and ILP)" },
+    short_scoreboard: { fix: "reduce_smem_sfu_dependency", desc: "waiting for a MIO operation (shared memory or a special math function)", todo: "check bank conflicts, cut the number of shared memory accesses, break dependencies with ILP" },
+    barrier: { fix: "fix_sync_imbalance_or_use_warp_specialization", desc: "waiting at cute.arch.sync_threads() (bar.sync) for the other warps in the CTA", todo: "remove the work imbalance between warps, cut the number of barriers, or use producer/consumer warp specialization" },
+    mio_throttle: { fix: "reduce_smem_instructions_vectorize", desc: "the MIO instruction queue is full (too many shared memory or special instructions)", todo: "vectorize shared memory accesses (LDS.128), cut the instruction count" },
+    lg_throttle: { fix: "vectorize_global_loads", desc: "the local or global memory instruction queue is full", todo: "widen loads and stores (16 B CopyUniversalOp / TiledCopy), remove local memory (spills)" },
+    math_pipe_throttle: { fix: "use_tensor_cores_or_lower_precision", desc: "the math pipe is saturated (compute-bound)", todo: "use Tensor Cores, lower precision (BF16 or FP8), remove unneeded math" },
+    wait: { fix: "increase_ilp", desc: "waiting for a fixed-latency dependency", todo: "add independent instructions (ILP), unroll loops" },
+    no_instructions: { fix: "check_icache_branching", desc: "waiting to fetch instructions or an instruction cache miss (a very short kernel, or a jump over a large code block)", todo: "reduce excessive unrolling and code size, merge very short kernels or enlarge the grid" },
+    branch_resolving: { fix: "reduce_divergence_simplify_branches", desc: "waiting for a branch target address to be computed", todo: "reduce divergence inside a warp, turn branches into predicates" },
+    not_selected: { fix: "none_issue_slots_busy", desc: "the warp is ready to issue, but the scheduler picked another warp (a healthy sign)", todo: "no action needed: the issue slots are already busy" }
+  };
+  function topStall(stalls) {                       // selected and not_selected are not bottleneck candidates
+    let best = null, bv = 0;                          // A zero value is not a cause. With no positive candidate, the result is null and triage returns 'unknown'.
+    Object.keys(stalls).forEach(function (k) { if (k !== "selected" && k !== "not_selected" && stalls[k] > bv) { best = k; bv = stalls[k]; } });
+    return best ? { reason: best, value: bv, fix: (STALLS[best] || {}).fix || "unknown" } : null;
+  }
+  function triage(t) {                              // → {kind, fix}
+    if (t.duration_us < TH.shortUs && t.sm_pct < TH.low && t.dram_pct < TH.low) return { kind: "launch-bound", fix: "fuse_kernels_or_cuda_graph" };
+    const kind = classifyBound(t.sm_pct, t.dram_pct);
+    if (kind === "memory-bound") return { kind: kind, fix: t.sectors_per_request > TH.sectorsBad ? "fix_coalescing" : "reduce_bytes_fuse_or_compress" };
+    const top = topStall(t.stalls);
+    return { kind: kind, fix: top ? top.fix : "unknown" };
+  }
+  const FIXES = {
+    fuse_kernels_or_cuda_graph: { cause: "The kernel is so short that launch and sync overhead can set the run time.", next: ["In the nsys timeline, count the gaps between kernels and the number of launches", "Fuse adjacent operators into one @cute.kernel or group the launches with torch.cuda.CUDAGraph (Chapter 10)", "After fusing, measure again with the same method"] },
+    fix_coalescing: { cause: "The addresses of one warp are scattered, so the warp fetches more 32 B sectors than it needs (sectors per request is above the ideal value of 4).", next: ["Remap the index so adjacent lanes read adjacent addresses (tidx = cute.arch.thread_idx()[0] maps to the stride-1 axis)", "Convert AoS to SoA layout and use 128-bit TiledCopy vector loads", "Measure again and check that sectors per request drops to 4"] },
+    reduce_bytes_fuse_or_compress: { cause: "DRAM bandwidth is saturated and the address pattern is normal: the bytes moved set the run time.", next: ["Fuse intermediate tensors to remove HBM round trips", "Reduce the bytes with lower precision or compression", "Compute the byte ratio first: it predicts the speedup"] },
+    prefetch_cp_async_or_improve_locality: { cause: "Stalls waiting for L1TEX (global memory) results are the top stall.", next: ["Check occupancy and its limiter (registers or SMEM)", "Issue loads early with cp.async or TMA pipelining", "Raise per-thread loads in flight and vector width (16 B CopyUniversalOp) to satisfy Little's law"] },
+    use_tensor_cores_or_lower_precision: { cause: "Stalls on the math pipe are the top stall.", next: ["Check in the SASS that the Tensor Core path is used", "Consider BF16 or FP8 and verify the accuracy", "Remove unneeded math and recomputation"] },
+    reduce_smem_sfu_dependency: { cause: "Waiting for shared memory or special function results takes a large share.", next: ["Count and measure bank conflicts (the gcd rule)", "Compose cute.make_swizzle(B, M, S) onto the SMEM layout (Chapter 6)", "Hide the wait with ILP"] },
+    fix_sync_imbalance_or_use_warp_specialization: { cause: "Waiting at barriers takes a large share: the work is uneven between warps, or the barriers are too frequent.", next: ["Even out the work per warp", "Cut the number and scope of cute.arch.sync_threads() barriers", "Use producer and consumer warp specialization"] },
+    reduce_smem_instructions_vectorize: { cause: "The MIO queue is full: there are too many shared memory instructions.", next: ["Use vector accesses such as LDS.128", "Review the structure that reuses shared memory"] },
+    vectorize_global_loads: { cause: "The LSU queue is full: global loads and stores are split into too many small instructions.", next: ["Vectorize to 128-bit (16 B) CopyUniversalOp / TiledCopy", "Remove local memory use (spills, LDL and STL in the SASS)"] },
+    increase_ilp: { cause: "Waiting on fixed-latency dependencies: too few independent instructions.", next: ["Unroll loops and add independent accumulators", "Raise occupancy to hide the wait with other warps"] },
+    check_icache_branching: { cause: "Delay in fetching instructions.", next: ["Check for excessive unrolling", "Simplify the branch structure"] },
+    reduce_divergence_simplify_branches: { cause: "Delay in resolving branches, or divergence.", next: ["Make branches uniform across each warp", "Use predicates for short branches"] },
+    none_issue_slots_busy: { cause: "Not a stall: the issue slots are busy.", next: ["Look at the other stall entries"] },
+    unknown: { cause: "The input does not show a bottleneck stall.", next: ["Start by collecting the Warp State section"] }
+  };
+  function occupancyLimiter(threads, regs, smemBytes) {      // Simple model from ch01 and the exercise (register allocation granularity is ignored)
+    const limits = { registers: Math.floor(SM.regs / (regs * threads)), smem: smemBytes ? Math.floor(SM.smemBytes / (smemBytes + SM.reserved)) : SM.blocks,
+                     threads: Math.floor(SM.threads / threads), blocks: SM.blocks };
+    let name = "blocks", b = Infinity;
+    Object.keys(limits).forEach(function (k) { if (limits[k] < b) { b = limits[k]; name = k; } });
+    const warps = b * Math.ceil(threads / 32);
+    return { blocks: b, limiter: name, occupancy: Math.min(warps, SM.warps) / SM.warps, limits: limits };
+  }
+  // Number of distinct 32 B sectors that a warp touches when it reads a[tid*stride] (= ncu sectors per request). The ideal value is warp·elem/32.
+  function sectorsPerRequest(stride, elemBytes) {
+    const seen = {}; let n = 0;
+    for (let t = 0; t < 32; t++) { const s = Math.floor(t * stride * elemBytes / 32); if (!seen[s]) { seen[s] = 1; n++; } }
+    return n;
+  }
+  function sectorEfficiency(stride, elemBytes) { const ideal = 32 * elemBytes / 32; return ideal / sectorsPerRequest(stride, elemBytes); }
+  function gcd(a, b) { while (b) { const t = a % b; a = b; b = t; } return a; }
+  function bankConflictWays(strideWords) { return gcd(strideWords, 32); }       // Rule for 4 B elements only (stride 0 is a broadcast, so 1-way)
+  // Phase rule by element size: 4 B → 32 lanes, 8 B → 16 lanes, 16 B → 8 lanes form one phase. Within a phase, the largest count of distinct 4 B words that share one bank.
+  function bankWaysPhase(stride, elemBytes) {
+    const lanes = 128 / elemBytes, wordsPer = elemBytes / 4, perBank = {}; let ways = 1;
+    for (let t = 0; t < lanes; t++) for (let k = 0; k < wordsPer; k++) {
+      const w = t * stride * wordsPer + k, b = w % 32; perBank[b] = perBank[b] || {}; perBank[b][w] = 1; ways = Math.max(ways, Object.keys(perBank[b]).length);
+    }
+    return ways;
+  }
+
+  // ---------- Numerics and determinism ----------
+  const EPS = { fp32: Math.pow(2, -23), fp16: Math.pow(2, -10), bf16: Math.pow(2, -7), fp8_e4m3: Math.pow(2, -3), fp8_e5m2: Math.pow(2, -2) };   // Gap at 1.0 (set by the number of mantissa bits)
+  function errorBounds(dtype, n) {                 // u = eps/2 (round to nearest). First-order estimates: sequential sum worst case (n−1)u, random error √n·u, pairwise sum ⌈log2 n⌉·u. They assume (n−1)u is small and the condition number is near 1.
+    const u = EPS[dtype] / 2;
+    return { u: u, worst: (n - 1) * u, typical: Math.sqrt(n) * u, pairwise: Math.ceil(Math.log2(n)) * u };
+  }
+  const f32 = Math.fround;
+  function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function makeData(n, seed) {                     // Same shape as the exercise data: normal values times log-spaced magnitudes (1e-3..1e3), rounded to float32
+    const r = mulberry32(seed), x = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const g = Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r()); x[i] = f32(g * Math.pow(10, -3 + 6 * (n > 1 ? i / (n - 1) : 0))); }
+    return x;
+  }
+  function seqSumF32(x, order) { let s = 0; for (let i = 0; i < x.length; i++) s = f32(s + x[order ? order[i] : i]); return s; }     // float32 accumulation (imitates the arrival order of cute.arch.atomic_add)
+  function treeSumF32(x) { let v = Float32Array.from(x); while (v.length > 1) { const m = Math.ceil(v.length / 2), w = new Float32Array(m); for (let i = 0; i < m; i++) w[i] = f32(v[2 * i] + (2 * i + 1 < v.length ? v[2 * i + 1] : 0)); v = w; } return v[0]; }
+  function exactSum(x) { let s = 0; for (let i = 0; i < x.length; i++) s += x[i]; return s; }       // float64 accumulation = effectively the reference value for float32 input
+  function bitsOf(v) { const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, v); return b.getInt32(0); }
+  function ulpDiff(a, b) {                          // Integer distance within the same sign region (order-preserving mapping)
+    function key(v) { const i = bitsOf(v); return i < 0 ? -(i & 0x7fffffff) : i; }
+    return Math.abs(key(a) - key(b));
+  }
+  function shuffled(n, rnd) { const p = new Uint32Array(n); for (let i = 0; i < n; i++) p[i] = i; for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = p[i]; p[i] = p[j]; p[j] = t; } return p; }
+  function determinismExperiment(n, trials, seed) {
+    const x = makeData(n, seed), rnd = mulberry32(seed + 1), seen = {}; let lo = Infinity, hi = -Infinity;
+    for (let t = 0; t < trials; t++) { const s = seqSumF32(x, shuffled(n, rnd)); seen[bitsOf(s)] = s; lo = Math.min(lo, s); hi = Math.max(hi, s); }
+    const exact = exactSum(x), tree1 = treeSumF32(x), tree2 = treeSumF32(x);
+    const vals = Object.keys(seen).map(function (k) { return seen[k]; });
+    let maxUlp = 0; vals.forEach(function (a) { vals.forEach(function (b) { maxUlp = Math.max(maxUlp, ulpDiff(a, b)); }); });
+    const denom = Math.abs(exact) || 1;
+    return { distinct: vals.length, maxUlp: maxUlp, spread: hi - lo, exact: exact, relErrSeq: Math.max.apply(null, vals.map(function (v) { return Math.abs(v - exact) / denom; })),
+             relErrTree: Math.abs(tree1 - exact) / denom, treeSame: bitsOf(tree1) === bitsOf(tree2), tree: tree1 };
+  }
+  function diagnose(inp) {
+    const r = triage({ sm_pct: inp.sm, dram_pct: inp.dram, duration_us: inp.dur, sectors_per_request: inp.sectors, stalls: inp.stalls });
+    const top = topStall(inp.stalls), f = FIXES[r.fix] || FIXES.unknown, notes = [];
+    if (inp.achOcc !== undefined && inp.thOcc !== undefined && inp.thOcc > 0 && inp.achOcc < 0.5 * inp.thOcc) notes.push("Achieved occupancy is below half of the theoretical value. Suspect a tail effect (too few CTAs) or uneven work between CTAs.");
+    if (inp.thOcc !== undefined && inp.thOcc <= 0.25 && r.kind === "latency-bound") notes.push("Theoretical occupancy is low (25 % or less). Reduce the limiting resource (registers or SMEM) first.");
+    const KIND = { "compute-bound": "SM throughput is high, so compute is close to saturated.", "latency-bound": "Both values are low, so the limit is latency.", "memory-bound": "DRAM bandwidth is close to saturated.",
+                   "launch-bound": "The kernel is very short, so launch overhead can set the run time. Confirm it with a timeline gap or an eager-versus-graph run.", "balanced": "Neither SM nor DRAM clearly dominates." };
+    return { kind: r.kind, fix: r.fix, top: top, cause: (KIND[r.kind] ? KIND[r.kind] + " " : "") + f.cause, next: f.next, notes: notes };
+  }
+
+  const API = { TH: TH, classifyBound: classifyBound, STALLS: STALLS, topStall: topStall, triage: triage, FIXES: FIXES, occupancyLimiter: occupancyLimiter, sectorsPerRequest: sectorsPerRequest, sectorEfficiency: sectorEfficiency, bankConflictWays: bankConflictWays, bankWaysPhase: bankWaysPhase,
+                EPS: EPS, errorBounds: errorBounds, makeData: makeData, seqSumF32: seqSumF32, treeSumF32: treeSumF32, exactSum: exactSum, bitsOf: bitsOf, ulpDiff: ulpDiff, determinismExperiment: determinismExperiment, diagnose: diagnose };
+  if (typeof document === "undefined") { if (typeof module !== "undefined") module.exports = API; return; }
+
+  // ======================= UI =======================
+  const $ = function (id) { return document.getElementById(id); };
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  const STALL_IDS = ["long_scoreboard", "short_scoreboard", "barrier", "mio_throttle", "lg_throttle", "math_pipe_throttle", "wait", "no_instructions", "branch_resolving", "not_selected"];
+  const PRESETS = {
+    A: { sm: 8, dram: 91, dur: 420, sec: 4, stalls: { long_scoreboard: 70, not_selected: 10, wait: 10, lg_throttle: 10 }, note: "A: elementwise copy. DRAM is saturated and the address pattern is normal, so the bytes moved must shrink." },
+    B: { sm: 35, dram: 30, dur: 900, sec: 4, stalls: { long_scoreboard: 55, barrier: 20, short_scoreboard: 10, not_selected: 12, wait: 3 }, note: "B: latency-bound. Both values are below 40 %, and long_scoreboard is the top stall." },
+    C: { sm: 12, dram: 18, dur: 3.2, sec: 4, stalls: { wait: 60, no_instructions: 25, not_selected: 15 }, note: "C: a very short kernel (3.2 µs). This is launch-bound." },
+    D: { sm: 20, dram: 78, dur: 600, sec: 16, stalls: { long_scoreboard: 75, lg_throttle: 15, not_selected: 10 }, note: "D: poor coalescing. DRAM is high, and sectors per request is 16." },
+    E: { sm: 88, dram: 25, dur: 1500, sec: 4, stalls: { math_pipe_throttle: 62, not_selected: 25, wait: 13 }, note: "E: compute-bound. math_pipe_throttle is the top stall." }
+  };
+  function readStalls() { const s = {}; STALL_IDS.forEach(function (k) { s[k] = Number($("s-" + k).value); }); return s; }
+  function drawPlane(sm, dram, kind) {
+    const W = 360, H = 300, L = 44, B = 36, T = 12, R = 12, pw = W - L - R, ph = H - T - B;
+    const X = function (v) { return L + v / 100 * pw; }, Y = function (v) { return T + (1 - v / 100) * ph; };
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;max-width:420px;color:var(--text);" role="img" aria-label="Plane of SM throughput against DRAM throughput">';
+    s += '<rect x="' + X(0) + '" y="' + Y(40) + '" width="' + (X(40) - X(0)) + '" height="' + (Y(0) - Y(40)) + '" fill="color-mix(in srgb, var(--amber) 18%, transparent)"/>';
+    // memory: DRAM≥60 and DRAM>SM → polygon (0,60)(60,60)(100,100)(0,100). compute: SM≥60 and SM≥DRAM → (60,0)(100,0)(100,100)(60,60)
+    s += '<polygon points="' + [[0, 60], [60, 60], [100, 100], [0, 100]].map(function (q) { return X(q[0]) + "," + Y(q[1]); }).join(" ") + '" fill="color-mix(in srgb, var(--rose) 12%, transparent)"/>';
+    s += '<polygon points="' + [[60, 0], [100, 0], [100, 100], [60, 60]].map(function (q) { return X(q[0]) + "," + Y(q[1]); }).join(" ") + '" fill="color-mix(in srgb, var(--green) 14%, transparent)"/>';
+    [0, 20, 40, 60, 80, 100].forEach(function (v) { s += '<line x1="' + X(v) + '" y1="' + T + '" x2="' + X(v) + '" y2="' + (H - B) + '" stroke="var(--border)" stroke-width="0.5"/><line x1="' + L + '" y1="' + Y(v) + '" x2="' + (W - R) + '" y2="' + Y(v) + '" stroke="var(--border)" stroke-width="0.5"/><text x="' + X(v) + '" y="' + (H - B + 13) + '" text-anchor="middle" font-size="10" fill="var(--muted)">' + v + '</text><text x="' + (L - 5) + '" y="' + (Y(v) + 3) + '" text-anchor="end" font-size="10" fill="var(--muted)">' + v + '</text>'; });
+    s += '<text x="' + X(20) + '" y="' + Y(8) + '" text-anchor="middle" font-size="10" fill="var(--amber)">latency</text><text x="' + X(50) + '" y="' + Y(92) + '" text-anchor="middle" font-size="10" fill="var(--rose)">memory (DRAM≥60 &amp; DRAM &gt; SM)</text><text x="' + X(80) + '" y="' + Y(8) + '" text-anchor="middle" font-size="10" fill="var(--green)">compute</text><text x="' + X(50) + '" y="' + Y(45) + '" text-anchor="middle" font-size="10" fill="var(--muted)">balanced</text>';
+    // Point label: pick, from four candidate spots, one that does not cross a zone boundary or a zone caption
+    const px = X(sm), py = Y(dram), lw = kind.length * 6.6 + 4;
+    const zones = [[X(0), X(40), Y(40), Y(0)], [X(0), X(100), Y(100), Y(60)], [X(60), X(100), Y(60), Y(0)]];
+    const caps = [[X(20) - 24, X(20) + 24, Y(8) - 11, Y(8) + 3], [X(50) - 80, X(50) + 80, Y(92) - 11, Y(92) + 3], [X(80) - 28, X(80) + 28, Y(8) - 11, Y(8) + 3], [X(50) - 28, X(50) + 28, Y(45) - 11, Y(45) + 3]];
+    const cands = [];
+    [-8, 17, -22, 31, -36, 45].forEach(function (dy) { cands.push([px + 10, py + dy, "start"], [px - 10, py + dy, "end"]); });
+    cands.push([px, py - 14, "middle"], [px, py + 22, "middle"]);
+    let pick = cands[0];
+    for (let ci = 0; ci < cands.length; ci++) {
+      const c = cands[ci], x0 = c[2] === "start" ? c[0] : c[2] === "end" ? c[0] - lw : c[0] - lw / 2, x1 = x0 + lw, y0 = c[1] - 11, y1 = c[1] + 3;
+      const crossZone = zones.some(function (z) { const ov = x0 < z[1] && x1 > z[0] && y0 < z[3] && y1 > z[2]; const inside = x0 >= z[0] - 1 && x1 <= z[1] + 1 && y0 >= z[2] - 1 && y1 <= z[3] + 1; return ov && !inside; });
+      const hitCap = caps.some(function (k) { return x0 < k[1] && x1 > k[0] && y0 < k[3] && y1 > k[2]; });
+      if (!crossZone && !hitCap && x0 >= L + 2 && x1 <= W - R - 2 && y0 >= T + 2 && y1 <= H - B - 2) { pick = c; break; }
+    }
+    if (pick === cands[0]) {     // If every candidate is blocked (the point sits at an edge), push the label inside the plot
+      const w0 = pick[2] === "start" ? 0 : pick[2] === "end" ? lw : lw / 2;
+      pick = [Math.min(Math.max(pick[0], L + 2 + w0), W - R - 2 - lw + w0), Math.min(Math.max(pick[1], T + 14), H - B - 5), pick[2]];
+    }
+    s += '<circle cx="' + px + '" cy="' + py + '" r="7" fill="var(--blue)" stroke="var(--bg)" stroke-width="2"/><text x="' + pick[0] + '" y="' + pick[1] + '" text-anchor="' + pick[2] + '" font-size="11" font-weight="700" fill="currentColor">' + kind + '</text>';
+    s += '<text x="' + (L + pw / 2) + '" y="' + (H - 3) + '" text-anchor="middle" font-size="11" fill="var(--muted)">SM throughput (% of peak)</text><text x="11" y="' + (T + ph / 2) + '" text-anchor="middle" font-size="11" fill="var(--muted)" transform="rotate(-90 11 ' + (T + ph / 2) + ')">DRAM throughput (%)</text></svg>';
+    return s;
+  }
+  function drawStalls(stalls, top) {
+    const keys = STALL_IDS.filter(function (k) { return stalls[k] > 0; });
+    const mx = Math.max.apply(null, keys.map(function (k) { return stalls[k]; }).concat([1]));
+    return keys.sort(function (a, b) { return stalls[b] - stalls[a]; }).map(function (k) {
+      const hot = top && k === top.reason, healthy = k === "not_selected";
+      return '<div style="display:flex;align-items:center;gap:8px;margin:3px 0;font-size:13px;"><span style="width:130px;font-family:var(--font-mono);font-size:12px;color:' + (hot ? "var(--rose)" : "var(--muted)") + ';">' + k + '</span><div style="flex:1;background:var(--surface-2);border-radius:6px;height:14px;overflow:hidden;"><div style="width:' + (stalls[k] / mx * 100) + '%;height:100%;background:' + (hot ? "var(--rose)" : healthy ? "var(--green)" : "var(--blue)") + ';"></div></div><span style="width:34px;text-align:right;font-family:var(--font-mono);">' + stalls[k] + '</span></div>';
+    }).join("");
+  }
+  function updateTriage() {
+    const thr = Number($("o-thr").value), regs = Number($("o-regs").value), smem = Number($("o-smem").value) * 1024;
+    const occ = occupancyLimiter(thr, regs, smem);
+    $("o-blocks").textContent = occ.blocks > 0 ? occ.blocks : "0";
+    $("o-limiter").textContent = occ.limiter; $("o-occ").textContent = (occ.occupancy * 100).toFixed(1) + " %";
+    const stalls = readStalls();
+    const inp = { sm: Number($("t-sm").value), dram: Number($("t-dram").value), dur: Number($("t-dur").value), sectors: Number($("t-sec").value), stalls: stalls, achOcc: Number($("t-ach").value) / 100, thOcc: occ.occupancy };
+    const d = diagnose(inp);
+    $("d-kind").textContent = d.kind; $("d-kind").style.color = d.kind === "compute-bound" ? "var(--green)" : d.kind === "balanced" ? "var(--muted)" : "var(--rose)";
+    $("d-fix").textContent = d.fix;
+    $("d-top").textContent = d.top ? d.top.reason + " (" + d.top.value + ")" : "–";
+    $("d-eff").textContent = (4 / Math.max(inp.sectors, 1e-9) * 100).toFixed(1) + " %";
+    $("d-plane").innerHTML = drawPlane(inp.sm, inp.dram, d.kind);
+    $("d-stalls").innerHTML = drawStalls(stalls, d.top);
+    const sdesc = d.top && STALLS[d.top.reason] ? d.top.reason + " = " + STALLS[d.top.reason].desc : "";
+    $("d-report").innerHTML = '<div style="font-size:14px;margin:6px 0;"><strong>Most likely cause:</strong> ' + esc(d.cause) + '</div>' +
+      (sdesc ? '<div style="font-size:13px;color:var(--muted);">Top stall: ' + esc(sdesc) + '</div>' : "") +
+      '<div style="font-size:13.5px;margin-top:6px;"><strong>Next experiment:</strong></div>' + d.next.map(function (s, i) { return '<div style="font-size:13.5px;">' + (i + 1) + '. ' + esc(s) + '</div>'; }).join("") +
+      d.notes.map(function (s) { return '<div class="mini-note">· ' + esc(s) + '</div>'; }).join("");
+  }
+  function updateCoalesce() {
+    const stride = Number($("c-stride").value), eb = Number($("c-elem").value);
+    const sec = sectorsPerRequest(stride, eb), ideal = 32 * eb / 32;
+    $("c-sec").textContent = sec; $("c-ideal").textContent = ideal; $("c-eff").textContent = (ideal / sec * 100).toFixed(1) + " %";
+    $("c-moved").textContent = sec * 32 + " B / " + 32 * eb + " B";
+    $("c-bank").textContent = bankWaysPhase(stride, eb) + "-way";
+  }
+  function updateNumerics() {
+    const dt = $("n-dtype").value, n = Number($("n-n").value);
+    const b = errorBounds(dt, n);
+    $("n-eps").textContent = EPS[dt].toExponential(2); $("n-worst").textContent = b.worst.toExponential(2); $("n-typ").textContent = b.typical.toExponential(2); $("n-pair").textContent = b.pairwise.toExponential(2);
+  }
+  function runDeterminism() {
+    const n = Number($("e-n").value), trials = Number($("e-trials").value), seed = Number($("e-seed").value);
+    const r = determinismExperiment(n, trials, seed);
+    $("e-distinct").textContent = r.distinct; $("e-ulp").textContent = r.maxUlp; $("e-rel").textContent = r.relErrSeq.toExponential(2);
+    $("e-tree").textContent = r.treeSame ? "two calls give identical bits ✓" : "differ ✗"; $("e-tree").style.color = r.treeSame ? "var(--green)" : "var(--rose)";
+    $("e-treerel").textContent = r.relErrTree.toExponential(2);
+    $("e-verdict").textContent = r.distinct > 1 ? "Changing the order changes the result bits, so a cute.arch.atomic_add reduction is nondeterministic" : "With this input and trial count, every run happened to match (try a larger n or trials)";
+  }
+
+  function applyPreset(k) {
+    const p = PRESETS[k];
+    $("t-sm").value = p.sm; $("t-dram").value = p.dram; $("t-dur").value = p.dur; $("t-sec").value = p.sec;
+    STALL_IDS.forEach(function (s) { $("s-" + s).value = p.stalls[s] || 0; });
+    $("t-note").textContent = p.note;
+    updateTriage();
+  }
+  ["t-sm", "t-dram", "t-dur", "t-sec", "t-ach", "o-thr", "o-regs", "o-smem"].concat(STALL_IDS.map(function (s) { return "s-" + s; })).forEach(function (id) { $(id).addEventListener("input", updateTriage); });
+  ["c-stride", "c-elem"].forEach(function (id) { $(id).addEventListener("input", updateCoalesce); });
+  ["n-dtype", "n-n"].forEach(function (id) { $(id).addEventListener("input", updateNumerics); });
+  $("e-run").addEventListener("click", runDeterminism);
+  document.querySelectorAll("[data-t-preset]").forEach(function (b) { b.addEventListener("click", function () { applyPreset(b.getAttribute("data-t-preset")); }); });
+  applyPreset("B"); updateCoalesce(); updateNumerics(); runDeterminism();
+})();
+
+
+</script>
+</body>
+</html>

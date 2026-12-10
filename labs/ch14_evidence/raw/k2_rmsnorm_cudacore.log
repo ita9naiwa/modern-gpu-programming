@@ -1,0 +1,17 @@
+$ python kernels/k2_rmsnorm_cudacore.py
+<sys>:0: RuntimeWarning: The CUDA driver version is older than the backend version. The generated ptx will not be loadable by the current driver.
+dump: ['ptx saved', 'sass via $T/v/lib/python3.13/site-packages/nvidia/cu13/bin/nvdisasm -g -c ~/space/fleets/gpu-bible/notes/research/b300_ch14/sass/k2_rmsnorm_cudacore.cubin']
+k2_rmsnorm_cudacore: M=4096 D=4096 bf16, eps 1e-6
+check y vs reference (float32 math, bf16 h): max abs 3.125e-02, rel(max|ref|) 2.110e-03; h: max abs 0.000e+00
+time: median 29.187 us [min 29.134, max 29.565] per call (warmup 10, 7 trials x 20 reps, CUDA events, stream-synchronised) 
+traffic model 134.2 MB (x,r read + y,h written, bf16) -> effective 4599 GB/s; ~101 MFLOP (6 FLOP/element, counted by hand) -> arithmetic intensity 0.75 FLOP/B
+Traceback (most recent call last):
+  File "cuda/core/_program.pyx", line 112, in cuda.core._program.Program._cleanup_debug_source
+  File "cuda/core/_program.pyx", line 116, in cuda.core._program.Program._unlink_debug_source
+AttributeError: 'NoneType' object has no attribute 'unlink'
+Exception ignored in: 'cuda.core._program.Program.__dealloc__'
+Traceback (most recent call last):
+  File "cuda/core/_program.pyx", line 112, in cuda.core._program.Program._cleanup_debug_source
+  File "cuda/core/_program.pyx", line 116, in cuda.core._program.Program._unlink_debug_source
+AttributeError: 'NoneType' object has no attribute 'unlink'
+[exit=0]

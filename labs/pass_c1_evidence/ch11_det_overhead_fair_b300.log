@@ -1,0 +1,8 @@
+  [bit-check] nondet_float4_atomic       val=66318166320554314657955840.000000 (ref=66318219354943526572916736.000000) diffs_across_10_runs=7
+  [bit-check] det_2kernel_tree           val=66318221660786535786610688.000000 (ref=66318219354943526572916736.000000) diffs_across_10_runs=0
+  [bit-check] det_singlepass_fence       val=66318221660786535786610688.000000 (ref=66318219354943526572916736.000000) diffs_across_10_runs=0
+
+=== Fair Determinism Overhead (N=2^26 FP32 = 256.0 MiB, grid=1184) ===
+  nondet_float4_atomic : 0.0494 ms   5433.0 GB/s  (1.000x)
+  det_2kernel_tree     : 0.0524 ms   5124.4 GB/s  (1.060x, +6.0%)
+  det_singlepass_fence : 0.0497 ms   5398.1 GB/s  (1.006x, +0.6%)
