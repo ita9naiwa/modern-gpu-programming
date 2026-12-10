@@ -1,6 +1,8 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch12_distributed_systems_capstone.html; hand-edited afterwards.
-\chapter{Multi-GPU Scaling (NVLink 5, Collectives, TP/PP/CP/FSDP/EP Overlap) \& LLM Inference Serving (PagedAttention, Continuous Batching, CUDA Graphs)}\label{ch12}
+\chapter{Multi-GPU Scaling and LLM Serving}\label{ch12}
+
+\emph{Overlapping NVLink collectives and serving requests with paged KV caches}
 
 \begin{chapterlead}
 A fast kernel stalls if the interconnect between GPUs cannot feed it.

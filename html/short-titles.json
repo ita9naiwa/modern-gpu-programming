@@ -101,7 +101,7 @@
   }
  ],
  "ch01": {
-  "title": "GPU Hardware, SIMT, Roofline & CuTe Python",
+  "title": "How GPUs Run Kernels",
   "part": "Part I · Foundations & CuTe Layouts",
   "part_id": "part-1",
   "badge": "01",
@@ -109,7 +109,7 @@
   "summary": "SM/warp SIMT execution, register/SMEM occupancy math, Little's Law, the B300 Roofline model, and your first @cute.kernel launches on PyTorch tensors."
  },
  "ch02": {
-  "title": "CuTe Layout Algebra & Tensor Views",
+  "title": "CuTe Layouts and Tensor Views",
   "part": "Part I · Foundations & CuTe Layouts",
   "part_id": "part-1",
   "badge": "02",
@@ -117,7 +117,7 @@
   "summary": "IntTuple, colexicographic coordinates, Shape:Stride mappings, coalesce, composition A ∘ B, complement, zipped_divide, and thread-value (TV) layouts."
  },
  "ch03": {
-  "title": "Coalescing, 128-Bit TiledCopy, Shuffles & Scan",
+  "title": "Memory Coalescing and Warp Collectives",
   "part": "Part I · Foundations & CuTe Layouts",
   "part_id": "part-1",
   "badge": "03",
@@ -125,7 +125,7 @@
   "summary": "32-byte sector coalescing, AoS vs SoA strides, 128-bit vectorized make_tiled_copy_tv with tail predication, warp shuffles, parallel scans, and ballot-aggregated atomics."
  },
  "ch04": {
-  "title": "CuTe Compile Pipeline, PTX, SASS & Proxies",
+  "title": "From CuTe Python to Machine Code",
   "part": "Part II · Compile Pipeline, ISA & Profiling",
   "part_id": "part-2",
   "badge": "04",
@@ -133,7 +133,7 @@
   "summary": "5-stage Python → MLIR → NVVM → PTX → SM103 SASS lowering, GPU state spaces, inline PTX constraints, cp.async commit groups, mbarrier parity, and proxy fences."
  },
  "ch05": {
-  "title": "Profiling, Debugging & Determinism",
+  "title": "Profiling and Debugging Kernels",
   "part": "Part II · Compile Pipeline, ISA & Profiling",
   "part_id": "part-2",
   "badge": "05",
@@ -141,7 +141,7 @@
   "summary": "L2-flushed CUDA Event timing, Nsight Systems timeline overlap, Nsight Compute Speed-of-Light and warp-stall triage, compute-sanitizer error hunting, and bitwise reproducibility."
  },
  "ch06": {
-  "title": "Shared Memory Banks, ldmatrix & XOR Swizzling",
+  "title": "Shared Memory Banks and Swizzles",
   "part": "Part III · Shared Memory & the GEMM Ladder",
   "part_id": "part-3",
   "badge": "06",
@@ -149,7 +149,7 @@
   "summary": "32-bank conflict mechanics, matrix transpose padding vs zero-overhead XOR permutations, ldmatrix phase layouts, and composing cute.make_swizzle(B, M, S) onto SMEM tiles."
  },
  "ch07": {
-  "title": "The GEMM Optimization Ladder",
+  "title": "Optimizing GEMM",
   "part": "Part III · Shared Memory & the GEMM Ladder",
   "part_id": "part-3",
   "badge": "07",
@@ -157,7 +157,7 @@
   "summary": "Ten measured rungs on B300 from naive global loops through SMEM tiling, 2D register outer products, 128-bit TiledCopy, cp.async double buffering, and Tensor Core make_tiled_mma + cute.gemm."
  },
  "ch08": {
-  "title": "Async TMA, mbarrier & Warp Specialization",
+  "title": "Building Asynchronous Pipelines",
   "part": "Part IV · Async Pipelines & Blackwell tcgen05",
   "part_id": "part-4",
   "badge": "08",
@@ -165,7 +165,7 @@
   "summary": "Multi-dimensional TMA descriptors (make_tiled_tma_atom), mbarrier byte-accounting and phase-flip rings (PipelineTmaAsync), persistent tile loops, setmaxnreg warp specialization, and CTA clusters."
  },
  "ch09": {
-  "title": "Blackwell tcgen05, TMEM, 2-CTA & NVFP4",
+  "title": "Programming Blackwell Tensor Cores",
   "part": "Part IV · Async Pipelines & Blackwell tcgen05",
   "part_id": "part-4",
   "badge": "09",
@@ -173,7 +173,7 @@
   "summary": "Single-thread 5th-gen Tensor Core UMMA (tcgen05.mma), 256 KiB/SM Tensor Memory lifecycle (TmemAllocator, PipelineTmaUmma), 2-CTA cluster multicast, and FP8/MXFP8/NVFP4 block scaling."
  },
  "ch10": {
-  "title": "Kernel Fusion, Triton & torch.compile",
+  "title": "Kernel Fusion with PyTorch and Triton",
   "part": "Part V · Fusion, Triton & FlashAttention",
   "part_id": "part-5",
   "badge": "10",
@@ -181,7 +181,7 @@
   "summary": "Single-pass HBM-elision fusion in CuTe Python and @triton.jit, TorchDynamo/AOTAutograd/TorchInductor lowering, torch.library.custom_op autograd integration, and CUDA Graph capture."
  },
  "ch11": {
-  "title": "FlashAttention 1–4 & Block-Sparse Attention",
+  "title": "FlashAttention and Block Sparsity",
   "part": "Part V · Fusion, Triton & FlashAttention",
   "part_id": "part-5",
   "badge": "11",
@@ -189,7 +189,7 @@
   "summary": "Online softmax tiling (FA1), Q-outer work partitioning (FA2), Hopper WGMMA/softmax ping-pong (FA3), Blackwell TMEM + polynomial exp2 emulation in CuTe Python (FA4), and NSA/VSA block sparsity."
  },
  "ch12": {
-  "title": "CuTe DSL Synthesis, MLIR & TVM-FFI",
+  "title": "Integrating CuTe Kernels with PyTorch",
   "part": "Part VI · Python-Native GPU Compilers & DSLs",
   "part_id": "part-6",
   "badge": "12",
@@ -197,7 +197,7 @@
   "summary": "End-to-end CuTe DSL architecture: AST-to-MLIR lowering, @cute.struct aligned SharedStorage, dynamic-shape recompilation guards, zero-overhead --enable-tvm-ffi dispatch, and full Blackwell GEMM & FA4 synthesis."
  },
  "ch13": {
-  "title": "Python-Native CUDA: cuTile, Helion & TileLang",
+  "title": "GPU Programming Models in Python",
   "part": "Part VI · Python-Native GPU Compilers & DSLs",
   "part_id": "part-6",
   "badge": "13",
@@ -205,7 +205,7 @@
   "summary": "Head-to-head B300 benchmarks, PTX/SASS censuses, and line-by-line translations across thread-level CuTe Python, Triton, NVIDIA cuTile (TileIR), PyTorch Helion, TileLang, and cuda.core."
  },
  "ch14": {
-  "title": "Multi-GPU Scaling & LLM Inference Serving",
+  "title": "Multi-GPU Scaling and LLM Serving",
   "part": "Part VII · Multi-GPU Serving & Mixture-of-Experts",
   "part_id": "part-7",
   "badge": "14",
@@ -213,7 +213,7 @@
   "summary": "Inter-GPU Roofline over NVLink 5, NCCL vs symmetric-memory @cute.kernel collectives, TP/PP/CP/FSDP/EP overlap, SM contention instrumentation, PagedAttention KV caching, continuous batching, and decode CUDA Graphs."
  },
  "ch15": {
-  "title": "Mixture-of-Experts, NVFP4 & Grouped GEMM",
+  "title": "Grouped GEMM for Mixture-of-Experts",
   "part": "Part VII · Multi-GPU Serving & Mixture-of-Experts",
   "part_id": "part-7",
   "badge": "15",
@@ -221,7 +221,7 @@
   "summary": "Token-choice routing, ragged expert padding, SM103 Ultra K=96 dual-level NVFP4 quantization, 512 B SWIZZLE_32_4_4 TMEM scale broadcasts, circular SMEM TMA descriptors, and Swap-AB decode."
  },
  "ch16": {
-  "title": "Megakernels, Persistent Scheduling, CLC & Stream-K",
+  "title": "Scheduling Persistent Megakernels",
   "part": "Part VIII · Megakernels, Compilers & Capstones",
   "part_id": "part-8",
   "badge": "16",
@@ -229,7 +229,7 @@
   "summary": "Wave-quantization elimination via Stream-K, hardware Cluster Launch Control (CLC) work-stealing in CuTe Python, Programmatic Dependent Launch, GPU-scope release/acquire barriers, and persistent LLM megakernels."
  },
  "ch17": {
-  "title": "GPU Compiler Internals & Full-Book Capstones",
+  "title": "Inside GPU Compilers",
   "part": "Part VIII · Megakernels, Compilers & Capstones",
   "part_id": "part-8",
   "badge": "17",

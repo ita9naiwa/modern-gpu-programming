@@ -1,6 +1,8 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch08_blackwell_tcgen05_tmem_dsl.html; hand-edited afterwards.
-\chapter{Blackwell tcgen05, TMEM, 2-CTA MMA \& Block-Scaled Formats}\label{ch08}
+\chapter{Programming Blackwell Tensor Cores}\label{ch08}
+
+\emph{Tensor Memory, two-CTA matrix multiplication, and block-scaled formats}
 
 \begin{chapterlead}
 On Hopper, a warpgroup (four warps, 128 threads) issued \texttt{wgmma} collectively and held the accumulator in its registers.

@@ -1,6 +1,8 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch10_triton_inductor_fusion.html; hand-edited afterwards.
-\chapter{Kernel Fusion, Triton, torch.compile \& Custom Autograd Ops}\label{ch10}
+\chapter{Kernel Fusion with PyTorch and Triton}\label{ch10}
+
+\emph{Fusing operator chains with TorchInductor and custom autograd operators}
 
 \begin{chapterlead}
 Chapters 7 to 9 pushed matrix multiplication onto Tensor Cores, TMA pipelines, and TMEM; surrounding every GEMM, however, sit normalization, positional, and activation chains—RMSNorm + Residual, RoPE, SwiGLU, and AdaLN—that perform barely 1 FLOP per byte moved.

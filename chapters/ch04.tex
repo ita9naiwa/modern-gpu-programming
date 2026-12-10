@@ -1,6 +1,8 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch03_ptx_sass_memory_model.html; hand-edited afterwards.
-\chapter{The CuTe Compile Pipeline (\texttt{Python} → \texttt{MLIR} → \texttt{PTX} → \texttt{SASS}), State Spaces, Inline PTX \& Proxy Memory Model}\label{ch03}
+\chapter{From CuTe Python to Machine Code}\label{ch03}
+
+\emph{Lowering through MLIR to PTX and SASS, and how memory ordering survives}
 
 \begin{chapterlead}
 Chapter 3 showed how coalesced layouts, 128-bit \texttt{TiledCopy}, warp shuffles, and \texttt{cute.arch} synchronization control memory traffic in CuTe Python; every \texttt{@cute.kernel} lowers through MLIR and NVVM IR into virtual PTX and native Blackwell SM103 SASS instructions.
