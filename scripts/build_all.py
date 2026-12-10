@@ -174,8 +174,8 @@ def pandoc_inputs():
 
 def pandoc_common(fmt):
     return ["pandoc", "-f", "latex-smart", "--lua-filter", "scripts/pandoc_filter.lua",
-            "--metadata-file", "epub/metadata.yaml", "--toc", "--toc-depth=2", "--math-method=mathml",
-            "--syntax-highlighting=monochrome", "--resource-path=.", "-t", fmt]
+            "--metadata-file", "epub/metadata.yaml", "--toc", "--toc-depth=2", "--mathml",
+            "--highlight-style=monochrome", "--resource-path=.", "-t", fmt]
 
 
 def concat_inputs(dest):
@@ -1116,8 +1116,9 @@ def main():
     ap.add_argument("--strict", action="store_true", help="stub chapters are errors")
     ap.add_argument("--src", default=os.environ.get("SRC") or None)
     a = ap.parse_args()
-    for tool in ("tectonic", "pandoc"):
-        if not shutil.which(tool):
+    for tool, targets in (("tectonic", ("pdf", "chapter", "all")),
+                          ("pandoc", ("html", "epub", "all"))):
+        if a.target in targets and not shutil.which(tool):
             sys.exit("%s not found on PATH or in ~/.local/bin (see README.md)" % tool)
     if a.strict:
         stubs = [os.path.relpath(p, ROOT) for p in tex_files() if is_stub(p)]
