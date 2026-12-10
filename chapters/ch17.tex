@@ -1,5 +1,5 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (written lean; de-slop pass verified, 0 forced analogies).
-\chapter{GPU Compiler Internals: MLIR, Triton, CuTe DSL, cuTile \& NVPTX}\label{ch17}
+\chapter{Inside GPU Compilers}\label{ch17}
 
 \begin{chapterlead}
 Across Chapters 1–16—from warps and coalesced loads through CuTe Python layouts, Blackwell \texttt{tcgen05}/TMEM, MoE \texttt{NVFP4}, and persistent CLC megakernels—every high-level Python or CUDA kernel ultimately executes on NVIDIA B300 (\texttt{sm\_103a}) as 128-bit SASS instructions with physical register IDs, explicit shared-memory and Tensor Memory offsets, proxy fences, and 6-bit hardware wait scoreboards.

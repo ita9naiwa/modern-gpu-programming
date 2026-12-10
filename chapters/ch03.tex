@@ -1,6 +1,6 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch02_cuda_core_patterns.html; hand-edited afterwards.
-\chapter{Memory Coalescing, 128-Bit TiledCopy, Warp Collectives, Scan \& Atomics}\label{ch02}
+\chapter{Memory Coalescing and Warp Collectives}\label{ch02}
 
 \begin{chapterlead}
 Chapters 1 and 2 established the Roofline bandwidth ceiling and CuTe Python's layout algebra; this chapter puts both to work on SIMT hardware—deriving 32 B sector coalescing, 128-bit vectorized \texttt{TiledCopy} transfers, warp shuffles, reductions, prefix scans, and warp-aggregated atomics, and showing by hand-counting memory transactions why two kernels reading identical data can differ in effective bandwidth by $8\times$.

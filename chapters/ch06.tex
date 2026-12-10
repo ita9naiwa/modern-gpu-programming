@@ -1,6 +1,6 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch06_smem_banks_swizzling.html; hand-edited afterwards.
-\chapter{Shared Memory Banks, \texttt{ldmatrix}/\texttt{stmatrix}, Padding vs XOR \texttt{make\_swizzle(B, M, S)} \& TMA 32B/64B/128B Swizzle}\label{ch06}
+\chapter{Shared Memory Banks and Swizzles}\label{ch06}
 
 \begin{chapterlead}
 Chapter 2 expressed 2D tiles as CuTe \texttt{Layout} views, Chapter 3 staged coalesced global reads into shared memory, and Chapter 5 measured hardware wavefronts in Nsight Compute; yet depending on address order, a single 32-lane warp load from shared memory can take 1, 8, or 32 serial service passes.

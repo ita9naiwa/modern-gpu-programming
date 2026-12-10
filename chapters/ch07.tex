@@ -1,6 +1,6 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch04_gemm_optimization_ladder.html; hand-edited afterwards.
-\chapter{The GEMM Optimization Ladder in CuTe Python: From Naive to B300 Tensor Cores (SMEM Tiling, 1D/2D Register Tiling, 128-Bit \texttt{TiledCopy}, \texttt{cp.async}, \texttt{tcgen05})}\label{ch04}
+\chapter{Optimizing GEMM}\label{ch04}
 
 \begin{chapterlead}
 Chapters 1 to 6 built the Roofline model, CuTe \texttt{Layout} algebra, 128-bit \texttt{TiledCopy}, PTX/SASS/\texttt{cp.async} lowering, \texttt{nsys}/\texttt{ncu} profiling, and bank-conflict-free \texttt{make\_swizzle(B, M, S)}.

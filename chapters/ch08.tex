@@ -1,6 +1,6 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (prose trimmed 25-35%; numbers, code blocks, headings, and labels preserved).
 % Draft written by scripts/html2tex_draft.py from ch07_hopper_tma_mbarrier_pipeline.html; hand-edited afterwards.
-\chapter{Hopper/Blackwell Asynchronous Pipelines: cp.async, 3D TMA, mbarrier Phase-Flip, Circular Buffer, Persistent Kernels \& Warp Specialization}\label{ch07}
+\chapter{Building Asynchronous Pipelines}\label{ch07}
 
 \begin{chapterlead}
 Chapter 6 designed bank-conflict-free swizzled tiles in shared memory and Chapter 7 built the GEMM ladder up to Tensor Cores; the next question is whether the next tile has already arrived in shared memory when the current Tensor Core math finishes.
