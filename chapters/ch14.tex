@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch12_distributed_systems_capstone.html; hand-edited afterwards.
 \chapter{Multi-GPU Scaling and LLM Serving}\label{ch12}
 
+\emph{Overlapping NVLink collectives and serving requests with paged KV caches}
+
 \begin{chapterlead}
 A fast kernel stalls if the interconnect between GPUs cannot feed it.
 Having built single-GPU kernels across CuTe Python (\xref{ch13}{Chapter 12}) and the Python-native tile ecosystem (\xref{ch14}{Chapter 13}), Part VII scales execution out across multiple GPUs.

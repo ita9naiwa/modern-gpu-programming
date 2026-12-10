@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch11_profiling_debugging_determinism.html; hand-edited afterwards.
 \chapter{Profiling and Debugging Kernels}\label{ch11}
 
+\emph{Timing kernels with Nsight, tracing memory errors, and testing determinism}
+
 \begin{chapterlead}
 Part I derived Roofline, occupancy, and sector-coalescing bounds analytically, and Chapter 4 inspected lowered MLIR, PTX, and SM103 SASS; this chapter closes Part II by verifying CuTe Python kernels on B300 through trustworthy stream-event timing, timeline traces, single-kernel \texttt{ncu} counter diagnosis, \texttt{compute-sanitizer} fault checks, and bitwise reproducibility.
 The core discipline is fixed: state one hypothesis, collect the minimum counters, change one variable, and re-measure without the profiler attached.

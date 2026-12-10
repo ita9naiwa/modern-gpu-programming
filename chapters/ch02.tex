@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch05_cute_layout_algebra.html; hand-edited afterwards.
 \chapter{CuTe Layouts and Tensor Views}\label{ch05}
 
+\emph{Mapping tensor coordinates to memory offsets and warp lanes}
+
 \begin{chapterlead}
 Chapter 1 mapped 1-D vectors onto warps with \texttt{i = bidx * bdim + tidx}, yet real GPU workloads—2-D matrices, 4-D attention tensors, multi-level tiles, and vectorized per-thread fragments—turn hand-written offset math into an error-prone tangle.
 Most kernel indexing bugs come down to one question: which linear memory offset does a given thread read or write for a given logical coordinate?

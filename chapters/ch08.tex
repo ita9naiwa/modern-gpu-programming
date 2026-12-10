@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch07_hopper_tma_mbarrier_pipeline.html; hand-edited afterwards.
 \chapter{Building Asynchronous Pipelines}\label{ch07}
 
+\emph{Overlapping TMA transfers and compute with barriers and warp specialization}
+
 \begin{chapterlead}
 Chapter 6 designed bank-conflict-free swizzled tiles in shared memory and Chapter 7 built the GEMM ladder up to Tensor Cores; the next question is whether the next tile has already arrived in shared memory when the current Tensor Core math finishes.
 Because B300 Tensor Cores retire tiles far faster than HBM delivers them, overlapping copies with math sets kernel throughput—built here in CuTe Python from TMA, \texttt{mbarrier} phase-flip synchronization, circular buffers, warp specialization, and persistent kernels so you can derive \texttt{PipelineTmaAsync} and diagnose parity deadlocks by hand.

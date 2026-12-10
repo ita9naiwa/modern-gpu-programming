@@ -1,5 +1,7 @@
 \chapter{Grouped GEMM for Mixture-of-Experts}\label{ch15}
 
+\emph{Routing tokens and multiplying NVFP4 expert weights on Blackwell}
+
 \begin{chapterlead}
 Frontier language models decouple total parameter capacity from active compute per token by replacing one dense feed-forward network with dozens or hundreds of routed experts.
 That single architectural change splits execution into two opposite hardware regimes: small-batch decode streams cold expert weights from HBM at single-digit arithmetic intensity, whereas prefill packs ragged, skewed token buckets onto Tensor Cores.

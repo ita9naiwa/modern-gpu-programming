@@ -1,6 +1,8 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (written lean; de-slop pass verified, 0 forced analogies).
 \chapter{Inside GPU Compilers}\label{ch17}
 
+\emph{Tracing Triton, CuTe, and cuTile lowering to NVIDIA machine code}
+
 \begin{chapterlead}
 Across Chapters 1–16—from warps and coalesced loads through CuTe Python layouts, Blackwell \texttt{tcgen05}/TMEM, MoE \texttt{NVFP4}, and persistent CLC megakernels—every high-level Python or CUDA kernel ultimately executes on NVIDIA B300 (\texttt{sm\_103a}) as 128-bit SASS instructions with physical register IDs, explicit shared-memory and Tensor Memory offsets, proxy fences, and 6-bit hardware wait scoreboards.
 This chapter opens the compiler black box across Triton, CuTe DSL, cuTile, MLIR, LLVM NVPTX, and \texttt{ptxas}, showing how each stack infers or preserves layouts, pipelines asynchronous operations, allocates registers, and emits SM103 machine code—and how to intervene surgically when a pass makes the wrong choice.

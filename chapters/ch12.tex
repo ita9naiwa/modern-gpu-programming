@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch13_cute_dsl_python.html; hand-edited afterwards.
 \chapter{Integrating CuTe Kernels with PyTorch}\label{ch13}
 
+\emph{Tracing CuTe DSL through MLIR and calling compiled kernels via TVM-FFI}
+
 \begin{chapterlead}
 Chapters 1 through 11 authored GPU kernels directly in CuTe Python—from layout algebra (\xref{ch05}{Chapter 2}), 128-bit \texttt{TiledCopy} (\xref{ch02}{Chapter 3}), and XOR swizzling (\xref{ch06}{Chapter 6}) to Blackwell \texttt{tcgen05}/TMEM pipelines (\xref{ch07}{Chapters 8}--\xref{ch08}{9}), custom PyTorch fusion (\xref{ch10}{Chapter 10}), and FlashAttention-4 (\xref{ch09}{Chapter 11}).
 This chapter synthesizes those constructs across the 5-stage Python $\to$ MLIR $\to$ NVVM $\to$ PTX $\to$ SM103 SASS lowering pipeline, audits end-to-end Blackwell GEMM (K2a/K2b/K4/K5) and FMHA (K6) dumps, introduces \texttt{@cute.struct} shared-storage packing, and benchmarks zero-overhead PyTorch dispatch via \texttt{mark\_layout\_dynamic()}, \texttt{--enable-tvm-ffi}, and CUDA Graphs on B300.

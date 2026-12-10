@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch08_blackwell_tcgen05_tmem_dsl.html; hand-edited afterwards.
 \chapter{Programming Blackwell Tensor Cores}\label{ch08}
 
+\emph{Tensor Memory, two-CTA matrix multiplication, and block-scaled formats}
+
 \begin{chapterlead}
 On Hopper, a warpgroup (four warps, 128 threads) issued \texttt{wgmma} collectively and held the accumulator in its registers.
 Blackwell replaces almost every part of that execution model: one elected thread issues \texttt{tcgen05.mma} with 64-bit \textbf{SMEM descriptors} encoding tile addresses and layouts, while the Tensor Core accumulates into dedicated \textbf{Tensor Memory (TMEM)} instead of registers—traced here step by step in CuTe Python and PTX with every column, mask, and microscaling block count worked by hand.

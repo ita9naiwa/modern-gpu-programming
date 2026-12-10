@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch06_smem_banks_swizzling.html; hand-edited afterwards.
 \chapter{Shared Memory Banks and Swizzles}\label{ch06}
 
+\emph{Avoiding bank conflicts with padding, XOR swizzles, and TMA layouts}
+
 \begin{chapterlead}
 Chapter 2 expressed 2D tiles as CuTe \texttt{Layout} views, Chapter 3 staged coalesced global reads into shared memory, and Chapter 5 measured hardware wavefronts in Nsight Compute; yet depending on address order, a single 32-lane warp load from shared memory can take 1, 8, or 32 serial service passes.
 Starting from a $32\times 32$ shared-memory matrix transpose, this chapter derives bank indexing by hand, quantifies where odd-pitch row padding breaks down, and builds the zero-space XOR swizzle (\texttt{cute.make\_swizzle(B, M, S)}) used by CuTe Python and Hopper/Blackwell TMA.

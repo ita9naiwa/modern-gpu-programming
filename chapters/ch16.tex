@@ -1,6 +1,8 @@
 % PROSE-DIET: CARBON-CONVENTIONS rules 19-20 (written lean; de-slop pass verified, 0 forced analogies).
 \chapter{Scheduling Persistent Megakernels}\label{ch16}
 
+\emph{Distributing tiles with Stream-K and Blackwell Cluster Launch Control}
+
 \begin{chapterlead}
 Chapter 15 fused MoE routing, SwiGLU, and NVFP4 grouped GEMMs inside an expert block, yet discrete kernel launches and even CUDA Graphs still leave pipeline bubbles, bulk-synchronous straggler drains, and wiped shared memory between consecutive operators in a Transformer decode step.
 On NVIDIA B300 (\texttt{sm\_103a}, 148 SMs, 126 MiB L2), Blackwell’s hardware Cluster Launch Control (CLC) unifies persistent execution, dynamic work stealing, and stream preemption in one instruction (\texttt{UGETNEXTWORKID.BROADCAST}).

@@ -2,6 +2,8 @@
 % Draft written by scripts/html2tex_draft.py from ch09_flash_attention_sparse.html; hand-edited afterwards.
 \chapter{FlashAttention and Block Sparsity}\label{ch09}
 
+\emph{Online softmax, FlashAttention 1 through 4, and skipping masked tiles}
+
 \begin{chapterlead}
 Chapters 7 to 9 built high-throughput GEMM pipelines up to Blackwell’s \texttt{tcgen05} and TMEM, and Chapter 10 fused memory-bound operator chains so intermediate tensors never round-trip to HBM.
 Attention chains two GEMMs ($Q K^{\mathsf{T}}$ and $P V$) around a softmax, and naive implementations stall on off-chip HBM traffic from the $N \times N$ score matrix.
