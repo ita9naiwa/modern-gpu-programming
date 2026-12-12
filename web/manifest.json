@@ -346,5 +346,540 @@
   "ch16-fig03": {
     "type": "gif",
     "file": "web/ch16-wave-streamk.gif"
+  },
+  "c01-data-path": {
+    "type": "visual",
+    "file": "web/visuals/c01-data-path.js",
+    "title": "How far does a load have to travel?"
+  },
+  "c01-occupancy": {
+    "type": "visual",
+    "file": "web/visuals/c01-occupancy.js",
+    "title": "Which resource stops another CTA from fitting?"
+  },
+  "c01-ownership": {
+    "type": "visual",
+    "file": "web/visuals/c01-ownership.js",
+    "title": "Where does a single thread run?"
+  },
+  "c01-rmsnorm-passes": {
+    "type": "visual",
+    "file": "web/visuals/c01-rmsnorm-passes.js",
+    "title": "Which RMSNorm memory passes disappear with fusion?"
+  },
+  "c01-wave-tail": {
+    "type": "visual",
+    "file": "web/visuals/c01-wave-tail.js",
+    "title": "When does one more CTA cost a whole wave?"
+  },
+  "c02-coalesce": {
+    "type": "visual",
+    "file": "web/visuals/c02-coalesce.js",
+    "title": "Can two modes merge even when the layout has holes?"
+  },
+  "c02-colex": {
+    "type": "visual",
+    "file": "web/visuals/c02-colex.js",
+    "title": "Why does index 7 land at (1, 2)?"
+  },
+  "c02-complement": {
+    "type": "visual",
+    "file": "web/visuals/c02-complement.js",
+    "title": "Which shifts fill the gaps left by a stride of two?"
+  },
+  "c02-engine": {
+    "type": "visual",
+    "file": "web/visuals/c02-engine.js",
+    "title": "What does the engine add to a layout?"
+  },
+  "c02-layout-collisions": {
+    "type": "visual",
+    "file": "web/visuals/c02-layout-collisions.js",
+    "title": "Can size equal cosize even when two cells collide?"
+  },
+  "c02-mma-fragment": {
+    "type": "visual",
+    "file": "web/visuals/c02-mma-fragment.js",
+    "title": "Which cells does one SM80 MMA lane own?"
+  },
+  "c02-shape-tree": {
+    "type": "visual",
+    "file": "web/visuals/c02-shape-tree.js",
+    "title": "How do nested modes acquire their strides?"
+  },
+  "c02-thread-values": {
+    "type": "visual",
+    "file": "web/visuals/c02-thread-values.js",
+    "title": "What changes when two threads divide eight values?"
+  },
+  "c02-tile-address": {
+    "type": "visual",
+    "file": "web/visuals/c02-tile-address.js",
+    "title": "How does a tile coordinate become one memory offset?"
+  },
+  "c02-tiler": {
+    "type": "visual",
+    "file": "web/visuals/c02-tiler.js",
+    "title": "Which coordinates survive a strided tiler?"
+  },
+  "c03-pitch-drift": {
+    "type": "visual",
+    "file": "web/visuals/c03-pitch-drift.js",
+    "title": "Why can the second row cost an extra sector?"
+  },
+  "c03-sector": {
+    "type": "visual",
+    "file": "web/visuals/c03-sector.js",
+    "title": "Which four bytes does a lane actually use?"
+  },
+  "c03-vector": {
+    "type": "visual",
+    "file": "web/visuals/c03-vector.js",
+    "title": "One vector load or four scalar loads?"
+  },
+  "c03-warp-compact": {
+    "type": "visual",
+    "file": "web/visuals/c03-warp-compact.js",
+    "title": "How does one atomic reserve space for a whole warp?"
+  },
+  "c04-alias": {
+    "type": "visual",
+    "file": "web/visuals/c04-alias.js",
+    "title": "Are these two pointer ranges really disjoint?"
+  },
+  "c04-copy-drain": {
+    "type": "visual",
+    "file": "web/visuals/c04-copy-drain.js",
+    "title": "Can the last tiles be read after cp.async prefetch stops?"
+  },
+  "c04-proxies": {
+    "type": "visual",
+    "file": "web/visuals/c04-proxies.js",
+    "title": "Who last wrote the shared tile?"
+  },
+  "c04-ptx": {
+    "type": "visual",
+    "file": "web/visuals/c04-ptx.js",
+    "title": "How do you read one PTX load?"
+  },
+  "c04-sass-tail": {
+    "type": "visual",
+    "file": "web/visuals/c04-sass-tail.js",
+    "title": "Which lanes reach the load after @P0 EXIT?"
+  },
+  "c04-tma-fill": {
+    "type": "visual",
+    "file": "web/visuals/c04-tma-fill.js",
+    "title": "How many bytes reach the barrier on an edge tile?"
+  },
+  "c05-launch-gaps": {
+    "type": "visual",
+    "file": "web/visuals/c05-launch-gaps.js",
+    "title": "When does a faster kernel leave the GPU waiting?"
+  },
+  "c05-timing-spread": {
+    "type": "visual",
+    "file": "web/visuals/c05-timing-spread.js",
+    "title": "Does the timing change exceed the baseline noise?"
+  },
+  "c05-tolerance": {
+    "type": "visual",
+    "file": "web/visuals/c05-tolerance.js",
+    "title": "When does the same absolute error pass assert_close?"
+  },
+  "c05-triage": {
+    "type": "visual",
+    "file": "web/visuals/c05-triage.js",
+    "title": "Two memory-bound kernels. Which change comes first?"
+  },
+  "c06-address": {
+    "type": "visual",
+    "file": "web/visuals/c06-address.js",
+    "title": "Where does a shared-memory byte land?"
+  },
+  "c06-bank-broadcast": {
+    "type": "visual",
+    "file": "web/visuals/c06-bank-broadcast.js",
+    "title": "Which reads can a shared memory bank serve together?"
+  },
+  "c06-compose": {
+    "type": "visual",
+    "file": "web/visuals/c06-compose.js",
+    "title": "Which bits does the same swizzle change?"
+  },
+  "c06-stage-budget": {
+    "type": "visual",
+    "file": "web/visuals/c06-stage-budget.js",
+    "title": "How many ldmatrix stages fit after padding?"
+  },
+  "c06-tma-base": {
+    "type": "visual",
+    "file": "web/visuals/c06-tma-base.js",
+    "title": "Where does TMA put chunk 0 when the buffer moves?"
+  },
+  "c07-axis": {
+    "type": "visual",
+    "file": "web/visuals/c07-axis.js",
+    "title": "Which axis should adjacent lanes follow?"
+  },
+  "c07-cta-broadcast": {
+    "type": "visual",
+    "file": "web/visuals/c07-cta-broadcast.js",
+    "title": "How many outputs reuse one staged GEMM input?"
+  },
+  "c07-cta-reuse": {
+    "type": "visual",
+    "file": "web/visuals/c07-cta-reuse.js",
+    "title": "How does CTA order change the input tiles needed?"
+  },
+  "c07-fragment": {
+    "type": "visual",
+    "file": "web/visuals/c07-fragment.js",
+    "title": "Which lane updates one output coordinate?"
+  },
+  "c07-orders": {
+    "type": "visual",
+    "file": "web/visuals/c07-orders.js",
+    "title": "Where does the same element sit in each buffer?"
+  },
+  "c07-register-tile": {
+    "type": "visual",
+    "file": "web/visuals/c07-register-tile.js",
+    "title": "How do sixteen reads feed sixty-four FMAs?"
+  },
+  "c07-tiling": {
+    "type": "visual",
+    "file": "web/visuals/c07-tiling.js",
+    "title": "From a CTA tile to a single lane"
+  },
+  "c07-vector-alignment": {
+    "type": "visual",
+    "file": "web/visuals/c07-vector-alignment.js",
+    "title": "Which rows can start a 128-bit FP32 load?"
+  },
+  "c08-barrier": {
+    "type": "visual",
+    "file": "web/visuals/c08-barrier.js",
+    "title": "Why is the barrier closed after the producer arrives?"
+  },
+  "c08-chunks": {
+    "type": "visual",
+    "file": "web/visuals/c08-chunks.js",
+    "title": "How much of the tile does one thread copy?"
+  },
+  "c08-cluster-release": {
+    "type": "visual",
+    "file": "web/visuals/c08-cluster-release.js",
+    "title": "Which CTAs must release this shared-memory stage?"
+  },
+  "c08-stage-budget": {
+    "type": "visual",
+    "file": "web/visuals/c08-stage-budget.js",
+    "title": "Can the pipeline hide latency and still fit in SMEM?"
+  },
+  "c08-tma-tail": {
+    "type": "visual",
+    "file": "web/visuals/c08-tma-tail.js",
+    "title": "What reaches shared memory at the edge of a TMA box?"
+  },
+  "c08-wrap": {
+    "type": "visual",
+    "file": "web/visuals/c08-wrap.js",
+    "title": "How can tile 8 reuse the slot of tile 4?"
+  },
+  "c09-accumulator": {
+    "type": "visual",
+    "file": "web/visuals/c09-accumulator.js",
+    "title": "Where does the running sum live?"
+  },
+  "c09-barrier-handoffs": {
+    "type": "visual",
+    "file": "web/visuals/c09-barrier-handoffs.js",
+    "title": "Which barrier lets a buffer change hands?"
+  },
+  "c09-nvfp4-decode": {
+    "type": "visual",
+    "file": "web/visuals/c09-nvfp4-decode.js",
+    "title": "How does one NVFP4 code become a real value?"
+  },
+  "c09-pair-loads": {
+    "type": "visual",
+    "file": "web/visuals/c09-pair-loads.js",
+    "title": "Which operand is loaded twice?"
+  },
+  "c09-tmem-address": {
+    "type": "visual",
+    "file": "web/visuals/c09-tmem-address.js",
+    "title": "Which warp lane receives this TMEM element?"
+  },
+  "c10-capture": {
+    "type": "visual",
+    "file": "web/visuals/c10-capture.js",
+    "title": "Where did compilation leave the fast path?"
+  },
+  "c10-residual-gradient": {
+    "type": "visual",
+    "file": "web/visuals/c10-residual-gradient.js",
+    "title": "What if backward drops the residual gradient?"
+  },
+  "c10-rope-pairs": {
+    "type": "visual",
+    "file": "web/visuals/c10-rope-pairs.js",
+    "title": "Which coordinates rotate together in half-split RoPE?"
+  },
+  "c10-sweeps": {
+    "type": "visual",
+    "file": "web/visuals/c10-sweeps.js",
+    "title": "Which four tensor passes disappear?"
+  },
+  "c10-triton-mask": {
+    "type": "visual",
+    "file": "web/visuals/c10-triton-mask.js",
+    "title": "Can one Triton program write into the next row?"
+  },
+  "c11-alias": {
+    "type": "visual",
+    "file": "web/visuals/c11-alias.js",
+    "title": "Can probabilities fit in a full TMEM allocation?"
+  },
+  "c11-causal-edge": {
+    "type": "visual",
+    "file": "web/visuals/c11-causal-edge.js",
+    "title": "Which rows are empty under bottom-right causal masking?"
+  },
+  "c11-quadratic": {
+    "type": "visual",
+    "file": "web/visuals/c11-quadratic.js",
+    "title": "How expensive is one score matrix?"
+  },
+  "c11-rescale": {
+    "type": "visual",
+    "file": "web/visuals/c11-rescale.js",
+    "title": "What changes when a larger score arrives?"
+  },
+  "c11-sparse-detail": {
+    "type": "visual",
+    "file": "web/visuals/c11-sparse-detail.js",
+    "title": "Which sparse tiles still need a token-level mask?"
+  },
+  "c11-split-kv": {
+    "type": "visual",
+    "file": "web/visuals/c11-split-kv.js",
+    "title": "What goes wrong when split-KV mixes logarithm bases?"
+  },
+  "c12-attention": {
+    "type": "visual",
+    "file": "web/visuals/c12-attention.js",
+    "title": "What connects the two GEMMs in K6?"
+  },
+  "c12-epilogue": {
+    "type": "visual",
+    "file": "web/visuals/c12-epilogue.js",
+    "title": "Why are both a fence and a barrier needed?"
+  },
+  "c12-index": {
+    "type": "visual",
+    "file": "web/visuals/c12-index.js",
+    "title": "Why does index 37 land at word 161?"
+  },
+  "c12-k1-fragment": {
+    "type": "visual",
+    "file": "web/visuals/c12-k1-fragment.js",
+    "title": "Which 16 values does one K1 thread own?"
+  },
+  "c12-k7-address": {
+    "type": "visual",
+    "file": "web/visuals/c12-k7-address.js",
+    "title": "Which part of the K7 address is known at compile time?"
+  },
+  "c12-launch": {
+    "type": "visual",
+    "file": "web/visuals/c12-launch.js",
+    "title": "Who can launch a CuTe kernel?"
+  },
+  "c12-smem": {
+    "type": "visual",
+    "file": "web/visuals/c12-smem.js",
+    "title": "Which stage does a TMA offset point to?"
+  },
+  "c12-static-length": {
+    "type": "visual",
+    "file": "web/visuals/c12-static-length.js",
+    "title": "What if the new tensor has a different length?"
+  },
+  "c12-stream": {
+    "type": "visual",
+    "file": "web/visuals/c12-stream.js",
+    "title": "Does the reader wait for the writer?"
+  },
+  "c12-tmem-owner": {
+    "type": "visual",
+    "file": "web/visuals/c12-tmem-owner.js",
+    "title": "Which thread owns this cell in a K2a slice?"
+  },
+  "c12-unroll": {
+    "type": "visual",
+    "file": "web/visuals/c12-unroll.js",
+    "title": "Where does the loop go?"
+  },
+  "c12-warp-roles": {
+    "type": "visual",
+    "file": "web/visuals/c12-warp-roles.js",
+    "title": "Which warp takes the next handoff in K4?"
+  },
+  "c13-cutile-k-tail": {
+    "type": "visual",
+    "file": "web/visuals/c13-cutile-k-tail.js",
+    "title": "What does cuTile load when K ends inside a tile?"
+  },
+  "c13-dumps": {
+    "type": "visual",
+    "file": "web/visuals/c13-dumps.js",
+    "title": "Did these two kernels use the same copy path?"
+  },
+  "c13-helion-smem": {
+    "type": "visual",
+    "file": "web/visuals/c13-helion-smem.js",
+    "title": "How many Helion stages fit in shared memory?"
+  },
+  "c13-jit-crossover": {
+    "type": "visual",
+    "file": "web/visuals/c13-jit-crossover.js",
+    "title": "How many K2 calls repay a one-time compile cost?"
+  },
+  "c13-launch": {
+    "type": "visual",
+    "file": "web/visuals/c13-launch.js",
+    "title": "Which parts of cuda.core run once?"
+  },
+  "c13-rms-padding": {
+    "type": "visual",
+    "file": "web/visuals/c13-rms-padding.js",
+    "title": "How does padding change an RMSNorm output?"
+  },
+  "c13-row": {
+    "type": "visual",
+    "file": "web/visuals/c13-row.js",
+    "title": "How do three programs name the same row?"
+  },
+  "c13-stack": {
+    "type": "visual",
+    "file": "web/visuals/c13-stack.js",
+    "title": "Which intermediate files should I look for?"
+  },
+  "c14-draft-prefix": {
+    "type": "visual",
+    "file": "web/visuals/c14-draft-prefix.js",
+    "title": "How far does one speculative pass get?"
+  },
+  "c14-fifo-tail": {
+    "type": "visual",
+    "file": "web/visuals/c14-fifo-tail.js",
+    "title": "How much communication outlasts backward compute?"
+  },
+  "c14-kv-heads": {
+    "type": "visual",
+    "file": "web/visuals/c14-kv-heads.js",
+    "title": "How many requests fit when query heads share KV?"
+  },
+  "c14-link": {
+    "type": "visual",
+    "file": "web/visuals/c14-link.js",
+    "title": "How long does the same payload occupy a link?"
+  },
+  "c14-order": {
+    "type": "visual",
+    "file": "web/visuals/c14-order.js",
+    "title": "What happens if one rank skips a collective?"
+  },
+  "c14-ring": {
+    "type": "visual",
+    "file": "web/visuals/c14-ring.js",
+    "title": "Where is chunk 0 after each hop?"
+  },
+  "c14-sharding": {
+    "type": "visual",
+    "file": "web/visuals/c14-sharding.js",
+    "title": "What still has a full copy on every rank?"
+  },
+  "c14-tp": {
+    "type": "visual",
+    "file": "web/visuals/c14-tp.js",
+    "title": "Where do the two tensor-parallel paths meet?"
+  },
+  "c15-fp4-window": {
+    "type": "visual",
+    "file": "web/visuals/c15-fp4-window.js",
+    "title": "Which FP4 MMA steps cross a buffer boundary?"
+  },
+  "c15-gate": {
+    "type": "visual",
+    "file": "web/visuals/c15-gate.js",
+    "title": "Why does the intermediate width halve?"
+  },
+  "c15-padding": {
+    "type": "visual",
+    "file": "web/visuals/c15-padding.js",
+    "title": "What does the 129th row cost?"
+  },
+  "c15-routing-bias": {
+    "type": "visual",
+    "file": "web/visuals/c15-routing-bias.js",
+    "title": "Can a winning expert receive zero weight?"
+  },
+  "c15-token": {
+    "type": "visual",
+    "file": "web/visuals/c15-token.js",
+    "title": "How do two experts return one answer?"
+  },
+  "c16-barrier-word": {
+    "type": "visual",
+    "file": "web/visuals/c16-barrier-word.js",
+    "title": "When does the 32-bit barrier flip its phase?"
+  },
+  "c16-pages": {
+    "type": "visual",
+    "file": "web/visuals/c16-pages.js",
+    "title": "What fits beside thirteen shared-memory pages?"
+  },
+  "c16-register-split": {
+    "type": "visual",
+    "file": "web/visuals/c16-register-split.js",
+    "title": "Which register splits fit one 640-thread CTA?"
+  },
+  "c16-wave": {
+    "type": "visual",
+    "file": "web/visuals/c16-wave.js",
+    "title": "How much work fits in the last wave?"
+  },
+  "c17-bit-ownership": {
+    "type": "visual",
+    "file": "web/visuals/c17-bit-ownership.js",
+    "title": "Which layout swaps move data across warps?"
+  },
+  "c17-lifetime": {
+    "type": "visual",
+    "file": "web/visuals/c17-lifetime.js",
+    "title": "Can these two tiles share a memory region?"
+  },
+  "c17-loop-alias": {
+    "type": "visual",
+    "file": "web/visuals/c17-loop-alias.js",
+    "title": "When can the compiler move a load outside the loop?"
+  },
+  "c17-scoreboard": {
+    "type": "visual",
+    "file": "web/visuals/c17-scoreboard.js",
+    "title": "Which scoreboard bit does the consumer wait on?"
+  },
+  "c17-ttir-values": {
+    "type": "visual",
+    "file": "web/visuals/c17-ttir-values.js",
+    "title": "How do SSA values carry a four-element tile through TTIR?"
+  },
+  "c17-width": {
+    "type": "visual",
+    "file": "web/visuals/c17-width.js",
+    "title": "How many BF16 values fit in a candidate load?"
   }
 }

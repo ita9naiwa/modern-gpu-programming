@@ -78,6 +78,8 @@ cuTile & Tiles with \texttt{ct.load}, \texttt{ct.store} and \texttt{ct.launch} &
 
 Because model code and tensors already live in PyTorch, Python-native kernels pass tensor pointers directly on the active PyTorch stream and JIT-compile inside the same script, trading a deeper package stack and hidden hardware control for faster iteration.
 
+\dualfigureunnumbered{c13-stack}{In the cuTile example, Tile IR reaches a cubin via tileiras. Other paths can expose PTX along the way. The useful dump depends on the tool.}
+
 \dualfigure{ch14-fig02}{Lowering pipelines from Python source to SM103 SASS across all six tools on B300: \texttt{CuTe DSL} lowers through MLIR (\texttt{cute}/\texttt{nvvm}) and PTX; \texttt{Helion} emits \texttt{Triton} Python before TTIR/TTGIR and PTX; \texttt{cuTile} lowers Tile IR directly to \texttt{cubin} via \texttt{tileiras} with no PTX stage; \texttt{TileLang} emits CUDA C++ compiled via \texttt{nvcc}; and \texttt{cuda.core} JIT-compiles raw \texttt{.cu} strings via NVRTC.}
 
 \subsection{The tile model in one page}\label{ch14:tile-model}
@@ -179,6 +181,8 @@ The table below contrasts \texttt{cuda.core}'s NVRTC host workflow against the C
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+\dualfigureunnumbered{c13-launch}{Compile the CUDA C++ program and keep the kernel handle. Subsequent launches supply the stream, geometry and arguments again.}
 
 \subsection{Coalesced and strided copy (K1)}\label{ch14:k1-copy}
 
@@ -644,6 +648,8 @@ Nsight Compute reports 213.16 kB (213,160 B = 208.16 KiB) of static SMEM and 0 B
 \item \textbf{Zero-padded $K$ tail ($K = 4000, t_k = 64$):} $\lceil 4000 / 64 \rceil = 63$ $K$-steps; final step $k = 62$ loads $4000 - 62 \cdot 64 = 32$ valid $K$ columns $+ 32$ zero-padded columns.
 \end{itemize}
 
+\dualfigureunnumbered{c13-cutile-k-tail}{At K = 4000, the last step uses 32 columns of A and 32 rows of B. Zero padding supplies the other 32 positions on each side of the product.}
+
 \subsection*{The official FMHA attention (K4): tile sizes and the autotuner}
 
 The official FP16 FMHA sample (\texttt{TILE\_D} = 64) assigns \texttt{TILE\_M} query rows to each CTA and loops over \texttt{TILE\_N}-row key/value tiles with online softmax:
@@ -897,6 +903,8 @@ PTX (\texttt{map/k3\_gemm\_helion.md}) emits 23 \texttt{tcgen05}, 14 \texttt{cp.
 Under locked clocks, \texttt{ncu/k3\_gemm\_helion\_tuned.txt} records 149.86 µs, 72.12\% SM throughput, and 58.14\% memory throughput across 256 CTAs of 256 threads at 170 registers/thread (12.50\% theoretical occupancy).
 Each stage buffers $(B_M B_K + B_K B_N) \times 2\text{ B}$—$256 \times 32 \times 2\text{ B}$ (16,384 B) for $A$ plus $32 \times 256 \times 2\text{ B}$ (16,384 B) for $B$, totaling 32,768 B (32.0 KiB); $S = 5$ stages require $5 \times 32{,}768\text{ B}$ = 163,840 B (160.0 KiB).
 \texttt{ncu} reports 163.90 kB (163,900 B = 160.1 KiB/CTA at 1,000 B/kB, +60 B for alignment/barriers) out of 233.47 kB (228 KiB/SM), capping residency at 1 CTA/SM.
+
+\dualfigureunnumbered{c13-helion-smem}{For a 256 by 256 BF16 output tile and K chunks of 32, each A and B pair uses 32 KiB. Five stages reserve 160 KiB before barriers and alignment.}
 
 \subsection{TileLang: the smallest official example}\label{ch14:tilelang}
 
@@ -1263,6 +1271,8 @@ Where Triton computes pointer \texttt{X + row * D + cols} and predicate mask \te
 Trace a small hand example with one $D = 6$ row $[1, 2, 3, 4, 5, 6]$ inside an 8-element tile: the sum of squares is $\sum_{j=1}^{6} j^{2} = 91$, giving true mean $91 / 6 \approx 15.167$ and $\operatorname{rstd} = 1 / \sqrt{15.167} \approx 0.2568$.
 Dividing by tile width 8 instead gives $91 / 8 = 11.375$ and $\operatorname{rstd}_{\text{bug}} = 1 / \sqrt{11.375} \approx 0.2965$, making \texttt{rstd}—and every output element $y$ in the row—too large by $\sqrt{T_N / D} = \sqrt{8/6} \approx 1.1547$.
 Nonzero padding corrupts the reduction just as badly: if the two pad slots hold 10 instead of 0, the sum jumps by 200 to 291 and the mean jumps to 291 / 6 = 48.5, which is why all three loads set \texttt{padding\_mode=ZERO} rather than leaving cuTile’s \texttt{UNDETERMINED} default.
+
+\dualfigureunnumbered{c13-rms-padding}{Six valid values have squared sum 91. Dividing by the padded width of eight inflates the first output from 0.2568 to 0.2965 with unit weights and zero epsilon.}
 
 Padding overhead depends on how close $D$ sits to a power of two: $D = 4096$ pads 0 positions, $D = 4000$ pads 96 of 4096 positions (2.3\% of the tile), and $D = 5000$ rounds up to an 8192-element tile that pads 3192 positions (39.0\% wasted lanes).
 
@@ -1764,6 +1774,8 @@ Triton BF16 GEMM (K3) & cp.async & 0 & 8 & map/k3\_gemm\_triton\_bf16.md \\
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+\dualfigureunnumbered{c13-dumps}{In the chapter dumps, Triton K3 uses cp.async while Triton K4 uses TMA. Static opcode counts describe the compiled examples and do not measure runtime.}
 
 \subsection*{tcgen05, TMEM, 2-CTA and NVFP4: what the dumps show and what they lack}\label{ch14:ten-tcgen05}
 
@@ -2281,6 +2293,8 @@ def add_rmsnorm(X, R, W, blk_m, eps):
 \item \textbf{TileLang} (section~\ref{ch14:helion-tilelang}, lines 17–33, wrapper \texttt{blk\_m = 1} on line 37 for one row per CTA): \texttt{T.Kernel(ceildiv(M, blk\_m), threads=256)} declares register-resident tile fragments (lines 18–21), copies \texttt{X} and \texttt{R} via \texttt{T.copy} (lines 22–23), adds in BF16 (line 25), sums squares via \texttt{T.reduce\_sum} and \texttt{T.rsqrt} (lines 27, 29), and stores \texttt{h} and \texttt{y} across thread-agnostic \texttt{T.Parallel} loops (lines 30–33).
 \end{itemize}
 
+\dualfigureunnumbered{c13-row}{A CuTe thread selects individual columns of row 2. Triton names a vector of column indices while cuTile loads the row as a single tile in this example.}
+
 \subsection{Side by side}\label{ch14:side-by-side}
 
 Tables 9.2 and 9.3 align each step of thread-level CuTe Python against Triton, cuTile, Helion, and TileLang:
@@ -2379,6 +2393,8 @@ torch eager (unfused) & 215.077 & 624 & 0 \\
 \end{tablewrap}
 
 Vectorizing 16 B loads brings CuTe Python (27.44 µs) right alongside Triton (23.75 µs) and Helion (25.67 µs), whereas scalar 2 B loads in the 1-to-1 thread twin (51.164 µs) and register-heavy TMA staging in cuTile (70.603 µs) illustrate how memory-instruction width and occupancy govern HBM-bound kernels—all still $3\times$ to $9\times$ faster than unfused PyTorch eager (215.077 µs).
+
+\dualfigureunnumbered{c13-jit-crossover}{For K2 at M = D = 4096 on B300, Triton saves 10.328 microseconds per call over Torch add plus RMSNorm. An assumed 500 ms setup cost pays off after 48,413 calls.}
 
 \section{Which tool to choose}\label{ch14:decide}
 

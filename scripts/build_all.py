@@ -173,9 +173,12 @@ def pandoc_inputs():
 
 
 def pandoc_common(fmt):
+    # Keep the legacy flag on the older pandoc packaged by some CI runners.
+    help_text = subprocess.check_output(["pandoc", "--help"], text=True)
+    style = "--syntax-highlighting" if "--syntax-highlighting" in help_text else "--highlight-style"
     return ["pandoc", "-f", "latex-smart", "--lua-filter", "scripts/pandoc_filter.lua",
             "--metadata-file", "epub/metadata.yaml", "--toc", "--toc-depth=2", "--mathml",
-            "--highlight-style=monochrome", "--resource-path=.", "-t", fmt]
+            style + "=monochrome", "--resource-path=.", "-t", fmt]
 
 
 def concat_inputs(dest):
@@ -698,6 +701,10 @@ def build_pages(whole):
             '<li class="overview-item%s"><a href="%sindex.html"><span class="num">&bull;</span><span class="t">Overview &amp; Curriculum Map</span></a></li>'
             % (" current-page" if cur_file == "index.html" else "", up)
         ]
+        items.append(
+            '<li class="overview-item%s"><a href="%svisuals.html"><span class="num">&bull;</span><span class="t">Visual Index</span></a></li>'
+            % (" current-page" if cur_file == "visuals.html" else "", up)
+        )
         for pid, plabel, plist in part_groups:
             pm = parts_by_id.get(pid)
             is_active_part = (cur_part_id == pid) or (cur_page is not None and cur_page["part_id"] == pid)
@@ -730,13 +737,20 @@ def build_pages(whole):
             '<ul>%s</ul></aside>' % (up, "".join(items))
         )
 
+    visual_ids = re.compile(r'<figure id="(c[0-9]{2}-[a-z0-9-]+)" class="visual"')
+
     def page(frm, title, inner, extra=""):
         up = "../" if "/" in frm else ""
+        visuals = visual_ids.findall(inner)
+        scripts = ['nav.js']
+        if visuals:
+            scripts.extend('web/visuals/' + name + '.js' for name in ['draw', *visuals, 'viewer'])
+        tags = '\n'.join('<script src="%s%s"></script>' % (up, script) for script in scripts)
         return ('<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
                 '<title>%s</title>\n<link rel="stylesheet" href="%sbook.css">\n</head>\n<body>\n%s'
-                '<main class="book">\n%s\n</main>\n<script src="%snav.js"></script>\n</body>\n</html>\n'
-                % (htmlmod.escape(title), up, extra, inner, up))
+                '<main class="book">\n%s\n</main>\n%s\n</body>\n</html>\n'
+                % (htmlmod.escape(title), up, extra, inner, tags))
 
     def pager_html(frm, prev_pair, next_pair, part_meta=None):
         prev_h = ('<a rel="prev" href="%s"><span class="dir">&larr; Previous</span><span class="t">%s</span></a>'
@@ -750,6 +764,43 @@ def build_pages(whole):
         else:
             mid_h = '<a class="contents" href="%s">Contents</a>' % rel(frm, "index.html")
         return '<nav class="pager">%s%s%s</nav>' % (prev_h, mid_h, next_h)
+
+    # Build from actual reading order. Chapter filenames and historical figure
+    # numbers can differ. All links still work in an offline, script-free reader.
+    with open(os.path.join(ROOT, "web", "manifest.json"), encoding="utf-8") as f:
+        visuals = {k: v for k, v in json.load(f).items() if v["type"] == "visual"}
+    catalog, options, seen = [], [], []
+    for p in pages:
+        ids = visual_ids.findall(p["html"])
+        if not ids:
+            continue
+        seen.extend(ids)
+        chapter = htmlmod.escape(p["num"] + "  " + p["short"])
+        options.append(f'<option value="{p["num"]}">{chapter}</option>')
+        cards = []
+        for vid in ids:
+            title = htmlmod.escape(visuals[vid]["title"])
+            cards.append(
+                f'<a class="visual-card" href="{p["file"]}#{vid}">'
+                f'<img src="figures/{vid}.png" loading="lazy" alt="">'
+                f'<span>{title}</span></a>'
+            )
+        catalog.append(
+            f'<section class="visual-group" data-chapter="{p["num"]}"><h2>{chapter}</h2>'
+            f'<div class="visual-grid">{"".join(cards)}</div></section>'
+        )
+    if sorted(seen) != sorted(visuals):
+        err("Each visual must appear in exactly one chapter")
+    contents = (
+        '<header class="visual-intro"><h1>Visual Index</h1>'
+        '<p>Choose a question to open the example in its chapter.</p></header>'
+        '<div class="visual-filter" hidden>'
+        '<input type="search" aria-label="Search examples" placeholder="Find a topic or question">'
+        f'<select aria-label="Chapter"><option value="">All chapters</option>{"".join(options)}</select>'
+        '<output aria-live="polite"></output></div>' + "".join(catalog)
+    )
+    with open(os.path.join(HTMLDIR, "visuals.html"), "w", encoding="utf-8") as f:
+        f.write(page("visuals.html", "Visual Index | Modern GPU Programming", contents, sidebar_chrome("visuals.html")))
 
     # 1. Write chapter & appendix pages
     for i, p in enumerate(pages):
@@ -824,6 +875,7 @@ def build_pages(whole):
         '<div class="hero-lead">%s</div>'
         '<div class="hero-actions">'
         '<a class="btn-primary" href="chapters/ch01.html">Start Reading: Chapter 1 &rarr;</a>'
+        '<a class="btn-quiet" href="visuals.html">Visual Index</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="#curriculum-map">Part I&ndash;VIII Map</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="cheatsheet.html">Cheat Sheet</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="references.html">Verified References</a><span class="sep">&middot;</span>'
@@ -901,7 +953,7 @@ def build_pages(whole):
     open(os.path.join(HTMLDIR, "index.html"), "w", encoding="utf-8").write(
         page("index.html", "Modern GPU Programming — CuTe Python & Blackwell B300", index_inner, sidebar_chrome("index.html"))
     )
-    print("html: %d pages (%d chapters/appendices, %d part pages, 1 index)" % (len(pages) + len(parts_meta) + 1, len(pages), len(parts_meta)))
+    print("html: %d pages (%d chapters/appendices, %d part pages, 2 indexes)" % (len(pages) + len(parts_meta) + 2, len(pages), len(parts_meta)))
 
 
 # Keep public chapter URLs already used in links and citations working.
@@ -951,7 +1003,7 @@ def check_html(htmldir):
     ch_pages = ["chapters/" + os.path.basename(p)[:-4] + ".html" for p in tex_files() if re.match(r"ch\d\d\.tex$", os.path.basename(p))]
     short = json.load(open(os.path.join(ROOT, "html", "short-titles.json"), encoding="utf-8"))
     part_pages = [pm["file"] for pm in short.get("_parts", [])]
-    expected = ["index.html"] + part_pages + ch_pages + sorted(APP_FILES.values())
+    expected = ["index.html", "visuals.html"] + part_pages + ch_pages + sorted(APP_FILES.values())
     ids, texts = {}, {}
     for f in expected:
         p = os.path.join(htmldir, f)
@@ -1108,6 +1160,11 @@ def check_hierarchy():
 def build_check(src):
     check_no_chaptermeta()
     check_hierarchy()
+    if shutil.which('node'):
+        r = run(['node', 'scripts/check_visuals.cjs'])
+        print(r.stdout, r.stderr)
+        if r.returncode:
+            err('check_visuals failed')
     check_practice()
     r = run([sys.executable, "-I", "scripts/check_macros.py"])
     print(r.stdout, r.stderr)

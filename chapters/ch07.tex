@@ -131,6 +131,8 @@ Step 3 stages one $K$ slice at a time into \texttt{sA} and \texttt{sB} around \t
 
 On B300 at $N=2048$, the naive CuTe Python kernel reaches \textbf{569.5 GFLOP/s} (574.5 GFLOP/s at $N=4096$; C++ reference: 570.4 and 575.7 GFLOP/s)—0.76\% of the 75 TFLOP/s FP32 vendor peak—by assigning one thread to accumulate the $K$-step dot product for one element of $C$.
 
+\dualfigureunnumbered{c07-axis}{At fixed k in row-major GEMM, advancing the output column lets adjacent lanes read consecutive B values and share one A value.}
+
 \begin{lstlisting}[language=Python,title={sgemm\_naive · CuTe Python · verified on B300 (labs/ch04\_gemm\_ladder\_dsl\_b300.py)}]
 # Step 1: naive. One thread computes one element of C (straight from the definition).
 # tx maps to row, so the 32 threads of a warp touch 32 different rows (A[row, k] strides by K*4 B).
@@ -220,6 +222,8 @@ All 32 threads in a tile row or column then reuse each staged element $\text{BS}
 Without SMEM, 32 threads along each tile axis independently fetch the same 32 rows of $A$ and 32 columns of $B$ from GMEM 32 times.
 Staging each $K$-slice once into SMEM serves all 32 threads per row and column, cutting per-output GMEM reads across the $4,096 \div 32 = 128$ slices from 8,192 to $K/16 = 256$ ($8,192 \div 256 = 32\times$ reuse).
 \end{callout}
+
+\dualfigureunnumbered{c07-cta-broadcast}{In a 32 by 32 output tile, one A value feeds an entire row and one B value feeds an entire column. At K = 4096 this averages 256 input loads per output.}
 
 \texttt{SmemAllocator().allocate\_tensor(dtype, layout, align)} (\xref{ch05:tensor}{Chapter 2, section 10}) reserves a typed shared-memory tile inside the CTA—where \texttt{make\_ordered\_layout((32, 32), order=(1, 0))} makes the rightmost column mode unit-stride—and \texttt{cute.arch.sync\_threads()} (\xref{ch02}{Chapter 3}) is the CTA-wide barrier (\texttt{bar.sync}) ensuring all threads finish loading before any thread reads.
 On B300, $32\times 32$ SMEM tiling reaches \textbf{10,366.1 GFLOP/s} at $N=2048$ and \textbf{10,168.3 GFLOP/s} at $N=4096$ in CuTe Python (C++ reference: 11,022.8 and 10,767.5 GFLOP/s).
@@ -348,6 +352,8 @@ a_2 b_1 & a_2 b_2 \end{pmatrix}, \qquad (1, 2)^{T} \otimes (3, 4) = \begin{pmatr
 \]
 Lengths $n$ and $m$ consume $n + m$ inputs (4 for 2×2) to produce $n \cdot m$ products (4 for 2×2); scaling to an 8×1 column and 1×8 row turns 16 SMEM loads into 64 FMAs (8×8) at every $k$ step of $C = AB$.
 \end{callout}
+
+\dualfigureunnumbered{c07-register-tile}{For a single K position, eight values from A and eight from B feed 64 multiply-adds. Accumulator (3, 2) uses A[3] and B[2].}
 
 \dualfigure{ch04-fig03}{One \texttt{dot} step of the 2D register tile loads 16 values from SMEM: 8 into \texttt{regM (8,)} from \texttt{sA} and 8 into \texttt{regN (8,)} from \texttt{sB}. Their outer product \texttt{acc[i, j] += regM[i] * regN[j]} updates all 64 accumulators (64 FMA per 16 SMEM reads = 4 FMA/load).}
 
@@ -608,6 +614,8 @@ On B300, by contrast, Nsight Compute still measures \textbf{86.09\% L1/TEX throu
 
 128-bit \texttt{CopyUniversalOp} loads require 16 B alignment: at $K = 1001$, row 1 starts at $1001 \times 4 = 4,004\text{ B}$, and $4,004 \div 16 = 250.25$ faults as misaligned, whereas row $r$ at $4 r K$ bytes equals $16 \times (r \cdot K / 4)$ whenever $K \bmod 4 = 0$.
 
+\dualfigureunnumbered{c07-vector-alignment}{A row stride of 1001 FP32 elements shifts each row start by 4 bytes modulo 16. Only rows 0 and 4 in this view support an aligned first vector.}
+
 \begin{callout}{The alignment contract: \texttt{from\_dlpack(..., assumed\_align=16)}}
 Passing \texttt{from\_dlpack(x, assumed\_align=16)} in CuTe Python (\xref{ch02:vector}{Chapter 3, section 3}) certifies 16 B base alignment so MLIR lowers \texttt{CopyUniversalOp(num\_bits\_per\_copy=128)} to \texttt{LDG.E.128}; slicing an unaligned view (such as \texttt{x[:, 1:]}) violates that promise at runtime.
 Even when PyTorch’s caching allocator aligns tensor bases to 256 B, leading dimensions $K$ or $N$ not divisible by 4 misalign row $r \ge 1$, so production launchers check \texttt{K \% 4 == 0} and \texttt{N \% 4 == 0} before dispatching the 128-bit kernel.
@@ -650,6 +658,8 @@ Kernel 10 reaches 21,779.3 GFLOP/s on A6000 (93.7\% of cuBLAS) by explicitly str
 Rather than partitioning a 128×128 CTA tile directly into 256 thread tiles of 8×8, warp tiling inserts a 64×64 warp tile per warp: each of the 32 lanes computes an 8×4 register sub-tile repeated 4 times ($32 \times 8 \times 4 \times 4 = 4,096 = 64 \times 64$).
 Explicit warp tiles let adjacent lanes share \texttt{regM} and \texttt{regN} via SMEM broadcast while balancing issue across the SM’s warp schedulers and controlling bank-conflict stride.
 \end{callout}
+
+\dualfigureunnumbered{c07-tiling}{One 128 by 128 output tile contains four 64 by 64 warp tiles. Within a warp each of the 32 lanes updates four subtiles of 8 by 4 outputs each.}
 
 \dualfigure{ch04-fig04}{Three-level GEMM tile hierarchy: a $128\times 128$ CTA tile in SMEM splits into four $64\times 64$ warp tiles (one per warp scheduler), and each warp’s 32 lanes execute four iterations of an $8\times 4$ register sub-tile ($32 \times 4 = 128$ sub-tiles of $8\times 4$, updating \texttt{acc (8, 4) += regM (8,) $\otimes$ regN (4,)}).}
 
@@ -1051,6 +1061,8 @@ Per $K$ step, a 128×256 BF16 tile loads $(128 + 256) \times 2\text{ B} = 384 \t
 In practice, each $A$ tile feeds $N / B_N$ CTAs and each $B$ tile feeds $M / B_M$ CTAs, so L2 hits and TMA cluster multicast (\xref{ch07:cluster}{Chapter 8, section 9}) filter HBM traffic toward the whole-problem compulsory AI ($\text{AI}_{\text{problem}} = \frac{2 M N K}{(M K + K N + M N)\cdot 2}$): for 4096 × 4096 × 4096 BF16, $2 \times 4096^{3} \div (3 \times 4096^{2} \times 2\text{ B}) = 1365.3\text{ FLOP/B}$.
 Swizzled CTA scheduling—Triton’s \texttt{GROUP\_SIZE\_M} (cutting tile loads from 90 to 54) or Pranjal’s 16×8 group—raises L2 hit rate so GPU-wide DRAM AI far exceeds the conservative single-CTA bound.
 
+\dualfigureunnumbered{c07-cta-reuse}{With nine K tiles, the first nine CTAs touch 90 distinct input tiles in row-major order. Grouping three output rows reduces that count to 54.}
+
 \begin{mininote}
 Generation note: BF16-to-FP32 peak ratios were $989 \div 67 = 14.8$ ($\approx 15$, ridge 295 FLOP/B) on H100 and $312 \div 19.5 = 16$ on A100.
 \end{mininote}
@@ -1110,6 +1122,8 @@ Register 1 is $k \in \{2t+8, 2t+9\}$, column $g$.
 Across the 16×8 = 128 output cells, each of the 32 lanes holds 4 cells ($32 \times 4 = 128$): four lanes sharing \texttt{g} span the 8 columns of rows \texttt{g} and \texttt{g+8} via column pairs $(2t, 2t+1)$.
 For lane 5, $\texttt{g} = 5 \div 4 = 1$ and $\texttt{t} = 5 \bmod 4 = 1$: its $A$ registers hold rows 1 and 9 at $k \in \{2, 3\}$ and $k \in \{10, 11\}$, its $B$ registers hold column 1 at $k \in \{2, 3\}$ and $k \in \{10, 11\}$, and its $C$ accumulators (\texttt{c0..c3}) hold row 1 and row $9 = 1 + 8$ at columns 2 and 3—while $k \in \{0\dots 15\}$ of row 1 and column 2 (held by lanes 8 to 11 with \texttt{g = 2}) are exchanged inside hardware during \texttt{mma.sync}.
 \end{callout}
+
+\dualfigureunnumbered{c07-fragment}{For the m16n8k16 C fragment, row 10 belongs to lane group 2 and column 5 selects lane 2 in that group. Lane 10 owns the result in its fourth register.}
 
 \dualfigure{ch04-fig05}{The C/D fragment of \texttt{m16n8k16} is a grid of 16 rows and 8 columns.
 Each cell shows the number of the lane that holds it.
@@ -1252,6 +1266,9 @@ Trace the three on-chip capacity budgets of the 1-CTA $128 \times 256 \times 64$
 \section{Comparing with cuBLAS: how to read the numbers honestly}\label{ch04:compare}
 
 On B300, cuBLAS FP32 SGEMM reaches 56,358.5--57,422.4 GFLOP/s at $N = 2048$ and 65,426.2--65,536.0 GFLOP/s at $N = 4096$, with our CuTe Python 128-bit \texttt{TiledCopy} Step 6 reaching \textbf{64.7\%} (36,441.3 GFLOP/s) and \textbf{59.2\%} (38,705.3 GFLOP/s; C++ Step 6: 66\% and 58\%, section~\ref{ch04:b300-measured}).
+
+\dualfigureunnumbered{c07-orders}{The coordinate (0, 1) of a compact 2 $\times$ 3 matrix occupies slot 1 in row-major order and slot 2 in column-major order.}
+
 When reading published ladders side by side, compare relative progression within each GPU, precision, and layout rather than raw GFLOP/s across rows:
 
 \begin{callout}{Row-major and column-major: one matrix, two memory orders}

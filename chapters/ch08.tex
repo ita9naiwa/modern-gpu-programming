@@ -58,6 +58,9 @@ By Little’s law ($L = \lambda W$: average items in flight equal throughput tim
 
 Ampere (\texttt{sm\_80}) introduced \texttt{cp.async} (SASS \texttt{LDGSTS}) to copy 4, 8, or 16 B directly from GMEM to SMEM without staging through registers (fastest at 128 B alignment; 16 B supports L1-cached \texttt{.ca} or L1-bypassing \texttt{.cg}, whereas 4 B and 8 B support only \texttt{.ca}).
 Even so, moving one $128 \times 64$ BF16 tile (16,384 B) in 16 B chunks requires 1,024 instructions—8 address calculations per thread across 128 threads.
+
+\dualfigureunnumbered{c08-chunks}{A 16 KiB input split into 16-byte copies requires 1,024 per-thread transfers. With 128 participating threads, each thread handles eight chunks.}
+
 Below is a 2-stage double buffer in CuTe Python using \texttt{cpasync.CopyG2SOp()}, \texttt{arch.cp\_async\_commit\_group()}, and \texttt{arch.cp\_async\_wait\_group(1)} (Chapter 4; callers pass \texttt{from\_dlpack(..., assumed\_align=16)}), verified on B300 (\texttt{sm\_103a}):
 
 \begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · cp.async 2-stage double buffer · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]
@@ -299,6 +302,8 @@ Tracing the normal order for 8,192 B $A$ + 8,192 B $B$:
 
 At event 1, $\text{pending} = 0$ alone does not flip the phase because $\text{tx} = 16,384 > 0$—without \texttt{expect\_tx}, a plain \texttt{arrive} would flip the phase immediately and let consumers read an empty stage (Figure~\ref{ch07-fig02}).
 
+\dualfigureunnumbered{c08-barrier}{The producer has arrived and A has supplied 8 KiB. The remaining 8 KiB from B still holds phase zero open. Both counts must reach zero.}
+
 \dualfigure{ch07-fig02}{The mbarrier state machine.
 \texttt{arch.mbarrier\_arrive\_and\_expect\_tx} registers 1 arrival and 16,384 B; when TMA \texttt{complete\_tx} drains \texttt{tx\_count} to 0, \texttt{phase} flips $0 \to 1$, \texttt{pending} re-arms $0 \to 1$, and \texttt{mbarrier\_try\_wait(bar, 0)} passes.}
 
@@ -534,6 +539,8 @@ Instead of 32 warp lanes computing per-element pointers, \texttt{cpasync.make\_t
 
 When a CuTe Python \texttt{@cute.jit} launcher calls \texttt{cpasync.make\_tiled\_tma\_atom(cpasync.CopyBulkTensorTileG2SOp(), mX, smem\_layout, tiler)}, it encodes tensor base address, dimensions, byte strides, swizzle mode, and tile box sizes into a 64 B constant-memory hardware \textbf{tensor map} descriptor (under the hood, the CUDA Driver ABI \texttt{cuTensorMapEncodeTiled} populates a 64 B \texttt{CUtensorMap} struct in fastest-dimension-first order so all threads share one read-only constant-memory descriptor).
 Hardware non-innermost byte strides must be multiples of 16 B (e.g., row-major FP32 requires width $N \bmod 4 = 0$): a BF16 tensor of width $K = 4100$ has row stride $4100 \times 2 = 8,200\text{ B}$ ($8,200 \bmod 16 \neq 0$) and fails descriptor encoding until its contiguous dimension is padded to a multiple of 8 elements (16 B).
+
+\dualfigureunnumbered{c08-tma-tail}{At K = 4100 the padded BF16 pitch is 8208 bytes. Each row of the last TMA box holds four data values and 60 zeros, including the padding positions.}
 
 \textbf{Worked example: a valid 3D BF16 TMA atom.} For a row-major PyTorch/CuTe tensor \texttt{mX} of outer-first shape \texttt{(batch=8, M=4096, K=4096)} (2 B/element, $K$ contiguous) and CuTe tiler \texttt{(1, 128, 64)}, the hardware descriptor records fastest-first \texttt{globalDim = [4096 (K), 4096 (M), 8 (batch)]} and non-inner byte strides \texttt{globalStrides = [4096 * 2 = 8,192 B, 4096 * 4096 * 2 = 33,554,432 B]} (both multiples of 16 B and $< 2^{40}\text{ B}$).
 Tiler \texttt{(1, 128, 64)} maps to fastest-first \texttt{boxDim = [64, 128, 1]}, giving inner contiguous width $64 \times 2 = \textbf{128 B}$—matching \texttt{make\_swizzle(3, 4, 3)} (128 B swizzle, \xref{ch06:tma-modes}{Chapter 6, section 8})—and per-stage transfer size $1 \times 128 \times 64 \times 2 = \textbf{16,384 B}$ (\texttt{tx\_count}).
@@ -853,6 +860,8 @@ producer: empty parity & 1 & 1 & 1 & 1 & 0 & 0 & 0 & 0 & 1 & 1 \\
 
 At $k = 4$, stage 0 re-enters with producer parity 0 on \texttt{empty[0]} and consumer parity 1 on \texttt{full[0]}, separating $k = 4$ from $k = 0$; although $k = 0$ and $k = 8$ share identical table entries, \texttt{empty[0]} keeps the producer at most $S = 4$ tiles ahead so they are never live simultaneously (Figures~\ref{ch07-fig03} and~\ref{ch07-fig04}).
 
+\dualfigureunnumbered{c08-wrap}{Tiles 0, 4 and 8 reuse stage 0. The consumer waits with alternating full-barrier parity and the producer uses the opposite empty-barrier parity.}
+
 \dualfigure{ch07-fig03}{Snapshot of an $S = 4$ \texttt{PipelineTmaAsync} circular buffer while tile 4 runs MMA on stage 0: \texttt{producer\_acquire} for tile 8 blocks on \texttt{empty[0]} (\texttt{bit=1 == parity 1}) until \texttt{consumer\_release} completes \texttt{empty[0]}’s second phase, while \texttt{cons\_state} advances to stage 1 (\texttt{full[1] bit=0 != parity 1}).}
 
 \dualfigure{ch07-fig04}{Discrete-event trace of an $S = 3$ \texttt{PipelineTmaAsync} ring across 8 tiles ($b_M \times b_N \times b_K = 128 \times 256 \times 64$ BF16 $= 48\text{ KiB/stage}$, $t_{\text{load}} = 4$, $t_{\text{mma}} = 2$, matching the “Same setup as the GIF” preset in section~\ref{ch07:lab}): $S = 3 = \lceil (4 + 2)/2 \rceil$ hides TMA latency after tile 0 and finishes in 20 units vs.\ 48 sequential.}
@@ -918,6 +927,8 @@ Profile barrier and MMA-pipe stalls in Nsight Compute and add stages one by one 
 At $b_M = 128, b_N = 256, b_K = 64$ in BF16 (2 B/element), one $A$ tile is $128 \times 64 \times 2 = 16,384\text{ B}$ ($b_M b_K \cdot 2$) and one $B$ tile is $256 \times 64 \times 2 = 32,768\text{ B}$ ($b_N b_K \cdot 2$), totaling $B_{\text{stage}} = (b_M + b_N) b_K \cdot \text{sizeof}(T) = \textbf{49,152 B}$ (\texttt{transaction\_bytes}).
 B300 (SM103, CUDA Device Query) and H100 (CC 9.0, Hopper Tuning Guide) provide 228 KiB/SM of SMEM; subtracting the 1 KiB runtime reservation leaves \textbf{227 KiB = 232,448 B/CTA} opt-in (measured on B300), and reserving 32,768 B for the epilogue caps depth at $S_{\max} = \lfloor (B_{\text{SMEM,CTA}} - B_{\text{epilogue}}) / B_{\text{stage}} \rfloor = \lfloor (232,448\text{ B} - 32,768\text{ B}) / 49,152\text{ B} \rfloor = \lfloor 4.06 \rfloor = \textbf{4 stages}$.
 When $S_{\max} = 4 < S_{\min} = 5$, either shrink $b_K$ to 32 (24 KiB/stage), shrink epilogue SMEM, or widen $b_M, b_N$ to raise arithmetic intensity (FLOP/B) and $t_{\text{mma}}$ while re-checking SMEM, registers, and occupancy.
+
+\dualfigureunnumbered{c08-stage-budget}{Four 48 KiB stages, a 32 KiB epilogue and 64 bytes of barriers leave 3008 bytes free. The timing model needs a fifth stage to hide latency.}
 
 In section~\ref{ch07:labs-drills}’s CuTe Python B300 TMA ring benchmark (\texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py}, $64 \times 64$ BF16 = 8 KiB/tile with 128 B swizzle), sweeping $S = 1, 2, 4, 8$ achieves \textbf{2,056.5, 3,088.6, 4,181.8, and 5,020.1 GB/s} against \textbf{5,573.8 GB/s} for \texttt{torch.copy\_} D2D—reaching 36.9\% ($S=1$), 75.0\% ($S=4$, $2.03\times$), and 90.1\% ($S=8$, $2.44\times$) of \texttt{torch.copy\_}, where $S: 4 \to 8$ adds 20.0\% ($5,020.1 / 4,181.8 = 1.200$) as latency hiding saturates.
 Below is the 4-stage 232,448 B CTA SMEM map (with 64 B of mbarriers leaving 3,008 B of the 3,072 B margin free):
@@ -1263,6 +1274,8 @@ Because grid size must be a multiple of cluster size $C = C_x C_y$, persistent l
 
 Under 2D multicast, a CTA’s SMEM stage receives $A$ shared across its $C_x$ row peers and $B$ shared across its $C_y$ column peers, so CUTLASS sets \texttt{empty}’s arrival count to $N_{\text{empty}} = (C_x + C_y - 1) \cdot N_{\text{cons,WG}}$ (subtracting 1 to avoid double-counting this CTA; e.g.\ $(2 + 1 - 1) \times 1 = 2$ for $2 \times 1$ with 1 WG, and $(2 + 2 - 1) \times 2 = 3 \times 2 = \textbf{6}$ for $2 \times 2$ with 2 WGs, excluding the diagonal CTA).
 Consumers signal peers via \textbf{remote arrive} (\texttt{arch.mbarrier\_arrive(bar, peer\_cta\_rank\_in\_cluster=peer)}, lowering to \texttt{mapa.shared::cluster} + \texttt{mbarrier.arrive.shared::cluster}), bracketed by \texttt{arch.mbarrier\_init\_fence()} + \texttt{cluster\_arrive()}/\texttt{cluster\_wait()} at start and \texttt{producer\_tail} + cluster sync before exit (extended on SM100/SM103 by 2-CTA \texttt{tcgen05} + TMEM in \xref{ch08}{Chapter 9}).
+
+\dualfigureunnumbered{c08-cluster-release}{In a 4 by 2 cluster, five CTAs share a row or column with CTA 2, including itself. With two groups each, one of ten arrivals is still pending.}
 
 On our 148-SM B300 (\texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py} at cluster 2, plus the cycle-level PTX hardware probe \texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu} in \xref{ch08:b300-measured}{Chapter 9, section 12.2}, logged in \texttt{labs/ch08\_evidence/raw/ch08\_tmem512\_cluster\_mcast\_b300.log} at 256 threads and 4.0 KiB SMEM/CTA), pointer-chasing DSMEM via \texttt{mapa.shared::cluster} + \texttt{ld.shared::cluster.u32} measures \textbf{205.5 cycles} (101.60 ns)—$3.67\times$ faster than B300’s 754-cycle HBM load and $2.19\times$ faster than its 450-cycle L2 hit (\xref{ch01:latency-hiding}{Chapter 1, section 5})—while \texttt{ld.shared::cluster.v4.u32} across 148 CTAs sustains \textbf{4.94 TB/s} (16.5 B/clk/SM):
 

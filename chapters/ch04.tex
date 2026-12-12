@@ -312,6 +312,8 @@ A 1-bit predicate guard \texttt{@\%p} (or negated \texttt{@!\%p}) executes the i
 Opcodes span scalar/memory ops (\texttt{add}, \texttt{mad}, \texttt{ld}, \texttt{st}) through TMA (\texttt{cp.async.bulk.tensor}, \xref{ch07:tma}{Chapter 8, section 4}) and Blackwell Tensor Cores (\texttt{tcgen05.mma}, \xref{ch08:tcgen05}{Chapter 9, section 2}); modifiers select state space (\texttt{.global}, \texttt{.shared::cta}), cache policy (\texttt{.ca}, \texttt{.cg}), ordering (\texttt{.release} flushes prior writes first; \texttt{.acquire} orders subsequent reads after), or rounding (\texttt{.rn}); and \texttt{.type} sets operand width (\texttt{.b32}, \texttt{.u32}, \texttt{.s32}, \texttt{.f32}, \texttt{.f16}, \texttt{.bf16}) so \texttt{ld.global.f32} moves 4 B and \texttt{ld.global.v4.f32} moves $\text{Bytes} = \text{width} \times v = 4\text{ B} \times 4 = 16\text{ B}$.
 By convention \texttt{\%r}, \texttt{\%rd}, \texttt{\%f}, and \texttt{\%p} name 32-bit integers, 64-bit pointers, FP32 values, and predicates (\texttt{.reg.b32 \%r<6>;} declares 6 virtual registers \texttt{\%r0..\%r5} even if \texttt{\%r0} is unused), while read-only special registers \texttt{\%tid.x}, \texttt{\%ntid.x}, and \texttt{\%ctaid.x} lower \texttt{cute.arch.thread\_idx()}, \texttt{cute.arch.block\_dim()}, and \texttt{cute.arch.block\_idx()} (CUDA C++ \texttt{threadIdx.x}, \texttt{blockDim.x}, \texttt{blockIdx.x}):
 
+\dualfigureunnumbered{c04-ptx}{For a lane with a true predicate, ld.global.nc.v4.f32 loads four 32-bit values into four destination registers from the address in \%rd1.}
+
 \dualfigure{ch03-fig02}{The anatomy of a PTX instruction.
 Multiply the type width by the vector count to get the bytes moved: 4 B × 4 = 16 B.}
 
@@ -665,6 +667,8 @@ IMAD.WIDE R2, R9, 0x4, R2 ;
 LDG.E R2, desc[UR4][R2.64] ;
 \end{lstlisting}
 
+\dualfigureunnumbered{c04-sass-tail}{For n = 1000, the last warp in CTA 3 starts at index 992. Lane 7 loads element 999 at byte offset 3996 while lanes 8 through 31 exit.}
+
 In B300 SASS, \texttt{R} denotes a per-thread 32-bit register (paired as \texttt{R2}/\texttt{R3} for \texttt{R2.64}), \texttt{UR} denotes a warp-wide uniform register, \texttt{P} denotes a predicate (\texttt{@P0}), and \texttt{c[0x0]} denotes constant bank 0 holding kernel parameters and block dimensions.
 \texttt{S2R} and \texttt{S2UR} read \texttt{\%tid.x} into \texttt{R0} and \texttt{\%ctaid.x} into \texttt{UR4}; \texttt{IMAD} and \texttt{ISETP.GE} compute $i$ and exit out-of-bounds lanes; \texttt{IMAD.WIDE} forms the 64-bit byte address $4 i$; and \texttt{LDG.E R2, desc[UR4][R2.64]} loads \texttt{a[i]} via descriptor \texttt{UR4}—compressing section~\ref{ch03:reading-vec-by-hand-12-b-1-flop-30-s}’s 30 virtual PTX slots down to 12 physical registers through liveness reuse:
 
@@ -787,6 +791,8 @@ Immutable weights, lookup tables, and read-only input tensors satisfy this contr
 \item \textbf{Aliased views \texttt{step(buf[1:], buf[:-1])}} where tensor \texttt{gA} reads \texttt{buf[i+1]} via \texttt{.nc} and \texttt{gB} writes \texttt{buf[i]}: cross-thread write overlaps \texttt{gA} $\to$ \textbf{undefined stale read}.
 \end{itemize}
 
+\dualfigureunnumbered{c04-alias}{In a six-element example, reading buf[1:] overlaps writing buf[:-1] at indices 1 through 4. Separate names do not imply separate storage.}
+
 \section{cp.async: asynchronous copy counted in groups}\label{ch03:cp-async}
 
 Whereas \texttt{ld.global.nc} still stalls on a destination register before any SMEM write, \texttt{cp.async} (on \texttt{sm\_80}+) streams directly from GMEM into SMEM without occupying thread registers, holding $B_{\text{in-flight}} = \text{BW} \times T_{\text{lat}}$ (Little’s law, \xref{ch01}{Chapter 1}) in hardware memory queues while warps keep executing math.
@@ -826,6 +832,8 @@ Waiting \emph{after} the loop’s new commit uses $N = S - 1$ ($N = 2$ for 3 sta
 \begin{callout}{The empty group and the last iteration}
 In drain iterations with no tile left to prefetch, skipping \texttt{cp\_async\_commit\_group()} freezes $C$ and lets \texttt{cp\_async\_wait\_group(N)} read an unarrived tile (Quick Drill~\ref{ch03:p04}(c)); always commit an empty group (zero-cost, verified on B300 in \texttt{labs/ch03\_vec\_add\_cute\_b300.py} and \texttt{labs/ch03\_ptx\_inline\_fence.cu}) so $C(k)$ advances uniformly, and follow \texttt{cp\_async\_wait\_group(N)} with \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}) before reading SMEM written by other threads.
 \end{callout}
+
+\dualfigureunnumbered{c04-copy-drain}{With four stages and a wait before each issue, skipping empty commits leaves only six of eight tiles guaranteed ready after wait\_group 2.}
 
 \begin{practice}{3}{Fix a 4-stage cp.async pipeline}
 \label{ch03:p04}
@@ -1079,6 +1087,8 @@ if (threadIdx.x == 0) {
 In this single-CTA producer/consumer pattern, thread 0 initializes 8 B-aligned \texttt{bar} (\texttt{count = 1}) behind \texttt{fence.mbarrier\_init} + \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}), calls \texttt{arrive.expect\_tx 4096} and launches \texttt{tile[1024]} ($1024 \times 4\text{ B} = 4,096\text{ B} = 4\text{ KiB}$, a valid multiple of 16 B; by contrast, a $3 \times 5$ FP16 tile is $30\text{ B}$ and triggers a 16 B alignment warning in section~\ref{ch03:lab}’s lab), all threads spin on brace-scoped \texttt{LAB\_WAIT} with \texttt{suspendTimeHint} \texttt{ticks = 0x989680}, update \texttt{tile} via the generic proxy, execute \texttt{fence.proxy.async.shared::cta} + \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}), and thread 0 issues the bulk store followed by \texttt{cp.async.bulk.wait\_group.read 0} before SMEM reuse or kernel exit.
 For a BF16 GEMM stage loading both $A$ ($128 \times 64 \times 2\text{ B} = 16,384\text{ B}$, $B_{M} B_{K} \times 2\text{ B}$) and $B$ ($16,384\text{ B}$) onto one barrier, \texttt{arrive.expect\_tx} registers $(B_{M} + B_{N}) B_{K} \times 2\text{ B} = 16,384 + 16,384 = 32,768\text{ B}$.
 
+\dualfigureunnumbered{c04-tma-fill}{At M = 1000, TMA zero-fills 24 rows in the last A box. Counting only valid data underestimates the 32,768 B delivered to the barrier by 3,072 B.}
+
 \begin{practice}{4}{Fix a TMA hang at M = 1000}
 \label{ch03:p06}
 A BF16 GEMM uses \texttt{BM = 128} and \texttt{BK = 64}, where \texttt{BK} is the K tile depth.
@@ -1241,6 +1251,8 @@ The full round-trip across both proxy directions runs in 7 steps:
 \item Safe epilogue order: all writers execute \texttt{st.shared} $\to$ all writers execute \texttt{fence.proxy.async.shared::cta} $\to$ \texttt{bar.sync} $\to$ thread 0 issues \texttt{cp.async.bulk} store.
 \item Reuse or overwrite the SMEM buffer only after \texttt{cp.async.bulk.commit\_group} and \texttt{wait\_group.read} retire.
 \end{enumerate}
+
+\dualfigureunnumbered{c04-proxies}{After generic stores, all writers issue a proxy fence. A CTA barrier gathers the writers before the elected thread issues the TMA store.}
 
 \dualfigure{ch03-fig03}{Generic proxy (\texttt{ld.shared}/\texttt{st.shared}) and async proxy (\texttt{TMA load}/\texttt{TMA store}) sharing one 4,096 B SMEM tile, with directional ordering rules.}
 

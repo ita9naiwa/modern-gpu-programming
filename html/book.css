@@ -344,3 +344,102 @@ body.sidebar-collapsed > aside.sidebar ~ main.book { margin-left: 0; }
   aside.sidebar, button#sidebar-toggle, #sidebar-backdrop, nav.pager, .ref-toolbar, .cheat-toolbar { display: none; }
   body > main.book, aside.sidebar ~ main.book { margin: 0; padding: 0; display: block; }
 }
+
+/* Pan inside an enlarged diagram, keeping frame controls in the reading column. */
+.diagram { overflow-x: auto; cursor: zoom-in; }
+.diagram.enlarged { cursor: zoom-out; }
+.diagram canvas { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.diagram [hidden] { display: none; }
+.diagram.enlarged :is(img, canvas) { width: max(960px, 150%); max-width: none; }
+.diagram-controls, .diagram-controls > span {
+  display: flex; align-items: center; justify-content: center; gap: var(--s1);
+}
+.diagram-controls {
+  margin-top: var(--s2); flex-wrap: wrap;
+  color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.diagram-controls button {
+  padding: 0 10px; min-width: 36px; min-height: 36px; font: inherit; font-weight: 500;
+  color: var(--accent); background: var(--paper); border: var(--line); border-radius: var(--radius); cursor: pointer;
+}
+.diagram-controls button:hover { background: var(--tint); border-color: var(--accent); }
+.diagram-controls > span button { font-size: 22px; line-height: 1; }
+.diagram-controls > span span { min-width: 46px; }
+@media print {
+  .diagram-controls { display: none; }
+  .diagram.enlarged :is(img, canvas) { width: auto; max-width: 100%; }
+}
+
+/* In-place, untimed visual examples. Native buttons and sliders remain
+   readable as the column narrows. Only the magnified picture scrolls. */
+figure.visual, .visual-reference {
+  max-width: 820px; margin: 36px auto; text-align: left;
+  border-block: var(--line); padding: 20px 0; scroll-margin-top: 64px;
+}
+figure.visual.has-reference { margin-bottom: 0; border-bottom: 0; padding-bottom: 8px; }
+.visual-reference { margin-top: 0; border-top: 0; padding: 0 0 14px; }
+.visual-reference summary { cursor: pointer; color: var(--accent); font-size: 15px; font-weight: 600; }
+.visual-reference figure { margin: 12px 0 4px; }
+.visual-reference[open] summary { margin-bottom: 16px; }
+.visual-head, .visual-controls, .visual-set, .visual-steps {
+  display: flex; align-items: center; flex-wrap: wrap;
+}
+.visual-head { gap: 4px 12px; margin-bottom: 10px; }
+.visual-title { color: var(--ink); font: 700 23px/1.22 var(--font-head); flex: 1 1 280px; }
+.visual-controls { gap: 8px 24px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.visual-label { font-weight: 600; color: var(--muted); margin-right: 4px; }
+.visual-set { gap: 6px; max-width: 100%; }
+.visual-set:has(input) { flex: 1 1 275px; }
+.visual-set input { flex: 1 1 90px; min-width: 60px; width: 120px; height: 34px; accent-color: var(--accent); cursor: pointer; }
+.visual-value { min-width: 3ch; text-align: right; color: var(--accent); font-weight: 700; }
+.visual button {
+  appearance: none; border: var(--line); border-radius: var(--radius);
+  background: var(--paper); color: var(--accent); font: 500 14px/1.3 var(--font-sans);
+  padding: 6px 11px; min-height: 36px; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.visual .visual-tool { border: none; padding: 4px; font-size: 13px; }
+.visual button:hover { background: var(--tint-2); border-color: var(--accent); }
+.visual button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+.visual-steps { flex-basis: 100%; gap: 6px; }
+.visual-steps button { white-space: pre; font-weight: 600; }
+.visual-scene { margin: 12px 0 6px; cursor: zoom-in; overflow-x: auto; }
+.visual-scene svg { display: block; width: 100%; height: auto; }
+.visual-scene.visual-large { cursor: zoom-out; }
+.visual-large svg { width: max(680px, 145%); max-width: none; }
+.visual figcaption { font-size: 16px; line-height: 1.5; color: var(--text); }
+.visual :focus-visible, .visual-reference summary:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+@media (max-width: 520px) {
+  .visual-title { flex-basis: 100%; font-size: 21px; }
+  .visual-controls { font-size: 13px; }
+  .visual button { padding-inline: 9px; font-size: 13px; }
+  .visual .visual-tool { padding-inline: 0; min-height: 32px; }
+  .visual figcaption { font-size: 15px; }
+}
+@media print {
+  .visual-controls, .visual .visual-tool { display: none; }
+  .visual, .visual-reference { break-inside: avoid; }
+  .visual-large svg { width: 100%; }
+  .visual-reference::details-content { content-visibility: visible; }
+}
+
+.visual-intro h1 { margin-bottom: .25em; }
+.visual-intro p { margin: .5em 0 1em; color: var(--muted); }
+.visual-filter:not([hidden]) {
+  display: flex; flex-wrap: wrap; gap: .6em; align-items: center;
+  font-size: 16px; color: var(--muted);
+}
+.visual-filter :is(input,select) {
+  flex: 1 1 230px; min-width: 0; max-width: 100%; border: 1px solid var(--rule-strong);
+  padding: .6em .75em; border-radius: 5px; background: var(--paper); color: var(--ink); font: inherit;
+}
+.visual-filter output { min-width: 7em; font-variant-numeric: tabular-nums; }
+.visual-group h2 { margin: 1.4em 0 .65em; font-size: 26px; }
+.visual-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,285px),1fr)); gap: 24px 20px; }
+.visual-card:not([hidden]) { display: flex; flex-direction: column; gap: 9px; font: 600 16px/1.35 var(--font-sans); text-decoration: none; }
+.visual-card img { display: block; object-fit: contain; width: 100%; aspect-ratio: 2; border: var(--line); border-radius: 5px; padding: 7px; }
+.visual-card:hover img, .visual-card:focus-visible img { border-color: var(--accent); }
+.visual-group[hidden], .visual-card[hidden], .visual-filter[hidden] { display: none; }
+@media print { .visual-filter:not([hidden]) { display: none; } .visual-card { break-inside: avoid; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

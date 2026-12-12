@@ -335,42 +335,78 @@ assert [" ".join(r) for r in G0] == TEXT_GPIPE
 assert sum(c == "·" for r in G0 for c in r) == 12 and sum(c == "·" for r in G1 for c in r) == 24   # 12/28 and 6 per stage x 4
 
 
-def pp_grid(p, grid, upto, cw, x0=74, y0=96, ch=40):
+def pp_grid(p, grid, upto):
+    """Reveal one time slot at a time. A dot means idle, a blank means future."""
     n = len(grid[0])
+    x0, cw = 76, 550 / n
+    live = 0
+    p.text(64, 68, "Slot", 13, anchor="rm", fill=MUTED)
+    p.text(64, 255, "Live", 13, anchor="rm", bold=True)
     for s in range(P):
-        p.text(x0 - 8, y0 + s * (ch + 6) + ch / 2, "stage %d" % (s + 1), 13, anchor="rm", fill=MUTED)
-        for t in range(n):
-            x, y = x0 + t * cw, y0 + s * (ch + 6)
-            c = grid[s][t] if t < upto else None
-            if c is None:
-                p.rect(x, y, cw - 2, ch, fill=WHITE, outline=GRID, width=0.8)
-            elif c == "·":
-                p.box(x, y, cw - 2, ch, "·", fill=WHITE, outline=GRID, color=MUTED, width=0.8)
-            else:
-                col = AMBER if c[0] == "B" else BLUE
-                p.box(x, y, cw - 2, ch, c, fill=tint(col, 0.22), outline=col, color=TEXT, size=13 if cw > 30 else 12, width=1.0)
+        p.text(64, 96 + s * 36, f"Stage {s + 1}", 13, anchor="rm", fill=MUTED)
     for t in range(n):
-        p.text(x0 + t * cw + (cw - 2) / 2, y0 - 6, "t%d" % (t + 1) if cw > 30 else str(t + 1), 13 if cw > 30 else 12, anchor="mb", fill=MUTED)
+        x = x0 + t * cw
+        cx = x + (cw - 2) / 2
+        current = t == upto - 1
+        if current:
+            p.rect(x, 57, cw - 2, 21, fill=TEXT)
+        p.text(cx, 68, str(t + 1), 13, anchor="mm", fill=WHITE if current else MUTED, bold=current)
+        for s in range(P):
+            y = 80 + s * 36
+            op = grid[s][t]
+            if t >= upto:
+                p.rect(x, y, cw - 2, 32, fill=WHITE, outline=GRID)
+            elif op == "·":
+                p.box(x, y, cw - 2, 32, op, fill=CELL, outline=GRID, color=MUTED, size=17, bold=True)
+            else:
+                color = AMBER if op.startswith("B") else BLUE
+                p.box(x, y, cw - 2, 32, op, fill=color if current else tint(color, 0.12),
+                      outline=color, color=WHITE if current else TEXT, bold=current)
+        if t < upto:
+            # Stage 1 saves activations on each forward and frees them on its backward.
+            op = grid[0][t]
+            if op != "·":
+                live += -1 if op.startswith("B") else 1
+            assert 0 <= live <= P
+            if live:
+                p.rect(x, 266 - 10 * live, cw - 2, 10 * live, fill=BLUE if current else tint(BLUE, 0.34))
+            p.text(cx, 280, str(live), 13, anchor="mm", bold=current)
+    p.line(x0, 266, 624, 266, MUTED)
+    p.text(x0, 302, "Live = microbatches with saved activations on stage 1", 13, fill=MUTED, anchor="lm")
+    if grid is G1 and upto == n:
+        assert live == 0
 
 
 def pp():
-    T = "Pipeline parallelism: p = 4 stages"
-    fr = []
-    cw = 66
-    for upto, cap, dur in ((4, ["GPipe forward, m = 4: stage s runs microbatch t − s + 1 in slot t.", "Microbatch 1 needs three more slots to reach stage 4; stages 2–4 wait."], 2200),
-                           (7, ["Out of p(m + p − 1) = 4 × 7 = 28 slots, p·m = 16 do work and 12 idle:", "idle share 12/28 = 3/7 = (p − 1)/(m + p − 1)."], 3000)):
-        p = Panel(T, cap)
-        pp_grid(p, G0, upto, cw, x0=96)
-        fr.append((p, dur))
-    cw = 25
-    for upto, cap, dur in ((4, ["1F1B, m = 8: stage s runs p − s + 1 warm-up forwards. Stage 1 runs F1–F4,", "stage 4 runs F1 and then B1 at once."], 2200),
-                           (8, ["B1 reaches stage 1 at slot 8, after crossing stages 4, 3, 2.", "From here each stage alternates B and F."], 2200),
-                           (16, ["Steady state: one forward and one backward per stage in turn.", "Idle slots remain only in the fill and drain triangles."], 2200),
-                           (22, ["Total 2m + 2(p − 1) = 16 + 6 = 22 slots, 6 idle per stage: 6/22 = 3/11 ≈ 27%.", "Stage 1 holds at most 4 live microbatches (F1–F4 before B1); GPipe holds 8."], 3200)):
-        p = Panel(T, cap)
-        pp_grid(p, G1, upto, cw, x0=74, y0=110)
-        fr.append((p, dur))
-    return fr
+    frames = []
+    for grid, title in [(G0, "GPipe forward   /   4 microbatches"), (G1, "1F1B   /   8 microbatches")]:
+        n = len(grid[0])
+        for slot in range(1, n + 1):
+            if grid is G0:
+                caption = ["The first microbatch reaches stage 4 in slot 4.",
+                           "Each dot marks an idle stage. Blank cells are future slots."]
+                if slot >= 5:
+                    caption = ["Stage 1 keeps the activations of all four microbatches.",
+                               "Across the full pass, 12 of 28 stage slots are idle (43%)."]
+            elif slot <= 4:
+                caption = ["Stage 1 starts four forwards while stage 4 waits for its first input.",
+                           "F and B denote forward and backward. The number identifies the microbatch."]
+            elif slot <= 8:
+                caption = ["B1 travels back from stage 4 to stage 1 in slots 5–8.",
+                           "Stage 1 releases its first saved activation after B1."]
+            elif slot <= 15:
+                caption = ["Stage 1 alternates forward and backward passes.",
+                           "At eight microbatches, stage 1 saves at most four at once. GPipe saves eight."]
+            else:
+                caption = ["The last backward reaches stage 1 in slot 22. Each stage idles for 6 of 22 slots.",
+                           "With eight microbatches, GPipe also spends 27% of its slots idle."]
+            p = Panel(title, caption)
+            p.text(625, 18, f"Slot {slot} of {n}", 15, anchor="rm", bold=True, fill=BLUE)
+            p.line(14, 42, 626, 42, GRID)
+            pp_grid(p, grid, slot)
+            hold = 3200 if slot == n else 1900 if slot in (1, 4, 8, 15) else 400
+            frames.append((p, hold))
+    return frames
 
 
 # ---------------------------------------------------------------- continuous batching
@@ -715,7 +751,7 @@ if __name__ == "__main__":
     out = out_dir_arg(__doc__)
     f = ring_allreduce_b300(); save_all(out, "ch12-fig02", f, [3, 6, 7])
     f = fifo_overlap();        save_all(out, "ch12-fifo-overlap", f, [4, 9])
-    f = pp();       save_all(out, "ch12-pp-schedule", f, [1, 2, 5])
+    f = pp();       save_all(out, "ch12-pp-schedule", f, [len(G0[0]) - 1, -1])
     f = batching(); save_all(out, "ch12-continuous-batching", f, [2, 3, 5])
     f = paged();    save_all(out, "ch12-paged-kv", f, [1, 4, 5])
     build_fig04_static(out)

@@ -14,9 +14,10 @@ LW, LH = 640, 364
 MINPT = 13                 # logical px; 13 px = 8.4 pt in the full-width (5.75 in) static figure
 BLUE, AMBER, GREEN, ROSE = (30, 64, 175), (180, 83, 9), (21, 128, 61), (190, 18, 60)
 TEXT, MUTED, GRID, CELL, WHITE = (26, 26, 26), (75, 85, 99), (226, 232, 240), (243, 244, 246), (255, 255, 255)
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+FONT_DIR = os.environ.get("DEJAVU_FONT_DIR", "/usr/share/fonts/truetype/dejavu")
+FONT = os.path.join(FONT_DIR, "DejaVuSans.ttf")
+BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
+MONO = os.path.join(FONT_DIR, "DejaVuSansMono.ttf")
 _fonts = {}
 
 

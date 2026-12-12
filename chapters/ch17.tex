@@ -119,6 +119,8 @@ Triton’s \texttt{CodeGenerator} walks the Python AST of a \texttt{@triton.jit}
 Compile-time \texttt{tl.constexpr} arguments are constant-folded immediately, while runtime kernel arguments receive alignment metadata inferred by the Python launcher: if a base pointer and stride are multiples of 16 elements, Triton attaches \texttt{tt.divisibility = 16 : i32} to the argument.
 On SM90 and SM103, TMA tensor descriptors (\texttt{TensorDescriptor}) remain first-class \texttt{!tt.tensordesc} values so later passes can emit \texttt{UTMALDG} and \texttt{UTMASTG} without address-arithmetic lowering.
 
+\dualfigureunnumbered{c17-ttir-values}{The load produces the four values 1, 2, 3 and 4. Multiplication creates a new value with doubled elements. Addition then yields 3, 5, 7 and 9.}
+
 Before layout inference begins, Triton runs a target-independent cleanup pipeline: \texttt{Inliner} $\to$ \texttt{Canonicalizer} $\to$ \texttt{TritonCombine} $\to$ \texttt{ReorderBroadcast} $\to$ \texttt{CSE} $\to$ \texttt{LoopUnroll}.
 The key attribute preserved here is \texttt{tt.divisibility}, which bounds the maximum contiguous vector load width $W_{\text{bytes}}$ in bytes that \texttt{Coalesce} can legally issue for element width $b$ bytes:
 
@@ -131,6 +133,8 @@ W_{\text{bytes}} = \min\bigl(16,\; d_{\text{div}} \cdot b\bigr), \qquad \text{si
 \item \textbf{BF16 ($b = 2\text{ B}$), $d_{\text{div}} = 1$}: $W_{\text{bytes}} = \min(16, 2) = 2\text{ B}$, \texttt{sizePerThread = [1]}, scalarizes into eight \texttt{LDG.E.U16} instructions (5,806.2 GB/s in Experiment 4).
 \item \textbf{FP32 ($b = 4\text{ B}$), $d_{\text{div}} = 2$}: $W_{\text{bytes}} = \min(16, 8) = 8\text{ B}$, \texttt{sizePerThread = [2]}, emits \texttt{LDG.E.64} instead of \texttt{LDG.E.128}.
 \end{itemize}
+
+\dualfigureunnumbered{c17-width}{For the chapter’s contiguous BF16 model, divisibility by eight elements allows a 16-byte vector. Alignment alone does not guarantee the final instruction.}
 
 \begin{practice}{2}{Missing divisibility attribute and scalarized loads}
 \label{ch17:prac6}
@@ -200,6 +204,8 @@ To cap scratchpad SMEM, \texttt{optimalSwizzling} splits the Tier-3 conversion i
 Switching to a TMA \texttt{descriptor.store} epilogue eliminates \texttt{ttg.convert\_layout} entirely (\texttt{convert\_layout=0, LDSM=0, UTMASTG=1}), drops registers to 137, and raises B300 throughput to 1,389.4 TFLOP/s (+22.5\%, \texttt{labs/ch17/logs/exp1\_three\_stacks.log}).
 \end{workedexample}
 
+\dualfigureunnumbered{c17-bit-ownership}{Swapping the low register and lane bits moves element 1 from register 1 in lane 0 to register 0 in lane 1. The warp stays the same.}
+
 \begin{practice}{2}{GF(2) linear layout tier classification}
 \label{ch17:prac3}
 On a $16 \times 16$ tile ($n = 8$ bits: $[r_{0}, r_{1}, \ell_{0}, \ell_{1}, \ell_{2}, \ell_{3}, w_{0}, w_{1}]$ with 4 warps, 16 lanes, 4 regs/thread), start from $L_{\text{src}} = I_{8}$.
@@ -231,6 +237,8 @@ On \texttt{sm\_103a}, Triton’s TTGIR pipeline executes eight key transformatio
 \item \textbf{\texttt{AllocateSharedMemoryNv} \& \texttt{TritonTensorMemoryAllocation}:} Runs 2D liveness-interval packing over SMEM bytes ($\le 232{,}448\text{ B}$) and TMEM columns ($\le 512$ columns per SM).
 \item \textbf{\texttt{ProxyFenceInsertion(103)}:} Inserts \texttt{fence.proxy.async.shared::cta} (\xref{ch03:proxy}{Chapter 4, section 8}) wherever generic SMEM writes feed async TMA or \texttt{tcgen05} descriptors.
 \end{enumerate}
+
+\dualfigureunnumbered{c17-lifetime}{In this toy schedule, A is live through step 3 and B starts at step 4. Matching 16 KiB regions can overlap in space because the tile lifetimes do not overlap in time.}
 
 \begin{practice}{3}{Accounting for 2D shared and Tensor Memory allocation}
 \label{ch17:prac8}
@@ -356,6 +364,8 @@ Experiment 4 (\texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}) measures this exact
 \item \textbf{\texttt{kern\_generic} (\texttt{addrspacecast} to \texttt{addrspace(0)}):} Emits \texttt{cvta.shared.u64} + \texttt{cvta.global.u64}, blocks LICM so every iteration reloads SMEM and issues generic stores (\texttt{LDS=32, ST.E=32, STG.E=0}) $\to$ \textbf{1,204.27 µs} (445.8 GB/s)—a $\mathbf{12.98\times}$ slowdown from one generic pointer cast.
 \end{itemize}
 
+\dualfigureunnumbered{c17-loop-alias}{A store back to the shared scale changes every subsequent read. Moving the load outside the loop would incorrectly repeat the first result of 3.}
+
 \begin{practice}{3}{Tracing \texttt{addrspacecast} optimization damage in \texttt{opt -O3}}
 \label{ch17:prac7}
 An LLVM IR loop selects between a \texttt{ptr addrspace(1)} global output and a \texttt{ptr addrspace(3)} fallback buffer via \texttt{addrspacecast ... to ptr}, then stores through the generic pointer while reading a loop-invariant \texttt{ptr addrspace(3)} scale in each of 32 iterations.
@@ -438,6 +448,8 @@ Fixed-latency ALU instructions are scheduled using the 4-bit \texttt{stall} coun
 Variable-latency instructions (\texttt{S2R}, \texttt{LDG}, \texttt{LDS}, \texttt{LDSM}, \texttt{LDTM}, \texttt{UTCHMMA}, \texttt{MUFU}) set one of six hardware dependency barriers (\texttt{SB0..SB5}) via \texttt{wrtdb} (write barrier) or \texttt{readb} (read barrier; value 7 means none).
 Any later consumer sets the corresponding bit in its 6-bit \texttt{watdb} mask, stalling the warp until the producer clears that scoreboard—which is the exact hardware event Nsight Compute reports as \texttt{long\_scoreboard} (HBM/L2/TMA) or \texttt{short\_scoreboard} (SMEM/MUFU/S2R) warp stalls (\xref{ch11:stalls}{Chapter 5, section 3.3}).
 Finally, the 4-bit \texttt{reuse} mask marks source operands (\texttt{src0..src3}) that read from the operand-collector latch instead of consuming a register-file bank port.
+
+\dualfigureunnumbered{c17-scoreboard}{A producer tagged with scoreboard 2 is matched by bit 2 of a consumer wait mask. With just that dependency the six-bit mask is 000100.}
 
 \dualfigure{ch17-fig04}{Bit-level map of the 23-bit SM103 SASS hardware control word in \texttt{word1[63:41]} paired with a real 5-instruction producer-consumer scoreboard trace decoded from Experiment 5’s \texttt{gemm\_mr255.cubin}.}
 

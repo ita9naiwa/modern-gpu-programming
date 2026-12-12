@@ -187,6 +187,8 @@ Python function & \texttt{@cute.kernel} & No & Error \\
 \end{tabular}
 \end{tablewrap}
 
+\dualfigureunnumbered{c12-launch}{Plain Python calls a JIT host wrapper. Its launch places the kernel on a CUDA stream. A device call to a JIT helper is inlined during compilation.}
+
 The \texttt{.launch(grid, block, cluster, smem, stream)} method specifies grid, CTA, and thread-block cluster dimensions alongside dynamic SMEM bytes and the target CUDA stream.
 Leaving \texttt{smem=None} lets \texttt{cutlass.memory.SmemAllocator} compute the dynamic SMEM byte count automatically from the allocated tensors and barriers, and passing \texttt{stream=stream} (as at \texttt{kernels/k2\_dense\_gemm\_1cta.py:446-451}) enqueues the kernel on the caller’s active CUDA stream (section~\ref{ch13:torch-stream}).
 
@@ -340,6 +342,8 @@ For CTA 0 ($\texttt{bidx}=0 \Rightarrow t_m=t_n=0$), threads 0, 1, and 32 map as
 For $v=0$, thread 1 gets $p = 64 \times 1 + 4 \times 0 = 64 \Rightarrow (m,n)=(0,4)$, byte $4 \times 4 = 16$, while thread 32 gets $p = 4 \times 1 = 4 \Rightarrow (m,n)=(4,0)$, byte 4 × (4 × 4096) = 65,536. Thread 0 spans rows $0\dots 3$, cols $0\dots 3$ (four 16 B runs at bytes 0, 16,384, 32,768, and 49,152, ending at $v=15$, row 3, col 3, byte 49,164), so warp 0’s 32 lanes cover all 128 columns of rows $0\dots 3$ across $A$, $B$, and $C$.
 
 \end{callout}
+
+\dualfigureunnumbered{c12-k1-fragment}{Thread 32 of CTA 0 owns rows 4 through 7 and columns 0 through 3. Its value 4 is at row 5, column 0, or 81,920 bytes from the FP32 matrix base.}
 
 \subsection{PTX and SASS of the first kernel: coalescing and Roofline}\label{ch13:first-kernel-ptx}
 
@@ -504,6 +508,8 @@ Static (compile-time) values—\texttt{cutlass.Constexpr} parameters, Python lit
 
 In K7 (section~\ref{ch13:layout}), \texttt{for r in cutlass.range\_constexpr(32)} unrolls completely into 32 branchless \texttt{ld.global.b32} instructions at constant offsets \texttt{[\%rd4]}, \texttt{[\%rd4+128]}, \texttt{[\%rd4+256]}, etc., whereas experimental \texttt{prefetch\_stages} (sm90+, e.g., \texttt{cutlass.range(num\_k\_tiles, prefetch\_stages=ab\_stages - 2)}) software-pipelines loop loads and compute. Runtime loops forbid \texttt{break}/\texttt{continue}/exceptions, body-scoped values escaping past the loop, and type changes; Python \texttt{int}/\texttt{float} arguments default to \texttt{Int32}/\texttt{Float32} (with a truncation warning—\texttt{Int32(1 << 34)} yields 0 and \texttt{Int32(2**31)} yields -2,147,483,648), so large byte offsets require explicit \texttt{Int64}.
 
+\dualfigureunnumbered{c12-unroll}{For four rows of K7, compile-time unrolling exposes byte offsets of 0, 128, 256 and 384 from the same per-lane address. A runtime loop carries the row index.}
+
 \subsection{\texttt{cute.compile}, the cache, and JIT cost}\label{ch13:compile-cache}
 
 Calling a \texttt{@cute.jit} function directly still traces the meta-stage on the CPU to hash the MLIR bytecode, DSL Python source, DSL shared library, and DSL environment variables against the on-disk cache in \texttt{/tmp/\{user\}/cutlass\_python\_cache} (overridable via \texttt{CUTE\_DSL\_CACHE\_DIR}).
@@ -604,6 +610,8 @@ Start of tile (1, 0) & 1 × 512 + 0 × 16 = 512 words, which is 2,048 B & ptr in
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+\dualfigureunnumbered{c12-index}{Index 37 expands in colexicographic order to (5, 1). The stride (32, 1) maps that coordinate to word 161, or 644 bytes from the FP32 base.}
 
 Under colex (column-major) 1-D indexing, linear index 37 unpacks to coordinate $(5, 1)$ and lands at word offset $5 \times 32 + 1 = 161$ rather than 37—illustrating \xref{ch05}{Chapter 2}’s core distinction between logical index and physical offset.
 Next, \texttt{local\_tile(mIn, (16, 16), (1, 0))} evaluates \texttt{zipped\_divide(mIn, (16, 16))[(None, (1, 0))]} over tiled layout \texttt{((16,16),(2,2)):((32,1),(512,16))} (stepping 512 words down one tile row and 16 words across one tile column), selecting rows 16 to 31 and columns 0 to 15 at base offset 512 words (2,048 B) with intra-tile layout \texttt{(16,16):(32,1)}.
@@ -816,6 +824,8 @@ ptx/k7\_layout\_swizzle\_swz.ptx:32-49 · sass/k7\_layout\_swizzle\_swz.sass:23,
 
 In the lowered PTX, line 32 reads \texttt{lane} from \texttt{\%tid.x}, line 34 multiplies by 4 B, and lines 36, 42, and 49 fold the unrolled row term $32 \cdot r \cdot 4\text{ B}$ into immediate byte displacements \texttt{+0}, \texttt{+128}, and \texttt{+256} with zero loop counter or runtime stride multiplication.
 Unlike scalar K1 where adjacent lanes strided by 16 B, adjacent lanes here read consecutive columns 4 B apart, coalescing each 32-lane warp access into a single contiguous 128 B cache line (4 sectors).
+
+\dualfigureunnumbered{c12-k7-address}{For row 2 and lane 13, the unrolled row contributes a constant 256 bytes. The lane adds 52 bytes at runtime, giving a 308-byte offset into the input.}
 
 \subsection{Swizzle: one \texttt{make\_swizzle(5, 0, 5)} line and bank conflicts 224 → 0}\label{ch13:swizzle}
 
@@ -1176,6 +1186,8 @@ Line 223 shifts the stage index left by 14 bits ($\times 16{,}384\text{ B}$), li
 In a uniform-warp kernel like K2a, Tensor Cores sit idle at the end of every tile while all warps switch to the epilogue store.
 K4 eliminates that bubble by combining warp specialization (\xref{ch07}{Chapter 8} section 7)—dedicating distinct warps inside each CTA to TMA loads, MMA issue, and epilogue stores—with a persistent SM-sized grid driven by a tile scheduler (\xref{ch07}{Chapter 8} section 8) so tile $i$’s epilogue overlaps tile $i+1$’s MMA:
 
+\dualfigureunnumbered{c12-warp-roles}{Warp 5 feeds SMEM, warp 4 issues MMA into TMEM and warps 0 through 3 drain the accumulator. Two accumulator stages allow different tiles to overlap.}
+
 \dualfigure{ch13-fig04}{The warp roles in K4.
 The TMA warp feeds the MMA warp through the mbarriers of the SMEM stage ring.
 The MMA warp hands results to the epilogue warps through 2 TMEM accumulator stages.
@@ -1314,6 +1326,8 @@ Because thread \texttt{st.shared} writes use the generic \xref{ch03:proxy}{proxy
 1045      c_pipeline.producer_commit()
 1046      c_pipeline.producer_acquire()
 \end{lstlisting}
+
+\dualfigureunnumbered{c12-epilogue}{K2a epilogue writers store through the generic proxy and issue a proxy fence. After the writers rendezvous, warp 0 issues the TMA store.}
 
 B300 measured — \textbf{Concept 3 · PTX and generic vs async proxy (\xref{ch03}{Chapter 4})} — K2a epilogue, one partial C tile
 
@@ -1826,6 +1840,8 @@ Indexing each thread by lane $t \in 0\dots 31$ and warp $w \in 0\dots 3$ places 
 
 One warp’s \texttt{32x32b} atom covers a $32 \times 32$ block at offset $t + 32v$, delivering offset 101 ($101 \bmod 32 = 5$, $\lfloor 101 / 32 \rfloor = 3$) to lane 5, value 3.
 
+\dualfigureunnumbered{c12-tmem-owner}{Warp 3, lane 5 owns row 101 of a 128 by 32 slice. Its fourth value sits at column 3, giving column-major offset 101 + 128 x 3 = 485.}
+
 \begin{quiz}{Q3.
 In the K2a PTX, the line \texttt{mov.b32 \%r70, 32768;} is followed by \texttt{mbarrier.arrive … \%r70}.
 If you change the same kernel from FP16 to FP8 (1 B per element), use a 128×128 MMA tile, and use a K tile of 128, what is this constant?}
@@ -1865,6 +1881,8 @@ The official \href{https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/g
 Whether changing tensor dimensions triggers a recompile depends on whether the layout is static or dynamic: static layouts bake extents and strides into PTX immediates for peak speed, so passing a length-5 tensor to an executor compiled for \texttt{(3):(1)} silently processes only the compiled layout and produces wrong values \texttt{(11, 12, 13)} unless you recompile (\href{https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_dynamic_layout.html}{Dynamic Layout guide}).
 Calling \texttt{mark\_layout\_dynamic()} turns shapes and outer strides into runtime \texttt{?} placeholders—printing as \texttt{(?,?):(?,1)}—while keeping the innermost unit stride \texttt{1} static so the compiler can still emit wide vector memory instructions.
 K6 goes one step further at \texttt{kernels/k6\_fmha\_blackwell.py:147-150}, pairing \texttt{from\_dlpack(storage\_tensor, assumed\_align=32)} with \texttt{mark\_layout\_dynamic(leading\_dim=...)} to guarantee both the 32 B base alignment and the contiguous dimension required for vectorized loads.
+
+\dualfigureunnumbered{c12-static-length}{An executor compiled for three elements skips the final two entries of a five-element row. A dynamic bound covers all five.}
 
 \begin{practice}{2}{A static layout bug and its conversion cost}\label{ch13:p10}
 A static layout is a layout whose shape and stride are compile-time constants.
@@ -1972,6 +1990,8 @@ To prevent cross-stream data races with upstream PyTorch ops, pass PyTorch’s a
                               cluster=(*self.cluster_shape_mn, 1), stream=stream)
 \end{lstlisting}
 
+\dualfigureunnumbered{c12-stream}{Submitting the CuTe launch on the active PyTorch stream orders the read after the write. Independent streams need an explicit dependency for the same guarantee.}
+
 \subsection{Wrap the kernel as a custom op}\label{ch13:torch-op}
 
 Registering a \texttt{torch.library.custom\_op} with an executor cache keyed by \texttt{(dtype, rank, device)} compiles each dynamic-layout specialization once:
@@ -2046,6 +2066,8 @@ On a small $16 \times 16 \times 8$ FP16 paper tile, $A$ and $B$ each take $16 \t
 \item \textbf{$A$ tile:} $128 \times 64 \times 2\text{ B} = 16{,}384\text{ B}$ (16 KiB), matching MLIR stage stride $8{,}192 \times 2\text{ B}$ (\texttt{mlir/k2\_dense\_gemm\_1cta.mlir}, line 11).
 \item \textbf{$B$ tile:} $128 \times 64 \times 2\text{ B} = 16{,}384\text{ B}$ (16 KiB), giving $16{,}384 + 16{,}384 = 32{,}768\text{ B}$ (32 KiB) = PTX TMA \texttt{expect\_tx}.
 \end{enumerate}
+
+\dualfigureunnumbered{c12-smem}{After the first 16,512 bytes, six A stages precede six B stages. Stage 0 begins at byte 16,512 for A and 114,816 for B.}
 
 \dualfigure{ch13-fig06}{SMEM layout of K2a.
 The offsets 16,512 and 114,816 are the TMA destinations at PTX lines 231 and 239 (\texttt{[\%r14+16512]}, \texttt{[…+114816]}).
@@ -2229,6 +2251,9 @@ Rescaling prior running state $(\ell, O)$ by $\alpha$ reproduces the exact full-
 Lines 549–553 of \texttt{kernels/k6\_fmha\_blackwell.py} configure \texttt{cta\_tiler = (2 * mma\_tiler[0], mma\_tiler[1], head\_dim\_v)} = \texttt{(256, 128, 64)} around \texttt{mma\_tiler = (128, 128)}, giving each CTA 256 query rows (two $128 \times 128$ output $O$ tiles).
 For every streamed KV tile, K6 issues two Tensor Core GEMMs: first $S = Q K^{\mathsf{T}}$ via \texttt{cute.gemm} at line 3435 (PTX line 1031 \texttt{tcgen05.mma}), and second $O \leftarrow O + P V$ via \texttt{cute.gemm} at line 3506 (PTX line 1547).
 Softmax weight matrix $P$ never touches SMEM—the second GEMM reads $P$ directly from TMEM operand \texttt{[\%r565]}, lowering at SASS line 1210 to \texttt{UTCHMMA tmem[UR4], gdesc[…]}.
+
+\dualfigureunnumbered{c12-attention}{Within a K6 attention tile, softmax warps turn scores into weights. The second GEMM reads those weights directly from TMEM and multiplies them by V.}
+
 Between the two GEMMs, dedicated softmax warps load $S$ from TMEM, reduce the row maximum, and evaluate base-2 exponentials (\texttt{exp2}) and rescaling factor $\alpha$:
 
 \begin{lstlisting}[language=Python,title={B300 measured · kernels/k6\_fmha\_blackwell.py:4043-4060, 4145, 4158-4159 (excerpt)}]

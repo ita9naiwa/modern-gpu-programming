@@ -101,6 +101,8 @@ Exclusive prefix products $(d_k = \prod_{j < k} M_j)$ across leaf sizes $(4, 2, 
 Dotting leaf coordinates $(3, 1, 1, 0, 2)$ with $(1, 4, 8, 16, 32)$ gives $L(c) = 3 \cdot 1 + 1 \cdot 4 + 1 \cdot 8 + 0 \cdot 16 + 2 \cdot 32 = 79$, matching colex index $i = 79$.
 \end{workedexample}
 
+\dualfigureunnumbered{c02-shape-tree}{Read the shape tree from left to right. The product of all previous leaf sizes gives each compact stride. The five sizes multiply to 128.}
+
 \section{Colex: the bridge between a 1-D index and a coordinate}\label{ch05:colex}
 
 A layout accepts either a multi-dimensional coordinate or a single 1-D integer index \texttt{i}, unpacking \texttt{i} via \textbf{colexicographic (colex)} order—the reverse of dictionary order, with the leftmost coordinate advancing fastest.
@@ -130,6 +132,8 @@ $\operatorname{idx2crd}(i, (M_0, M_1, M_2, \dots)) = \bigl(i \bmod M_0,\; \lfloo
 
 In the \texttt{(3,4)} table, \texttt{i = 7} yields \texttt{(7 mod 3, ⌊7/3⌋) = (1,2)}.
 \textbf{Common mistake:} C programmers expect row-major \texttt{(0,0), (0,1), (0,2), …} where the rightmost index varies fastest; forgetting CuTe’s colex convention is the \#1 source of layout bugs (section~\ref{ch05:pitfalls}, item 1).
+
+\dualfigureunnumbered{c02-colex}{In shape (3, 4), three consecutive colex indices fill a column. Dividing 7 by 3 gives column 2 and remainder 1, the row.}
 
 A hierarchical shape unpacks recursively from outer modes to inner sub-modes: top-level modes divide the 1-D index by each mode’s total size first, and each mode coordinate then unpacks across its sub-shape.
 Consequently, a 1-D index such as \texttt{7}, a rank-matched coordinate \texttt{(3,1)}, and a full hierarchical coordinate \texttt{((1,1),1)} are three interchangeable coordinates for the same logical element, allowing callers to index a deeply nested layout like a plain 2-D matrix via \texttt{tensor(m, n)} while colex unpacking resolves the inner levels.
@@ -249,6 +253,8 @@ When all strides are non-negative, the final coordinate attains the maximum offs
 
 Three mapping properties classify any layout: it is \textbf{injective} when distinct coordinates never map to the same offset ($c \neq c' \Rightarrow L(c) \neq L(c')$), \textbf{surjective} when every integer offset in $[0, \operatorname{cosize}(L))$ is hit by at least one coordinate, and \textbf{compact} when it is injective and satisfies $\operatorname{size}(L) = \operatorname{cosize}(L)$ (covering every cell in its span exactly once).
 Equal size and cosize alone do not guarantee compactness—broadcast layout \texttt{(2,2):(0,3)} has size 4 and cosize 4, yet maps pairs of coordinates to colliding offsets 0, 0, 3, 3—whereas $\operatorname{cosize}(L) < \operatorname{size}(L)$ leaves fewer target offsets than input coordinates and therefore forces collisions.
+
+\dualfigureunnumbered{c02-layout-collisions}{A 2 by 2 layout with strides (0, 3) maps four cells to offsets 0, 0, 3 and 3. Size and cosize both equal four despite two holes and two collisions.}
 
 \subsection*{Worked example: compact, padded, and broadcast 2×4 layouts}
 
@@ -452,6 +458,8 @@ By-mode coalesce simplifies only within each top-level mode (the tuple entries i
 Internally, CuTe’s backward-coalesce pass scans flattened modes right-to-left, testing \texttt{old\_shape[i] * old\_stride[i] == new\_stride[0]} at each step.
 On \texttt{(8,(4,2)):(1,(8,64))} (two 32-element contiguous runs at offsets 0..31 and 64..95, size 64), flattening gives \texttt{(8,4,2):(1,8,64)}: starting from \texttt{2:64}, \texttt{4·8 = 32 ≠ 64} keeps \texttt{(4,2):(8,64)}, then \texttt{8·1 = 8} merges into \texttt{(32,2):(1,64)}.
 Similarly, evenly spaced holes merge (\texttt{(4,2):(2,8)} $\to$ \texttt{8:2} since $4 \cdot 2 = 8$), row-major \texttt{(4,8):(8,1)} stays unchanged ($4 \cdot 8 = 32 \neq 1$), and Cecka’s \texttt{((4,3),5):((15,1),3)} flattens to \texttt{(4,3,5):(15,1,3)}, merges \texttt{3:1} with \texttt{5:3} ($3 \cdot 1 = 3$), and stops at $4 \cdot 15 \neq 1$ to yield \texttt{(4,15):(15,1)}.
+
+\dualfigureunnumbered{c02-coalesce}{Layout (4,2):(2,8) visits the even offsets from 0 to 14. The step stays at two across the mode boundary, so coalesce returns 8:2.}
 
 \begin{callout}{Deep Dive: why coalesce matters for speed}
 CuTe’s auto-vectorizing copy logic determines load/store width via \texttt{max\_common\_vector(src, dst)}, computed as $\operatorname{coalesce}(a \circ b^{\dagger})$ (\texttt{cute.coalesce(cute.composition(a, cute.right\_inverse(b)))}, using composition $\circ$ from section~\ref{ch05:composition}, where right-inverse $b^{\dagger}$ satisfies $b \circ b^{\dagger} = \mathrm{id}$), mapping destination index $i$ to its source offset.
@@ -720,6 +728,8 @@ Passing Shape \texttt{(3,8)} acts as \texttt{(3:1, 8:1)}, returning the upper-le
 In a GPU kernel, A represents physical memory layout (such as a 4096x4096 row-major matrix in GMEM) and B represents the logical tile view (such as a 128x64 tile owned by one CTA, or thread block).
 \texttt{A $\circ$ B} views A through B's coordinates without moving memory, unifying tiling, reshape, transpose, and thread partitioning into one operation.
 
+\dualfigureunnumbered{c02-tiler}{A three-row tiler with stride four visits rows 0, 4 and 8. In mode 0 of the worked layout this gives a stride of 4 $\times$ 59 = 236 elements.}
+
 \section{Complement: The Leftover Pieces as a Layout}\label{ch05:complement}
 
 Given a tile layout A and target bound $M$, \textbf{complement} returns the repetition layout that fills the unused offsets left by A so shifted copies of A tile $[0, M)$ without overlap.
@@ -763,6 +773,8 @@ Evaluating \texttt{A*(j)} for \texttt{j = 0..5} in column-major colex order \tex
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+\dualfigureunnumbered{c02-complement}{One copy of 4:2 visits even addresses. Shifting by one fills the odd addresses. Repeat the pair every eight cells to cover 24 addresses.}
 
 \dualfigure{ch05-fig04}{\texttt{complement(4:2, 24) = (2,3):(1,8)}.
 Four cells of one color form one copy of A. Six copies of different colors cover [0, 24) exactly once.
@@ -971,6 +983,8 @@ All four variants produce the exact same set of offsets and differ only in coord
 Figure~\ref{ch05-fig05} illustrates \texttt{zipped\_divide} on column-major \texttt{(8,24):(1,8)} with tiler \texttt{(4:1, 8:1)}, producing \texttt{((4,8),(2,3)):((1,8),(4,64))}: six 32-cell tiles starting at offsets 0, 4, 64, 68, 128, and 132.
 Cell \texttt{(3,7)} of tile \texttt{(1,2)} evaluates to \texttt{3·1 + 7·8 + 1·4 + 2·64 = 191}, matching \texttt{7 + 23·8 = 191} at original coordinate \texttt{(7,23)}.
 
+\dualfigureunnumbered{c02-tile-address}{In an 8 by 24 column-major matrix, tile (1, 2) starts at (4, 16). Adding the local cell (3, 7) gives (7, 23), at offset 191.}
+
 \dualfigure{ch05-fig05}{An 8x24 column-major matrix cut into 4x8 tiles with \texttt{zipped\_divide}.
 Each color is one tile.
 The number in each cell is the original memory offset.
@@ -986,6 +1000,8 @@ For a non-contiguous 2-D case, dividing \texttt{A = (9,(4,8)):(59,(13,1))} by \t
 A Layout computes integer offsets (such as offset 132 for tile \texttt{(1,2)}) without accessing memory; reading or writing data requires pairing an \textbf{Engine} and a \textbf{Layout} inside a CuTe \textbf{Tensor}.
 An Engine holds a pointer-like iterator—tagged with its memory space (global memory via \texttt{from\_dlpack}, shared memory via \texttt{SmemAllocator().allocate\_tensor}, or a raw pointer bound via \texttt{cute.make\_tensor(ptr, layout)})—or owns register storage directly via \texttt{cute.make\_rmem\_tensor}, indexing element $c$ as $T(c) = \text{ptr}[L(c)]$.
 While the pointer tag records the storage space in the type, the hardware transfer instruction—universal 128-bit load/store (\xref{ch02:vector}{Chapter 03, section 3}), \texttt{cp.async} (Chapters 04, 07, and 08), \texttt{ldmatrix} (Chapter 06), or TMA/UMMA (Chapters 08–09)—is chosen separately via \texttt{cute.make\_copy\_atom}, which pairs one copy instruction with its \texttt{(thread, value)}-to-data mapping (formalized in section~\ref{ch05:tv} next).
+
+\dualfigureunnumbered{c02-engine}{For the same row-major layout, coordinate (1, 2) always gives offset 6. Changing the base pointer changes the FP32 address without changing that offset.}
 
 Every layout operation lifts directly to Tensors: \texttt{cute.zipped\_divide(tensor, tiler)} returns a new Tensor keeping the same Engine and attaching the divided Layout.
 
@@ -1043,6 +1059,8 @@ Cell 0 goes to thread 0, cell 1 to thread 1, and cell 2 back to thread 0, interl
 
 Under \texttt{(2,4):(4,1)}, the offset \texttt{4t + v} gives thread 0 cells 0, 1, 2, and 3 and thread 1 cells 4, 5, 6, and 7—a blocked split where each thread owns one contiguous block.
 Both layouts cover all 8 cells once, and the key hardware difference is contiguity: neighboring cells let one vectorized load (a single instruction reading multiple values at once) fetch them together, such as a 128-bit (16 B) load reading 4 contiguous FP32 values (4 values × 4 B/value = 16 B) or 8 contiguous FP16 values (8 values × 2 B/value = 16 B) per thread.
+
+\dualfigureunnumbered{c02-thread-values}{The same eight cells can be split into even and odd addresses or two contiguous runs. Each thread owns four values in either layout.}
 
 A lane is a thread number from 0 to 31 inside a 32-thread warp (Chapter 01; this section uses lane and thread interchangeably), and a Tensor Core matrix multiply-accumulate (MMA) instruction asks each lane for multiple elements in an instruction-defined pattern.
 CuTe describes that ownership pattern with a TV layout from \texttt{(thread\_id, value\_id)} to a tile coordinate; it specifies thread ownership rather than memory addresses, and composing it with a data layout produces physical offsets.
@@ -1137,6 +1155,8 @@ Operand B on the N × K = 8 × 16 tile (offset \texttt{n + 8k}) follows \texttt{
 
 Lane 0 holds column n = 0 at k = 0, 1, 8, and 9, as value strides 8 and 64 advance k by 1 and 8.
 Rather than deriving these TV layouts from a mathematical law, CuTe transcribes the register fragment placements directly from the PTX (GPU assembly) \texttt{mma} specification into \texttt{LayoutA\_TV}, \texttt{LayoutB\_TV}, and \texttt{LayoutC\_TV}.
+
+\dualfigureunnumbered{c02-mma-fragment}{In the SM80 16 by 8 accumulator tile, lane 21 owns columns 2 and 3 in rows 5 and 13. Its second value, V1, maps to offset 53.}
 
 \dualfigure{ch05-fig06}{TV layout of the C accumulator of \texttt{SM80\_16x8x16}.
 Each cell shows the lane (T) and the value number (V) that hold that element.

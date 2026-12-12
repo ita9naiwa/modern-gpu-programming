@@ -39,6 +39,8 @@ Each gated SwiGLU expert with hidden dimension $H$ and intermediate dimension $I
 It multiplies the elementwise SiLU-gated branch $\operatorname{SiLU}(z) = z\,\sigma(z) = z / (1 + e^{-z})$ against the linear \texttt{up} branch before projecting back to $H$, $\operatorname{FFN}_{e}(x) = \big(\operatorname{SiLU}(x W_{\text{gate},e}^{\mathsf{T}}) \odot (x W_{\text{up},e}^{\mathsf{T}})\big) W_{\text{down},e}^{\mathsf{T}}$.
 Concatenating \texttt{up} and \texttt{gate} into one $2I \times H$ matrix \texttt{W1} alongside the $H \times I$ matrix \texttt{W2} stores $2IH + HI = 3HI$ parameters per expert ($3EHI$ per layer), yet each token touches only $K$ routed experts for $6KHI$ multiply-add FLOPs.
 
+\dualfigureunnumbered{c15-token}{For one scalar output coordinate, weights 0.75 and 0.25 combine expert values 4 and 12 into 6. A shared branch, when present, adds its own contribution separately.}
+
 \dualfigure{ch15-fig01}{End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on \texttt{aux\_stream} and routed Top-$K$ path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.}
 
 Fitting $3EHI$ parameters per layer into HBM is the first reason B300’s \texttt{NVFP4} format (\xref{ch08:formats}{Chapter 9, section 8}) transforms MoE serving.
@@ -219,6 +221,8 @@ Group 1 wins and selects experts $(4, 5)$, whose unbiased FP32 affinities are $s
 Without $+ 10^{-20}$, $2.5 \times 0.0 / 0.0 = \texttt{[nan, nan]}$; with the $+ 10^{-20}$ denominator guard above, the weights evaluate cleanly to $\mathbf{[0.0, 0.0]}$ and leave the residual stream intact.
 \end{workedexample}
 
+\dualfigureunnumbered{c15-routing-bias}{Group 0 wins with a top-two score of 1.0586. Experts 2 and 3 split the weight of 2.5 according to their raw affinities, yielding 1.6486 and 0.8514.}
+
 \begin{practice}{2}{DeepSeek-V3 grouped sigmoid router by hand ($E = 16$)}
 \label{ch15:p03}
 Trace $E = 16, G = 4$ ($4$ experts/group), $G_{\text{top}} = 2, K = 4, \gamma_{\text{routed}} = 2.5$ when groups 0 and 1 have top-2 biased sums below $1.80$, while groups 2 and 3 have logits $\ell_{8..15} = -110.0$ with starved biases $b_{8} = +0.95, b_{9} = +0.90, b_{12} = +0.92, b_{13} = +0.88$ (and $0.0$ on the remaining experts).
@@ -265,6 +269,8 @@ Reading \texttt{.item()} on the host forces a driver-level \texttt{cudaStreamSyn
 Every expert can add at most $\text{tile\_M} - 1$ padding rows (occurring when $m_{e} \equiv 1 \pmod{\text{tile\_M}}$).
 Summing that worst-case remainder across all $E$ experts yields a routing-independent host integer $M_{\text{alloc}}$ used to pre-allocate workspace tensors before \texttt{CUDAGraph} capture.
 \end{enumerate}
+
+\dualfigureunnumbered{c15-padding}{For one expert with 129 assignments, a tile height of 128 rounds up to 256 slots. Just one real assignment occupies the second tile.}
 
 \dualfigure{ch15-fig02}{Token permutation, sentinel padding, and Swap-AB tile utilization under skewed expert routing: \texttt{tile\_M = 128} pads 1,024 routed tokens to 1,536 slots (50.0\% overhead), whereas Swap-AB \texttt{MMA\_N = 16} cuts \texttt{M\_post\_pad} to 1,072 slots (4.7\% overhead).}
 
@@ -545,6 +551,8 @@ Track $[48m, 48(m + 1))$ for $\texttt{MMA}_{m}$ ($m = 0, \dots, 7$), starting in
 Because \texttt{A}/\texttt{B} step in 3 buffers per $\text{TileK} = 768$ while \texttt{SFA}/\texttt{SFB} step in 4 sub-buffers ($4 \times 192 = 768$), \texttt{Sm103GroupedBlockScaledGemmKernel} uses a \textbf{7-warp (224-thread) CTA}: warps \texttt{0..3} run the epilogue, warp \texttt{4} issues \texttt{UTCOMMA.BLOCK16}, warp \texttt{5} drives the 3-buffer \texttt{A}/\texttt{B} TMA ring, and warp \texttt{6} drives the 4-buffer \texttt{SFA}/\texttt{SFB} TMA ring (\xref{ch07:warp-spec}{Chapter 8, section 7}).
 \end{workedexample}
 
+\dualfigureunnumbered{c15-fp4-window}{MMA2 reads 96 FP4 values from bytes 96 through 143. The first 32 bytes lie in buffer 0 and the remaining 16 bytes lie in buffer 1.}
+
 \begin{lstlisting}[language=Python,title={labs/ch15/kernels/sm103\_grouped\_blockscaled\_gemm.py · Circular next\_src SMEM wrap on MMA2 \& MMA5}]
 # Inside Sm103GroupedBlockScaledGemmKernel MMA warp (warp 4):
 # Three 128 B SMEM buffers (ab_full0, ab_full1, ab_full2) feed eight 48 B UTCOMMA.BLOCK16 steps:
@@ -648,6 +656,8 @@ At $m_{e} = \mathbf{17}$, Swap-AB with fixed $\text{MMA\_N} = 16$ jumps to $\lce
 
 A full MoE layer transforms $[T, H] \to [M_{\text{pad}}, 2I] \to [M_{\text{pad}}, I] \to [T, H]$ on the routed branch while evaluating $[T, H] \to [T, 2 S_{\text{shared}} I] \to [T, H]$ on the shared expert.
 Eliminating the $[M_{\text{pad}}, 2I]$ HBM round-trip (\xref{ch10:fusion}{Chapter 10, section 1}) and overlapping the shared expert behind router setup (\xref{ch12:sm-contention-fusion}{Chapter 14, section 5.4}) govern end-to-end latency.
+
+\dualfigureunnumbered{c15-gate}{FC1 produces two I-wide vectors per row. SwiGLU applies SiLU to the gate and multiplies matching elements of the other half, leaving I values for FC2.}
 
 \subsection{Fusing SwiGLU and dynamic NVFP4 quantization between FC1 and FC2}\label{ch15:swiglu-quant-fusion}
 

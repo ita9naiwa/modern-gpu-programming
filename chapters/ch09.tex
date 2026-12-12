@@ -75,6 +75,8 @@ Blackwell \texttt{tcgen05.mma} & One thread (with \texttt{cta\_group::2}, one th
 
 Per PTX ISA 9.5 (§9.7.18.10), \texttt{tcgen05.mma} reads $A$ from SMEM or TMEM, $B$ solely from SMEM, and writes $D$ to TMEM, issued by one thread in \texttt{.cta\_group::1} or one thread of the CTA pair in \texttt{.cta\_group::2} (Figure~\ref{ch08-fig01}).
 
+\dualfigureunnumbered{c09-accumulator}{A Hopper 64 $\times$ 256 FP32 tile holds 128 accumulator registers per thread. Blackwell keeps this larger 128 $\times$ 256 example in 256 TMEM columns until readout.}
+
 \dualfigure{ch08-fig01}{Hopper \texttt{wgmma} pins a 64×256 FP32 accumulator into 128 registers/thread across all 128 threads of the warpgroup, whereas Blackwell \texttt{tcgen05.mma} accumulates a 128×256 FP32 tile into 256 of the SM’s 512 TMEM columns (256 KiB/SM, 0 thread registers held during MMA) until epilogue warps stage columns out via \texttt{make\_tmem\_copy(Ld32x32bOp)}.}
 
 \begin{callout}{Naming: UMMA, tcgen05, and the fifth-generation Tensor Core}
@@ -177,6 +179,8 @@ Standard \texttt{ld}/\texttt{st} cannot address TMEM; only \texttt{tcgen05.alloc
 
 Per PTX ISA 9.5 (§9.7.18.1), TMEM on \texttt{sm\_100a}/\texttt{sm\_100f} provides 128 rows (lanes) × 512 columns × 4 B (32-bit cells) = 262,144 B = 256 KiB per SM—matching the SM’s 65,536 × 4 B = 256 KiB register file and verified bit-for-bit on B300 (\texttt{sm\_103a}) in \texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu} (section~\ref{ch08:b300-measured}).
 Distinguish \emph{warp lanes} (0..31 within a warp, \xref{ch02}{Chapter 3}) from \emph{TMEM lanes} (storage rows 0..127): in \texttt{tcgen05.ld.32x32b}, warp lane \texttt{t} reads TMEM lane $32 q + t$ in quadrant $q = \texttt{warp\_id} \bmod 4$ (section~\ref{ch08:access-rule-a-warp-sees-only-its-own}), so element \texttt{(70, 5)} ($70 = 2 \cdot 32 + 6$, quadrant 2) goes to warp lane 6 of a warp with $\texttt{warp\_id} \bmod 4 = 2$.
+
+\dualfigureunnumbered{c09-tmem-address}{For TMEM row 70 and column 5, the offset is 0x00460005. Warp 2 receives the value in lane 6, slot 5 of its first eight-column load.}
 
 \subsection{How many columns one accumulator uses}\label{ch08:how-many-columns-one-accumulator-use}
 
@@ -414,6 +418,8 @@ Commits serve two pipeline handoffs: \textbf{SMEM stage release} (allowing TMA t
 \end{tablewrap}
 
 CuTe Python’s \texttt{cutlass.pipeline.PipelineTmaUmma} pairs \texttt{tma2mma} and \texttt{mma2tma}, issuing commits inside \texttt{with cute.arch.elect\_one(): tcgen05.commit(mbar\_ptr, mask, cta\_group)}; 2-CTA mode passes \texttt{tcgen05.CtaGroup.TWO}, and cluster multicast passes the 16-bit \texttt{mask} (\texttt{.multicast::cluster}).
+
+\dualfigureunnumbered{c09-barrier-handoffs}{Each of four K tiles needs one mma2tma release before its input stage can be reused. The TMEM accumulator remains live across all four tiles.}
 
 Because \texttt{tcgen05} executes on an asynchronous proxy separate from normal thread order (\xref{ch03}{Chapter 4}), \texttt{mbarrier} or \texttt{cute.arch.sync\_threads()} alone is insufficient; PTX ISA 9.5 requires \texttt{tcgen05.fence::before\_thread\_sync} before entering a barrier that hands off TMEM state, and \texttt{tcgen05.fence::after\_thread\_sync} after a barrier wait before issuing \texttt{tcgen05.ld} or the next \texttt{tcgen05.mma} (needed only around pending \texttt{tcgen05} work, not ordinary SMEM reads).
 In the CuTe Python lifecycle below, \texttt{pipeline.NamedBarrier(barrier\_id, num\_threads)} synchronizes a thread subgroup via hardware \texttt{bar.sync}, \texttt{cutlass.range} drives device-side dynamic or fully unrolled (\texttt{unroll\_full=True}) loops, \texttt{cute.arch.fence\_view\_async\_tmem\_load()} emits \texttt{tcgen05.wait::ld}, and \texttt{cute.autovec\_copy} vectorizes the register-to-GMEM epilogue store:
@@ -776,6 +782,8 @@ For a $256 \times 256$ BF16 output at $B_K = 64$, a 2-CTA pair loads 64 KiB per 
 \textbf{1-CTA (M = 128):} One CTA loads $A$ at 128×64 × 2 B = 16,384 B (16 KiB) plus $B$ at 256×64 × 2 B = 32,768 B (32 KiB) = 48 KiB (49,152 B)/CTA; at 2 FLOP/MAC × 128 × 256 × 64 = 4,194,304 FLOP/CTA, SMEM intensity is 4,194,304 ÷ 49,152 = \textbf{85.3 FLOP/B} (85.33 unrounded).
 
 \textbf{2-CTA (M = 256):} Each CTA loads $A$ at 128×64 (16 KiB) plus half of $B$ at 128×64 (16 KiB) = 32 KiB (32,768 B)/stage (64 KiB across both CTAs), keeping 4,194,304 FLOP/CTA in its 128×256 TMEM accumulator for 4,194,304 ÷ 32,768 = \textbf{128 FLOP/B}—1.5× the 1-CTA intensity (Figure~\ref{ch08-fig03}):
+
+\dualfigureunnumbered{c09-pair-loads}{For the same 256 $\times$ 256 output and K step of 64, sharing B reduces the total BF16 operand load from 96 to 64 KiB across the two CTAs.}
 
 \dualfigure{ch08-fig03}{1-CTA (\texttt{CtaGroup.ONE}, $128 \times 256$, $b_K = 64$: 48 KiB/CTA SMEM, 85.3 FLOP/B) vs.\ 2-CTA Pair-UMMA (\texttt{CtaGroup.TWO}, $256 \times 256$: 32 KiB/CTA SMEM, 128 FLOP/B, 256/512 TMEM columns/SM). On B300 ($8192^{3}$ BF16, \texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py}), switching from $1 \times 1$ \texttt{CtaGroup.ONE} to $2 \times 1$ \texttt{CtaGroup.TWO} lifts CuTe Python GEMM throughput from 1,200.2 to 1,823.2 TFLOP/s ($1.52\times$).}
 
@@ -1234,6 +1242,8 @@ MXFP4 sets $\text{block\_scale} = 2^{\lfloor \log_2 7.5 \rfloor - 2} = 2^{2 - 2}
 MXFP8 sets $\text{block\_scale} = 2^{2 - 8} = 1/64$, mapping $7.5 \times 64 = 480 > 448 \to 448$ ($\hat{x}_0 = 448/64 = 7.0$) while keeping $2.5 \times 64 = 160$ exact ($\hat{x}_1 = 2.5$).
 NVFP4 sets $s_{\text{enc}} = 2688 / 42 = 64.0$ and $\text{block\_scale} = \operatorname{UE4M3}((7.5 / 6) \times 64) = 80.0$ (exact on $[64, 128)$ step $8$), giving effective scale $80 / 64 = 1.25$ and exact reconstructions $7.5 / 1.25 = 6 \Rightarrow 7.5$ and $2.5 / 1.25 = 2 \Rightarrow 2.5$.
 \end{workedexample}
+
+\dualfigureunnumbered{c09-nvfp4-decode}{The FP4 code 0111 represents 6. A stored scale of 80 and a tensor encoding scale of 64 stretch each FP4 unit by 1.25, reconstructing 7.5.}
 
 \subsection{Hand calculation 1: the value 10 in three formats}\label{ch08:hand-calculation-1-the-value-10-in-t}
 

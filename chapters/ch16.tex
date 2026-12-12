@@ -247,6 +247,8 @@ To keep Stream-K \textbf{bit-exact deterministic} (\xref{ch11:determinism}{Chapt
 Only the single final CTA for each remainder tile waits once until all peer slices arrive, sums partials in fixed ordinal order $c_0, c_0 + 1, \dots, \texttt{bidx} - 1$, and writes BF16 to \texttt{D}.
 When a CTA spans two remainder tiles (finishing tile $s$ and starting tile $s+1$), executing the non-final slice $s+1$ \emph{first} publishes its partial before waiting on tile $s$, eliminating any cross-tile daisy chain.
 
+\dualfigureunnumbered{c16-wave}{For 160 whole tiles on 148 SMs at one tile per SM per wave, the second wave uses 12 slots and leaves 136 idle. The two-wave utilization bound is 54.05 percent.}
+
 \dualfigure{ch16-fig03}{Orthogonal load balancing on 148 B300 SMs at $T = 160$ tiles, $K_{\text{iters}} = 128$: whole-tile CLC needs two waves and leaves 136 SMs idle in Wave 2 (54.05\% SM utilization), whereas two-phase Stream-K splits the 1,536 remaining $K$-slices across all 148 SMs (138--139 $K$-iterations per SM, 99.55\% SM utilization, 1.84$\times$ speedup ceiling before fixup; animated step-by-step in the HTML edition).}
 
 \begin{workedexample}{Wave quantization vs CLC vs Stream-K on 148 B300 SMs}
@@ -318,6 +320,8 @@ On every barrier epoch, CTA 0 atomically adds $\Delta_0 = 2^{31} - (N_{\text{SM}
 \end{equation}
 
 Because unsigned 32-bit addition is commutative and associative modulo $2^{32}$, the partial sum after any strict subset of arrivals has bit 31 unchanged; only the $N_{\text{SM}}$-th arrival flips bit 31 and simultaneously wraps bits $30\dots 0$ back to zero, requiring zero host or device reset across infinite epochs.
+
+\dualfigureunnumbered{c16-barrier-word}{After CTA 0 and 146 followers arrive, bit 31 still holds the initial phase. The last follower adds one, flipping the phase and clearing the low 31 bits.}
 
 \begin{workedexample}{Proving the 32-bit sense-reversing barrier on 148 B300 SMs}
 For $N_{\text{SM}} = 148$, $\Delta_0 = 2^{31} - 147 = 2{,}147{,}483{,}501 = \texttt{0x7FFFFF6Du}$ and $\Delta_{i > 0} = 1$.
@@ -397,6 +401,8 @@ Production megakernel systems use two contrasting scheduling architectures:
 \item \textbf{Homogeneous bytecode interpreter} (Hazy Research’s Llama-1B megakernel): all 148 SMs run the same 640-thread warp-specialized CTA (16 consumer warps + 4 system warps: \texttt{controller}, \texttt{loader}, \texttt{storer}, \texttt{launcher}) executing an ahead-of-time instruction tape from global memory with a $13 \times 16\text{ KiB}$ paged shared-memory allocator. Zero SMs are sacrificed to scheduling, but dynamic control flow (such as variable MoE token counts) requires padded static tapes.
 \item \textbf{SM-partitioned task-graph runtime} (CMU Mirage MPK): dedicates a small subset of SMs (e.g., 16 scheduler SMs) to dispatch tasks dynamically to the remaining 132 worker SMs over L2 queues. It handles dynamic DAGs without padding waste at the cost of $16/148 = 10.8\%$ fewer compute SMs and a 2-hop queue latency ($\approx 1.2\ \mu\text{s}$).
 \end{itemize}
+
+\dualfigureunnumbered{c16-pages}{Thirteen 16 KiB pages plus 19 KiB of fixed state exactly use the 227 KiB shared-memory budget in this design.}
 
 \dualfigure{ch16-fig04}{Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300: 16 consumer warps (104 regs) and 4 system warps (64 regs) total 61,440 registers ($\le 65{,}536$), paired with $13 \times 16\text{ KiB}$ paged SMEM + 19 KiB static state (227 KiB opt-in limit), 256 KiB TMEM, and a persisting L2 activation/barrier window.}
 
@@ -480,6 +486,8 @@ Blackwell solves the register cliff with two hardware mechanisms (\xref{ch08:tme
 \begin{equation}
 32\,(W_{\text{sys}}\,R_{\text{sys}} + W_{\text{cons}}\,R_{\text{cons}}) \le 65{,}536.
 \end{equation}
+
+\dualfigureunnumbered{c16-register-split}{The 128 system threads at 64 registers and 512 consumer threads at 104 registers use 61,440 of the 65,536 registers on one B300 SM.}
 
 \begin{workedexample}{Asymmetric \texttt{setmaxnreg} budget for 640 threads on B300}
 With $W_{\text{sys}} = 4$ warps (128 threads) at $R_{\text{sys}} = 64$ and $W_{\text{cons}} = 16$ warps (512 threads) at $R_{\text{cons}} = 104$:

@@ -98,6 +98,8 @@ For A/B comparisons, exclude warm-up, match input shapes, interleave A–B–A t
 If A has median 1.00 ms (p90 1.04 ms, 4\% spread) and B has median 0.99 ms (p90 1.05 ms), the 1\% median delta sits inside A’s 4\% spread.
 Likewise, if re-running A after B shifts from 1.00 ms to 1.02 ms (2\% baseline drift, or a throughput drift from 70.0 to 71.0 TFLOP/s within a 1.0 TFLOP/s thermal swing), a 2\% shift sits at the noise floor—report “no detectable difference” unless more interleaved runs and a resampled bootstrap confidence interval separate the medians (Quick Drill~\ref{ch11:p01}).
 
+\dualfigureunnumbered{c05-timing-spread}{Across three sets of 20 timings, B has a 2\% lower median than A. The change matches the baseline drift and falls within the 4\% timing spread.}
+
 Microbenchmarks that repeat one buffer keep L2 warm, whereas training streams distinct layer weights overlapped with communication, and CUDA Graph replay eliminates per-op eager dispatch.
 Profilers also perturb execution—\texttt{ncu} serializes launches, flushes caches, and locks clocks across replay passes—so treat profiler durations strictly as diagnostic counters and measure speedup separately without a profiler attached.
 
@@ -312,6 +314,8 @@ Reading pairs as $(\text{SM}, \text{DRAM})$: $(12\%, 87\%)$ and $(75\%, 80\%)$ a
 Always interpret both numbers together: high DRAM with low SM—such as $(8\%, 91\%)$—means HBM bandwidth is saturated and SMs legitimately wait on data, not that math units are misconfigured; high SM means execution pipes are saturated; and low DRAM alongside low SM means neither data delivery nor execution is saturated because launch gaps, barrier/dependency stalls, or low occupancy starve instruction issue.
 For kernel B at $(35\%, 30\%, 900\text{ µs})$, inspect warp stall reasons and occupancy next.
 
+\dualfigureunnumbered{c05-triage}{Both A and D have high DRAM throughput. For 32 lanes loading 4 B each, A requests four sectors. D requests sixteen sectors for the same useful bytes.}
+
 \dualfigure{ch11-fig02}{Kernels A to E from the triage exercise, placed on the (SM \%, DRAM \%) plane.
 A (8\%, 91\%) is memory-bound, B (35\%, 30\%) is latency-bound, and C (12\%, 18\%, 3.2 µs) is a launch-bound candidate, separated from B by its duration.
 D (20\%, 78\%) is memory-bound with poor coalescing, and E (88\%, 25\%) is compute-bound.}
@@ -511,6 +515,8 @@ Both the interactive lab and exercises execute this four-step decision tree (sto
 \item \textbf{If compute- or latency-bound:} Target the top stall excluding \texttt{not\_selected} (plus occupancy and its limiter when latency-bound).
 \end{enumerate}
 
+\dualfigureunnumbered{c05-launch-gaps}{Dispatching a 3.2-microsecond kernel every 5 microseconds leaves a 1.8-microsecond gap. The modeled idle share is 35.9\% over 300 kernels.}
+
 Assuming 5 µs eager CPU launch dispatch (leaving the GPU idle 1.8 µs after each 3.2 µs kernel) versus 1.5 µs per-node overhead inside a CUDA Graph, $N$ identical kernels launch at period $P = \max(t_k, t_{\text{launch}})$ for total time $T_{\text{step}} = (N - 1) P + t_k + t_{\text{graph}}$ and GPU idle fraction $f_{\text{idle}} = 1 - \frac{N t_k}{T_{\text{step}}}$, while fusion cuts $N$ directly (Practice~\ref{ch11:p02}).
 For kernel F (SM 9\%, DRAM 74\%, 250 µs, 4.0 sectors/req, top stall \texttt{long\_scoreboard}), duration $> 10\text{ µs}$ skips step 1, $\text{DRAM} = 74\% \ge 60\% > 9\%$ classifies it as memory-bound, and ideal 4.0 sectors/req points to byte reduction (fusion, compression, lower precision) rather than index remapping:
 
@@ -617,6 +623,8 @@ Follow three operational rules (implemented in \texttt{labs/ch11\_ncu\_profile\_
 Because FP32 evaluates \texttt{(1e8 + 1) - 1e8} to 0 rather than 1, lock down the numerical contract before tuning: compare against a trusted \texttt{float64} reference across every supported shape, dtype, layout, option, in-place input mutation, side output (such as logsumexp, LSE), and gradient, backed by hand-derived edge cases so the reference cannot mirror an indexing bug.
 Check maximum absolute error, relative L2 error $\|y - y_{\text{ref}}\|_2 / \|y_{\text{ref}}\|_2$, and exact NaN/Inf locations.
 Pair relative tolerance (\texttt{rtol}) with absolute tolerance (\texttt{atol}) for near-zero references via \texttt{torch.testing.assert\_close(out, ref, rtol=…, atol=…)} ($|y - y_{\text{ref}}| \le \text{atol} + \text{rtol} \cdot |y_{\text{ref}}|$), and test tail tiles, sizes 0 and 1, ragged batches, large offsets, extreme magnitudes, and empty masks.
+
+\dualfigureunnumbered{c05-tolerance}{With atol = 0.002 and rtol = 0.02, an absolute error of 0.012 passes at a reference magnitude of 0.5 or higher. At zero only atol contributes.}
 
 \subsection{Where the tolerance for each dtype comes from}\label{ch11:where-the-tolerance-for-each-dtype-c}
 

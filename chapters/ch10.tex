@@ -91,6 +91,8 @@ Consider the Transformer post-block chain at $M = 8192$ tokens and hidden size $
 (Eager PyTorch actually dispatches seven kernels—traced step by step in Practice~\ref{ch10:p01} below—though the $M$-element \texttt{eps}/\texttt{rsqrt} ops add negligible traffic.)
 Summing the four stages gives $3 + 1 + 2 + 2 = 8$ tensor sweeps plus vector terms ($8MD + 2M + D$), whereas one fused kernel reads $x, r, w$ and writes $y, h$ ($4MD + D$): fusion eliminates the two re-reads of $h$ in ②–③ ($2MD$) and the write/read round trip of $n$ across ③–④ ($2MD$), while keeping the single write of $h$ required by the downstream residual stream.
 
+\dualfigureunnumbered{c10-sweeps}{For Add + RMSNorm, two rereads of h and the write and read of n disappear. Returning the residual h still costs a write. Counts omit row statistics and the weight vector.}
+
 \dualfigure{ch10-fig01}{Unfused four-kernel Add + RMSNorm vs.\ single-CTA-per-row fusion at $M = D = 8192$ BF16. Blue arrows denote HBM reads and red arrows denote HBM writes; keeping intermediates in SM registers cuts HBM traffic $2.0\times$ ($167.8 \to 83.9\text{ µs}$ on B300; small vectors \texttt{ms} and \texttt{w} omitted).}
 
 In decimal SI ($1\text{ GB} = 10^{9}\text{ B}$, 7.4\% smaller than $1\text{ GiB} = 2^{30}\text{ B}$), the unfused chain transfers $8 \times 67,108,864 = 536,870,912$ tensor elements plus $2 \times 8192 + 8192 = 24,576$ vector elements = 536,895,488 elements = \textbf{1,073,790,976 B ≈ 1.074 GB ≈ 1024 MiB} ($1.0738 \times 10^{9}\text{ B}$).
@@ -352,6 +354,8 @@ SwiGLU: ① \texttt{sg = sigmoid(g)} ($1MF + 1MF = 2MF$), ② \texttt{s = g·sg}
 AdaLN: ① row mean/variance ($MD + 2M$), ② normalize ($2MD + 2M$), ③ modulate ($2MD + 2D$) $\to 5MD + 4M + 2D$ vs.\ $2MD + 2D$ fused.
 Every eliminated intermediate tensor saves $2MD$ (one write + one read).
 \end{callout}
+
+\dualfigureunnumbered{c10-rope-pairs}{Half-split RoPE pairs coordinates 0 and 2 of [3, -4, 4, 3]. A 90-degree rotation maps (3, 4) to (-4, 3) and preserves the length of 5.}
 
 \begin{tablewrap}
 \begin{tabular}{>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}lr>{\raggedright\arraybackslash}p{0.27\linewidth}}
@@ -785,6 +789,8 @@ def _fused_add_rmsnorm_kernel(X, R, W, Y, H, RSTD, D, eps, BLOCK: tl.constexpr):
     tl.store(RSTD + row, rstd)                   # save M floats so backward needs no recompute
 \end{lstlisting}
 
+\dualfigureunnumbered{c10-triton-mask}{With D = 5, program 1 owns H offsets 5 through 9. Without a store mask its three padded zeros also target offsets 10 through 12 in row 2.}
+
 \begin{lstlisting}[language=Python,title={eager · one kernel per operator (rows ② and ③ of the table group operators) · the byte model of this chapter = 8MD+2M+D}]
 import torch
 
@@ -924,6 +930,8 @@ Whereas eager mode dispatches each op immediately, TorchInductor analyzes the wh
 
 Because the captured graph specializes on properties like tensor shapes and dtype (e.g., BF16), Dynamo emits lightweight C++ guard predicates checked before every call: on a guard hit, PyTorch dispatches the cached binary; on a guard miss, Dynamo recaptures and recompiles from scratch (costing seconds to tens of seconds of tail latency).
 \end{callout}
+
+\dualfigureunnumbered{c10-capture}{Dynamo captures a graph before AOTAutograd and Inductor run. Unsupported Python can split capture. An unmatched guard on a later call can trigger another compilation.}
 
 \dualfigure{ch10-fig03}{The \texttt{torch.compile} stack. The top row traces normal capture, ahead-of-time autograd splitting, and TorchInductor fusion; both slow-run paths—graph breaks on unsupported Python ops and recompilations on C++ guard misses—branch directly from TorchDynamo.}
 
@@ -1112,6 +1120,8 @@ Setting \texttt{gw\_ = gy·w} and $\text{dot} = \sum_{j=0}^{D-1} g_{y,j} w_j h_j
 \textbf{\texttt{ctx.save\_for\_backward} and \texttt{rstd}:} \texttt{ctx} is the autograd node’s state container; \texttt{save\_for\_backward} registers tensor lifetimes and version counters to catch in-place mutation bugs (plain attributes skip version checks and suit only scalars).
 At $M = 8192$, saving FP32 \texttt{rstd} costs $4\text{ B} \times 8192 = 32,768\text{ B}$—$4096\times$ smaller than re-reading 134,217,728 B of $h$—whereas massive intermediates like attention’s $P$ are recomputed instead (Chapter 11).
 \end{callout}
+
+\dualfigureunnumbered{c10-residual-gradient}{The normalization path contributes [1, -1] and the residual path contributes [-1, 0]. Both x and r receive the combined gradient [0, -1].}
 
 \texttt{torch.autograd.Function} defines backward differentiation, whereas \texttt{torch.library.custom\_op} registers an opaque operator with the PyTorch dispatcher for \texttt{torch.compile} and \texttt{torch.export}—requiring a metadata-only \texttt{register\_fake} rule so shape inference succeeds without touching GPU memory (\href{https://docs.pytorch.org/docs/stable/library.html}{torch.library reference}, \href{https://docs.pytorch.org/tutorials/advanced/python_custom_ops.html}{Python Custom Operators tutorial}).
 PyTorch also provides \texttt{torch.library.triton\_op}, \texttt{wrap\_triton}, \texttt{register\_autograd}, and \texttt{torch.library.opcheck} to validate custom op contracts.

@@ -290,6 +290,10 @@ F.Figure = function(fg)
   end
   local fcls = {}
   if is_html and entry and entry.type == 'lab' then fcls = { 'lab' } end
+  -- Keep the unnumbered print figure as a usable fallback without JavaScript.
+  if is_html and entry and entry.type == 'visual' then
+    id, fcls = eid, { 'visual' }
+  end
   return pandoc.Figure(content, { long = { pandoc.Plain(cap) } }, pandoc.Attr(id, fcls, {}))
 end
 

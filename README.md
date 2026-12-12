@@ -2,7 +2,7 @@
 
 A book on GPU programming for NVIDIA Blackwell (B300 / SM103): CUDA, PTX, CuTe layouts, TMA and mbarrier pipelines, tcgen05 GEMM,
 FlashAttention, Triton, profiling, parallelism, MoE and scheduling. 17 chapters and 3 appendices, written once in LaTeX and built
-into three outputs: HTML (multi-page, with animated figures and interactive labs), PDF and EPUB.
+into three outputs: HTML (multi-page, with a searchable visual index, interactive examples, animated figures and labs), PDF and EPUB.
 
 ## Build
 
@@ -35,6 +35,7 @@ make check                        # fast, no outside files: source lints, macro 
                                   # ch05 widget vs oracle, preservation self-test, and (if dist/html exists) the HTML link/asset/lab check
 make html && make check           # the full set above, including the HTML checks
 make check SRC=/path/to/gpu-programming-bible-en   # preservation vs the original HTML book (historical: the deepened chapters now differ, 16 known failures)
+make visuals                      # regenerate interactive snapshots with Node and Playwright (see below)
 make figures                      # regenerate the animated figures (GIF/PNG are byte-identical; PDFs differ by timestamp) and run scripts/check_figures.py
 python3 -m pytest -q exercises    # exercise solutions (CPU)
 ```
@@ -63,3 +64,24 @@ python3 -m pytest -q exercises    # exercise solutions (CPU)
 | `docs/` | `AUTHORING.md` (practice blocks, figures, editing rules), `CONVERTING.md`, `BUILD_REPORT.md` (historical), `PHASE2-PLAN.md` |
 
 Editing rules and how to add a figure: `docs/AUTHORING.md`. Use only the macros defined in `preamble.tex`; do not add a package in a chapter.
+
+### Interactive examples
+
+Open `dist/html/visuals.html` to browse by question or chapter. The reader runs
+offline. Without JavaScript it shows the same examples as the EPUB. Each
+original numbered diagram linked to an example remains under **Full diagram**.
+
+* Edit a scene in `web/visuals/cNN-*.js`. The shared drawing helpers, web viewer
+  and print renderer use the same geometry. Choose a representative initial
+  setting and a zero-based `printStep` for a multi-step diagram.
+* Register its title and file in `web/manifest.json`, list the static assets in
+  `figures/manifest.json`, and add an unnumbered figure with a standalone caption
+  to the chapter. With `full` set, place the original numbered figure immediately
+  after it. The visual index uses chapter order.
+* For snapshot regeneration only, install Playwright in the Node environment
+  and run `npx playwright install chromium` or set `PLAYWRIGHT_CHANNEL=chrome`
+  for an installed Chrome. Use `node scripts/render_visuals.cjs c11-rescale`
+  for one figure or `make visuals` for all. Keep the PNG and PDF in version
+  control. A normal build reads these files directly.
+* `make html && make check` verifies links and exercises all control combinations
+  with Node. Check legibility at mobile width and in the print snapshot too.

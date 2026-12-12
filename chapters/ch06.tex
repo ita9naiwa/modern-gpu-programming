@@ -46,6 +46,8 @@ $\operatorname{bank}(\text{addr}) = \lfloor \text{addr} / 4 \rfloor \bmod 32 = \
 
 Because $4 = 2^{2}$ and $32 = 2^{5}$, integer division and modulo reduce to bit slicing: bits $[1:0]$ index the byte within a 4 B word, bits $[6:2]$ select the bank, and bits $[7:\,]$ index the 128 B line, arranging shared memory as a grid of 128 B rows across 32 four-byte bank columns (Modal GPU Glossary).
 
+\dualfigureunnumbered{c06-address}{Byte 300 is the first byte of word 75. After two full sets of 32 four-byte words, the remaining 11 words place it in bank 11.}
+
 \dualfigure{ch06-fig01}{Shared memory organized as 128 B lines across 32 four-byte banks.
 Reading across one 128 B line accesses all 32 banks in parallel in 1 wavefront; reading down one bank column serializes 32 distinct words into 32 wavefronts (section~\ref{ch06:conflict-cost}).}
 
@@ -160,6 +162,8 @@ $N\text{-way} = \max_{b \in \{0,\dots,31\}} \bigl|\{\,w : \text{distinct request
 
 For example, if 8 lanes request words \texttt{0, 0, 0, 0, 32, 64, 1, 33}, bank 0 receives 3 distinct words (\texttt{0, 32, 64}, since the four reads of word 0 broadcast together) and bank 1 receives 2 (\texttt{1, 33}), yielding $\max(3, 2) =$ \textbf{3-way} (3 wavefronts).
 In general, an $N$-way conflict splits into $N$ serial wavefronts and cuts effective SMEM bandwidth to $B_{\text{eff}} = B_{\text{peak}} / N$ ($1/32$ at 32-way; 8 wavefronts at 8-way).
+
+\dualfigureunnumbered{c06-bank-broadcast}{Eight lanes read four distinct words in bank 0. Each pair receives one broadcast, so the bank needs four wavefronts to serve all eight lanes.}
 
 \begin{callout}{Accesses wider than 4 B: splitting into 128 B phases}
 When each lane requests 8 B (64-bit load, 256 B/warp) or 16 B (128-bit \texttt{CopyUniversalOp} or one \texttt{ldmatrix} row, 512 B/warp), hardware splits the warp into \textbf{128 B phases}—32 lanes/phase at 4 B, 16 lanes/phase at 8 B (2 ideal wavefronts), and 8 lanes/phase at 16 B (4 ideal wavefronts: lanes 0–7, 8–15, 16–23, 24–31).
@@ -401,6 +405,8 @@ Both instructions are weak memory operations (no \texttt{.relaxed}/\texttt{.acqu
 \item \textbf{\texttt{lane = 29, k0 = 0}} (matrix 3, lower-right, $r \ge 8$): $j = 3, i = 5 \Rightarrow (r, c) = (13, 8)$, $\text{off} = 840 \to 864$ ($r \bmod 8 = 5$, chunk $1 \oplus 5 = 4$, \textbf{banks 16–19}).
 \end{itemize}
 \end{workedexample}
+
+\dualfigureunnumbered{c06-stage-budget}{Padding each FP16 row by eight values puts the eight reads in separate bank groups. A 227 KiB budget fits six 36 KiB stages.}
 
 \begin{practice}{3}{Is two cells of padding enough? Padding size and stage count for an ldmatrix tile}
 \label{ch06:p05}
@@ -872,6 +878,8 @@ Four hardware descriptor constraints govern every TMA swizzled transfer (enforce
 In byte addresses, keeping 16 B chunks intact sets $M = 4$ ($2^4 = 16$), spans of 8, 4, and 2 chunks set $B = 3, 2, 1$, and reading the 128 B line index at bit 7 sets $S = 7 - 4 = 3$—yielding \texttt{make\_swizzle(3, 4, 3)}, \texttt{(2, 4, 3)}, and \texttt{(1, 4, 3)} (or \texttt{make\_swizzle(3, 3, 3)}, \texttt{(2, 3, 3)}, \texttt{(1, 3, 3)} in FP16/BF16 elements).
 Because TMA swizzles the \textbf{absolute} SMEM byte address, buffer alignment is critical: at base 0 (or 1,024 B), row 9 chunk 0 sits at $9 \times 128\text{ B} = 1{,}152\text{ B}$ with key $9 \bmod 8 = \texttt{001}_{2} = 1$ and lands at $1{,}152 + 1 \times 16 =$ \textbf{1,168 B} from buffer start; if the buffer instead starts at 128 B, absolute address $128 + 1{,}152 = 1{,}280\text{ B}$ yields key $(1{,}280 \div 128) \bmod 8 = 2$ and lands at 1,312 B (offset \textbf{1,184 B} from buffer start, a silent 16 B shift).
 
+\dualfigureunnumbered{c06-tma-base}{With a buffer at byte 128, TMA writes chunk 0 of row 9 at byte 1,312. A reader applying the swizzle to the relative offset reads chunk 3 at byte 1,296.}
+
 \begin{tablewrap}
 \begin{tabular}{llllllllllll}
 \toprule
@@ -1066,6 +1074,8 @@ $\operatorname{physical}(r, c) = \operatorname{Swizzle}\bigl(\operatorname{Layou
 \item \textbf{Column-major \texttt{(8, 64):(1, 8)} at \texttt{(5, 18)}}: $\operatorname{Layout}(5, 18) = 5 + 144 = 149 = \texttt{010\,010\,101}_{2} \to 149 \oplus 16 =$ \textbf{133} (bits $[8:6]$ read column bits, not row $r$).
 \item \textbf{Wide row \texttt{(8, 128):(128, 1)} at \texttt{(4, 0)}} (256 B-row trap): $\operatorname{Layout}(4, 0) = 512 = \texttt{10\,0000\,0000}_{2}$, bits $[8:6] = \texttt{000}_{2} \to$ \textbf{512} (collides 2-way with row 0; \texttt{make\_swizzle(3, 3, 4)} gives \textbf{544}).
 \end{itemize}
+
+\dualfigureunnumbered{c06-compose}{In row-major order, (5, 18) is FP16 element 338. XOR of 5 and 2 gives 7, so the new offset is 5 x 64 + 7 x 8 + 2 = 378 elements.}
 
 Because \texttt{make\_swizzle(3, 3, 3)} always reads bits $[8:6]$ of that offset, changing the outer \texttt{Layout} changes what the swizzle mixes: at $(r, c) = (1, 0)$ in an $8 \times 64$ tile, row-major \texttt{(8, 64):(64, 1)} produces offset $64 = \texttt{0 0100 0000}_{2}$ (bit 6 set $\Rightarrow 64 \oplus 8 = 72$), whereas column-major \texttt{(8,64):(1,8)} places row bits in $[2:0]$ and produces offset $1$ (bits $[8:6] = 0 \Rightarrow$ unchanged $1$).
 The two listings below construct and verify both the FP16 element-offset layout (\texttt{make\_swizzle(3, 3, 3)}) and its 1,024 B-aligned TMA byte-address twin (\texttt{make\_swizzle(3, 4, 3)}) in CuTe Python and in our pure-Python CPU verifier: \texttt{cute.tile\_to\_shape(atom, trg\_shape, order)} replicates the $8 \times 64$ swizzled atom 16 times along $M$ to reach $(128, 64)$ using explicit mode order \texttt{(0, 1)}:

@@ -108,6 +108,8 @@ Lanes $0\dots 7$, $8\dots 15$, $16\dots 23$, and $24\dots 31$ pack cleanly into 
 $\text{sector}(a) = \lfloor a / 32 \rfloor \qquad \text{line}(a) = \lfloor a / 128 \rfloor \qquad \eta_{\text{sector}} = \dfrac{\text{useful bytes}}{N_{\text{sectors}} \times 32\text{ B}}$
 \end{formula}
 
+\dualfigureunnumbered{c03-sector}{Eight adjacent FP32 loads fill one aligned 32-byte sector. A full warp consumes four such sectors, exactly one 128-byte line.}
+
 \dualfigure{ch02-fig02}{Anatomy of one 128 B L1/L2 cache line split into four 32 B sectors (top), contrasted across two warp access patterns: (a) unit-stride \texttt{gX[tidx]} packs 32 \texttt{Float32} lanes into 4 sectors (128 B moved, 100\% sector efficiency), whereas (b) stride-8 \texttt{gX[8 * tidx]} places every lane in a distinct 32 B sector (32 sectors = 1,024 B moved for 128 B useful, 12.5\% efficiency).}
 
 When a wider access straddles a boundary (e.g., a 16 B read at byte 24 spanning bytes 24 to 39 across sectors 0 and 1), both the interactive simulator and \texttt{sectors\_touched} in \texttt{ex02} take the union over all lanes, $S_{\text{warp}} = \mathop{\cup}_{\ell=0}^{31} \{ \lfloor a_\ell / 32 \rfloor, \dots, \lfloor (a_\ell + \text{size} - 1) / 32 \rfloor \}$.
@@ -309,6 +311,8 @@ Channel 0 of neighbor pixels is 256 B apart, so no sector holds two of them, and
 Even a unit-stride warp read loses efficiency when its \textbf{base address is misaligned}: shifting start address 0 by 4 B (bytes 4 to 131) spans sectors $0\dots 4$ (5 sectors, 2 cache lines, $128 / (5 \times 32) = 80\%$ efficiency), whereas \texttt{base = 32 B} hits 4 sectors (100\% sector efficiency) split across 2 cache lines.
 In a 2D array of 33 floats/row, \texttt{cudaMalloc}’s 256 B alignment applies only to row 0: row $r$ starts at $a_r = 33 \times 4 r = 132 r\text{ B}$ with $132 r \bmod 32 = (4 r) \bmod 32$, so only $r \equiv 0 \pmod 8$ (e.g., row 8 at $1056 = 33 \cdot 32\text{ B}$) lands on a sector boundary.
 Row 1 spans $[132, 259]\text{ B}$ (sectors $\lfloor 132/32 \rfloor = 4$ to $\lfloor 259/32 \rfloor = 8$, 5 sectors) and row 2 spans $[264, 391]\text{ B}$ (sectors 8 to 12, 5 sectors), yielding sector counts $4, 5, 5, 5, 5, 5, 5, 5, 4$ across rows $0\dots 8$—dropping \textbf{7 of 8 rows} to 80\% efficiency.
+
+\dualfigureunnumbered{c03-pitch-drift}{A tightly packed row of 1,001 FP32 pixels shifts the next row by 4 B within a sector. The first warp touches five sectors in seven of every eight rows.}
 
 \begin{callout}{Trap: pointers with an offset}
 Standard GPU allocations (PyTorch's caching allocator and the underlying CUDA Runtime \texttt{cudaMalloc}) align base addresses to at least 256 B (\href{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{CUDA Best Practices Guide}), but slicing at \texttt{x[1:]} shifts the base by +4 B and inflates a 4-sector warp read to 5 sectors.
@@ -632,6 +636,8 @@ Reading 512 B across a warp takes four 4 B load instructions but only one 16 B 1
 
 By Little’s law ($B_{\text{in-flight}} = B_{\text{peak}} \times T_{\text{lat}}$, Chapter 1), a 600-cycle DRAM latency at B300’s 2.032 GHz max SM clock is $600 \div 2.032 = 295.3\text{ ns}$, requiring $8 \times 10^{12}\text{ B/s} \times 295.3 \times 10^{-9}\text{ s}$ = 2,362,205 B ($\approx 2.25\text{ MiB}$) in flight per GPU, or 2,362,205 B $\div 148$ = 15,961 B/SM.
 Because one scalar 4 B warp load keeps 128 B in flight versus 512 B for a 128-bit vector warp load, saturating HBM requires $\lceil 15{,}961 / 128 \rceil = \lceil 124.7 \rceil = 125$ concurrent scalar warp loads per SM, compared with just $\lceil 15{,}961 / 512 \rceil = \lceil 31.2 \rceil = 32$ 128-bit vector warp loads.
+
+\dualfigureunnumbered{c03-vector}{For 32 lanes, four scalar FP32 loads per lane and one aligned 128-bit vector load per lane both request 512 bytes. The instruction counts differ.}
 
 In CuTe Python, vectorized 128-bit copies build directly on Chapter 2’s layout algebra (\xref{ch05:tv}{Chapter 2, section 11}) without manual pointer casts (where indexing 16 B chunks by element count $n$ instead of $n_4 = \lfloor n / 4 \rfloor$ overruns the buffer $4\times$): \texttt{make\_ordered\_layout} and \texttt{make\_layout\_tv} pair a 256-thread CTA with a 4-element (16 B) per-thread vector shape, and \texttt{zipped\_divide(mIn, tiler)} splits the global tensor into \texttt{((tile\_elements), (tile\_coords))} so each CTA grabs its 1,024-element tile by \texttt{bidx}.
 A \texttt{CopyAtom} (\texttt{make\_copy\_atom(CopyUniversalOp(), dtype, num\_bits\_per\_copy=128)}) describes one 128-bit hardware load/store, and \texttt{make\_tiled\_copy\_tv} replicates it across the CTA so \texttt{tc.get\_slice(tidx)} plus \texttt{.partition\_S} (source) / \texttt{.partition\_D} (destination) slice each thread's 4-float view.
@@ -987,6 +993,8 @@ if m != 0:                                                # warp-uniform branch
 
 When lanes 3, 6, 10, and 15 pass, \texttt{m = $2^{3}$ + $2^{6}$ + $2^{10}$ + $2^{15}$ = 33864}: lane 10 masks lower lanes via \texttt{arch.lanemask\_lt() = (1 << 10) - 1 = 1023}, leaving bits 3 and 6 for rank 2; leader lane 3 (\texttt{lowest\_bit = 8}, \texttt{popc(7) = 3}) executes \texttt{arch.atomic\_add(gCounter.iterator, Int32(4))} (old value 64), broadcasts 64 via \texttt{arch.shuffle\_sync(base, leader)}, and lanes 3, 6, 10, 15 write \texttt{gOut[64..67]}.
 Similarly, passing lanes 1, 4, 5, and 9 yield \texttt{m = $2^{1}$ + $2^{4}$ + $2^{5}$ + $2^{9}$ = 562}, where lane 5 masks \texttt{arch.lanemask\_lt() = 31} (bits 1 and 4, rank 2), leader lane 1 reserves 4 slots at base 100, and the four lanes write \texttt{gOut[100..103]} (warp-uniform \texttt{if m != 0:} skips empty warps safely across all 32 lanes together, unlike divergent lane guards in section~\ref{ch02:implementation-where-the-warp-ends-a}).
+
+\dualfigureunnumbered{c03-warp-compact}{Lanes 1, 4, 5 and 9 pass the test. One atomic by lane 1 reserves slots 100 through 103, which the four lanes fill in rank order.}
 
 \begin{callout}{The compiler can already merge them}
 LLVM/NVPTX and \texttt{ptxas} can automatically warp-aggregate simple predicated counter increments (NVIDIA Pro Tip, Warp-Aggregated Atomics); verify in Nsight Compute (\texttt{ncu}, \xref{ch11:ncu}{Chapter 5}) and SASS (\xref{ch03:sass}{Chapter 4}) before keeping manual ballot code.

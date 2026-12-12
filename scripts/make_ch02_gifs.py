@@ -25,9 +25,10 @@ MINPT = 11
 BLUE, AMBER, GREEN, ROSE = (37, 99, 235), (217, 119, 6), (5, 150, 105), (220, 38, 38)
 VIOLET = (124, 58, 237)
 TEXT, MUTED, GRID, CELL, WHITE = (17, 24, 39), (71, 85, 105), (223, 225, 230), (248, 250, 252), (255, 255, 255)
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+FONT_DIR = os.environ.get("DEJAVU_FONT_DIR", "/usr/share/fonts/truetype/dejavu")
+FONT = os.path.join(FONT_DIR, "DejaVuSans.ttf")
+BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
+MONO = os.path.join(FONT_DIR, "DejaVuSansMono.ttf")
 _fonts = {}
 HOLD, HOLD_LAST = 1100, 2800
 
@@ -109,69 +110,49 @@ def base(title, caption):
 
 # =================================================================== 1. ch02-fig01 (32-lane sector waste)
 def ch02_fig01():
-    SEC_PALETTE = [BLUE, GREEN, AMBER, VIOLET]
-
-    def sector_stats(stride):
-        secs = sorted({(l * stride * 4) // 32 for l in range(32)})
-        lines = sorted({(l * stride * 4) // 128 for l in range(32)})
-        moved = len(secs) * 32
-        eff = 128.0 / moved * 100.0
-        return secs, lines, moved, eff
-
-    assert sector_stats(1)[2:] == (128, 100.0)
-    assert sector_stats(2)[2:] == (256, 50.0)
-    assert sector_stats(32)[2:] == (1024, 12.5)
-
-    def draw_mode_band(p, y, stride, expr, note_col):
-        secs, lines, moved, eff = sector_stats(stride)
-        p.rect(16, y, 608, 82, fill=CELL, outline=GRID, width_px=1.0)
-        p.text(26, y + 7, f"Stride {stride}: {expr}", 13, fill=TEXT, bold=True, mono=True)
-        p.text(
-            614,
-            y + 7,
-            f"{len(secs)} sectors · {len(lines)} line{'s' if len(lines) > 1 else ''} · {moved} B moved · {eff:.1f}% eff",
-            13,
-            fill=note_col,
-            bold=True,
-            anchor="ra",
-        )
-        # Draw all 32 lanes (lanes sharing the same 32 B sector share the same color!)
-        lx, ly, lw = 26, y + 32, 17.8
-        for l in range(32):
-            sec = (l * stride * 4) // 32
-            col = ROSE if stride == 32 else SEC_PALETTE[sec % 4]
-            shade = 0.25 + 0.12 * ((sec // 4) % 3) if stride == 2 else (0.18 + 0.14 * (l % 3) if stride == 32 else 0.32)
-            p.box(lx + l * lw, ly, lw - 1.5, 28, fill=tint(col, shade), outline=col, width_px=1.0, label=str(l), size=13, bold=False, mono=True)
-        if stride == 1:
-            for s_id in range(4):
-                sx0 = lx + s_id * 8 * lw
-                p.text(sx0 + 4 * lw, ly + 33, f"sector {s_id} (32 B)", 13, fill=SEC_PALETTE[s_id], bold=True, anchor="ma")
-        elif stride == 2:
-            p.text(lx, ly + 33, "4 lanes per 32 B sector (16 B useful + 16 B skipped per sector) across 8 sectors", 13, fill=AMBER)
-        else:
-            p.text(lx, ly + 33, "Every lane touches a distinct 32 B sector: 4 B useful + 28 B wasted × 32 lanes = 1,024 B", 13, fill=ROSE)
-
-    def build_frame(n_modes, title, cap):
-        p = base(title, cap)
-        p.text(16, 32, "tidx, _, _ = arch.thread_idx()   ·   32 warp lanes × 4 B Float32 = 128 B useful", 13, fill=MUTED, mono=True)
-        modes = [
-            (1, "gX[tidx]", GREEN),
-            (2, "gX[2 * tidx]", AMBER),
-            (32, "gX[32 * tidx]", ROSE),
+    # Show the first sector at word resolution, then count all sectors in the warp.
+    # The base is 128 B aligned. Every touched sector has the same occupancy
+    # for these strides, including stride 32, which skips three sectors per line.
+    modes = [(1, (15, 111, 97)), (2, (29, 78, 183)), (32, (172, 64, 22))]
+    frames = []
+    for active in range(len(modes)):
+        p = Panel()
+        p.text(16, 9, "How much of each 32 B sector is used?", 19, bold=True)
+        p.text(16, 38, "gX[stride * lane]", 14, fill=MUTED, mono=True)
+        p.text(624, 38, "128 B aligned base  ·  32 lanes × 4 B = 128 B", 14, fill=MUTED, anchor="ra")
+        p.text(16, 72, "Stride", 14, bold=True)
+        p.text(88, 72, "Sector 0  ·  lane ID per word", 14, bold=True)
+        p.text(360, 72, "Full warp", 14, bold=True)
+        p.text(624, 72, "Used", 14, bold=True, anchor="ra")
+        for row, (stride, color) in enumerate(modes):
+            y = 96 + row * 74
+            p.line(16, y, 624, y, GRID)
+            p.text(36, y + 29, stride, 19, fill=color, bold=True, anchor="mm")
+            words = {lane * stride: lane for lane in range(32)}
+            sectors = {word // 8 for word in words}
+            lines = {word // 32 for word in words}
+            used = sum(word in words for word in range(8))
+            assert (len(sectors), len(lines)) == [(4, 1), (8, 2), (32, 32)][row]
+            assert used * len(sectors) == 32
+            for word in range(8):
+                selected = word in words and row <= active
+                p.box(88 + word * 31, y + 13, 29, 32,
+                      fill=color if selected else CELL, outline=color if selected else GRID,
+                      label=words[word] if selected else None, size=16, bold=True, color=WHITE)
+            if row > active:
+                continue
+            p.text(88, y + 48, f"{used * 4} B used  ·  {(8 - used) * 4} B unused", 13, fill=MUTED)
+            p.text(360, y + 17, f"{len(sectors)} sectors  ·  {len(lines)} line{'s' if len(lines) > 1 else ''}", 14)
+            p.text(360, y + 43, f"{len(sectors)} × 32 B = {32 * len(sectors):,} B", 14, fill=MUTED)
+            p.text(624, y + 35, f"{100 * used / 8:g}%", 19, fill=color, bold=True, anchor="rm")
+        p.line(16, 318, 624, 318, GRID)
+        notes = [
+            "Eight consecutive lanes fill one sector. Four sectors fit in one 128 B line.",
+            "Skipping alternate words halves the useful bytes per sector.",
+            "At stride ≥ 8 each lane needs its own sector, so utilization stays at 12.5%.",
         ]
-        for idx in range(n_modes):
-            s, expr, col = modes[idx]
-            draw_mode_band(p, 54 + idx * 88, s, expr, col)
-        return p
-
-    frames = [
-        (build_frame(1, "Coalesced stride 1: gX[tidx] -> 4 sectors (100% efficiency)",
-                     "Lanes 0..7, 8..15, 16..23, 24..31 pack into four 32 B sectors of one 128 B line with zero wasted bytes."), int(HOLD * 1.4)),
-        (build_frame(2, "Stride 2: gX[2 * tidx] -> 8 sectors (50% efficiency)",
-                     "Skipping every other 4 B float spreads the warp across two 128 B lines (8 sectors = 256 B moved for 128 B useful)."), int(HOLD * 1.4)),
-        (build_frame(3, "32-lane sector efficiency across Strides 1, 2, and 32",
-                     "Same 32 lanes, same 128 B useful load: stride >= 8 touches 32 separate 32 B sectors (1,024 B moved, 12.5% efficiency)."), HOLD_LAST),
-    ]
+        p.text(16, 330, notes[active], 14, fill=MUTED)
+        frames.append((p, 3400 if active == 2 else 2200))
     return frames, [2]
 
 
@@ -268,43 +249,59 @@ def ch02_thread_index():
 def ch02_grid_stride():
     n, nb, bs = 10, 2, 4
     stride = nb * bs
-    assert stride == 8
-    AX, AW, AY = 60, 50, 62
-    TX, TW, TY = 60, 50, 224
+    passes = [list(range(start, start + stride)) for start in range(0, n, stride)]
+    written = [i for indices in passes for i in indices if i < n]
+    assert written == list(range(n)) and passes[1][:2] == [8, 9]
 
-    def draw(title, caption, rounds, idle=()):
-        p = base(title, caption)
-        p.text(16, 36, "gY[i] = alpha * gX[i]   (n = 10)", 13, fill=MUTED, mono=True)
-        for i in range(n):
-            p.box(AX + i * AW, AY, AW, 34, fill=CELL, outline=MUTED, label=i, mono=True)
-        for b in range(nb):
-            bx = TX + b * bs * TW
-            p.rect(bx, TY - 6, bs * TW, 66, outline=GRID, width_px=1.2)
-            p.text(bx + bs * TW / 2, TY + 64, f"CTA bidx={b}", 13, fill=MUTED, mono=True, anchor="ma")
-        for t in range(nb * bs):
-            dim = t in idle
-            p.box(TX + t * TW + 4, TY, TW - 8, 40, fill=WHITE, outline=GRID if dim else MUTED, label=f"t{t}", color=GRID if dim else TEXT, mono=True)
-        for color, items in rounds:
-            for t, i in items:
-                p.arrow(TX + t * TW + TW / 2, TY - 2, AX + i * AW + AW / 2, AY + 36, fill=color, width_px=1.7)
-                p.box(AX + i * AW, AY, AW, 34, fill=tint(color, 0.28), outline=color, label=i, bold=True, mono=True)
-        return p
-
-    r1 = (BLUE, [(t, t) for t in range(8)])
-    r2 = (AMBER, [(0, 8), (1, 9)])
-    frames = [
-        (draw("Grid-stride loop: gdim = 2 CTAs × bdim = 4 threads, n = 10",
-              "stride = gdim * bdim = 2 * 4 = 8 total threads across the grid.", []), int(HOLD * 1.3)),
-        (draw("Initial index: i = bidx * bdim + tidx",
-              "CTA 0 owns threads 0..3; CTA 1 owns threads 4..7. Each thread starts at i = t.", [(MUTED, [(t, t) for t in range(8)])]), int(HOLD * 1.3)),
-        (draw("Pass 1 (i < 10): threads 0..7 process gY[0..7]",
-              "Coalesced unit-stride pass covers elements 0..7; tail elements 8 and 9 remain.", [r1]), HOLD),
-        (draw("Pass 2 (i = i + stride): threads 0 and 1 process gY[8], gY[9]",
-              "t0 steps 0 -> 8 and t1 steps 1 -> 9; threads 2..7 step to 10..15 >= n and exit.", [r1, r2], idle=range(2, 8)), int(HOLD * 1.3)),
-        (draw("Grid-stride loop complete: all n = 10 elements covered",
-              "stride = gdim * bdim decouples CTA grid size from problem length n while preserving unit-stride coalescing.", [r1, r2]), HOLD_LAST),
+    # A column follows one thread down the page. The output row stays in
+    # contiguous memory order, with the two passes distinguished by color.
+    colors = [(29, 78, 183), (15, 111, 97)]
+    notes = [
+        "Each thread starts at its global index t = bidx * bdim + tidx.",
+        "The first pass writes elements 0 through 7. Two elements remain.",
+        "Add 8 to each index. Threads t2 through t7 reach i ≥ 10 and exit.",
+        "Only t0 and t1 write elements 8 and 9. Their next indices (16, 17) exceed n.",
     ]
-    return frames, [4]
+    frames = []
+    write_steps = (1, 3)
+    for step, note in enumerate(notes):
+        p = Panel()
+        p.text(16, 9, "Grid-stride loop", 19, bold=True)
+        p.text(624, 12, "n = 10   ·   stride = 2 CTAs × 4 threads = 8", 15, fill=MUTED, anchor="ra")
+        x0, dx = 121, 63
+        for b in range(nb):
+            x = x0 + b * bs * dx
+            p.box(x, 50, bs * dx - 5, 26, fill=tint(MUTED, 0.11), label=f"CTA {b}", size=14, bold=True)
+        p.text(16, 98, "Thread", 14, fill=MUTED, anchor="lm")
+        p.text(16, 146, "i = t", 15, fill=colors[0], mono=True, anchor="lm")
+        p.text(16, 214, "i = t + 8", 15, fill=colors[1], mono=True, anchor="lm")
+        for t in range(stride):
+            x, center = x0 + t * dx, x0 + t * dx + (dx - 5) / 2
+            p.text(center, 98, f"t{t}", 16, mono=True, bold=True, anchor="mm")
+            for k, indices in enumerate(passes):
+                index, y = indices[t], 128 + 68 * k
+                visible = k == 0 or step >= 2
+                valid = index < n
+                marked = valid and step >= write_steps[k]
+                color = colors[k] if valid else MUTED
+                if k == 1 and visible:
+                    p.arrow(center, 168, center, 192, fill=color, width_px=1.4)
+                p.box(x, y, dx - 5, 36, fill=color if marked else CELL,
+                      outline=color if visible and valid else GRID,
+                      label=index if visible else None, size=17, bold=valid, color=WHITE if marked else color)
+                if visible and not valid:
+                    p.text(center, y + 46, "exit", 13, fill=MUTED, anchor="mm")
+        p.line(16, 255, 624, 255, GRID)
+        p.text(16, 291, "gY index", 15, mono=True, anchor="lm")
+        for i in written:
+            k = i // stride
+            marked = step >= write_steps[k]
+            p.box(x0 + i * 50.4, 273, 46, 36, fill=colors[k] if marked else CELL,
+                  outline=colors[k] if marked else GRID, label=i, size=16, bold=marked,
+                  color=WHITE if marked else MUTED)
+        p.text(16, 329, note, 14, fill=MUTED)
+        frames.append((p, 3400 if step == 3 else 2100))
+    return frames, [3]
 
 
 # =================================================================== 4. ch02-shfl-reduce

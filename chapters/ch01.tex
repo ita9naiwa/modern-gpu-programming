@@ -80,6 +80,8 @@ A kernel is a GPU function launched by the host CPU over a grid of CTAs (coopera
 Hardware divides each CTA into 32-thread warps—the smallest scheduling unit—so a 256-thread CTA contains 256 / 32 = 8 warps, with threads indexed as lanes 0 through 31.
 Under the SIMT (single instruction, multiple threads) model, one warp instruction issues across all 32 lanes simultaneously on per-lane registers, while threads within a CTA cooperate through programmer-managed on-chip shared memory (section~\ref{ch01:memory-hierarchy}) and synchronize at CTA-wide barriers (\xref{ch02:implementation-where-the-warp-ends-a}{Chapter 3, section 4.3}; Figure~\ref{ch01-fig01}).
 
+\dualfigureunnumbered{c01-ownership}{Each of the six example CTAs has 128 threads. One SM hosts all four warps of a CTA. Thread 77 is lane 13 of warp 2 in its CTA.}
+
 \dualfigure{ch01-fig01}{The hierarchy is on the left, and the inside of one SM is on the right.
 On B300, the register file is 256 KiB/SM, and L1 and shared memory share one 256 KiB/SM array.
 Shared memory reaches up to 228 KiB/SM (CUDA Programming Guide), L2 holds 126 MiB/GPU (B300 measured), and HBM reaches 8 TB/s/GPU (vendor peak).}
@@ -197,6 +199,8 @@ Registers are the fastest level (0--1 cycle latency, thread-private, unaddressab
 
 Shared memory is CTA-shared, programmer-addressed SRAM carved out of the same unified per-SM SRAM array as the hardware-managed L1 cache: on compute capabilities 9.0, 10.0, and 10.3, the combined array is 256 KiB/SM, with shared memory configurable up to 228 KiB/SM (leaving the remainder to L1).
 All SMs share a 126 MiB L2 cache on B300 that captures cross-CTA reuse in front of 268.6 GiB of off-chip HBM (Figure~\ref{ch01-fig02}).
+
+\dualfigureunnumbered{c01-data-path}{A cacheable load can hit in L1 or L2. A miss at both levels sends the request to HBM. The return path delivers the requested value to the thread.}
 
 \dualfigure{ch01-fig02}{Wider levels hold more data and run slower.
 The cycle order is conceptual, and exact latency varies by GPU generation.
@@ -375,6 +379,8 @@ Case A is the 128-register kernel above.
 In Case B (256 threads, 64 registers/thread), each 8-warp CTA needs 8 × 2,048 = 16,384 registers, fitting floor(65,536 / 16,384) = 4 CTAs (32 warps, 32 / 64 = 50 \%), while dropping to 32 registers/thread allows 8 CTAs on both registers and threads (64 warps, 100 \%).
 In Case C (128 threads = 4 warps, 48 KiB shared memory, 32 registers/thread), each CTA uses 48 KiB + 1 KiB = 49 KiB = 50,176 B (already a multiple of 128 B), capping shared memory at floor(233,472 / 50,176) = floor(4.65) = 4 CTAs against 16 for registers and threads, giving 16 warps and 16 / 64 = 25 \%.
 
+\dualfigureunnumbered{c01-occupancy}{At 128 registers per thread, each 256-thread CTA takes 32,768 registers. Two fit, so only 16 of the 64 warp slots are occupied.}
+
 \begin{tablewrap}
 \begin{tabular}{lrrrrrrrr}
 \toprule
@@ -428,6 +434,8 @@ There each warp needs 32 × 46 = 1,472 registers, rounded to 1,536, and each of 
 A wave is one full round of resident CTAs across every SM ($N_{\text{waves}} = \lceil N_{\text{CTA}} / (N_{\text{SM}} \cdot C_{\text{SM}}) \rceil$), equal to 148 SMs × 2 CTAs/SM = 296 CTAs for Case A on B300.
 The tail effect (wave quantization) occurs when the trailing wave is sparse: a 297-CTA grid runs 296 CTAs in wave 1 and 1 CTA in wave 2, leaving 295 of 296 slots idle and nearly doubling runtime.
 In \xref{ch04:step7}{Chapter 7}'s GEMM ladder at $N = 2048$, rung 6 launches 256 CTAs across 148 SMs (256 ÷ 148 = 1.73 waves: 148 CTAs in wave 1 and 108 in wave 2 at 1 CTA/SM, idling 40 SMs); size grids to multiples of 296 or many waves to amortize the tail.
+
+\dualfigureunnumbered{c01-wave-tail}{At two CTAs per SM, 148 SMs can host 296 CTAs at once. A grid of 297 CTAs leaves 295 slots idle in its second wave.}
 
 \begin{callout}{100 \% occupancy is not the goal}
 Forcing higher occupancy can slow a kernel via register spill to local memory or lost on-chip data reuse, while latency hiding also leverages ILP (instruction-level parallelism, independent instructions per warp; section~\ref{ch01:latency-hiding}).
@@ -663,6 +671,8 @@ Alongside Kernel 1 (vector add above, whose runtime floor drops only when total 
 \textbf{Kernel 2: RMSNorm} (root mean square normalization) computes $y_{i} = x_{i} \cdot r \cdot w_{i}$ per element with column weight $w_{i}$ and row scale $r = \left(\frac{1}{D}\sum_{j=1}^{D} x_{j}^{2} + \varepsilon\right)^{-1/2}$ (reciprocal root-mean-square of one row), at $\approx 4$ FLOP/element (ignoring per-row \texttt{rsqrt}) and $Q$ = 4 B/element (2 B read + 2 B write, ignoring the 8192-element weight vector), giving AI = 4 / 4 = 1 FLOP/B.
 For 4096 tokens (word pieces) of hidden size 8192 (33,554,432 elements), single-pass traffic is 134,217,728 B (128 MiB), taking 16.78 µs at 8 TB/s (19.97 µs at 6720.7 GB/s; 8.0 vs.\ 6.72 TFLOP/s).
 An unfused two-kernel pass rereads $x$ ($Q$ = 6 B/element, 1.5× traffic: 25.17 µs vendor, 29.96 µs measured), so single-pass fusion yields a 1.5× speedup (Chapter 10).
+
+\dualfigureunnumbered{c01-rmsnorm-passes}{Eager RMSNorm on a 4096 by 8192 BF16 tensor makes four full reads and three full writes. At 8 TB/s those 448 MiB take about 58.7 microseconds.}
 
 \textbf{Kernel 3: GEMV} at batch 1 (one input vector per launch in LLM decode, which generates one token per step) multiplies a 4096 × 4096 BF16 weight matrix in $2 \times 4096^{2} = 33{,}554{,}432\text{ FLOP}$ (one FMA, fused multiply-add = 2 FLOP) while streaming $Q = 2(N^{2} + 2N) = 2 \times (4096^{2} + 2 \times 4096) = 33{,}570{,}816\text{ B}$ (32.0 MiB).
 Thus AI = 33,554,432 / 33,570,816 = 0.9995 $\approx$ 1 FLOP/B (4.20 µs at 8 TB/s, 5.00 µs at 6720.7 GB/s), rereading all weights every decoded token (chapter 14, \xref{ch12:inference}{section 6}).

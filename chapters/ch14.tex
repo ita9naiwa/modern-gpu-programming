@@ -57,6 +57,8 @@ Dividing peak compute by link bandwidth gives \texttt{2250e12 FLOP/s / 900e9 B/s
 \textbf{Common mistake}: Faster GPUs do not automatically speed up distributed training; if link bandwidth stays fixed, $P_{\text{peak}} / B_{\text{link}}$ rises and demands proportionally more work per byte.
 \end{callout}
 
+\dualfigureunnumbered{c14-link}{In the bandwidth-only model, moving two billion bytes takes 2.78 ms at 720 GB/s and 50 ms at 40 GB/s. Protocol and startup costs are omitted.}
+
 Just as single-GPU kernel time obeys $\max(t_{\text{comp}}, t_{\text{mem}})$, distributed step time obeys $T \ge \max(T_{\text{math}}, T_{\text{comms}})$ (Google DeepMind’s \emph{How to Scale Your Model}).
 Inside one server node on B300, the intra-node ridge is \texttt{2250 TFLOP/s/GPU ÷ 900 GB/s/GPU = 2500 FLOP/B}.
 Across nodes over InfiniBand, intra-node reduction finishes first so each GPU sends only its own shard over its dedicated 400 Gb/s = 50 GB/s (400 ÷ 8) port, raising the ridge 18× to \texttt{2250 TFLOP/s/GPU ÷ 50 GB/s/GPU = 45,000 FLOP/B}.
@@ -180,6 +182,8 @@ Start & Initial state & GPU0: 1 \\
 Over \texttt{2(N−1) = 6} steps, each GPU transmits \texttt{6 × S/4 = 1.5 S} (\texttt{2·3/4·S = 1.5 S}) bytes while all four chunks circulate in parallel, saturating every link at $S/N$ per step.
 Chunk $c$ starts on GPU $c$ and finishes reduce-scatter after 3 right-shifts at GPU $(c + 3) \bmod 4$: chunk 0 on GPU 3 (1111), chunk 1 on GPU 0 (20 → 20 + 200 = 220 → 220 + 2000 = 2220 → 2220 + 2 = \textbf{2222}), chunk 2 on GPU 1, and chunk 3 on GPU 2.
 At the end of reduce-scatter, each GPU holds one fourth of the summed gradient—the exact sharded state ZeRO updates in section~\ref{ch12:memory}.
+
+\dualfigureunnumbered{c14-ring}{Chunk 0 accumulates 1 + 10 + 100 + 1000 at GPU 3 in three hops. The next three hops copy the completed sum without adding again.}
 
 \dualfigure{ch12-fig01}{A 4-GPU ring, where every link carries one piece in every step.
 The amount sent is \texttt{2(N−1)/N · S}, which barely depends on N.}
@@ -387,6 +391,8 @@ NCCL and NVSHMEM represent two distinct multi-GPU communication models: host-lau
 Collectives pair across ranks strictly by 1-based \texttt{SeqNum} call order per communicator without tags: if one rank skips a step locally (e.g., on NaN loss), subsequent collectives mispair until ranks hang at watchdog timeout—always synchronize skip flags first via \texttt{dist.all\_reduce(flag, op=dist.ReduceOp.MAX)}.
 In the \textbf{host collective API}, Python processes enqueue stream-ordered collectives via \texttt{dist.all\_reduce(..., async\_op=...)} on a \texttt{torch.cuda.Stream} and batch launches inside \texttt{dist.\_coalescing\_manager} (backed by C \texttt{ncclAllReduce} and \texttt{ncclGroupStart/End}, dispatched together when the group closes); NCCL also offers a kernel-side device API.
 
+\dualfigureunnumbered{c14-order}{Both ranks must issue matching collectives in order on the communicator. If one skips the all-reduce, its next operation no longer matches the peer.}
+
 \textbf{Symmetric memory and NVSHMEM} expose one-sided \textbf{PGAS} (Partitioned Global Address Space) communication directly to GPU threads.
 Within an NVLink domain, PyTorch’s \texttt{torch.distributed.\_symmetric\_memory} maps identically sized, identically aligned symmetric buffers across peer GPUs so a CuTe Python \texttt{@cute.kernel} can load and store directly through a peer’s symmetric pointer \texttt{hdl.get\_buffer(peer, ...)} without host participation.
 Across InfiniBand scale-out fabrics (and intra-node NVLink), \textbf{NVSHMEM} (3.8.0; unsupported on VMs, Grace Arm CPUs, and Ada L40) generalizes the same model across \textbf{PEs} (processing elements) with one-sided \texttt{put}/\texttt{get} RDMA.
@@ -525,6 +531,8 @@ ZeRO-1: $2\Psi + 2\Psi + \dfrac{12\Psi}{N_{\text{dp}}}$ \; $|$ \; ZeRO-2: $2\Psi
 
 For 7B parameters on \texttt{dp\_gpus = 8}, per-GPU model state drops from 112 × $10^{9}$ B to (14 + 14 + 10.5) × $10^{9}$ B = 38.5 × $10^{9}$ B (35.9 GiB) under ZeRO-1, (14 + (14 + 84) / 8) × $10^{9}$ B = 26.25 × $10^{9}$ B (24.4 GiB) under ZeRO-2, and ((14 + 14 + 84) / 8) × $10^{9}$ B = 14 × $10^{9}$ B (13.0 GiB) under ZeRO-3.
 
+\dualfigureunnumbered{c14-sharding}{At eight ranks, ZeRO-2 shards gradients and optimizer state while retaining full weights. Its persistent model state averages 3.75 bytes per parameter per rank.}
+
 \begin{callout}{Memory sharding vs.\ collective volume across ZeRO stages}
 Partitioning state across \texttt{dp\_gpus} replaces persistent replicas with on-demand \texttt{AllGather} reconstruction.
 Measured in parameter elements $\Psi$: plain DDP all-reduce (reduce-scatter $\Psi$ + all-gather $\Psi$) moves $2\Psi$; ZeRO-1 (sharding 12 B optimizer state) and ZeRO-2 (also sharding 2 B gradients) likewise move $2\Psi$ via backward gradient reduce-scatter plus post-optimizer parameter all-gather (which runs after \texttt{opt.step()} and cannot overlap backward; section~\ref{ch12:lab}, Practice~\ref{ch12:p07}).
@@ -648,6 +656,8 @@ Splitting $A$ columnwise and $B$ rowwise across 2 GPUs: GPU 0 computes $[3, 1] \
 Column-splitting $A$ lets elementwise ReLU execute independently before communication (row-splitting $A$ would require communicating before ReLU since $\operatorname{ReLU}(3 + (-5)) = 0 \neq \operatorname{ReLU}(3) + \operatorname{ReLU}(-5) = 3$).
 \textbf{Common mistake:} Thinking one all-reduce is cheap—TP executes 4 all-reduces per Transformer layer (2 forward, 2 backward).
 \end{callout}
+
+\dualfigureunnumbered{c14-tp}{Each rank applies its own column block of A and a local activation, then its matching row block of B. The two partial outputs must be added.}
 
 Megatron-LM (arXiv 1909.08053; Megatron 2021) pairs column-parallel and row-parallel projections in both attention and MLP via conjugate boundary operators $f$ (forward identity, backward all-reduce) and $g$ (forward all-reduce, backward identity), capping TP degree $t$ at the attention head count and moving $8 b s h \frac{t-1}{t}$ elements per layer per microbatch.
 For s = 4,096, b = 1, h = 8,192, and t = 8 in BF16 (4 all-reduces × ring factor $2(t-1)/t = 1.75$):
@@ -917,6 +927,8 @@ print(overlap_times([10] * 4, [6] * 4))         # (64, 46.0)  only the last buck
 
 Here \texttt{ready += c} tracks cumulative sequential compute, \texttt{finish = max(ready, finish) + k} advances the FIFO communication stream, and \texttt{max(sum(compute), finish)} returns overlapped step time (40 + 48 = 88 vs.\ 58 ms for \texttt{[12]*4}; 40 + 24 = 64 vs.\ 46 ms for \texttt{[6]*4}).
 
+\dualfigureunnumbered{c14-fifo-tail}{Four 12 ms transfers start as their gradients become available. They overlap 30 ms of backward compute, leaving an 18 ms tail and a total of 58 ms.}
+
 \begin{workedexample}{Suppressing intermediate collectives across $K = 4$ microbatches with \texttt{no\_sync()}}
 In a DDP job whose backward pass produces 4 buckets of $10\text{ ms}$ compute and $12\text{ ms}$ AllReduce each ($40\text{ ms}$ compute, $58\text{ ms}$ overlapped per synced backward from section~\ref{ch12:the-fifo-model}), compare total backward + gradient-sync time across $K = 4$ gradient-accumulation microbatches with and without \texttt{no\_sync()}.
 
@@ -976,6 +988,8 @@ Decoding 1 token on a 13B BF16 model executes 2 × 13 × $10^{9}$ = 26 GFLOP whi
 Batching $N_{\text{req}}$ requests amortizes the weight read across $N_{\text{req}}$ tokens, lifting weight AI to $\text{AI} \approx N_{\text{req}}\;\text{FLOP/B}$, whereas per-request KV state is unshared and dominates both capacity and bandwidth.
 Each layer stores \texttt{2 (K and V) × KV heads × head\_dim × bytes} per token; \textbf{grouped-query attention (GQA)} shrinks KV heads from 64 to 8 (1/8th), cutting an 80-layer, head-dim 128 70B model’s KV cache to \texttt{2 × 8 × 128 × 2 B × 80 = 327,680 B = 320 KiB}/token.
 \end{callout}
+
+\dualfigureunnumbered{c14-kv-heads}{With eight KV heads and 8,192 tokens per request, an 80-layer model needs 2.5 GiB per BF16 cache. A 200 GiB budget fits 80 BF16 or 160 FP8 caches.}
 
 \subsection{PagedAttention: KV cache as operating system pages}\label{ch12:pagedattention-kv-cache-as-operating}
 
@@ -1105,6 +1119,8 @@ At batch size 1, streaming 70B FP8 weights (70 GB = 65.2 GiB; decimal $70 \times
 \begin{formula}
 $E[\text{accepted tokens}] \approx \dfrac{1 - \alpha^{k+1}}{1 - \alpha}$ \; (for $\alpha = \text{accept\_rate} < 1$); \; for $\alpha = 0.8,\; k = 4 \;\rightarrow\;$ \textbf{3.36 tokens per pass}
 \end{formula}
+
+\dualfigureunnumbered{c14-draft-prefix}{Four draft tokens at 80 percent conditional acceptance yield 3.36 emitted tokens on average. The target supplies one token even if the first proposal fails.}
 
 Three complementary techniques maximize serving throughput and capacity on B300:
 \begin{itemize}

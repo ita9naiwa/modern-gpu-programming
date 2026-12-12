@@ -72,6 +72,8 @@ Materializing all $N \times N$ score pairs in HBM takes about 80 µs on B300 aga
 Recall that arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$, in FLOP/B) meets the compute roof at the ridge point ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$): 2250 TFLOP/s ÷ 8 TB/s = 281.3 FLOP/B vendor (1770.6 TFLOP/s ÷ 6720.7 GB/s = 263.5 FLOP/B measured) on B300.
 Standard attention sits at 63 FLOP/B (deeply memory-bound), whereas keeping $S$ and $P$ in SRAM raises ideal intensity to $\text{AI}_{\text{ideal}} = \frac{4 N^{2} d}{4 N d \cdot 2\text{ B}} = \frac{N}{2}\text{ FLOP/B}$ = 4096 FLOP/B at N = 8192, well into the compute-bound regime.
 
+\dualfigureunnumbered{c11-quadratic}{At N = 8192 and d = 128, writing then reading each FP16 score and probability matrix moves 512 MiB per head. The single-pass Q, K, V and O baseline is 8 MiB.}
+
 \dualfigure{ch09-fig01}{Single-head HBM traffic at $N = 8192, d = 128$, FP16. Standard attention moves 512 MiB writing and reading $S$ and $P$ (520 MiB including $Q, K, V, O$), whereas FlashAttention keeps $S$ and $P$ in on-chip TMEM/SMEM/registers ($0\text{ MiB}$ intermediate HBM, $8\text{ MiB}$ compulsory $Q, K, V, O$).}
 
 Without L2 reuse, a tiled kernel re-reads $K$ and $V$ for each of the $T_{r} = \lceil N / B_{r} \rceil = 8192 / 128 = 64$ query tiles ($B_{r} = 128$):
@@ -417,6 +419,8 @@ Even with FP16/BF16 inputs, \texttt{m\_i}, \texttt{l\_i}, \texttt{acc}, and the 
 2D pointer broadcasting adds \texttt{offs\_m[:, None] * stride\_m} (\texttt{BM×1}) to \texttt{offs\_d[None, :]} (\texttt{1×D}) for $Q$, while transposing \texttt{offs\_d[:, None]} and \texttt{offs\_n[None, :]} loads $K^{\mathsf{T}}$ as \texttt{[D, BN]} (with \texttt{other=0.0} zero-filling out-of-bounds reads).
 This minimal sketch omits causal masking, variable sequence lengths, backward passes, and \texttt{num\_warps}/\texttt{num\_stages} tuning (see \texttt{labs/ch09\_flash\_attention\_triton.py} and Dao-AILab/flash-attention); tested via \texttt{labs/ch09\_flash\_fwd\_chapter\_b300.py} on B300 at N = 1000, FP16, d = 64, it passes with a 17.66 µs median.
 
+\dualfigureunnumbered{c11-rescale}{Raising the maximum from 3 to 5 multiplies both old sums by exp($-$2). The final weighted sum divided by the weight sum is about 0.49894.}
+
 \dualfigure{ch09-fig02}{Online softmax streaming across the two tiles of section~\ref{ch09:by-hand-two-tiles}: $s = [1, 3 \mid 2, 5]$ and $v = [2, -1 \mid 4, 0.5]$. When tile 1 raises $m$ from $3$ to $5$, $\alpha = e^{3-5} = 0.135335$ rescales tile 0’s $(l, O)$, yielding exact $O / l = 0.498941$ (whereas omitting $\alpha$ flips the sign to $-0.013812$).}
 
 \begin{practice}{3}{The output is 2 times or 16 times too big on long sequences: accumulator precision}
@@ -599,6 +603,8 @@ Setting $m = \max(s_{A}, s_{B}) = 5.04859$, $a = e^{s_{A} - m} = 0.14636$, $b = 
 Never guess the logarithm base of \texttt{lse} ($s_{2} = s_{e} / \ln 2$): feeding base-2 LSEs (4.5112 and 7.2836) into a natural-$e$ merge computes $a = e^{-2.7724} = 0.0625$ and $o = 0.5890$ (an 18\% silent error).
 Guard empty partitions explicitly: if both are $-\infty$, return 0 to avoid $-\infty - (-\infty) = \text{NaN}$; if one has $s = -\infty$, $e^{-\infty - s_{A}} = 0$ is safe when its $o = 0$, whereas $0 \div 0 = \text{NaN}$ requires skipping $s = -\infty$ partitions (Practice~\ref{ch09:p04}, part d).
 
+\dualfigureunnumbered{c11-split-kv}{Applying exp to base-2 log sums gives partition A only 5.88\% of the weight instead of 12.77\%. The merged output rises from 0.49894 to 0.58901.}
+
 \subsection{FlashAttention-1: cost and remaining limit}\label{ch09:fa1-limit}
 
 Although storing only $(O, m, \ell)$ and recomputing $S, P$ removes the $N^{2}$ HBM bottleneck (Dao et al., 2022, paper section 3.1; section~\ref{ch09:backward-recompute-instead-of-store}), FlashAttention-1 reaches only 25–40\% of A100’s 312 TFLOP/s FP16/BF16 peak—0.25 × 312 = 78 to 0.40 × 312 = 124.8 TFLOP/s, leaving at least 1 − 0.40 = 60\% of compute idle (Dao, 2023) due to suboptimal CTA/warp partitioning, low occupancy, and cross-warp SMEM reductions.
@@ -729,6 +735,8 @@ From \texttt{flash\_attn/cute/flash\_fwd\_sm100.py} (lines 449–455), 16 warps 
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+\dualfigureunnumbered{c11-alias}{For d = 128, BF16 probabilities reuse the right 64 columns of each 128-column FP32 score tile after the corresponding scores have been consumed.}
 
 \dualfigure{ch09-fig04}{FlashAttention-4 TMEM column map ($512\text{ cols} \times 128\text{ lanes} \times 4\text{ B} = 256\text{ KiB/SM}$, allocated by 1 CTA at $d = 128$). BF16 $P_{0}$ (\texttt{cols 64–127}) and $P_{1}$ (\texttt{cols 192–255}) alias the right half of $S_{0}$ and $S_{1}$ in place with zero extra TMEM columns.}
 
@@ -867,6 +875,8 @@ On an $N = 1024$ sequence tiled by 128 ($t = 8$, $8 \times 8 = 64$ tiles), causa
 Because an all-\texttt{-inf} tile contributes $e^{s-m} = 0$ to $(m, l, O)$, skipping it preserves exact softmax over unmasked tokens (section~\ref{ch09:online-softmax}, verified with zero error in the simulator).
 Sparsity operates on whole tiles (e.g.\ $128 \times 128$) rather than individual elements because Tensor Cores execute fixed atoms (e.g.\ $16 \times 8 \times 16$) and HBM coalescing requires $\ge 32\text{ B}$ contiguous sectors; diagonal-crossing tiles still apply element-wise causal masking inside the tile.
 At $t = 256$ ($N = 32768$, 65,536 dense tiles), causal masking computes 32,896 tiles (50.2\%) and a 32-tile window + 1 sink computes 7,920 tiles (12.1\%; Practice~\ref{ch09:p03}), though mask-index loads, CTA load imbalance, and lower occupancy keep real speedups below the ideal tile ratio.
+
+\dualfigureunnumbered{c11-sparse-detail}{A sink and a two-tile causal window keep 21 tiles. Each of the eight diagonal tiles needs a second mask, shown here with four tokens per tile.}
 
 \begin{lstlisting}[language=Python,title={block\_sparse\_loop.py · skip tiles (NumPy, same loop structure as FA)}]
 import numpy as np
@@ -1012,6 +1022,8 @@ Block-sparse FlexAttention incurs lower per-tile Tensor Core efficiency ($305$�
 In a \textbf{fully masked row} (all scores \texttt{-inf}, arising in sparse masks or rectangular KV-cache causal masks; \xref{ch12:inference}{Chapter 14, section 6}), $m = -\infty$ makes $e^{m_{\mathrm{old}} - m_{\mathrm{new}}} = e^{(-\infty) - (-\infty)} = e^{\mathrm{NaN}} = \mathrm{NaN}$, poisoning $O$ and $l$.
 Substituting reference \texttt{m\_safe = 0} whenever \texttt{m\_new = -inf} yields $\alpha = e^{-\infty - 0} = 0$, $p = e^{-\infty - 0} = 0$, and final $l = 0$, where replacing division by zero with 0 enforces a clean \textbf{empty-row convention} (which must be tested for parity across backends).
 Under a \textbf{bottom-right causal mask} ($j \le i + (n_{k} - n_{q})$), every row with $i < n_{q} - n_{k}$ sees zero keys—for $n_{q} = 5, n_{k} = 2$ ($Q = 5, K = 2$), rows 0, 1, and 2 are empty.
+
+\dualfigureunnumbered{c11-causal-edge}{With five queries and two keys, bottom-right alignment masks the first three rows completely. A guarded softmax returns zero on those rows.}
 
 \begin{practice}{4}{NaN appears only in the first three rows: empty rows in bottom-right causal}
 \label{ch09:p06}

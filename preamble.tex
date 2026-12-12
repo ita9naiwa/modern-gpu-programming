@@ -98,10 +98,11 @@
 % ---------------------------------------------------------------- glyph coverage (text, \texttt, lstlisting)
 % Neither text font has these glyphs.  XeTeX has no font fallback, so every code point is mapped:
 % newunicodechar for running text and \texttt, listings needs nothing extra (its own literate option would redefine these chars and breaks toc writes).  \bibsymdef draws the glyph
-% from DejaVu Sans Mono (system font; if absent, the build reports missing glyphs and fails).
+% from DejaVu Sans Mono (system font; use Menlo on Macs without DejaVu).
 % To add a glyph: append \bibsymdef{<char>} below (it must exist in DejaVu Sans Mono).
 \IfFontExistsTF{DejaVu Sans Mono}{\newfontfamily\bibsymfont{DejaVu Sans Mono}[Scale=MatchLowercase]}{%
-  \newfontfamily\bibsymfont{lmmono10-regular.otf}[Extension=.otf,Scale=MatchLowercase]}
+  \IfFontExistsTF{Menlo}{\newfontfamily\bibsymfont{Menlo}[Scale=MatchLowercase]}{%
+    \newfontfamily\bibsymfont{lmmono10-regular.otf}[Extension=.otf,Scale=MatchLowercase]}}
 \makeatletter
 \newcommand{\bibsym}[1]{{\bibsymfont\char`#1}}
 \newcommand{\bibsymdef}[1]{\newunicodechar{#1}{\bibsym{#1}}}

@@ -183,3 +183,178 @@
     if (cell) cell.classList.toggle('revealed');
   });
 })();
+
+// The diagrams are discrete steps. Decode just the current frame and preserve its
+// authored delay. Offline readers and browsers without WebCodecs can switch
+// between the native GIF and the book's printable key frames.
+(function () {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const viewers = new Map();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) viewers.get(entry.target)(entry.isIntersecting);
+  });
+
+  document.querySelectorAll('main figure:not(.visual) > img').forEach(img => {
+    const view = document.createElement('div');
+    view.className = 'diagram';
+    img.before(view);
+    view.append(img);
+    const controls = document.createElement('div');
+    controls.className = 'diagram-controls';
+    view.after(controls);
+
+    function button(text, action) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = text;
+      btn.addEventListener('click', action);
+      controls.append(btn);
+      return btn;
+    }
+    const zoom = button('Zoom in', () => {
+      const big = view.classList.toggle('enlarged');
+      zoom.textContent = big ? 'Fit width' : 'Zoom in';
+      if (!big) view.scrollLeft = 0;
+    });
+    view.addEventListener('click', () => zoom.click());
+
+    const gif = img.src;
+    if (!gif.endsWith('.gif')) return;
+    const poster = gif.replace(/\/web\/([^/]+)\.gif$/, '/figures/$1.png');
+    let playing = !reduced.matches;
+    let visible = false;
+    let decoder, timer, duration, current = 0, count = 0;
+    const toggle = button('', () => {
+      playing = !playing;
+      update();
+    });
+    const steps = document.createElement('span');
+    controls.prepend(toggle, steps);
+
+    function update() {
+      clearTimeout(timer);
+      if (!count) {
+        toggle.textContent = playing ? 'Show still' : 'Play GIF';
+        const src = playing ? gif : poster;
+        if (img.src !== src) img.src = src;
+        return;
+      }
+      toggle.textContent = playing ? 'Pause' : 'Play';
+      if (playing && visible && duration) {
+        timer = setTimeout(() => show(current + 1), duration);
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    const frame = document.createElement('span');
+    let request = 0;
+    async function show(index) {
+      const id = ++request;
+      current = (index + count) % count;
+      duration = 0;
+      clearTimeout(timer);
+      try {
+        const { image } = await decoder.decode({ frameIndex: current });
+        try {
+          if (id !== request) return;
+          if (canvas.hidden) {
+            canvas.width = image.displayWidth;
+            canvas.height = image.displayHeight;
+          }
+          canvas.getContext('2d').drawImage(image, 0, 0);
+          duration = image.duration / 1000 || 1000;
+        } finally {
+          image.close();
+        }
+        img.hidden = true;
+        canvas.hidden = false;
+        frame.textContent = (current + 1) + ' / ' + count;
+        update();
+      } catch {
+        if (id === request) fallback();
+      }
+    }
+    function fallback() {
+      if (decoder) decoder.close();
+      count = 0;
+      canvas.remove();
+      img.hidden = false;
+      steps.replaceChildren();
+      update();
+    }
+    async function init() {
+      if (!window.ImageDecoder || location.protocol === 'file:') return;
+      try {
+        const response = await fetch(gif);
+        if (!response.ok) return;
+        decoder = new ImageDecoder({ data: await response.arrayBuffer(), type: 'image/gif' });
+        await decoder.tracks.ready;
+        count = decoder.tracks.selectedTrack.frameCount;
+        if (count < 2) return fallback();
+        canvas.hidden = true;
+        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('aria-label', img.alt);
+        view.append(canvas);
+        function step(delta) {
+          playing = false;
+          show(current + delta);
+        }
+        const prev = button('‹', () => step(-1));
+        const next = button('›', () => step(1));
+        prev.setAttribute('aria-label', 'Previous frame');
+        next.setAttribute('aria-label', 'Next frame');
+        steps.append(prev, frame, next);
+        await show(0);
+      } catch {
+        fallback();
+      }
+    }
+    reduced.addEventListener('change', () => {
+      playing = !reduced.matches;
+      update();
+    });
+    update();
+    let started = false;
+    viewers.set(view, onScreen => {
+      visible = onScreen;
+      if (visible && !started) {
+        started = true;
+        init();
+      }
+      update();
+    });
+    observer.observe(view);
+  });
+})();
+
+// Keep the question index usable offline, including with JavaScript disabled.
+(function () {
+  const filter = document.querySelector('.visual-filter');
+  if (!filter) return;
+  const search = filter.querySelector('input'), chapter = filter.querySelector('select');
+  const groups = Array.from(document.querySelectorAll('.visual-group'), group => ({
+    group, name: group.querySelector('h2').textContent,
+    cards: Array.from(group.querySelectorAll('.visual-card'))
+  }));
+  function apply() {
+    const words = search.value.toLowerCase().trim().split(/\s+/);
+    let count = 0;
+    for (const {group, name, cards} of groups) {
+      let matches = 0;
+      for (const card of cards) {
+        const terms = [name, card.textContent, card.hash].join(' ').toLowerCase();
+        card.hidden = (chapter.value && chapter.value !== group.dataset.chapter) ||
+          !words.every(word => terms.includes(word));
+        if (!card.hidden) matches++;
+      }
+      group.hidden = matches === 0;
+      count += matches;
+    }
+    filter.querySelector('output').textContent = count === 0 ? 'No matches' : count + (count === 1 ? ' example' : ' examples');
+  }
+  filter.hidden = false;
+  search.addEventListener('input', apply);
+  chapter.addEventListener('change', apply);
+  window.addEventListener('pageshow', apply);
+  apply();
+})();

@@ -115,55 +115,55 @@ def ncu_sectors():
     return fr
 
 
-def numline(p, y, floats, sel=None, hollow=None, arrows=()):
-    """floats on the line: 16,777,216 (x=150) and 16,777,218 (x=490); 217 sits in the middle, not a float"""
-    X = {16777216: 150, 16777217: 320, 16777218: 490}
-    p.line(70, y, 570, y, MUTED, 1.6)
-    for v, x in X.items():
-        if v in floats:
-            p.rect(x - 6, y - 6, 12, 12, fill=BLUE if v != sel else ROSE)
-        else:
-            p.rect(x - 6, y - 6, 12, 12, fill=WHITE, outline=MUTED, width=1.4)
-        p.text(x, y + 14, "{:,}".format(v), 13, anchor="mt", fill=TEXT if v in floats else MUTED)
-    p.text(235, y + 40, "2 apart", 13, fill=MUTED, anchor="mt")
-    p.text(405, y + 40, "2 apart", 13, fill=MUTED, anchor="mt")
-    for (a, b, label, col) in arrows:
-        p.arrow(X[a], y - 34, X[b], y - 34, col, 1.8)
-        p.text((X[a] + X[b]) / 2, y - 40, label, 13, fill=col, anchor="mb", bold=True)
-
-
 def fp_order():
-    T = "FP32: the order of additions changes the bits"
-    fr = []
-    p = Panel(T, ["a = 2^24 = 16,777,216, b = 1, c = 1. Above 2^24 the floats are 2 apart,", "so 16,777,217 is not a float."])
-    numline(p, 190, {16777216, 16777218})
-    p.text(320, 110, "which sum do you get?", 17, fill=TEXT, anchor="mm", bold=True)
-    fr.append((p, 2200))
-    p = Panel(T, ["(a + b) + c, step 1: a + b = 16,777,217 is a tie between two floats.", "Round to nearest even gives 16,777,216."])
-    numline(p, 190, {16777216, 16777218}, arrows=[(16777216, 16777217, "+ b", ROSE)])
-    p.text(320, 110, "(a + b) + c", 17, fill=ROSE, anchor="mm", bold=True)
-    p.text(320, 262, "tie → even → 16,777,216", 15, fill=ROSE, anchor="mm")
-    fr.append((p, 2200))
-    p = Panel(T, ["(a + b) + c, step 2: adding c = 1 meets the same tie and rounds the same way.", "Result 16,777,216: both 1s are lost."])
-    numline(p, 190, {16777216, 16777218}, sel=16777216, arrows=[(16777216, 16777217, "+ c", ROSE)])
-    p.text(320, 110, "(a + b) + c = 16,777,216", 17, fill=ROSE, anchor="mm", bold=True)
-    fr.append((p, 2200))
-    p = Panel(T, ["a + (b + c): add the small numbers first.", "b + c = 1 + 1 = 2, and 2 is a float."])
-    numline(p, 190, {16777216, 16777218})
-    p.text(320, 110, "a + (b + c)", 17, fill=BLUE, anchor="mm", bold=True)
-    p.text(320, 262, "b + c = 2", 17, fill=BLUE, anchor="mm")
-    fr.append((p, 2200))
-    p = Panel(T, ["a + (b + c): 16,777,216 + 2 = 16,777,218, exact.", "Nothing was rounded away."])
-    numline(p, 190, {16777216, 16777218}, sel=16777218, arrows=[(16777216, 16777218, "+ 2", BLUE)])
-    p.text(320, 110, "a + (b + c) = 16,777,218", 17, fill=BLUE, anchor="mm", bold=True)
-    fr.append((p, 2200))
-    p = Panel(T, ["Same inputs, two orders, two answers. cute.arch.atomic_add keeps every", "update whole, but arrival order varies so the low bits can drift across runs."])
-    p.text(320, 95, "(a + b) + c  =  16,777,216", 19, fill=ROSE, anchor="mm", bold=True)
-    p.text(320, 140, "a + (b + c)  =  16,777,218", 19, fill=BLUE, anchor="mm", bold=True)
-    p.text(320, 200, "≠", 28, fill=TEXT, anchor="mm", bold=True)
-    p.text(320, 255, "Fix the order (sum_block_tree, gPartial[bidx]) and the bits repeat.", 15, anchor="mm")
-    fr.append((p, 3000))
-    return fr
+    """Show both paths on the same scale, with an open tick at the midpoint."""
+    x0, mid, x1 = 115, 320, 525
+    frames = []
+    for step, caption in enumerate([
+        ["At a = 2²⁴, the next larger FP32 value is a + 2.",
+         "The exact sum a + 1 falls halfway between them."],
+        ["First add b = 1. The exact sum lands on the open tick.",
+         "A tie rounds to the value whose last significand bit is 0."],
+        ["Add c = 1 to the rounded result. The same tie occurs again.",
+         "Both additions round back to a."],
+        ["Change the order. Add the two small values first.",
+         "The intermediate sum b + c = 2 is exact in FP32."],
+        ["Add 2 to a in one step. This lands exactly on the next FP32 value.",
+         "The two results differ by one unit in the last place (1 ULP = 2)."],
+        ["Atomic additions can arrive in different orders across runs.",
+         "A fixed reduction tree repeats the same sequence of additions."],
+    ]):
+        p = Panel("FP32 rounding at 2²⁴", caption)
+        p.text(626, 18, "a = 16,777,216    b = c = 1", 15, anchor="rm", bold=True)
+        p.line(14, 42, 626, 42, GRID)
+        for x, value, label in [(x0, A, "last bit 0"), (mid, A + 1, "midpoint"), (x1, A + 2, "last bit 1")]:
+            p.text(x, 66, f"{value:,}", 16, anchor="mm", bold=True, fill=MUTED if x == mid else TEXT)
+            p.text(x, 87, label, 13, anchor="mm", fill=MUTED)
+        for y, order, col in [(160, "(a + b) + c", ROSE), (267, "a + (b + c)", BLUE)]:
+            p.line(x0, y, x1, y, MUTED)
+            for x in (x0, mid, x1):
+                p.rect(x - 5, y - 5, 10, 10, fill=WHITE if x == mid else TEXT, outline=TEXT)
+            p.text(16, y, order, 14, anchor="lm", bold=True, fill=col)
+        if step >= 1:
+            p.arrow(x0, 136, mid, 136, ROSE, 2)
+            p.text((x0 + mid) / 2, 118, "+ b" if step == 1 else "+ 1  (twice)", 14, anchor="mm", fill=ROSE, bold=True)
+            p.arrow(mid, 183, x0, 183, ROSE, 2)
+            p.text((x0 + mid) / 2, 200, "round to even", 13, anchor="mm", fill=ROSE)
+            p.rect(x0 - 7, 153, 14, 14, fill=ROSE)
+            p.text(x1, 136, f"= {A:,}", 16, anchor="mm", fill=ROSE, bold=True)
+        if step >= 3:
+            p.text(mid, 225, "+ (1 + 1) = + 2", 14, anchor="mm", fill=BLUE, bold=True)
+        if step >= 4:
+            p.arrow(x0, 243, x1, 243, BLUE, 2)
+            p.rect(x1 - 7, 260, 14, 14, fill=BLUE)
+            p.text(x1, 295, f"= {A + B + C:,}", 16, anchor="mm", fill=BLUE, bold=True)
+        if step == 0:
+            p.line(x0, 292, x1, 292, MUTED)
+            for x in (x0, x1):
+                p.line(x, 285, x, 299, MUTED)
+            p.text(mid, 305, "1 ULP = 2", 14, anchor="mm", bold=True)
+        frames.append((p, 3200 if step == 5 else 2400))
+    return frames
 
 
 def tree_reduce():
@@ -221,6 +221,6 @@ if __name__ == "__main__":
     s = ncu_sectors()
     save_all(out, "ch11-fig03", s, [4])
     f = fp_order()
-    save_all(out, "ch11-fp-order", f, [2, 4, 5])
+    save_all(out, "ch11-fp-order", f, [4])
     t = tree_reduce()
     save_all(out, "ch11-tree-reduce", t, [2, 4, 6])
