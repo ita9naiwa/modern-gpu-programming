@@ -11,37 +11,35 @@ GPUFigures.add({
     const pitch = pad ? Math.ceil(k / 8) * 8 : k;
     const bytes = 2 * pitch, valid = bytes % 16 === 0;
     const tail = k - 4096, zeros = 64 - tail;
-    let svg = text(320, 18, 'Row pitch = ' + pitch + ' × 2 B = ' + bytes + ' B', 21, C.ink, 'middle', 650);
-    svg += text(320, 45, valid ? 'Multiple of 16 B' : 'Remainder ' + bytes % 16 + ' B after division by 16', 17, valid ? C.teal : C.red, 'middle', 600);
-    svg += text(147, 80, 'Columns 4096–4159', 19, C.ink, 'middle', 600);
-    svg += text(493, 80, 'One row of a 128 × 64 box', 19, C.ink, 'middle', 600);
-    // Two views of a single row, wrapped every eight BF16 values.
+    let svg = text(320, 18, 'Logical K = ' + k + '   ·   Pitch = ' + pitch + ' × 2 B = ' + bytes + ' B', 20, C.ink, 'middle', 600);
+    svg += text(320, 46, valid ? 'One row of the last box: columns 4096–4159' : 'The pitch leaves a remainder of ' + bytes % 16 + ' B modulo 16', 17, valid ? C.muted : C.red);
+    // Each cell is one column of the same row. Gaps mark groups of eight.
+    const x = i => 20 + 9 * i + 3 * Math.floor(i / 8);
+    svg += text(20, 83, 'Source row', 18, C.ink, 'start', 600);
+    svg += text(620, 83, tail + ' data   ·   ' + (pitch - k) + ' pad   ·   ' + (4160 - pitch) + ' past the pitch', 17, C.ink, 'end');
     for (let i = 0; i < 64; i++) {
-      const x = 20 + (i % 8) * 32, y = 99 + Math.floor(i / 8) * 20;
       const real = i < tail, padding = !real && 4096 + i < pitch;
-      svg += rect(x, y, 29, 17, real ? C.teal : padding ? C.sand : C.faint, padding ? C.orange : 'none', 2);
-      if (padding) svg += line(x + 6, y + 14, x + 23, y + 3, C.orange, 1.5);
-      if (valid) {
-        svg += rect(x + 346, y, 29, 17, real ? C.teal : C.sky, 'none', 2);
-        if (!real) svg += text(x + 360.5, y + 8.5, '0', 14, C.blue);
-      }
+      svg += rect(x(i), 101, 8, 30, real ? C.teal : padding ? C.sand : C.faint, padding ? C.orange : 'none', 1);
+      if (padding) svg += line(x(i) + 1, 128, x(i) + 7, 104, C.orange, 1.3);
+      if (valid) svg += rect(x(i), 207, 8, 30, real ? C.teal : C.sky, 'none', 1);
     }
-    svg += text(147, 276, 'In bounds ' + tail + '  ·  Pad ' + (pitch - k), 18, C.teal, 'middle', 600);
     if (valid) {
-      svg += arrow(288, 177, 352, 177, C.blue, 3);
-      svg += text(320, 153, 'TMA', 16, C.blue, 'middle', 650);
-      svg += text(493, 276, 'Copied ' + tail + '  ·  Zeroed ' + zeros, 18, C.blue, 'middle', 600);
-      svg += text(320, 306, 'Completion count = 128 × 64 × 2 = 16,384 B', 18, C.ink, 'middle', 600);
+      svg += arrow(31, 144, 31, 192, C.blue, 3);
+      svg += text(51, 166, 'TMA', 17, C.blue, 'start', 600);
+      svg += text(620, 166, zeros ? 'Only columns below K are read' : 'All 64 columns are in bounds', 17, C.muted, 'end');
+      svg += text(20, 260, 'Shared memory', 18, C.ink, 'start', 600);
+      svg += text(620, 260, tail + ' copied   ·   ' + zeros + ' zero-filled', 18, C.blue, 'end', 600);
+      svg += text(320, 302, 'Full box: 128 rows × 64 columns × 2 B = 16,384 B', 18, C.ink, 'middle', 600);
     } else {
-      svg += rect(366, 99, 253, 157, C.rose, C.red);
-      svg += text(493, 157, 'Invalid row pitch', 21, C.red, 'middle', 650);
-      svg += text(493, 191, 'No TMA transfer', 17, C.red);
-      svg += text(320, 306, 'Next aligned pitch = ' + (Math.ceil(k / 8) * 8) + ' elements', 18, C.ink, 'middle', 600);
+      svg += rect(20, 166, 600, 89, C.rose, C.red);
+      svg += text(320, 192, 'Invalid row pitch', 21, C.red, 'middle', 600);
+      svg += text(320, 229, 'No TMA transfer', 17, C.red);
+      svg += text(320, 302, 'Next aligned pitch = ' + (Math.ceil(k / 8) * 8) + ' elements', 18, C.ink, 'middle', 600);
     }
     const note = !valid
       ? 'The tensor map fails the stride check. Pad by ' + (8 - (k % 8)) + ' BF16 ' + (k % 8 === 7 ? 'element' : 'elements') + ' per row, keeping the logical width at ' + k + '.'
-      : 'Read each row left to right, eight values per line. ' + (zeros
-        ? 'TMA zero-fills past logical K, including any striped padding. The full box counts toward completion.'
+      : 'Each group shows eight columns of one row. ' + (zeros
+        ? 'TMA copies the green values and fills the blue cells with zeros. It skips both striped padding and columns past the pitch.'
         : 'All 64 values come from memory. Decrease K to see zero-fill at the right edge.');
     return {svg, note};
   }
