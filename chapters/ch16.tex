@@ -87,7 +87,8 @@ Decoding the 128-bit response extracts:
 (\text{first\_x},\ \text{first\_y},\ \text{first\_z}) = \big(R_{4},\ R_{5} \mathbin{\&} \texttt{0xffff},\ (R_{5} \gg 16) \mathbin{\&} \texttt{0xffff}\big).
 \end{equation}
 
-Each peer CTA at cluster coordinate $(c_x, c_y, c_z)$ adds its rank inside the cluster to obtain its logical tile coordinate $(\text{first\_x} + c_x,\ \text{first\_y} + c_y,\ \text{first\_z} + c_z)$.
+Each peer CTA at cluster coordinate $(c_x, c_y, c_z)$ adds its local coordinates to obtain its logical tile coordinate $(\text{first\_x} + c_x,\ \text{first\_y} + c_y,\ \text{first\_z} + c_z)$.
+For a $2\times 2\times 1$ cluster, $x$ varies fastest. A linear rank $r$ gives $(c_x,c_y,c_z)=(r\bmod 2,\lfloor r/2\rfloor,0)$. Rank 2 therefore moves one tile along $y$ from the anchor.
 Before recycling the shared-memory response buffer for the next \texttt{try\_cancel}, every thread reading the response must execute \texttt{fence.proxy.async.shared::cta} (SM103 SASS: \texttt{FENCE.VIEW.ASYNC.S}, \xref{ch03:proxy}{Chapter 4, section 8}) prior to arriving on the empty \texttt{mbarrier}, because \texttt{UGETNEXTWORKID.BROADCAST} writes through the async proxy while \texttt{query\_cancel} reads through the generic proxy.
 In CuTe Python (\texttt{nvidia-cutlass-dsl 4.9.0}), \texttt{cute.arch.issue\_clc\_query(mbar\_ptr, resp\_ptr, multicast=True)} issues the hardware work-stealing request and \texttt{cute.arch.clc\_response(resp\_ptr)} decodes \texttt{(m\_idx, n\_idx, l\_idx, is\_valid)} from the 16-byte shared-memory response.
 Paired with \texttt{cute.arch.fence\_view\_async\_shared()}, our 2-CTA multicast \texttt{@cute.kernel} in \texttt{labs/ch16/ch16\_cute\_companions\_b300.py} executes 592 tiles across 148 B300 SMs in $39.55\ \mu\text{s}$ (\texttt{max\_err = 0.0}, emitting \texttt{UGETNEXTWORKID.BROADCAST} and \texttt{FENCE.VIEW.ASYNC.S} in \texttt{labs/ch16/logs/ch16\_cute\_companions\_b300.log}):
