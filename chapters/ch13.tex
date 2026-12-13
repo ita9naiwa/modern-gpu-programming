@@ -2847,13 +2847,13 @@ Both numbers come from the K2P runs in the B300 evidence.
 
 (a) The tile has 8192 columns and the row has 5000, so the padding is 8192 − 5000 = 3192 columns.
 The share is 3192 ÷ 8192 = 38.96 \%.
-Both tools pay this padding, but Triton masks the unused lanes and cuTile zero-fills them.
+This fraction counts tile positions. Triton masks the unused lanes and cuTile zero-fills them, so the 3192 extra positions need no input values from DRAM.
 
 (b) The ratio is 96.926 ÷ 70.547 = 1.37. cuTile takes 37 \% longer than Triton at this row length.
 
 (c) For this product, choose the Triton version.
-Its measured time is 1.37 times lower, and its ncu report shows 203 registers per thread, while the cuTile kernel uses 255.
-A team that needs cuTile can keep it, but it must accept the 1.37 times cost.
+At $M=4096$, Triton took 70.547 µs per call and cuTile took 96.926 µs. The ncu reports show 203 registers per thread for Triton and 255 for cuTile.
+The timing supports this choice for the measured shape. The register counts alone cannot explain the gap.
 
 \end{solution}
 
