@@ -35,8 +35,9 @@ Because layouts are functions, CuTe defines \texttt{coalesce}, \texttt{compositi
 Linear memory—GMEM, SMEM, or a register array—is a 1-D sequence of addressable cells, whereas algorithms index multi-dimensional logical coordinates \texttt{(m, n)}.
 A layout is the pure integer mapping from logical coordinates to linear offsets.
 
-For a 4-row by 3-column column-major matrix, each 4-cell column advances the offset by 4, placing \texttt{(m, n)} at $m + 4n$ and \texttt{(2, 1)} at \texttt{2 + 4·1 = 6}.
-CuTe writes this mapping as \texttt{(4,3):(1,4)}: shape \texttt{(4,3)} (4 rows, 3 columns) paired with stride \texttt{(1,4)} (+1 cell per row, +4 cells per column).
+Take a $4\times3$ matrix. We can use the same offset calculation as in Chapter 1 once we know how the elements are stored. Count rows and columns from zero. In column-major order, moving down one row advances one element and moving across one column advances four. Thus $L(m,n)=m+4n$ and $L(2,1)=2+4\cdot1=6$.
+In row-major order those steps are 3 and 1, so $L(2,1)=3\cdot2+1=7$. Both offsets count elements. For FP32, multiply by 4 to get byte offsets 24 and 28.
+CuTe writes the column-major mapping as \texttt{(4,3):(1,4)}: shape \texttt{(4,3)} (4 rows, 3 columns) paired with stride \texttt{(1,4)} (+1 cell per row, +4 cells per column).
 
 \textbf{Common mistake:} A \texttt{Layout} holds no tensor elements—only integer shapes and strides.
 A \texttt{Tensor} pairs a data pointer (its Engine) with a \texttt{Layout} (section~\ref{ch05:tensor}).
@@ -1755,6 +1756,7 @@ This reports size 32,768, distinct 256, and max multiplicity 128 for \texttt{(12
 \begin{practice}{3}{LDG.E.64 in the SASS: choose the vector width for K = 4100}
 \label{ch05:p07}
 An FP16 GMEM-to-SMEM tile copy uses layout \texttt{((8,16),64):((1,8),lda)} (128 contiguous FP16 values per column) with compile-time \texttt{cutlass.Constexpr} \texttt{lda = K = 4100}.
+Assume the base address is a multiple of 16 B. Choose one load width that works for every column, with no special path for odd columns.
 Hardware vector load width must be verified directly in the emitted SM103 SASS machine instructions (\xref{ch03:sass}{Chapter 4}); dumping SASS shows 8 B \texttt{LDG.E.64} instructions instead of a 16 B \texttt{LDG.E.128} load (8 FP16 values):
 
 \begin{lstlisting}[title={cuobjdump -sass excerpt (example)}]
@@ -1793,7 +1795,8 @@ Factoring gives 4096 = $2^{12}$ (gcd = 8), 4100 = 4 × 1025 with 1025 odd (gcd =
 \textbf{(c)} Because 4100 is a multiple of 4, not 8, column n starts at byte 2 × 4100 × n = 8,200·n B; since 8,200 = 8 × 1025 is a multiple of 8, not 16, odd n gives 8,200·n mod 16 = 8.
 A 16 B load requires a 16 B-aligned address and fails on odd columns, capping all columns at 8 B = 4 FP16 values and matching 8 B \texttt{LDG.E.64} in SASS.
 
-\textbf{(d)} Pad \texttt{lda} up to a multiple of 8: ⌈4100 / 8⌉ × 8 = 513 × 8 = 4,104 (+4 elements per column, 4 / 4100 ≈ 0.098 \% of the matrix), doubling width from 4 to 8 FP16 values per load and halving load instructions (if external tensors cannot be padded, peel the K tail separately; measure actual speedup with a profiler, \xref{ch11}{Chapter 5}).
+\textbf{(d)} Round the column stride up to a multiple of 8 elements. The next choice is $\lceil4100/8\rceil\times8=4{,}104$, an increase of four elements per column ($4/4100\approx0.098\%$). Every column can now use eight FP16 values per load, halving the number of load instructions compared with width four.
+If the storage must stay as it is, use 8 B loads throughout or handle the misaligned start of each odd column separately. Handling only the tail leaves the start address unchanged. Measure the effect with a profiler (\xref{ch11}{Chapter 5}).
 
 \textbf{(e)} In FP32 (4 B/value), a 128-bit load holds 128 ÷ 32 = 4 values, giving gcd(128, 4100, 4) = 4 values (4 × 4 B = 16 B/load): column n starts at 4 B × 4100 × n = 16,400·n B, and since 16,400 = 16 × 1025, every column is 16 B aligned—byte alignment scales with element size, so \texttt{lda = 4100} vectorizes to 16 B in FP32 despite failing in FP16.
 
@@ -2023,13 +2026,14 @@ Because 64, 72, and 80 are multiples of 8 (16 B-aligned columns), all 16 B loads
 \section{Summary and the bridge to the next chapter}\label{ch05:summary}
 
 \textbf{A layout is an integer-to-integer function}: on \texttt{(2,4):(4,1)} from Drill 1, colex maps 1-D index 5 to (1,2) and the stride dot product gives 4·1 + 1·2 = 6.
-Comparing domain \texttt{size} against codomain \texttt{cosize} reveals padding, holes, and broadcast; \texttt{coalesce} simplifies a layout’s form without altering its function; composition \texttt{A $\circ$ B} views A through B’s shape via divide-out/mod-out and divisibility rules; and \texttt{complement} captures tile repetition so divide and product (in zipped, tiled, and flat forms) partition CTA and thread work.
+The \texttt{size} counts coordinates and the \texttt{cosize} gives the span of a layout with nonnegative strides. Equal counts can hide a collision and a hole, so check which offsets occur.
+Use \texttt{coalesce} to simplify the layout without changing its offsets. Composition \texttt{A $\circ$ B} applies B first and then A. The \texttt{complement} supplies the missing steps between tiles for divide and product, including their zipped, tiled and flat forms.
 Pairing a pointer engine with a Layout forms a \texttt{Tensor}, MMA TV layouts express PTX register-fragment ownership in the same algebra, and every identity is CPU-provable by enumerating index \texttt{i}.
 
 \begin{callout}{Bridge to the next chapter}
-A thread-value layout gives a list of offsets for each lane. Read one column of that list across 32 lanes.
+Fix one value index in a thread-value layout and vary the lane $t$ from 0 to 31. Suppose the element offsets are $t$ in one layout and $8t$ in another. For FP32 the byte offsets are $4t$ and $32t$. Both warps want 128 B of data. Will they request the same number of bytes?
 \xref{ch02:transactions}{Chapter 3} groups the resulting addresses into 32 B sectors and 128 B cache lines.
-When the destination is shared memory, the same addresses raise a different question. Which lanes need different words from the same bank?
+When the warp copies those values to shared memory, the destination has its own layout. Which lanes need different words from the same bank?
 \xref{ch06:compose}{Chapter 6} uses Cecka's XOR swizzles to change that mapping without padding the tile. \xref{ch04:step3}{Chapter 7} applies it to GEMM.
 \end{callout}
 
