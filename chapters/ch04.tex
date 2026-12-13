@@ -5,8 +5,9 @@
 \emph{Lowering through MLIR to PTX and SASS, and how memory ordering survives}
 
 \begin{chapterlead}
-Chapter 3 showed how coalesced layouts, 128-bit \texttt{TiledCopy}, warp shuffles, and \texttt{cute.arch} synchronization control memory traffic in CuTe Python; every \texttt{@cute.kernel} lowers through MLIR and NVVM IR into virtual PTX and native Blackwell SM103 SASS instructions.
-Inspecting that lowered PTX and SASS—and understanding \texttt{cp.async} commit groups, \texttt{mbarrier} byte counters, inline PTX, and generic-vs-async proxy fences—turns bandwidth cliffs and intermittent stale-data bugs (such as the Tensor Memory Accelerator, TMA, reading old shared-memory values after a store) into verifiable hardware facts.
+Chapter 3 counted the sectors a warp requests. Now compare two ways of fetching the same words. Did the compiler emit four scalar loads per lane or one vector load?
+Follow a CuTe Python kernel through MLIR and NVVM IR to PTX and Blackwell SM103 SASS.
+For an asynchronous transfer, the instruction that starts the copy tells only part of the story. We also need to find the operation that makes the data safe to read.
 \end{chapterlead}
 
 \begin{objectives}
@@ -308,8 +309,11 @@ PTX is typed three-address code with destination on the left and source operands
 \texttt{[@\%p] opcode[.modifier…].type dst, src1[, src2[, src3]];}
 \end{formula}
 
-A 1-bit predicate guard \texttt{@\%p} (or negated \texttt{@!\%p}) executes the instruction only on active lanes, replacing short \texttt{if} branches (\texttt{bra}).
-Opcodes span scalar/memory ops (\texttt{add}, \texttt{mad}, \texttt{ld}, \texttt{st}) through TMA (\texttt{cp.async.bulk.tensor}, \xref{ch07:tma}{Chapter 8, section 4}) and Blackwell Tensor Cores (\texttt{tcgen05.mma}, \xref{ch08:tcgen05}{Chapter 9, section 2}); modifiers select state space (\texttt{.global}, \texttt{.shared::cta}), cache policy (\texttt{.ca}, \texttt{.cg}), ordering (\texttt{.release} flushes prior writes first; \texttt{.acquire} orders subsequent reads after), or rounding (\texttt{.rn}); and \texttt{.type} sets operand width (\texttt{.b32}, \texttt{.u32}, \texttt{.s32}, \texttt{.f32}, \texttt{.f16}, \texttt{.bf16}) so \texttt{ld.global.f32} moves 4 B and \texttt{ld.global.v4.f32} moves $\text{Bytes} = \text{width} \times v = 4\text{ B} \times 4 = 16\text{ B}$.
+Read a guarded load one lane at a time. An active lane executes it when \texttt{@\%p} is true, or when \texttt{@!\%p} is used and the predicate is false. A lane that skips the load keeps its previous destination values.
+
+The opcode names the operation, from \texttt{add}, \texttt{mad}, \texttt{ld} and \texttt{st} to \texttt{cp.async.bulk.tensor} (\xref{ch07:tma}{Chapter 8, section 4}) and \texttt{tcgen05.mma} (\xref{ch08:tcgen05}{Chapter 9, section 2}).
+Read the modifiers separately. State space (\texttt{.global}, \texttt{.shared::cta}) specifies where the address points. Cache operators such as \texttt{.ca} and \texttt{.cg} affect caching. A release orders earlier accesses and an acquire orders later ones. Rounding modes such as \texttt{.rn} apply to arithmetic.
+The type gives the width of one component. For example, \texttt{.b32}, \texttt{.u32}, \texttt{.s32} and \texttt{.f32} all occupy four bytes, while \texttt{.f16} and \texttt{.bf16} occupy two.
 By convention \texttt{\%r}, \texttt{\%rd}, \texttt{\%f}, and \texttt{\%p} name 32-bit integers, 64-bit pointers, FP32 values, and predicates (\texttt{.reg.b32 \%r<6>;} declares 6 virtual registers \texttt{\%r0..\%r5} even if \texttt{\%r0} is unused), while read-only special registers \texttt{\%tid.x}, \texttt{\%ntid.x}, and \texttt{\%ctaid.x} lower \texttt{cute.arch.thread\_idx()}, \texttt{cute.arch.block\_dim()}, and \texttt{cute.arch.block\_idx()} (CUDA C++ \texttt{threadIdx.x}, \texttt{blockDim.x}, \texttt{blockIdx.x}):
 
 \dualfigure{ch03-fig02}{Read the guard first. For a lane that executes \texttt{ld.global.nc.v4.f32}, the address in \texttt{\%rd1} supplies four consecutive 4 B words, one per destination register. The 16 B width applies to one lane.}
@@ -827,7 +831,9 @@ Waiting \emph{after} the loop’s new commit uses $N = S - 1$ ($N = 2$ for 3 sta
 \dualfigureunnumbered{ch03-cp-async}{A 3-stage \texttt{cp.async} pipeline with \texttt{wait\_group 2} after the commit: after the commit of iteration $k$ there are $k + 3$ groups, so $k + 1$ are done and stage $k$ can be consumed.}
 
 \begin{callout}{The empty group and the last iteration}
-In drain iterations with no tile left to prefetch, skipping \texttt{cp\_async\_commit\_group()} freezes $C$ and lets \texttt{cp\_async\_wait\_group(N)} read an unarrived tile (Quick Drill~\ref{ch03:p04}(c)); always commit an empty group (zero-cost, verified on B300 in \texttt{labs/ch03\_vec\_add\_cute\_b300.py} and \texttt{labs/ch03\_ptx\_inline\_fence.cu}) so $C(k)$ advances uniformly, and follow \texttt{cp\_async\_wait\_group(N)} with \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}) before reading SMEM written by other threads.
+With a fixed wait distance, the last real copy still needs younger groups behind it. Suppose eight groups have been committed. A \texttt{wait\_group 2} guarantees completion through group 5 (numbering from zero). Waiting again with the same count gives the same guarantee.
+Commit two empty groups to move that boundary through groups 6 and 7 (Quick Drill~\ref{ch03:p04}(c)). The empty commits carry no data. See the B300 examples in \texttt{labs/ch03\_vec\_add\_cute\_b300.py} and \texttt{labs/ch03\_ptx\_inline\_fence.cu}.
+Each thread waits for its own copies. Follow the wait with \texttt{cute.arch.sync\_threads()} (\texttt{bar.sync}) before reading another thread's data.
 \end{callout}
 
 \dualfigureunnumbered{c04-copy-drain}{With four stages and a wait before each issue, skipping empty commits leaves only six of eight tiles guaranteed ready after wait\_group 2.}
@@ -1118,40 +1124,18 @@ Answer the five parts below.
 \end{itemize}
 
 \begin{solution}
-The main idea is about two counters.
-An mbarrier phase completes only when the remaining arrivals are 0 and the tx-count is exactly 0.
-The tx-count is the bytes still expected, which equals the registered bytes minus the arrived bytes.
+A phase completes when both the pending arrival count and the expected byte balance reach zero. Here the producer makes one arrival. For the trace, group the transaction completions by box. Hardware can report smaller pieces, so intermediate balances may differ.
 
-This solution treats each tile as one arrival.
-Real hardware delivers bytes in pieces, so the intermediate states depend on the implementation.
-
-(a) What we want: the byte count that the correct \texttt{expect\_tx} registers at M = 1000.
-TMA writes the whole box of 128 × 64 into shared memory.
-Rows outside the matrix are filled with zero, so the arriving bytes always equal the box size.
-
-\begin{itemize}
-\item Tiles = $\lceil 1000 / 128 \rceil = 8$, because 1000 ÷ 128 = 7.8125 rounds up.
-The last tile is tile 7.
-\item Valid rows = 1000 − 7 × 128 = 1000 − 896 = \textbf{104 rows}.
-\item An A box (the rectangle that one TMA copy moves) holds 128 rows × 64 columns × 2 B/element = 16,384 B.
-\item A B tile = 128 × 64 elements × 2 B/element = 16,384 B per tile.
-\item Sum = 16,384 B + 16,384 B = \textbf{32,768 B}.
-\end{itemize}
-
-\textbf{Result: the last tile has 104 valid rows, and the correct \texttt{expect\_tx} is 32,768 B per stage.}
+\textbf{(a)} Seven full tiles cover rows 0 through 895. Tile 7 starts at row 896, leaving $1000-896=104$ valid rows.
+TMA fills the other 24 rows with zeros. The destination still spans $128\times64\times2=16{,}384$ B.
+The B box has the same size, so register \textbf{32,768 B} for the stage.
 
 CuTe Python’s \texttt{PipelineTmaAsync} (\xref{ch07:ring}{Chapter 8, section 5}) computes \texttt{tx\_count} at compile time from the shared memory tile layout (\texttt{cute.size\_in\_bytes}), so the byte count never shrinks on boundary tiles.
 
-(b) What we want: the bytes that the PR registers.
-The formula is $\text{tx}_{a} = m_{\text{valid}} \times B_{K} \times 2\text{ B} = 104 \times 64 \times 2 = \textbf{13,312 B}$.
+\textbf{(b)} The change counts $104\times64\times2=13{,}312$ B for A and 16,384 B for B.
+That registers 29,696 B. The shortfall is exactly the size of the zero-filled rows, $24\times64\times2=3{,}072$ B.
 
-The PR leaves the B tile unchanged, so tx\_b = 16,384 B. The registered total is 13,312 + 16,384 = \textbf{29,696 B}.
-
-TMA delivers 32,768 B. The difference is 32,768 − 29,696 = 3,072 B. That is 24 rows outside the boundary, because 24 × 64 × 2 B = 3,072 B.
-
-\textbf{Result: the PR registers 29,696 B, but 32,768 B arrive.}
-
-(c) What we want: the mbarrier state after each event.
+\textbf{(c)} Subtract the completed bytes from each initial balance.
 Each event shows three values: the remaining arrivals (count), the tx-count (B) and the completed phases (count).
 The barrier starts with \texttt{init(1)}, so the remaining arrivals start at 1.
 
@@ -2039,7 +2023,8 @@ Inspecting virtual PTX and native SASS turns performance and correctness debuggi
 Keep three numerical anchors ready: \texttt{vec\_add} executes 19 PTX instructions (4 payload ops, 30 virtual register slots, 12 B/thread, 1 FLOP/thread, $\text{AI} \approx 0.083\text{ FLOP/B}$); 4 \texttt{cp.async} commits followed by \texttt{wait\_group 2} guarantee $4 - 2 = 2$ completed groups; and two $128 \times 64$ BF16 tiles register $2 \times 16,384\text{ B} = 32,768\text{ B}$ on an mbarrier.
 
 \begin{callout}{Bridge to the next chapter}
-\xref{ch11}{Chapter 5} puts these compilation and ISA tools directly to work in measurement and debugging—pairing \texttt{torch.cuda.Event} timing with \texttt{nsys}, \texttt{ncu} Speed-of-Light and SASS stall triage (\texttt{CUTE\_DSL\_LINEINFO=1}), \texttt{compute-sanitizer}, and bitwise-deterministic reductions—before Part III climbs the CuTe Python GEMM ladder (\xref{ch04:step4-5}{Chapter 7, section 5}) and Part IV assembles \texttt{mbarrier} rings (\xref{ch07:ring}{Chapter 8, section 5}) and \texttt{fence.proxy.async} into warp-specialized Blackwell TMA pipelines (\xref{ch07:warp-spec}{Chapter 8, section 7}).
+Seeing a wide load in SASS answers the instruction-width question. It leaves open how much time the change saved.
+\xref{ch11}{Chapter 5} combines event timing with timeline and counter evidence. We use those measurements for \xref{ch04:step4-5}{register tiling in Chapter 7} and return to completion and visibility when building \xref{ch07:ring}{barrier rings} and \xref{ch07:warp-spec}{warp-specialized pipelines} in Chapter 8.
 \end{callout}
 
 \section{Further reading}\label{ch03:further}
