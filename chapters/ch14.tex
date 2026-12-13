@@ -6,7 +6,8 @@
 
 \begin{chapterlead}
 A GPU finishes its part of a matrix multiplication. Can it start the next layer, or must it wait for a result from another GPU?
-Keep the single-GPU time from \xref{ch13}{Chapter 12} or \xref{ch14}{Chapter 13} and add the communication dependencies. For each transfer, count bytes per link and identify the computation that can overlap it.
+Suppose two GPUs split the reduction dimension $K$ of $C=AB$. Each computes a partial sum for every output element. Before either can normalize a complete row, the two partial results have to be added.
+Estimate the time for each GPU's local slice using the methods of \xref{ch13}{Chapter 12} and \xref{ch14}{Chapter 13}. Then count the bytes sent over each link and identify the work that can proceed while they travel.
 The same accounting helps size a serving batch when the KV cache competes with model weights for memory.
 \end{chapterlead}
 
@@ -30,11 +31,11 @@ Inline listings are excerpts; runnable B300 programs live in \texttt{labs/} with
 \end{callout}
 
 \begin{callout}{Earlier concepts and key terms for this chapter}
-\textbf{Prerequisites:}
+\textbf{From one GPU to several}
 \begin{itemize}
-\item Chapter 1: roofline time bound $t_{\min} = \text{Bytes} / B_{\text{peak}}$ and ridge point $\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$.
-\item Chapter 4: asynchronous copies and memory proxies; Chapter 5: slowest-rank step timing and determinism.
-\item Chapter 10: kernel fusion and single-GPU \texttt{torch.cuda.CUDAGraph} launch amortization; Chapter 11: online softmax and KV (key/value) attention tensors; Chapters 12--13: CuTe Python (\texttt{cutlass.cute}) compilation and Python-native CUDA stacks.
+\item For $F$ operations and $Q$ bytes of local traffic, the Chapter 1 time bound is $t_{\min}=\max(F/P_{\text{peak}},Q/B_{\text{peak}})$. The two terms match at $\text{AI}_{\text{ridge}}=P_{\text{peak}}/B_{\text{peak}}$. Count bytes crossing a GPU link separately, at the link's own rate.
+\item A rank is one participant in a distributed operation. A transfer can start before its consumer needs the result, just as in Chapter 4's asynchronous copies. At a synchronization point, the last rank to arrive determines when the group can proceed.
+\item In Chapter 11 each query read keys and values to compute attention. During decoding, we keep earlier tokens' keys and values in the KV cache. A larger batch can reuse weights across requests, but each request needs space for its own history.
 \end{itemize}
 
 \textbf{Parallelism axes and libraries:}
@@ -56,14 +57,16 @@ Both rates assume 80\% of the nominal bandwidths used below.
 \end{callout}
 
 \begin{practice}{1}{How much of the transfer is visible?}
-A 10 ms computation and the transfer above can start together. The next operation needs both results. How much time does communication add at each rate under perfect overlap?
+A GPU can start a 10 ms computation and send $2\times10^9$ B at the same time. The next operation needs both results. How much time does the transfer add at 720 GB/s and at 40 GB/s? Assume perfect overlap and ignore startup costs.
 \begin{solution}
-The NVLink transfer finishes during the computation. The InfiniBand transfer continues for another $50-10=40$ ms.
+Divide bytes by the effective one-way bandwidth. The transfers take $2/720$ s (2.78 ms) and $2/40$ s (50 ms). The next operation can start at the later of the two finish times.
+On NVLink the computation finishes last, at 10 ms, so the transfer adds zero time. On InfiniBand it adds $50-10=40$ ms.
 If the data becomes available only after the computation, neither transfer can overlap it and the full 2.78 or 50 ms is exposed.
 \end{solution}
 \end{practice}
 
 Just as single-GPU kernel time obeys $\max(t_{\text{comp}}, t_{\text{mem}})$, distributed step time obeys $T \ge \max(T_{\text{math}}, T_{\text{comms}})$ (Google DeepMind’s \emph{How to Scale Your Model}).
+The ridge calculations below use nominal one-way rates, 900 and 50 GB/s. The time estimates above used 80\% of those rates, 720 and 40 GB/s.
 Inside one server node on B300, the intra-node ridge is \texttt{2250 TFLOP/s/GPU ÷ 900 GB/s/GPU = 2500 FLOP/B}.
 Across nodes over InfiniBand, intra-node reduction finishes first so each GPU sends only its own shard over its dedicated 400 Gb/s = 50 GB/s (400 ÷ 8) port, raising the ridge 18× to \texttt{2250 TFLOP/s/GPU ÷ 50 GB/s/GPU = 45,000 FLOP/B}.
 Always match denominators: node-wide \texttt{8 × 2250 TFLOP/s ÷ 400 GB/s/node = 45,000 FLOP/B} agrees, whereas dividing single-GPU compute by node bandwidth (2250 ÷ 400 = 5625) mismatches 1 GPU against 8 NICs.
