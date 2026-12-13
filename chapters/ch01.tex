@@ -5,8 +5,8 @@
 \emph{SIMT execution, occupancy, and the Roofline model in CuTe Python}
 
 \begin{chapterlead}
-A slow GPU kernel stalls on either execution pipelines or late data movement.
-This chapter diagnoses which bound applies directly from hardware specifications and measured peaks before you run profiler traces.
+How fast could a kernel run if it used every available byte of memory bandwidth? How fast if it kept every arithmetic unit busy?
+Count the bytes and operations, then compare the two time estimates. The larger one sets a lower bound on runtime. We will compute it with both vendor specifications and measured rates.
 \end{chapterlead}
 
 \begin{objectives}
@@ -431,11 +431,43 @@ There each warp needs 32 × 46 = 1,472 registers, rounded to 1,536, and each of 
 
 \subsection{Waves and the tail effect}\label{ch01:waves-and-the-tail-effect}
 
-A wave is one full round of resident CTAs across every SM ($N_{\text{waves}} = \lceil N_{\text{CTA}} / (N_{\text{SM}} \cdot C_{\text{SM}}) \rceil$), equal to 148 SMs × 2 CTAs/SM = 296 CTAs for Case A on B300.
-The tail effect (wave quantization) occurs when the trailing wave is sparse: a 297-CTA grid runs 296 CTAs in wave 1 and 1 CTA in wave 2, leaving 295 of 296 slots idle and nearly doubling runtime.
-In \xref{ch04:step7}{Chapter 7}'s GEMM ladder at $N = 2048$, rung 6 launches 256 CTAs across 148 SMs (256 ÷ 148 = 1.73 waves: 148 CTAs in wave 1 and 108 in wave 2 at 1 CTA/SM, idling 40 SMs); size grids to multiples of 296 or many waves to amortize the tail.
+Suppose each of the 148 SMs can keep two CTAs resident. A grid of 296 CTAs fits at once.
+Where does CTA 297 go? It must wait for a slot to open. If every CTA takes the same time and all 296 start together, that last CTA finishes a full CTA time later.
+
+Call one round of work a \textbf{wave}. With $C_{\text{SM}}$ resident CTAs per SM, the capacity of a wave is $N_{\text{SM}} C_{\text{SM}}$.
+Divide the grid size by that capacity and round up to count waves.
+This model assumes equal running times. On hardware, an SM can admit another CTA as soon as it has enough free resources. There is no grid-wide barrier between waves.
 
 \dualfigureunnumbered{c01-wave-tail}{The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.}
+
+\begin{practice}{1}{Which extra CTA costs a wave?}
+At two CTAs per SM, compare grids of 296, 297 and 592 CTAs.
+For each grid, count the waves and the fraction of slots used across all waves.
+Would changing the grid from 297 to 592 CTAs change the occupancy limit of an SM?
+
+\begin{solution}
+\begin{tablewrap}
+\begin{tabular}{rrrr}
+\toprule
+Grid & Wave 1 & Wave 2 & Slots used \\
+\midrule
+296 & 296 & --- & $296/296 = 100\%$ \\
+297 & 296 & 1 & $297/592 \approx 50.2\%$ \\
+592 & 296 & 296 & $592/592 = 100\%$ \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+CTA 297 opens a second wave. The next 295 CTAs fit in that wave.
+The per-SM occupancy limit stays the same because each CTA still needs the same registers, shared memory and threads.
+The larger grid simply supplies enough work to fill the available slots.
+\end{solution}
+\end{practice}
+
+Recompute the capacity whenever the kernel changes.
+At $N=2048$, rung 6 of the GEMM ladder in \xref{ch04:step7}{Chapter 7} fits only one CTA per SM.
+Its 256 CTAs fill 148 slots in the first wave and 108 in the second.
+The ratio $256/148 \approx 1.73$ describes the amount of work in units of a full wave. Completing it takes two rounds in the model.
 
 \begin{callout}{100 \% occupancy is not the goal}
 Forcing higher occupancy can slow a kernel via register spill to local memory or lost on-chip data reuse, while latency hiding also leverages ILP (instruction-level parallelism, independent instructions per warp; section~\ref{ch01:latency-hiding}).
@@ -543,8 +575,11 @@ To saturate memory bandwidth $B$ (B/s) across round-trip latency $L$ (s), Little
 bytes in flight (whole GPU): $Q_{\text{GPU}} = B \cdot L$ \quad | \quad needed per SM: $Q_{\text{SM}} = \dfrac{B \cdot L}{N_{\text{SM}}}$
 \end{formula}
 
-Dimensional check: $(\text{B/s}) \times \text{s} = \text{B}$ in flight across the GPU, divided by $N_{\text{SM}}$ for the per-SM target.
-Below, we size B300 concurrency at both the 8 TB/s vendor peak and the 6720.7 GB/s measured peak, starting with a 600-cycle reference latency (600 ÷ 2.032 GHz = 295.3 ns at max SM clock) alongside the 754-cycle pointer-chase measurement (which raises required in-flight bytes and threads by 754 ÷ 600 = 1.257, or 25.7\%).
+During the time one request spends in flight, the GPU must issue enough other requests to keep the link busy.
+At 8 TB/s and a reference latency of 600 cycles at 2.032 GHz (295.3 ns), that works out to about 2.36 MB across the GPU.
+Dividing by 148 assumes an even load across all SMs. With only half the SMs active, each active SM would need twice as many bytes in flight to reach the same bandwidth.
+
+Below we compare the 8 TB/s vendor peak with the measured 6720.7 GB/s. At a fixed clock and bandwidth, substituting the pointer-chase latency of 754 cycles raises the concurrency target by $754/600-1=25.7\%$ (rounded).
 
 \textbf{Measured latency on B300.} In \texttt{labs/ch01\_latency\_b300.cu}, a single thread executes $2^{20}$ dependent pointer-chase loads (5 runs × 5 repeats = 25 trials; median and [min, max] reported below) timed in-kernel via \texttt{clock64()} at the active SM clock.
 
@@ -1365,9 +1400,9 @@ A 4096 × 4096 BF16 GEMM does 2 × $4096^{3}$ = 137.4 GFLOP and moves 100,663,29
 Since square BF16 GEMM has I = n/3 FLOP/B, crossover n* = 3 × ridge sits at n* = 843.75 vendor and n* ≈ 790 at 263.5 FLOP/B measured (H100: n* ≈ 886).
 
 \begin{callout}{Bridge to the next chapter}
-For memory-bound kernels, cut bytes moved or raise memory parallelism; for compute-bound kernels, keep compute units busy.
-\xref{ch05:why}{Chapter 2} builds CuTe Python's layout algebra—mapping multi-dimensional logical coordinates, hierarchical tiles, and \texttt{TV-Layout} thread-value partitions to linear memory offsets without hand-written index arithmetic.
-\xref{ch02:transactions}{Chapter 3} then turns those layouts and this chapter's bandwidth rules into high-throughput CuTe Python kernels: 128 B cache-line coalescing, \xref{ch02:vector}{128-bit vectorized \texttt{TiledCopy} loads and stores}, and intra-CTA reductions, \xref{ch02:scan}{scans}, and \xref{ch02:atomics}{warp-aggregated atomics}.
+The bandwidth estimate depends on which bytes the threads actually request.
+\xref{ch05:why}{Chapter 2} starts with a matrix coordinate and follows it to a memory offset. \xref{ch02:transactions}{Chapter 3} groups the offsets of an entire warp into sectors and asks when \xref{ch02:vector}{128-bit vector loads} help.
+For reductions, \xref{ch02:scan}{scans} and \xref{ch02:atomics}{warp-aggregated atomics}, we also need to know which thread holds each partial result.
 \end{callout}
 
 \section{Further reading}\label{ch01:further}
