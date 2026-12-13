@@ -4,8 +4,8 @@
 \emph{Tracing Triton, CuTe, and cuTile lowering to NVIDIA machine code}
 
 \begin{chapterlead}
-Across Chapters 1–16—from warps and coalesced loads through CuTe Python layouts, Blackwell \texttt{tcgen05}/TMEM, MoE \texttt{NVFP4}, and persistent CLC megakernels—every high-level Python or CUDA kernel ultimately executes on NVIDIA B300 (\texttt{sm\_103a}) as 128-bit SASS instructions with physical register IDs, explicit shared-memory and Tensor Memory offsets, proxy fences, and 6-bit hardware wait scoreboards.
-This chapter opens the compiler black box across Triton, CuTe DSL, cuTile, MLIR, LLVM NVPTX, and \texttt{ptxas}, showing how each stack infers or preserves layouts, pipelines asynchronous operations, allocates registers, and emits SM103 machine code—and how to intervene surgically when a pass makes the wrong choice.
+A kernel asks for eight adjacent BF16 values. What lets the compiler issue one 128-bit load? Where did it learn the alignment, which thread owns the values, and what could prevent the transformation?
+We follow those decisions through Triton, CuTe DSL and cuTile to B300 (\texttt{sm\_103a}). At the machine-code end, 128-bit SASS instructions name physical registers, and six wait bits identify scoreboard dependencies.
 \end{chapterlead}
 
 \begin{objectives}
@@ -19,8 +19,12 @@ This chapter opens the compiler black box across Triton, CuTe DSL, cuTile, MLIR,
 \end{itemize}
 \end{objectives}
 
-\begin{callout}{Earlier chapters this chapter builds on}
-This final chapter ties together Chapter 1’s 8-register warp occupancy math (\xref{ch01:occupancy}{Chapter 1, section 4}), Chapter 2’s CuTe \texttt{Shape:Stride} algebra (\xref{ch05:function}{Chapter 2, section 4}), Chapter 3’s 128-bit vectorized loads and warp shuffles (\xref{ch02:vector}{Chapter 3, sections 3–4}), Chapter 4’s PTX/SASS pipeline and async-proxy fences (\xref{ch03:ptx-anatomy}{Chapter 4, sections 2 \& 8}), Chapter 5’s Nsight Compute scoreboard stalls (\xref{ch11:stalls}{Chapter 5, section 3.3}), Chapter 6’s XOR swizzles (\xref{ch06:cute-swizzle}{Chapter 6, section 7}), Chapters 8–9’s TMA warp specialization, \texttt{tcgen05}, and 512-column SM103 TMEM (\xref{ch07:warp-spec}{Chapter 8, section 7}; \xref{ch08:tcgen05}{Chapter 9, sections 2, 3 \& 7}), Chapter 11’s FlashAttention-4 TMEM residency (\xref{ch09:fa4}{Chapter 11, section 6}), Chapters 12–13’s CuTe Python compile path and tile-DSL comparison (\xref{ch13:compile}{Chapter 12, section 2}; \xref{ch14:cutile}{Chapter 13, section 3}), and Chapters 15–16’s SM103 \texttt{NVFP4} and register-cliff budgets (\xref{ch15:sm103-ultra}{Chapter 15, section 5}; \xref{ch16:register-cliff}{Chapter 16, section 6}).
+\begin{callout}{Tracing one load through the compiler}
+Eight BF16 values occupy $8\times2=16$ B. The \xref{ch05:function}{layout} tells us whether they sit together in memory. The compiler also needs to know that one thread owns all eight and that the first address is a multiple of 16 B. Only then is a single \xref{ch02:vector}{128-bit load} an option.
+
+Follow the load from the \xref{ch13:compile}{Python kernel} or \xref{ch14:cutile}{tile program} through \xref{ch03:ptx-anatomy}{PTX} to the machine instruction. A thread that keeps all eight values live needs room for them. More live values can push a kernel past a \xref{ch16:register-cliff}{register threshold} and reduce \xref{ch01:occupancy}{resident warps}. A \xref{ch11:stalls}{scoreboard stall} tells us a warp is waiting for a dependency.
+
+The same questions apply to larger transfers. In \xref{ch09:fa4}{FlashAttention-4} and \xref{ch15:sm103-ultra}{NVFP4 matrix multiplies}, follow the \xref{ch06:cute-swizzle}{shared-memory addresses}, identify the \xref{ch07:warp-spec}{warp responsible for the copy}, and find where the result leaves \xref{ch08:tcgen05}{Tensor Memory}.
 \end{callout}
 
 \section{Three Compiler Philosophies on One Hardware Target}\label{ch17:three-stacks}
@@ -116,13 +120,17 @@ In our Experiment 3 CLI pipeline (\texttt{labs/ch17/logs/exp3\_cli\_pipeline.log
 \subsection{From Python AST to layout-free TTIR}\label{ch17:ast-to-ttir}
 
 Triton’s \texttt{CodeGenerator} walks the Python AST of a \texttt{@triton.jit} function and emits layout-free TTIR.
-Compile-time \texttt{tl.constexpr} arguments are constant-folded immediately, while runtime kernel arguments receive alignment metadata inferred by the Python launcher: if a base pointer and stride are multiples of 16 elements, Triton attaches \texttt{tt.divisibility = 16 : i32} to the argument.
+The compiler can fold \texttt{tl.constexpr} arguments immediately. For runtime arguments the launcher can still supply facts such as \texttt{tt.divisibility = 16 : i32}.
+Track the units. For a pointer, 16-byte alignment puts its address on a 16-byte boundary. For an integer row stride expressed in elements, divisibility by 16 means a multiple of 16 elements.
+
+Follow one entry through the SSA values below. The pointer determines where the load reads. Multiplication defines a new value, so another use of the load still sees the original element. No step here assigns a physical lane.
 On SM90 and SM103, TMA tensor descriptors (\texttt{TensorDescriptor}) remain first-class \texttt{!tt.tensordesc} values so later passes can emit \texttt{UTMALDG} and \texttt{UTMASTG} without address-arithmetic lowering.
 
 \dualfigureunnumbered{c17-ttir-values}{The load produces the four values 1, 2, 3 and 4. Multiplication creates a new value with doubled elements. Addition then yields 3, 5, 7 and 9.}
 
 Before layout inference begins, Triton runs a target-independent cleanup pipeline: \texttt{Inliner} $\to$ \texttt{Canonicalizer} $\to$ \texttt{TritonCombine} $\to$ \texttt{ReorderBroadcast} $\to$ \texttt{CSE} $\to$ \texttt{LoopUnroll}.
-The key attribute preserved here is \texttt{tt.divisibility}, which bounds the maximum contiguous vector load width $W_{\text{bytes}}$ in bytes that \texttt{Coalesce} can legally issue for element width $b$ bytes:
+For the contiguous examples below, let $d_{\text{div}}$ be the guaranteed alignment in elements after accounting for offsets. A 16 B aligned BF16 address gives eight elements of alignment.
+With $b$ bytes per element and a 16 B cap, the following model gives an upper bound on vector width. The layout and active mask must also allow that many consecutive elements per thread.
 
 \begin{equation}
 W_{\text{bytes}} = \min\bigl(16,\; d_{\text{div}} \cdot b\bigr), \qquad \text{sizePerThread} = \frac{W_{\text{bytes}}}{b}.
@@ -144,7 +152,7 @@ Using $W_{\text{bytes}} = \min(16, d_{\text{div}} \cdot b)$, compute the new \te
 For BF16, $b = 2\text{ B}$.
 With $d_{\text{div}} = 16$, $W_{\text{bytes}} = \min(16, 16 \times 2) = 16\text{ B}$ so \texttt{Coalesce} selects \texttt{sizePerThread = [8]} and lowers to one 128-bit \texttt{LDG.E.128} per 8 elements.
 When $d_{\text{div}}$ drops to 1, $W_{\text{bytes}} = \min(16, 1 \times 2) = 2\text{ B}$, forcing \texttt{sizePerThread = [1]} and scalarizing each 128-bit load into eight 16-bit \texttt{LDG.E.U16} loads (matching \texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}: \texttt{LDG.E.128=0, LDG.E.U16=8}).
-Restoring 16-element alignment via padding or \texttt{tl.multiple\_of(offs, 8)} recovers \texttt{LDG.E.128}.
+Padding the physical stride back to a multiple of 16 elements restores the original guarantee for an aligned base. Eight BF16 elements already span 16 B. Use \texttt{tl.multiple\_of(offs, 8)} only when the relevant group starts really are multiples of eight elements. For an odd stride of $s$ BF16 elements, row $r$ starts $2rs\bmod 16$ bytes past a 16 B boundary. Every eighth row regains alignment, but the compiler needs a guarantee for every row that takes the vector path. A hint cannot change the addresses. Check the emitted SASS for \texttt{LDG.E.128}.
 \end{solution}
 \end{practice}
 
@@ -184,7 +192,7 @@ During \texttt{ConvertLayoutOpToLLVM}, Triton inspects the block structure of $C
 \begin{enumerate}
 \item \textbf{Tier 0 (identity, 0 instructions):} $C = I_{n}$. Eliminated completely by \texttt{RemoveLayoutConversions} (for example, elementwise \texttt{exp2} between \texttt{tmem\_load} and \texttt{tmem\_store}).
 \item \textbf{Tier 1 (intra-thread SSA rename, 0 instructions):} Only the $n_{r} \times n_{r}$ register block of $C$ is non-identity. The compiler simply rewires SSA register values inside the same thread at zero runtime cost.
-\item \textbf{Tier 2 (intra-warp shuffle, 0 B SMEM, 0 barriers):} The warp block is identity and has zero off-diagonal coupling, while register and lane bits mix. Lowers to \texttt{SHFL.BFLY} plus \texttt{PRMT} (\xref{ch02:shuffle}{Chapter 3, section 4}).
+\item \textbf{Tier 2 (intra-warp shuffle, 0 B SMEM, 0 barriers):} The warp block is identity and has zero off-diagonal coupling, while register and lane bits mix. Here \texttt{SHFL.BFLY} fetches a value from another lane. Then \texttt{PRMT} rearranges bytes within the receiving thread (\xref{ch02:shuffle}{Chapter 3, section 4}).
 \item \textbf{Tier 3 (cross-warp swizzled SMEM exchange):} Any nonzero entry mixes warp bits with register/lane bits or permutes warps. Lowers to \texttt{STS.128} $\to$ \texttt{BAR.SYNC} $\to$ \texttt{LDSM} (or \texttt{LDS.128}) through a bank-conflict-free swizzled shared-memory scratchpad computed by \texttt{optimalSwizzling}.
 \end{enumerate}
 
@@ -244,7 +252,8 @@ On \texttt{sm\_103a}, Triton’s TTGIR pipeline executes eight key transformatio
 \label{ch17:prac8}
 A TTGIR attention kernel has four SMEM buffers with inclusive liveness intervals $[\text{start}, \text{end}]$ and sizes: \texttt{Q\_smem} $[0,10]$ ($32\text{ KiB}$), \texttt{K\_stage0} $[1,5]$ ($32\text{ KiB}$), \texttt{V\_stage0} $[3,8]$ ($32\text{ KiB}$), and \texttt{K\_stage1} $[6,10]$ ($32\text{ KiB}$).
 It also has three TMEM tiles: \texttt{O\_acc} $[0,10]$ (256 cols), \texttt{S\_acc} $[1,4]$ (128 cols), and \texttt{P\_tmem} $[4,7]$ (128 cols).
-Run greedy first-fit 2D liveness packing to find the peak SMEM bytes and peak TMEM columns, and check both against B300 limits ($232{,}448\text{ B}$ SMEM, 512 TMEM columns).
+Run greedy first-fit packing in order of first use. Find the peak SMEM bytes and TMEM columns, and check both against the B300 limits (232,448 B and 512 columns).
+If the first use of \texttt{P\_tmem} moves from step 4 to step 5 with the same end step, how does the TMEM peak change?
 \begin{solution}
 \textbf{SMEM packing:} \texttt{Q\_smem} $[0,10]$ takes offset $0\text{ KiB}$.
 \texttt{K\_stage0} $[1,5]$ overlaps \texttt{Q\_smem} and takes $32\text{ KiB}$.
@@ -255,7 +264,9 @@ Peak SMEM is $96\text{ KiB} = 98{,}304\text{ B} \le 232{,}448\text{ B}$ (fits B3
 \textbf{TMEM packing:} \texttt{O\_acc} $[0,10]$ takes columns $[0, 256)$.
 \texttt{S\_acc} $[1,4]$ takes $[256, 384)$.
 Because \texttt{P\_tmem} $[4,7]$ overlaps \texttt{S\_acc} at op 4 ($4 \le 4$), it cannot reuse $[256, 384)$ and takes $[384, 512)$.
-Peak TMEM is $512\text{ cols} \le 512$ (fits B300 exactly).
+Peak TMEM is 512 columns, exactly the limit.
+Delaying the first use to step 5 frees columns $[256,384)$ before \texttt{P\_tmem} needs them. The peak falls to 384 columns.
+The time intervals include their endpoints, while the column ranges exclude the right endpoint. That distinction decides whether reuse is legal at step 4.
 \end{solution}
 \end{practice}
 
@@ -356,6 +367,7 @@ Only generic (0) and global (1) require 64-bit pointers; all on-chip spaces (3�
 \subsection{Why generic pointers (\texttt{addrspacecast}) cripple \texttt{opt -O3} and SelectionDAG}\label{ch17:addrspacecast-hazard}
 
 Whenever a loop or helper function merges a \texttt{.global} pointer (\texttt{addrspace(1)}) and a \texttt{.shared} pointer (\texttt{addrspace(3)}) across a \texttt{phi} or \texttt{select}, LLVM inserts \texttt{addrspacecast} instructions to \texttt{addrspace(0)} (lowering to PTX \texttt{cvta.global.u64} and \texttt{cvta.shared.u64}).
+Read the destination of the cast first. Converting a shared pointer to a generic pointer hides its address space from later uses. The reverse conversion requires a generic pointer that actually refers to shared memory. On this target, the shared address fits in 32 bits, while the generic representation uses 64.
 That single cast destroys alias disjointness: LLVM’s alias analysis must now assume a store through the generic pointer could overwrite \emph{any} shared-memory address, preventing Loop-Invariant Code Motion (LICM) and Global Value Numbering (GVN) from hoisting loop-invariant \texttt{addrspace(3)} loads out of the loop.
 
 Experiment 4 (\texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}) measures this exact hazard on a 256.0 MiB B300 buffer with a 32-iteration inner loop reading a shared-memory scale factor while writing an output pointer:
@@ -426,7 +438,7 @@ Running \texttt{ptxas -v --gpu-name=sm\_103a -maxrregcount=48} on a 256-thread k
 Identify the PTX entry directive overriding the CLI flag, and compute the exact \texttt{.maxnreg} value needed to fit 3 CTAs/SM on B300 ($65{,}536$ regs/SM, 256-reg warp granularity).
 \begin{solution}
 The PTX entry directive \texttt{.reqntid 256} (or \texttt{.maxntid}) overrides the CLI \texttt{-maxrregcount} flag.
-For 3 CTAs/SM at 256 threads/CTA ($768$ threads/SM), the register budget per thread is $\lfloor 65{,}536 / 768 \rfloor = 85.33$.
+For 3 CTAs/SM at 256 threads/CTA ($768$ threads/SM), the register budget per thread is $65{,}536 / 768 \approx 85.33$, or at most 85 whole registers before allocation rounding.
 Rounding down to B300’s 8-register/thread warp allocation granularity gives \texttt{.maxnreg 80} ($80 \times 256 = 20{,}480$ regs/CTA $\Rightarrow \lfloor 65{,}536 / 20{,}480 \rfloor = 3\text{ CTAs/SM} = 37.5\%$ occupancy; 88 regs/thread would drop to 2 CTAs/SM).
 \end{solution}
 \end{practice}
@@ -464,7 +476,7 @@ From \texttt{labs/ch17/logs/exp5\_spills\_scoreboards.log} (\texttt{gemm\_mr255.
 \item \textbf{\texttt{0x0660 LOP3.LUT R5, R134.reuse, R19, RZ, 0xfc, !PT} (\texttt{w1 = 0x040fe400078efcff}):}
   \texttt{stall = 2}, \texttt{reuse = 0x1} (\texttt{src0 = R134} served from the operand-collector cache).
 \item \textbf{\texttt{0x1150 UTCHMMA gdesc[UR6], gdesc[UR4], tmem[UR9], ...} (\texttt{w1 = 0x0203e2000f800009}):}
-  \texttt{stall = 1}, \texttt{readb = 1} (\texttt{SB1}), \texttt{watdb = 0x20} (bit 5 set $\Rightarrow$ waits on \texttt{SB5} before issuing the SM103 Tensor Core MMA).
+  \texttt{stall = 1}, \texttt{readb = 1} (\texttt{SB1}), \texttt{watdb = 0x20} (bit 5 set $\Rightarrow$ waits on \texttt{SB5} before issuing the SM103 Tensor Core MMA). These fields look in opposite directions. The MMA waits for earlier work on \texttt{SB5} and assigns \texttt{SB1} to its own source reads so a later writer can wait before reusing those registers.
 \end{itemize}
 \end{workedexample}
 
@@ -661,27 +673,27 @@ Full capstone specifications (goals, milestones, deliverables, pass criteria) li
 
 \subsection{17-chapter review checklist}\label{ch12:retro}
 
-Answer each chapter’s check question with concrete numbers and no calculator; revisit the listed chapter and exercise set for any gap:
+Work through the questions on paper. The numerical checks below the table let you check the arithmetic before looking up a derivation.
 
 \begin{tablewrap}
 \begin{tabular}{l>{\raggedright\arraybackslash}p{0.58\linewidth}l}
 \toprule
 \textbf{Ch} & \textbf{Check question} & \textbf{Review here} \\
 \midrule
-1 & What is the arithmetic intensity (AI, FLOP/B) of SAXPY (y = a·x + y, a vector operation)? What is the FP32 ridge point of B300? What causes 25 \% occupancy? & \xref{ch01}{Ch 01} · ex01 \\
-2 & What are the coordinates of index 11 in colex order? What are the results of coalesce and complement? & \xref{ch05}{Ch 02} · ex05 \\
-3 & How many sectors does a stride-4 float read use, and what is its efficiency? In which lane is the result of a shuffle reduction? & \xref{ch02}{Ch 03} · ex02 \\
+1 & For FP32 SAXPY ($y=ax+y$, scalar $a$ in a register), count FLOP and bytes per element. Find the B300 ridge at 75 TFLOP/s and 8 TB/s. Why do two 256-thread CTAs occupy 25\% of 64 warp slots? & \xref{ch01}{Ch 01} · ex01 \\
+2 & For \texttt{(4,3):(1,4)}, find the colex coordinates of index 11 and coalesce the layout. Which offsets does \texttt{complement(4:2,24)} supply? & \xref{ch05}{Ch 02} · ex05 \\
+3 & All 32 lanes read one FP32 value each at stride four from a 32 B aligned base. Count sectors and useful bytes. Which lane holds the full sum after a shuffle-down reduction with offsets 16, 8, 4, 2 and 1? & \xref{ch02}{Ch 03} · ex02 \\
 4 & What must you do after a generic proxy write and before a TMA store? & \xref{ch03}{Ch 04} · ex03 \\
-5 & Can you classify a bottleneck from (SM \%, DRAM \%) and prescribe a fix from the stall cause? & \xref{ch11}{Ch 05} · ex11 \\
-6 & Why does \texttt{make\_swizzle(3,3,3)} cut the bank conflicts of \texttt{ldmatrix} from 8-way to 1-way (no conflict)? & \xref{ch06}{Ch 06} · ex06 \\
-7 & What are the AI and the SMEM of a 128×128 tile? What is the wave quantization efficiency? & \xref{ch04}{Ch 07} · ex04 \\
+5 & At 21\% SM throughput and 93\% DRAM throughput, which limit would you investigate first? Which counter would distinguish scattered loads from a large volume of well-packed loads? & \xref{ch11}{Ch 05} · ex11 \\
+6 & For eight FP16 rows 128 B apart, why do the first 16 B of each row hit the same four banks? How does \texttt{make\_swizzle(3,3,3)} spread them across 32 banks? & \xref{ch06}{Ch 06} · ex06 \\
+7 & One CTA computes a $128\times128$ output tile. For one K step of depth 32, count BF16 input bytes, SMEM for one unpadded stage and FLOP per input byte. How full are two waves of 148 slots with 149 CTAs? & \xref{ch04}{Ch 07} · ex04 \\
 8 & When does the mbarrier phase flip? What happens if there are too few stages? & \xref{ch07}{Ch 08} · ex07 \\
-9 & What is the scale difference between NVFP4 and MXFP4? How many accumulators are in TMEM? & \xref{ch08}{Ch 09} · ex08 \\
+9 & How do the block sizes and scales of NVFP4 and MXFP4 differ? How many FP32 values fit in 256 KiB of TMEM if all columns hold accumulators? & \xref{ch08}{Ch 09} · ex08 \\
 10 & What are two cases where kernel fusion does not help? & \xref{ch10}{Ch 10} · ex10 \\
 11 & Where do you multiply the correction factor of online softmax? What about a row of −∞? & \xref{ch09}{Ch 11} · ex09 \\
 12 & How does \texttt{@cute.struct} pack shared barriers, and how does \texttt{--enable-tvm-ffi} cut PyTorch launch overhead? & \xref{ch13}{Ch 12} · ex13 \\
 13 & When does a tile compiler (\texttt{Triton}, \texttt{cuTile}, \texttt{Helion}, \texttt{TileLang}) suffice vs explicit \texttt{cutlass.cute}? & \xref{ch14}{Ch 13} · ex14 \\
-14 & Can you choose the (tp, pp, dp) that fits a 70B model, and say how much communication you can hide? & \xref{ch12}{Ch 14} · ex12 \\
+14 & For a 70B model at 16 B per parameter, how much model state does each of eight GPUs hold under even sharding? How could TP, PP and DP divide the work? With 10 ms of independent work, how much of a 50 ms transfer remains exposed? & \xref{ch12}{Ch 14} · ex12 \\
 15 & Why does SM103 widen NVFP4 MMA to $K = 96$, and how do you bound padded MoE rows $M_{\text{alloc}} = T K + E(\text{tile\_M} - 1)$? & \xref{ch15}{Ch 15} · ex15 \\
 16 & What are the two CLC undefined-behavior rules, and why must cross-CTA handoffs pair \texttt{sem="release"} with \texttt{sem="acquire", scope="gpu"}? & \xref{ch16}{Ch 16} · ex16 \\
 17 & How does $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod 2$ classify \texttt{convert\_layout} tiers, and how do \texttt{word1[63:41]} bits encode \texttt{SB0..SB5}? & \xref{ch17}{Ch 17} · ex17 \\
@@ -689,9 +701,19 @@ Answer each chapter’s check question with concrete numbers and no calculator; 
 \end{tabular}
 \end{tablewrap}
 
+\begin{callout}{Numerical checks}
+\textbf{Chapters 1--3.} SAXPY reads two floats and writes one, so its intensity is $2/12=1/6$ FLOP/B. The FP32 ridge is $75/8=9.375$ FLOP/B. Two blocks give $512/32=16$ warps out of 64.
+Index $11=3+4\cdot2$ gives $(3,2)$ and the two modes merge into \texttt{12:1}. The tile \texttt{4:2} visits $0,2,4,6$. Start copies at $0,1,8,9,16,17$ to cover all 24 positions.
+At stride four, successive lanes start 16 B apart. Two lanes share each 32 B sector, giving 16 sectors and $128/512=25\%$ useful bytes. Lane 0 receives the full sum.
+
+\textbf{Chapters 7 and 9.} Two $128\times32$ BF16 inputs occupy $2\times128\times32\times2=16{,}384$ B. Divide $2\times128^2\times32$ FLOP by those bytes to get 64 FLOP/B. The grid uses $149/296\approx50.3\%$ of its slots. A full TMEM allocation holds $256\times1024/4=65{,}536$ FP32 values.
+
+\textbf{Chapter 14.} Model state alone takes $70\times16/8=140$ GB per GPU, before activations and temporary buffers. Perfect overlap hides 10 ms and leaves 40 ms exposed.
+\end{callout}
+
 \section{Summary and Synthesis of the 17-Chapter Arc}\label{ch17:summary}
 
-This chapter completed the full vertical stack of GPU systems engineering on NVIDIA B300 (\texttt{sm\_103a}):
+When two kernels with the same arithmetic run at different speeds, locate the first point where their implementations differ.
 \begin{itemize}
 \item \textbf{Three compiler contracts:} Triton infers $\mathbb{F}_{2}$ layouts and pipelines; CuTe DSL preserves explicit \texttt{Shape:Stride} and \texttt{CopyAtom} choices; cuTile compiles token-ordered \texttt{.tileirbc} straight to SASS via \texttt{tileiras}.
 \item \textbf{Layout algebra governs data movement:} $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ separates free SSA renames (Tiers 0–1, 234 µs) from warp shuffles (Tier 2, 424 µs) and cross-warp SMEM exchanges (Tier 3, 1,021 µs).
@@ -699,7 +721,8 @@ This chapter completed the full vertical stack of GPU systems engineering on NVI
 \item \textbf{\texttt{ptxas} and SASS scoreboards close the loop:} Respect \texttt{.maxnreg} over \texttt{-maxrregcount}, watch for \texttt{LDTM.x128} register spikes and \texttt{.local} spill cliffs, and read \texttt{word1[63:41]} directly when diagnosing \texttt{ncu} scoreboard stalls.
 \end{itemize}
 
-Across Chapters 1–17, every abstraction—from threads, Roofline, and first \texttt{@cute.kernel} launches (Chapter 1), CuTe layout algebra (Chapter 2), coalescing and 128-bit \texttt{TiledCopy} (Chapter 3), PTX/SASS and proxy fences (Chapter 4), \texttt{ncu} triage and determinism (Chapter 5), XOR swizzling (Chapter 6), the CuTe Python GEMM ladder (Chapter 7), TMA warp specialization and Blackwell \texttt{tcgen05}/TMEM (Chapters 8–9), Triton fusion and FlashAttention-4 (Chapters 10–11), CuTe DSL synthesis and Python tile compilers (Chapters 12–13), multi-GPU serving and MoE/\texttt{NVFP4} grouped GEMM (Chapters 14–15), persistent CLC megakernels (Chapter 16), and compiler internals (Chapter 17)—converges on the same hardware truth: performance is the exact alignment of algorithmic dataflow with physical register, cache, and Tensor Core pipelines.
+Return to the estimate from Chapter 1. A vector load can reduce the instruction count while leaving the requested sectors unchanged. Fusion can remove entire transfers. A new schedule can hide part of a transfer while moving exactly the same bytes.
+For each capstone, state which quantity should change, give the expected change in its own units, and compare it with the measured runtime. If the runtime barely moves, identify the dependency that still determines when the result is ready.
 
 \section{Further Reading}\label{ch17:further}
 
