@@ -5,9 +5,9 @@
 \emph{Comparing cuTile, cuda.core, Helion, and TileLang}
 
 \begin{chapterlead}
-Chapters 1 through 12 authored GPU kernels in CuTe Python (\texttt{cutlass.cute}) alongside Triton and \texttt{torch.compile} (\xref{ch10}{Chapter 10}) and FlashAttention (\xref{ch09}{Chapter 11}).
-Beyond CuTe DSL and Triton, four additional Python-native packages—\texttt{cuTile} (\texttt{cuda.tile}), \texttt{Helion}, \texttt{TileLang}, and \texttt{cuda.core}—compile or launch GPU kernels directly from Python.
-This chapter runs matched kernels across all six paths on one NVIDIA B300, inspects their emitted Tile IR, TTGIR, MLIR, PTX, and SM103 SASS, translates thread-level CuTe Python into each tool, and ties every measurement to its kept log.
+In CuTe Python you can name the thread that owns each value. A tile program can leave that assignment to the compiler. Does the difference survive in machine code?
+We compare matched kernels on one NVIDIA B300 using CuTe Python, Triton, cuTile (\texttt{cuda.tile}), Helion, TileLang and \texttt{cuda.core}.
+The examples revisit \xref{ch10}{fusion} and \xref{ch09}{attention}. Use the saved timings to find a difference, then follow the relevant load or reduction through the compiler dumps.
 \end{chapterlead}
 
 \begin{objectives}
@@ -22,13 +22,14 @@ This chapter runs matched kernels across all six paths on one NVIDIA B300, inspe
 \end{objectives}
 
 \begin{callout}{How the chapter reads}
-Kernel IDs K1 to K5 (and K2P for the flagship pair) refer to the same source files across sections 1 through 12.
+Kernel names start over here. In \xref{ch13}{Chapter 12}, K2a and K2b were matrix multiplies and K6 was attention. Here K2 is residual add plus RMSNorm, K3 is matrix multiplication and K4 is attention. K2P compares Triton and cuTile on the same normalization problem. RMSNorm scales each row by the reciprocal of its root mean square, then applies a weight to each feature. The names K1 through K5 and K2P stay fixed across sections 1 through 12.
 Rates use GB/s and TFLOP/s, capacities use KiB and MiB, and evidence paths are relative to \texttt{labs/ch14\_evidence/}.
 \end{callout}
 
 \subsection*{Concept ledger}\label{ch14:ledger}
 
-Ten concepts from Chapters 1 to 11 reappear in this chapter’s B300 runs:
+Take one row of 4,096 values in K2. With 256 threads, each thread can handle 16 values. An explicit implementation assigns those values to lanes. A tile implementation can ask for the whole row and let the compiler choose the assignment. Either way, all 4,096 values must contribute to the same sum of squares.
+The table links ten concepts from Chapters 1 through 11 to the B300 examples that use them.
 
 \begin{tablewrap}
 \begin{tabular}{ll>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
@@ -901,8 +902,8 @@ Pinning that config in \texttt{kernels/k3\_gemm\_helion\_tuned.py} (\texttt{raw/
 PTX (\texttt{map/k3\_gemm\_helion.md}) emits 23 \texttt{tcgen05}, 14 \texttt{cp.async.bulk.tensor} (TMA), and 24 \texttt{mbarrier} instructions—pure \xref{ch08}{Chapter 9} Blackwell UMMA with zero \texttt{wgmma} or \texttt{mma.sync}.
 
 Under locked clocks, \texttt{ncu/k3\_gemm\_helion\_tuned.txt} records 149.86 µs, 72.12\% SM throughput, and 58.14\% memory throughput across 256 CTAs of 256 threads at 170 registers/thread (12.50\% theoretical occupancy).
-Each stage buffers $(B_M B_K + B_K B_N) \times 2\text{ B}$—$256 \times 32 \times 2\text{ B}$ (16,384 B) for $A$ plus $32 \times 256 \times 2\text{ B}$ (16,384 B) for $B$, totaling 32,768 B (32.0 KiB); $S = 5$ stages require $5 \times 32{,}768\text{ B}$ = 163,840 B (160.0 KiB).
-\texttt{ncu} reports 163.90 kB (163,900 B = 160.1 KiB/CTA at 1,000 B/kB, +60 B for alignment/barriers) out of 233.47 kB (228 KiB/SM), capping residency at 1 CTA/SM.
+The two operands have different shapes but the same footprint. A is $256\times32$ and B is $32\times256$. At two bytes per element each takes 16,384 B. Five stages reserve $5\times32{,}768=163{,}840$ B (160 KiB).
+The profiler reports 163.90 kB per CTA, about 163,900 B (160.1 KiB). The roughly 60 B difference is consistent with alignment and barrier storage. Even the operands alone rule out two CTAs on a 233.47 kB (228 KiB) SM.
 
 \dualfigureunnumbered{c13-helion-smem}{For a 256 by 256 BF16 output tile and K chunks of 32, each A and B pair uses 32 KiB. Five stages reserve 160 KiB before barriers and alignment.}
 
@@ -1268,9 +1269,16 @@ Triton emits 376 SASS instructions (at both $D = 4000$ and $D = 4096$, since run
 \subsection{What cuTile hides, and how padding replaces masks}\label{ch14:what-cutile-hides-and-how-padding-re}
 
 Where Triton computes pointer \texttt{X + row * D + cols} and predicate mask \texttt{cols < D} on every load, cuTile takes the array, row index, and tile shape directly, lowering them into a \texttt{partition\_view} with \texttt{padding\_value = zero} (Tile IR line 66).
-Trace a small hand example with one $D = 6$ row $[1, 2, 3, 4, 5, 6]$ inside an 8-element tile: the sum of squares is $\sum_{j=1}^{6} j^{2} = 91$, giving true mean $91 / 6 \approx 15.167$ and $\operatorname{rstd} = 1 / \sqrt{15.167} \approx 0.2568$.
-Dividing by tile width 8 instead gives $91 / 8 = 11.375$ and $\operatorname{rstd}_{\text{bug}} = 1 / \sqrt{11.375} \approx 0.2965$, making \texttt{rstd}—and every output element $y$ in the row—too large by $\sqrt{T_N / D} = \sqrt{8/6} \approx 1.1547$.
-Nonzero padding corrupts the reduction just as badly: if the two pad slots hold 10 instead of 0, the sum jumps by 200 to 291 and the mean jumps to 291 / 6 = 48.5, which is why all three loads set \texttt{padding\_mode=ZERO} rather than leaving cuTile’s \texttt{UNDETERMINED} default.
+\begin{practice}{1}{Two ways to get the same padded row wrong}
+Place $[1,2,3,4,5,6]$ in a tile of width eight. For this RMSNorm row, divide each value by the square root of the mean of the six squares. Use unit weights and zero epsilon.
+If the first normalized value is too large, which mistake could explain it: dividing by eight after zero padding, or including two extra values of 10 while dividing by six?
+\begin{solution}
+The six squares sum to 91. The correct mean is $91/6 \approx 15.167$ and the first output is $\sqrt{6/91}\approx0.2568$.
+Dividing by eight makes the mean 11.375 and raises the output to 0.2965. To see the direction, write the output as $x_i\sqrt{D/S}$, where $S$ is the sum of squares and $D$ is the divisor in the mean. Zero padding leaves $S$ unchanged. Increasing $D$ makes each nonzero output larger in magnitude by $\sqrt{8/6}\approx1.1547$.
+The two extra tens have the opposite effect. They add 200 to the sum and raise the mean to $291/6=48.5$, so the reciprocal square root falls.
+Zero the padding and keep the divisor at six. All three loads here use \texttt{padding\_mode=ZERO} instead of cuTile's \texttt{UNDETERMINED} default.
+\end{solution}
+\end{practice}
 
 \dualfigureunnumbered{c13-rms-padding}{Six valid values have squared sum 91. Dividing by the padded width of eight inflates the first output from 0.2568 to 0.2965 with unit weights and zero epsilon.}
 
@@ -1334,9 +1342,9 @@ The fused add + RMSNorm kernel reads x and r, and it writes h and y.
 Each of the four arrays holds one row of 4096 BF16 values, and each value takes 2 B. Count the bytes that one row moves across HBM.
 
 \begin{solution}
-Step 1: one value takes 2 B. Step 2: one row has 4096 values, so one array takes 4096 × 2 = 8,192 B, which is 8 KiB.
+One BF16 row takes $4096\times2=8{,}192$ B, or 8 KiB.
 
-Step 3: the kernel moves four arrays, x, r, h and y.
+The residual $h=x+r$ serves two purposes. It feeds the normalization and is also an output. As in \xref{ch10:p01}{Chapter 10}, count two reads ($x,r$) and two writes ($h,y$).
 So one row moves 4 × 8,192 = 32,768 B, which is 32 KiB.
 
 This is the same count as the code model, which uses 4 × 2 B = 8 B for each element.
@@ -2392,7 +2400,16 @@ torch eager (unfused) & 215.077 & 624 & 0 \\
 \end{tabular}
 \end{tablewrap}
 
-Vectorizing 16 B loads brings CuTe Python (27.44 µs) right alongside Triton (23.75 µs) and Helion (25.67 µs), whereas scalar 2 B loads in the 1-to-1 thread twin (51.164 µs) and register-heavy TMA staging in cuTile (70.603 µs) illustrate how memory-instruction width and occupancy govern HBM-bound kernels—all still $3\times$ to $9\times$ faster than unfused PyTorch eager (215.077 µs).
+Compare the two CuTe Python kernels first. The scalar 2 B version takes 51.164 µs and the 16 B version takes 27.440 µs. Triton takes 23.749 µs, Helion 25.672 µs and cuTile with register-heavy TMA staging 70.603 µs. These times are roughly $3\times$ to $9\times$ faster than the unfused eager path at 215.077 µs.
+
+\begin{practice}{1}{Which baseline repays compilation?}
+Suppose the application already uses Torch add plus \texttt{F.rms\_norm}. Triton adds 500 ms of setup once per process. Would 40,000 calls at this shape recover that cost? How many calls would?
+\begin{solution}
+The relevant Torch time is 34.077 µs. Each call saves $34.077-23.749=10.328$ µs, so 40,000 calls save 413.12 ms.
+The first whole call count that covers setup is $\lceil500{,}000/10.328\rceil=48{,}413$.
+This assumes the same compiled kernel serves every call. The 500 ms is an assumption, separate from the measured medians.
+\end{solution}
+\end{practice}
 
 \dualfigureunnumbered{c13-jit-crossover}{For K2 at M = D = 4096 on B300, Triton saves 10.328 microseconds per call over Torch add plus RMSNorm. An assumed 500 ms setup cost pays off after 48,413 calls.}
 
@@ -2830,13 +2847,13 @@ Both numbers come from the K2P runs in the B300 evidence.
 
 (a) The tile has 8192 columns and the row has 5000, so the padding is 8192 − 5000 = 3192 columns.
 The share is 3192 ÷ 8192 = 38.96 \%.
-Both tools pay this padding, but Triton masks the unused lanes and cuTile zero-fills them.
+This fraction counts tile positions. Triton masks the unused lanes and cuTile zero-fills them, so the 3192 extra positions need no input values from DRAM.
 
 (b) The ratio is 96.926 ÷ 70.547 = 1.37. cuTile takes 37 \% longer than Triton at this row length.
 
 (c) For this product, choose the Triton version.
-Its measured time is 1.37 times lower, and its ncu report shows 203 registers per thread, while the cuTile kernel uses 255.
-A team that needs cuTile can keep it, but it must accept the 1.37 times cost.
+At $M=4096$, Triton took 70.547 µs per call and cuTile took 96.926 µs. The ncu reports show 203 registers per thread for Triton and 255 for cuTile.
+The timing supports this choice for the measured shape. The register counts alone cannot explain the gap.
 
 \end{solution}
 
@@ -2885,8 +2902,10 @@ Across six Python-native GPU paths on B300, identical mathematical kernels diver
 
 Use the chapter exercises and companion lab to apply the same dump-and-profile workflow to your own kernels.
 
-\begin{callout}{Bridge to Part VII and Part VIII: multi-GPU serving, MoE, megakernels, and compiler internals}
-Single-GPU Python kernels now scale out across NVLink 5 and frontier LLM workloads: in Part VII, \xref{ch12}{Chapter 14} builds multi-GPU collectives, \texttt{TP/PP/CP/FSDP/EP} overlap, PagedAttention, continuous batching, and CUDA Graph serving, preparing every systems prerequisite for \xref{ch15}{Chapter 15}’s Mixture-of-Experts routing, dual-level NVFP4 quantization, and SM103 $K = 96$ grouped GEMMs; in Part VIII, \xref{ch16}{Chapter 16} fuses persistent multi-stage megakernels with Blackwell Cluster Launch Control (CLC) and Stream-K, and \xref{ch17}{Chapter 17} opens the compiler internals across CuTe-MLIR, Triton TTGIR/$\mathrm{GF}(2)$ linear layouts, cuTile Tile IR, and 128-bit SM103 SASS scoreboards before closing with full-book capstones.
+\begin{callout}{Bridge to the next chapter}
+For a kernel running on one GPU we count the bytes that cross a memory boundary. For a sharded operator we must also count the bytes that cross a link and ask when the next kernel needs them.
+\xref{ch12}{Chapter 14} follows that dependency across GPUs. \xref{ch15}{Chapter 15} considers what happens when routing changes the work on each GPU.
+Part VIII returns to the division of work between the \xref{ch16}{scheduler} and the \xref{ch17}{compiler}.
 \end{callout}
 
 \section{Further reading}\label{ch14:further}
