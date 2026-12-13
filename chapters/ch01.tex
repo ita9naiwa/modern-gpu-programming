@@ -435,7 +435,7 @@ A wave is one full round of resident CTAs across every SM ($N_{\text{waves}} = \
 The tail effect (wave quantization) occurs when the trailing wave is sparse: a 297-CTA grid runs 296 CTAs in wave 1 and 1 CTA in wave 2, leaving 295 of 296 slots idle and nearly doubling runtime.
 In \xref{ch04:step7}{Chapter 7}'s GEMM ladder at $N = 2048$, rung 6 launches 256 CTAs across 148 SMs (256 ÷ 148 = 1.73 waves: 148 CTAs in wave 1 and 108 in wave 2 at 1 CTA/SM, idling 40 SMs); size grids to multiples of 296 or many waves to amortize the tail.
 
-\dualfigureunnumbered{c01-wave-tail}{At two CTAs per SM, 148 SMs can host 296 CTAs at once. A grid of 297 CTAs leaves 295 slots idle in its second wave.}
+\dualfigureunnumbered{c01-wave-tail}{The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.}
 
 \begin{callout}{100 \% occupancy is not the goal}
 Forcing higher occupancy can slow a kernel via register spill to local memory or lost on-chip data reuse, while latency hiding also leverages ILP (instruction-level parallelism, independent instructions per warp; section~\ref{ch01:latency-hiding}).

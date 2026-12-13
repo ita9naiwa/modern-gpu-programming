@@ -75,8 +75,6 @@ Blackwell \texttt{tcgen05.mma} & One thread (with \texttt{cta\_group::2}, one th
 
 Per PTX ISA 9.5 (§9.7.18.10), \texttt{tcgen05.mma} reads $A$ from SMEM or TMEM, $B$ solely from SMEM, and writes $D$ to TMEM, issued by one thread in \texttt{.cta\_group::1} or one thread of the CTA pair in \texttt{.cta\_group::2} (Figure~\ref{ch08-fig01}).
 
-\dualfigureunnumbered{c09-accumulator}{A Hopper 64 $\times$ 256 FP32 tile holds 128 accumulator registers per thread. Blackwell keeps this larger 128 $\times$ 256 example in 256 TMEM columns until readout.}
-
 \dualfigure{ch08-fig01}{Hopper \texttt{wgmma} pins a 64×256 FP32 accumulator into 128 registers/thread across all 128 threads of the warpgroup, whereas Blackwell \texttt{tcgen05.mma} accumulates a 128×256 FP32 tile into 256 of the SM’s 512 TMEM columns (256 KiB/SM, 0 thread registers held during MMA) until epilogue warps stage columns out via \texttt{make\_tmem\_copy(Ld32x32bOp)}.}
 
 \begin{callout}{Naming: UMMA, tcgen05, and the fifth-generation Tensor Core}

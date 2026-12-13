@@ -1,7 +1,7 @@
 GPUFigures.add({
   id: 'c02-layout-collisions',
   title: 'Can size equal cosize even when two cells collide?',
-  printCaption: 'A 2 by 2 layout with strides (0, 3) maps four cells to offsets 0, 0, 3 and 3. Size and cosize both equal four despite two holes and two collisions.',
+  printCaption: 'Follow the arrows in pairs. Changing the row adds zero, so both rows of column 0 land at offset 0 and both rows of column 1 land at offset 3. The empty slots at 1 and 2 explain how four coordinates can occupy only two places in a span of four.',
   controls: [
     {label: 'Row stride', min: 0, max: 3, initial: 0},
     {label: 'Column stride', min: 0, max: 3, initial: 3}

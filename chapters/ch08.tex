@@ -59,8 +59,6 @@ By Little’s law ($L = \lambda W$: average items in flight equal throughput tim
 Ampere (\texttt{sm\_80}) introduced \texttt{cp.async} (SASS \texttt{LDGSTS}) to copy 4, 8, or 16 B directly from GMEM to SMEM without staging through registers (fastest at 128 B alignment; 16 B supports L1-cached \texttt{.ca} or L1-bypassing \texttt{.cg}, whereas 4 B and 8 B support only \texttt{.ca}).
 Even so, moving one $128 \times 64$ BF16 tile (16,384 B) in 16 B chunks requires 1,024 instructions—8 address calculations per thread across 128 threads.
 
-\dualfigureunnumbered{c08-chunks}{A 16 KiB input split into 16-byte copies requires 1,024 per-thread transfers. With 128 participating threads, each thread handles eight chunks.}
-
 Below is a 2-stage double buffer in CuTe Python using \texttt{cpasync.CopyG2SOp()}, \texttt{arch.cp\_async\_commit\_group()}, and \texttt{arch.cp\_async\_wait\_group(1)} (Chapter 4; callers pass \texttt{from\_dlpack(..., assumed\_align=16)}), verified on B300 (\texttt{sm\_103a}):
 
 \begin{lstlisting}[language=Python,title={labs/ch07\_tma\_pipeline\_cute\_b300.py · cp.async 2-stage double buffer · CuTe Python (4.9.0) · ran on B300 (sm\_103a)}]

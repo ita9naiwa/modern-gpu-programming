@@ -57,8 +57,6 @@ Dividing peak compute by link bandwidth gives \texttt{2250e12 FLOP/s / 900e9 B/s
 \textbf{Common mistake}: Faster GPUs do not automatically speed up distributed training; if link bandwidth stays fixed, $P_{\text{peak}} / B_{\text{link}}$ rises and demands proportionally more work per byte.
 \end{callout}
 
-\dualfigureunnumbered{c14-link}{In the bandwidth-only model, moving two billion bytes takes 2.78 ms at 720 GB/s and 50 ms at 40 GB/s. Protocol and startup costs are omitted.}
-
 Just as single-GPU kernel time obeys $\max(t_{\text{comp}}, t_{\text{mem}})$, distributed step time obeys $T \ge \max(T_{\text{math}}, T_{\text{comms}})$ (Google DeepMind’s \emph{How to Scale Your Model}).
 Inside one server node on B300, the intra-node ridge is \texttt{2250 TFLOP/s/GPU ÷ 900 GB/s/GPU = 2500 FLOP/B}.
 Across nodes over InfiniBand, intra-node reduction finishes first so each GPU sends only its own shard over its dedicated 400 Gb/s = 50 GB/s (400 ÷ 8) port, raising the ridge 18× to \texttt{2250 TFLOP/s/GPU ÷ 50 GB/s/GPU = 45,000 FLOP/B}.

@@ -1,7 +1,7 @@
 GPUFigures.add({
   id: 'c03-pitch-drift',
   title: 'Why can the second row cost an extra sector?',
-  printCaption: 'A tightly packed row of 1,001 FP32 pixels shifts the next row by 4 B within a sector. The first warp touches five sectors in seven of every eight rows.',
+  printCaption: 'For 1,001 tightly packed FP32 pixels per row, follow the orange strips from row 1 to row 7. The first warp uses one more word of the fifth sector at each step. The nine-pixel tail still touches two sectors in every row.',
   controls: [
     {label: 'Row width', min: 992, max: 1024, initial: 1001, suffix: ' pixels'},
     {label: 'Row pitch', options: ['Packed', 'Round to 32 B', 'Round to 128 B'], initial: 0}

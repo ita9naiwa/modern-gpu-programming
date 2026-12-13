@@ -457,11 +457,6 @@
     "file": "web/visuals/c04-proxies.js",
     "title": "Who last wrote the shared tile?"
   },
-  "c04-ptx": {
-    "type": "visual",
-    "file": "web/visuals/c04-ptx.js",
-    "title": "How do you read one PTX load?"
-  },
   "c04-sass-tail": {
     "type": "visual",
     "file": "web/visuals/c04-sass-tail.js",
@@ -537,11 +532,6 @@
     "file": "web/visuals/c07-fragment.js",
     "title": "Which lane updates one output coordinate?"
   },
-  "c07-orders": {
-    "type": "visual",
-    "file": "web/visuals/c07-orders.js",
-    "title": "Where does the same element sit in each buffer?"
-  },
   "c07-register-tile": {
     "type": "visual",
     "file": "web/visuals/c07-register-tile.js",
@@ -562,11 +552,6 @@
     "file": "web/visuals/c08-barrier.js",
     "title": "Why is the barrier closed after the producer arrives?"
   },
-  "c08-chunks": {
-    "type": "visual",
-    "file": "web/visuals/c08-chunks.js",
-    "title": "How much of the tile does one thread copy?"
-  },
   "c08-cluster-release": {
     "type": "visual",
     "file": "web/visuals/c08-cluster-release.js",
@@ -586,11 +571,6 @@
     "type": "visual",
     "file": "web/visuals/c08-wrap.js",
     "title": "How can tile 8 reuse the slot of tile 4?"
-  },
-  "c09-accumulator": {
-    "type": "visual",
-    "file": "web/visuals/c09-accumulator.js",
-    "title": "Where does the running sum live?"
   },
   "c09-barrier-handoffs": {
     "type": "visual",
@@ -717,11 +697,6 @@
     "file": "web/visuals/c12-tmem-owner.js",
     "title": "Which thread owns this cell in a K2a slice?"
   },
-  "c12-unroll": {
-    "type": "visual",
-    "file": "web/visuals/c12-unroll.js",
-    "title": "Where does the loop go?"
-  },
   "c12-warp-roles": {
     "type": "visual",
     "file": "web/visuals/c12-warp-roles.js",
@@ -782,11 +757,6 @@
     "file": "web/visuals/c14-kv-heads.js",
     "title": "How many requests fit when query heads share KV?"
   },
-  "c14-link": {
-    "type": "visual",
-    "file": "web/visuals/c14-link.js",
-    "title": "How long does the same payload occupy a link?"
-  },
   "c14-order": {
     "type": "visual",
     "file": "web/visuals/c14-order.js",
@@ -827,20 +797,10 @@
     "file": "web/visuals/c15-routing-bias.js",
     "title": "Can a winning expert receive zero weight?"
   },
-  "c15-token": {
-    "type": "visual",
-    "file": "web/visuals/c15-token.js",
-    "title": "How do two experts return one answer?"
-  },
   "c16-barrier-word": {
     "type": "visual",
     "file": "web/visuals/c16-barrier-word.js",
     "title": "When does the 32-bit barrier flip its phase?"
-  },
-  "c16-pages": {
-    "type": "visual",
-    "file": "web/visuals/c16-pages.js",
-    "title": "What fits beside thirteen shared-memory pages?"
   },
   "c16-register-split": {
     "type": "visual",

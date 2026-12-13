@@ -108,7 +108,7 @@ Lanes $0\dots 7$, $8\dots 15$, $16\dots 23$, and $24\dots 31$ pack cleanly into 
 $\text{sector}(a) = \lfloor a / 32 \rfloor \qquad \text{line}(a) = \lfloor a / 128 \rfloor \qquad \eta_{\text{sector}} = \dfrac{\text{useful bytes}}{N_{\text{sectors}} \times 32\text{ B}}$
 \end{formula}
 
-\dualfigureunnumbered{c03-sector}{Eight adjacent FP32 loads fill one aligned 32-byte sector. A full warp consumes four such sectors, exactly one 128-byte line.}
+\dualfigureunnumbered{c03-sector}{The orange word belongs to lane 11. It occupies bytes 44 through 47 in sector 1. Trace the other seven words in that sector back to lanes 8 through 10 and 12 through 15.}
 
 \dualfigure{ch02-fig02}{Anatomy of one 128 B L1/L2 cache line split into four 32 B sectors (top), contrasted across two warp access patterns: (a) unit-stride \texttt{gX[tidx]} packs 32 \texttt{Float32} lanes into 4 sectors (128 B moved, 100\% sector efficiency), whereas (b) stride-8 \texttt{gX[8 * tidx]} places every lane in a distinct 32 B sector (32 sectors = 1,024 B moved for 128 B useful, 12.5\% efficiency).}
 
@@ -312,7 +312,7 @@ Even a unit-stride warp read loses efficiency when its \textbf{base address is m
 In a 2D array of 33 floats/row, \texttt{cudaMalloc}’s 256 B alignment applies only to row 0: row $r$ starts at $a_r = 33 \times 4 r = 132 r\text{ B}$ with $132 r \bmod 32 = (4 r) \bmod 32$, so only $r \equiv 0 \pmod 8$ (e.g., row 8 at $1056 = 33 \cdot 32\text{ B}$) lands on a sector boundary.
 Row 1 spans $[132, 259]\text{ B}$ (sectors $\lfloor 132/32 \rfloor = 4$ to $\lfloor 259/32 \rfloor = 8$, 5 sectors) and row 2 spans $[264, 391]\text{ B}$ (sectors 8 to 12, 5 sectors), yielding sector counts $4, 5, 5, 5, 5, 5, 5, 5, 4$ across rows $0\dots 8$—dropping \textbf{7 of 8 rows} to 80\% efficiency.
 
-\dualfigureunnumbered{c03-pitch-drift}{A tightly packed row of 1,001 FP32 pixels shifts the next row by 4 B within a sector. The first warp touches five sectors in seven of every eight rows.}
+\dualfigureunnumbered{c03-pitch-drift}{For 1,001 tightly packed FP32 pixels per row, follow the orange strips from row 1 to row 7. The first warp uses one more word of the fifth sector at each step. The nine-pixel tail still touches two sectors in every row.}
 
 \begin{callout}{Trap: pointers with an offset}
 Standard GPU allocations (PyTorch's caching allocator and the underlying CUDA Runtime \texttt{cudaMalloc}) align base addresses to at least 256 B (\href{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{CUDA Best Practices Guide}), but slicing at \texttt{x[1:]} shifts the base by +4 B and inflates a 4-sector warp read to 5 sectors.

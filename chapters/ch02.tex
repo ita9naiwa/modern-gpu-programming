@@ -254,7 +254,7 @@ When all strides are non-negative, the final coordinate attains the maximum offs
 Three mapping properties classify any layout: it is \textbf{injective} when distinct coordinates never map to the same offset ($c \neq c' \Rightarrow L(c) \neq L(c')$), \textbf{surjective} when every integer offset in $[0, \operatorname{cosize}(L))$ is hit by at least one coordinate, and \textbf{compact} when it is injective and satisfies $\operatorname{size}(L) = \operatorname{cosize}(L)$ (covering every cell in its span exactly once).
 Equal size and cosize alone do not guarantee compactness—broadcast layout \texttt{(2,2):(0,3)} has size 4 and cosize 4, yet maps pairs of coordinates to colliding offsets 0, 0, 3, 3—whereas $\operatorname{cosize}(L) < \operatorname{size}(L)$ leaves fewer target offsets than input coordinates and therefore forces collisions.
 
-\dualfigureunnumbered{c02-layout-collisions}{A 2 by 2 layout with strides (0, 3) maps four cells to offsets 0, 0, 3 and 3. Size and cosize both equal four despite two holes and two collisions.}
+\dualfigureunnumbered{c02-layout-collisions}{Follow the arrows in pairs. Changing the row adds zero, so both rows of column 0 land at offset 0 and both rows of column 1 land at offset 3. The empty slots at 1 and 2 explain how four coordinates can occupy only two places in a span of four.}
 
 \subsection*{Worked example: compact, padded, and broadcast 2×4 layouts}
 

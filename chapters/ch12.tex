@@ -508,8 +508,6 @@ Static (compile-time) values—\texttt{cutlass.Constexpr} parameters, Python lit
 
 In K7 (section~\ref{ch13:layout}), \texttt{for r in cutlass.range\_constexpr(32)} unrolls completely into 32 branchless \texttt{ld.global.b32} instructions at constant offsets \texttt{[\%rd4]}, \texttt{[\%rd4+128]}, \texttt{[\%rd4+256]}, etc., whereas experimental \texttt{prefetch\_stages} (sm90+, e.g., \texttt{cutlass.range(num\_k\_tiles, prefetch\_stages=ab\_stages - 2)}) software-pipelines loop loads and compute. Runtime loops forbid \texttt{break}/\texttt{continue}/exceptions, body-scoped values escaping past the loop, and type changes; Python \texttt{int}/\texttt{float} arguments default to \texttt{Int32}/\texttt{Float32} (with a truncation warning—\texttt{Int32(1 << 34)} yields 0 and \texttt{Int32(2**31)} yields -2,147,483,648), so large byte offsets require explicit \texttt{Int64}.
 
-\dualfigureunnumbered{c12-unroll}{For four rows of K7, compile-time unrolling exposes byte offsets of 0, 128, 256 and 384 from the same per-lane address. A runtime loop carries the row index.}
-
 \subsection{\texttt{cute.compile}, the cache, and JIT cost}\label{ch13:compile-cache}
 
 Calling a \texttt{@cute.jit} function directly still traces the meta-stage on the CPU to hash the MLIR bytecode, DSL Python source, DSL shared library, and DSL environment variables against the on-disk cache in \texttt{/tmp/\{user\}/cutlass\_python\_cache} (overridable via \texttt{CUTE\_DSL\_CACHE\_DIR}).

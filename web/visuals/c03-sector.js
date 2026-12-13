@@ -3,7 +3,7 @@ GPUFigures.add({
   title:'Which four bytes does a lane actually use?',
   steps:['One word','One sector','A full warp'],
   printStep:1,
-  printCaption:'Eight adjacent FP32 loads fill one aligned 32-byte sector. A full warp consumes four such sectors, exactly one 128-byte line.',
+  printCaption:'The orange word belongs to lane 11. It occupies bytes 44 through 47 in sector 1. Trace the other seven words in that sector back to lanes 8 through 10 and 12 through 15.',
   controls:[{label:'Lane',min:0,max:31,initial:11}],
   height:224,
   render([lane],{grid,text,block,rect,line,C},step){

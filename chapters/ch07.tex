@@ -1267,8 +1267,6 @@ Trace the three on-chip capacity budgets of the 1-CTA $128 \times 256 \times 64$
 
 On B300, cuBLAS FP32 SGEMM reaches 56,358.5--57,422.4 GFLOP/s at $N = 2048$ and 65,426.2--65,536.0 GFLOP/s at $N = 4096$, with our CuTe Python 128-bit \texttt{TiledCopy} Step 6 reaching \textbf{64.7\%} (36,441.3 GFLOP/s) and \textbf{59.2\%} (38,705.3 GFLOP/s; C++ Step 6: 66\% and 58\%, section~\ref{ch04:b300-measured}).
 
-\dualfigureunnumbered{c07-orders}{The coordinate (0, 1) of a compact 2 $\times$ 3 matrix occupies slot 1 in row-major order and slot 2 in column-major order.}
-
 When reading published ladders side by side, compare relative progression within each GPU, precision, and layout rather than raw GFLOP/s across rows:
 
 \begin{callout}{Row-major and column-major: one matrix, two memory orders}

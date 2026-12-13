@@ -312,10 +312,7 @@ A 1-bit predicate guard \texttt{@\%p} (or negated \texttt{@!\%p}) executes the i
 Opcodes span scalar/memory ops (\texttt{add}, \texttt{mad}, \texttt{ld}, \texttt{st}) through TMA (\texttt{cp.async.bulk.tensor}, \xref{ch07:tma}{Chapter 8, section 4}) and Blackwell Tensor Cores (\texttt{tcgen05.mma}, \xref{ch08:tcgen05}{Chapter 9, section 2}); modifiers select state space (\texttt{.global}, \texttt{.shared::cta}), cache policy (\texttt{.ca}, \texttt{.cg}), ordering (\texttt{.release} flushes prior writes first; \texttt{.acquire} orders subsequent reads after), or rounding (\texttt{.rn}); and \texttt{.type} sets operand width (\texttt{.b32}, \texttt{.u32}, \texttt{.s32}, \texttt{.f32}, \texttt{.f16}, \texttt{.bf16}) so \texttt{ld.global.f32} moves 4 B and \texttt{ld.global.v4.f32} moves $\text{Bytes} = \text{width} \times v = 4\text{ B} \times 4 = 16\text{ B}$.
 By convention \texttt{\%r}, \texttt{\%rd}, \texttt{\%f}, and \texttt{\%p} name 32-bit integers, 64-bit pointers, FP32 values, and predicates (\texttt{.reg.b32 \%r<6>;} declares 6 virtual registers \texttt{\%r0..\%r5} even if \texttt{\%r0} is unused), while read-only special registers \texttt{\%tid.x}, \texttt{\%ntid.x}, and \texttt{\%ctaid.x} lower \texttt{cute.arch.thread\_idx()}, \texttt{cute.arch.block\_dim()}, and \texttt{cute.arch.block\_idx()} (CUDA C++ \texttt{threadIdx.x}, \texttt{blockDim.x}, \texttt{blockIdx.x}):
 
-\dualfigureunnumbered{c04-ptx}{For a lane with a true predicate, ld.global.nc.v4.f32 loads four 32-bit values into four destination registers from the address in \%rd1.}
-
-\dualfigure{ch03-fig02}{The anatomy of a PTX instruction.
-Multiply the type width by the vector count to get the bytes moved: 4 B × 4 = 16 B.}
+\dualfigure{ch03-fig02}{Read the guard first. For a lane that executes \texttt{ld.global.nc.v4.f32}, the address in \texttt{\%rd1} supplies four consecutive 4 B words, one per destination register. The 16 B width applies to one lane.}
 
 \begin{itemize}
 \item \textbf{Scalar load \texttt{ld.global.f32 \%f1, [\%rd1]}}: $\text{width} = 4\text{ B}$, $v = 1 \to \mathbf{4\text{ B}}$ moved.

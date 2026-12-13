@@ -39,8 +39,6 @@ Each gated SwiGLU expert with hidden dimension $H$ and intermediate dimension $I
 It multiplies the elementwise SiLU-gated branch $\operatorname{SiLU}(z) = z\,\sigma(z) = z / (1 + e^{-z})$ against the linear \texttt{up} branch before projecting back to $H$, $\operatorname{FFN}_{e}(x) = \big(\operatorname{SiLU}(x W_{\text{gate},e}^{\mathsf{T}}) \odot (x W_{\text{up},e}^{\mathsf{T}})\big) W_{\text{down},e}^{\mathsf{T}}$.
 Concatenating \texttt{up} and \texttt{gate} into one $2I \times H$ matrix \texttt{W1} alongside the $H \times I$ matrix \texttt{W2} stores $2IH + HI = 3HI$ parameters per expert ($3EHI$ per layer), yet each token touches only $K$ routed experts for $6KHI$ multiply-add FLOPs.
 
-\dualfigureunnumbered{c15-token}{For one scalar output coordinate, weights 0.75 and 0.25 combine expert values 4 and 12 into 6. A shared branch, when present, adds its own contribution separately.}
-
 \dualfigure{ch15-fig01}{End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on \texttt{aux\_stream} and routed Top-$K$ path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.}
 
 Fitting $3EHI$ parameters per layer into HBM is the first reason B300’s \texttt{NVFP4} format (\xref{ch08:formats}{Chapter 9, section 8}) transforms MoE serving.

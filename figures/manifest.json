@@ -133,7 +133,7 @@
   "ch03-fig02": {
     "chapter": "ch03",
     "kind": "svg",
-    "caption": "The anatomy of a PTX instruction. Multiply the type width by the vector count to get the bytes moved: 4 B × 4 = 16 B.",
+    "caption": "Read the guard first. For a lane that executes ld.global.nc.v4.f32, the address in %rd1 supplies four consecutive 4 B words, one per destination register. The 16 B width applies to one lane.",
     "source": {
       "file": "chapters/ch04.tex",
       "generator": "web/color/ch03-fig02.svg"
@@ -2192,7 +2192,7 @@
   "c01-wave-tail": {
     "chapter": "ch01",
     "kind": "visual",
-    "caption": "At two CTAs per SM, 148 SMs can host 296 CTAs at once. A grid of 297 CTAs leaves 295 slots idle in its second wave.",
+    "caption": "The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.",
     "source": {
       "file": "chapters/ch01.tex",
       "generator": "web/visuals/c01-wave-tail.js"
@@ -2267,7 +2267,7 @@
   "c02-layout-collisions": {
     "chapter": "ch02",
     "kind": "visual",
-    "caption": "A 2 by 2 layout with strides (0, 3) maps four cells to offsets 0, 0, 3 and 3. Size and cosize both equal four despite two holes and two collisions.",
+    "caption": "Follow the arrows in pairs. Changing the row adds zero, so both rows of column 0 land at offset 0 and both rows of column 1 land at offset 3. The empty slots at 1 and 2 explain how four coordinates can occupy only two places in a span of four.",
     "source": {
       "file": "chapters/ch02.tex",
       "generator": "web/visuals/c02-layout-collisions.js"
@@ -2357,7 +2357,7 @@
   "c03-pitch-drift": {
     "chapter": "ch03",
     "kind": "visual",
-    "caption": "A tightly packed row of 1,001 FP32 pixels shifts the next row by 4 B within a sector. The first warp touches five sectors in seven of every eight rows.",
+    "caption": "For 1,001 tightly packed FP32 pixels per row, follow the orange strips from row 1 to row 7. The first warp uses one more word of the fifth sector at each step. The nine-pixel tail still touches two sectors in every row.",
     "source": {
       "file": "chapters/ch03.tex",
       "generator": "web/visuals/c03-pitch-drift.js"
@@ -2372,7 +2372,7 @@
   "c03-sector": {
     "chapter": "ch03",
     "kind": "visual",
-    "caption": "Eight adjacent FP32 loads fill one aligned 32-byte sector. A full warp consumes four such sectors, exactly one 128-byte line.",
+    "caption": "The orange word belongs to lane 11. It occupies bytes 44 through 47 in sector 1. Trace the other seven words in that sector back to lanes 8 through 10 and 12 through 15.",
     "source": {
       "file": "chapters/ch03.tex",
       "generator": "web/visuals/c03-sector.js"
@@ -2456,21 +2456,6 @@
     "static": {
       "pdf": "figures/c04-proxies.pdf",
       "png": "figures/c04-proxies.png",
-      "svg": null
-    }
-  },
-  "c04-ptx": {
-    "chapter": "ch04",
-    "kind": "visual",
-    "caption": "For a lane with a true predicate, ld.global.nc.v4.f32 loads four 32-bit values into four destination registers from the address in %rd1.",
-    "source": {
-      "file": "chapters/ch04.tex",
-      "generator": "web/visuals/c04-ptx.js"
-    },
-    "web": "web/visuals/c04-ptx.js",
-    "static": {
-      "pdf": "figures/c04-ptx.pdf",
-      "png": "figures/c04-ptx.png",
       "svg": null
     }
   },
@@ -2699,21 +2684,6 @@
       "svg": null
     }
   },
-  "c07-orders": {
-    "chapter": "ch07",
-    "kind": "visual",
-    "caption": "The coordinate (0, 1) of a compact 2 × 3 matrix occupies slot 1 in row-major order and slot 2 in column-major order.",
-    "source": {
-      "file": "chapters/ch07.tex",
-      "generator": "web/visuals/c07-orders.js"
-    },
-    "web": "web/visuals/c07-orders.js",
-    "static": {
-      "pdf": "figures/c07-orders.pdf",
-      "png": "figures/c07-orders.png",
-      "svg": null
-    }
-  },
   "c07-register-tile": {
     "chapter": "ch07",
     "kind": "visual",
@@ -2774,21 +2744,6 @@
       "svg": null
     }
   },
-  "c08-chunks": {
-    "chapter": "ch08",
-    "kind": "visual",
-    "caption": "A 16 KiB input split into 16-byte copies requires 1,024 per-thread transfers. With 128 participating threads, each thread handles eight chunks.",
-    "source": {
-      "file": "chapters/ch08.tex",
-      "generator": "web/visuals/c08-chunks.js"
-    },
-    "web": "web/visuals/c08-chunks.js",
-    "static": {
-      "pdf": "figures/c08-chunks.pdf",
-      "png": "figures/c08-chunks.png",
-      "svg": null
-    }
-  },
   "c08-cluster-release": {
     "chapter": "ch08",
     "kind": "visual",
@@ -2846,21 +2801,6 @@
     "static": {
       "pdf": "figures/c08-wrap.pdf",
       "png": "figures/c08-wrap.png",
-      "svg": null
-    }
-  },
-  "c09-accumulator": {
-    "chapter": "ch09",
-    "kind": "visual",
-    "caption": "A Hopper 64 × 256 FP32 tile holds 128 accumulator registers per thread. Blackwell keeps this larger 128 × 256 example in 256 TMEM columns until readout.",
-    "source": {
-      "file": "chapters/ch09.tex",
-      "generator": "web/visuals/c09-accumulator.js"
-    },
-    "web": "web/visuals/c09-accumulator.js",
-    "static": {
-      "pdf": "figures/c09-accumulator.pdf",
-      "png": "figures/c09-accumulator.png",
       "svg": null
     }
   },
@@ -3239,21 +3179,6 @@
       "svg": null
     }
   },
-  "c12-unroll": {
-    "chapter": "ch12",
-    "kind": "visual",
-    "caption": "For four rows of K7, compile-time unrolling exposes byte offsets of 0, 128, 256 and 384 from the same per-lane address. A runtime loop carries the row index.",
-    "source": {
-      "file": "chapters/ch12.tex",
-      "generator": "web/visuals/c12-unroll.js"
-    },
-    "web": "web/visuals/c12-unroll.js",
-    "static": {
-      "pdf": "figures/c12-unroll.pdf",
-      "png": "figures/c12-unroll.png",
-      "svg": null
-    }
-  },
   "c12-warp-roles": {
     "chapter": "ch12",
     "kind": "visual",
@@ -3434,21 +3359,6 @@
       "svg": null
     }
   },
-  "c14-link": {
-    "chapter": "ch14",
-    "kind": "visual",
-    "caption": "In the bandwidth-only model, moving two billion bytes takes 2.78 ms at 720 GB/s and 50 ms at 40 GB/s. Protocol and startup costs are omitted.",
-    "source": {
-      "file": "chapters/ch14.tex",
-      "generator": "web/visuals/c14-link.js"
-    },
-    "web": "web/visuals/c14-link.js",
-    "static": {
-      "pdf": "figures/c14-link.pdf",
-      "png": "figures/c14-link.png",
-      "svg": null
-    }
-  },
   "c14-order": {
     "chapter": "ch14",
     "kind": "visual",
@@ -3569,21 +3479,6 @@
       "svg": null
     }
   },
-  "c15-token": {
-    "chapter": "ch15",
-    "kind": "visual",
-    "caption": "For one scalar output coordinate, weights 0.75 and 0.25 combine expert values 4 and 12 into 6. A shared branch, when present, adds its own contribution separately.",
-    "source": {
-      "file": "chapters/ch15.tex",
-      "generator": "web/visuals/c15-token.js"
-    },
-    "web": "web/visuals/c15-token.js",
-    "static": {
-      "pdf": "figures/c15-token.pdf",
-      "png": "figures/c15-token.png",
-      "svg": null
-    }
-  },
   "c16-barrier-word": {
     "chapter": "ch16",
     "kind": "visual",
@@ -3596,21 +3491,6 @@
     "static": {
       "pdf": "figures/c16-barrier-word.pdf",
       "png": "figures/c16-barrier-word.png",
-      "svg": null
-    }
-  },
-  "c16-pages": {
-    "chapter": "ch16",
-    "kind": "visual",
-    "caption": "Thirteen 16 KiB pages plus 19 KiB of fixed state exactly use the 227 KiB shared-memory budget in this design.",
-    "source": {
-      "file": "chapters/ch16.tex",
-      "generator": "web/visuals/c16-pages.js"
-    },
-    "web": "web/visuals/c16-pages.js",
-    "static": {
-      "pdf": "figures/c16-pages.pdf",
-      "png": "figures/c16-pages.png",
       "svg": null
     }
   },

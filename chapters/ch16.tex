@@ -402,8 +402,6 @@ Production megakernel systems use two contrasting scheduling architectures:
 \item \textbf{SM-partitioned task-graph runtime} (CMU Mirage MPK): dedicates a small subset of SMs (e.g., 16 scheduler SMs) to dispatch tasks dynamically to the remaining 132 worker SMs over L2 queues. It handles dynamic DAGs without padding waste at the cost of $16/148 = 10.8\%$ fewer compute SMs and a 2-hop queue latency ($\approx 1.2\ \mu\text{s}$).
 \end{itemize}
 
-\dualfigureunnumbered{c16-pages}{Thirteen 16 KiB pages plus 19 KiB of fixed state exactly use the 227 KiB shared-memory budget in this design.}
-
 \dualfigure{ch16-fig04}{Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300: 16 consumer warps (104 regs) and 4 system warps (64 regs) total 61,440 registers ($\le 65{,}536$), paired with $13 \times 16\text{ KiB}$ paged SMEM + 19 KiB static state (227 KiB opt-in limit), 256 KiB TMEM, and a persisting L2 activation/barrier window.}
 
 \begin{workedexample}{Paged 227 KiB shared-memory layout on B300}

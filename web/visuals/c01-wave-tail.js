@@ -1,7 +1,7 @@
 GPUFigures.add({
   id: 'c01-wave-tail',
   title: 'When does one more CTA cost a whole wave?',
-  printCaption: 'At two CTAs per SM, 148 SMs can host 296 CTAs at once. A grid of 297 CTAs leaves 295 slots idle in its second wave.',
+  printCaption: 'The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.',
   controls: [
     {label: 'Grid size', min: 1, max: 592, initial: 297, suffix: ' CTAs'},
     {label: 'Resident CTAs per SM', options: ['1', '2', '4'], initial: 1}
