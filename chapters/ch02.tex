@@ -1675,6 +1675,7 @@ The design document counts logical data elements (8,192 B per tile), whereas the
 \textbf{(a)} Shape 128 × 32 = 4,096 FP16 elements (16 bits = 2 B per element) gives 4,096 × 2 B = 8,192 B in the design document.
 However, the buffer must cover the entire offset range up to the largest offset at the last coordinate \texttt{(127,31)} (since all strides are positive): 127·1 + 31·136 = 127 + 4,216 = 4,343 cells.
 Because offsets start at 0, the cell count is 4,343 + 1 = 4,344 (cosize = 1 + 127·1 + 31·136 = 4,344 cells), so one stage reserves 4,344 × 2 B = 8,688 B: \textbf{size = 4,096 elements, cosize = 4,344 cells, and 8,688 B per stage.}
+To check which dimension carries the padding, follow the stride of 136. It advances one column, so there are 31 such steps before the last column. Reserving 32 full pitches would add eight unused cells after the last value.
 
 \textbf{(b)} A hole is an unused cell inside the span: column n uses 128 cells from offset 136n to 136n + 127 before column n+1 starts at 136(n+1) = 136n + 136, leaving 8 empty cells at offsets 136n + 128 to 136n + 135.
 Across 32 columns there are 31 inter-column gaps (no gap follows the last column because cosize ends at offset 4,343), giving 31 × 8 = 248 holes (check: cosize − size = 4,344 − 4,096 = 248), with the first holes at offsets 128 to 135 and the next at 264 to 271.
