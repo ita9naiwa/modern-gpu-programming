@@ -5,7 +5,8 @@
 \emph{From 128-bit tile copies to warp shuffles, scans, and atomics}
 
 \begin{chapterlead}
-Chapters 1 and 2 established the Roofline bandwidth ceiling and CuTe Python's layout algebra; this chapter puts both to work on SIMT hardware—deriving 32 B sector coalescing, 128-bit vectorized \texttt{TiledCopy} transfers, warp shuffles, reductions, prefix scans, and warp-aggregated atomics, and showing by hand-counting memory transactions why two kernels reading identical data can differ in effective bandwidth by $8\times$.
+Two warps can each read 32 floats and request very different amounts of data. One fills four sectors. The other touches 32, an $8\times$ difference in requested bytes.
+We will predict that difference from the layouts in Chapter 2, then follow the values into registers to see how lanes cooperate on a sum, a scan and a shared counter.
 \end{chapterlead}
 
 \begin{objectives}
@@ -94,15 +95,25 @@ Finally, 32-bit signed \texttt{cutlass.Int32} overflows past $2^{31} - 1 = 2{,}1
 
 \subsection{A model of the memory path: the sector and the line}\label{ch02:a-model-of-the-memory-path-the-secto}
 
-Device global memory (off-chip HBM DRAM, Chapter 1 \xref{ch01:memory-hierarchy}{Section 3}) never transfers isolated 4 B words: the smallest DRAM-to-cache transfer unit is a \textbf{32 B sector}, and four consecutive sectors form one \textbf{128 B cache line}.
-When a warp issues a load, the L1/TEX coalescer gathers all 32 lane addresses and fetches every distinct 32 B sector they touch—even a single 4 B read transfers a full 32 B sector and discards the unused 28 B.
+Start with one load instruction. Which bytes does each active lane ask for?
+Group those bytes into aligned 32 B \textbf{sectors}, then count each sector once for this instruction.
+Four consecutive sectors starting at a multiple of 128 B form one \textbf{cache line}.
 
-\begin{callout}{Memory units at a glance}
-Global memory transfers 32 B sectors (4 sectors per 128 B cache line): a contiguous 32-lane 4 B load touches exactly 4 sectors (128 B, 100\% efficiency), whereas scattered reads fetch up to 32 sectors (1,024 B, 12.5\% efficiency; \href{https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html}{CUDA Programming Guide}).
+Use the \xref{ch05:tv}{thread-value layout} to read off one element offset per lane. A stride is measured in elements. For a 4 B float and stride $s$, lane $t$ reads at byte address $a_0+4st$. Assume $a_0$ starts a cache line. With $s=8$, every step advances exactly 32 B, so each lane starts a new sector. With $s=1$, eight lanes share a sector.
+
+For the sector model, see the \href{https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html}{CUDA Programming Guide}. Let lane $t$ read a 4 B float at byte $4t$.
+Lane 7 reads bytes 28 through 31, the last word of sector 0.
+Lane 8 starts at byte 32, the first word of sector 1.
+Repeat this boundary every eight lanes and the full warp fills sectors 0 through 3 (Figure~\ref{ch02-fig02}).
+
+\begin{callout}{What the sector count measures}
+A single lane reading one float uses 4 B of a 32 B sector.
+The other 28 B may serve a later request.
+Count the sector again if a second instruction touches it, even on a cache hit.
+To estimate off-chip traffic, you also need to know which requests miss in the caches (\xref{ch01:memory-hierarchy}{Chapter 1}).
 \end{callout}
 
-Let \emph{stride} be the element gap between adjacent lanes: at unit stride (stride 1), lane 5 reads $4 \times 5 = 20\text{ B}$ ($\lfloor 20 / 32 \rfloor = 0$), lane 8 reads $4 \times 8 = 32\text{ B}$ ($\lfloor 32 / 32 \rfloor = 1$), and lane 31 reads $124\text{ B}$ ($\lfloor 124 / 32 \rfloor = 3$).
-Lanes $0\dots 7$, $8\dots 15$, $16\dots 23$, and $24\dots 31$ pack cleanly into sectors 0, 1, 2, and 3, delivering $32 \times 4\text{ B} = 128\text{ B}$ useful bytes across $4 \times 32\text{ B} = 128\text{ B}$ moved (100\% efficiency; Figure~\ref{ch02-fig02}):
+In the formula below, $a$ is a byte address. Count distinct useful bytes so that two lanes reading the same word contribute only 4 B.
 
 \begin{formula}
 $\text{sector}(a) = \lfloor a / 32 \rfloor \qquad \text{line}(a) = \lfloor a / 128 \rfloor \qquad \eta_{\text{sector}} = \dfrac{\text{useful bytes}}{N_{\text{sectors}} \times 32\text{ B}}$
@@ -110,9 +121,11 @@ $\text{sector}(a) = \lfloor a / 32 \rfloor \qquad \text{line}(a) = \lfloor a / 1
 
 \dualfigureunnumbered{c03-sector}{The orange word belongs to lane 11. It occupies bytes 44 through 47 in sector 1. Trace the other seven words in that sector back to lanes 8 through 10 and 12 through 15.}
 
-\dualfigure{ch02-fig02}{Anatomy of one 128 B L1/L2 cache line split into four 32 B sectors (top), contrasted across two warp access patterns: (a) unit-stride \texttt{gX[tidx]} packs 32 \texttt{Float32} lanes into 4 sectors (128 B moved, 100\% sector efficiency), whereas (b) stride-8 \texttt{gX[8 * tidx]} places every lane in a distinct 32 B sector (32 sectors = 1,024 B moved for 128 B useful, 12.5\% efficiency).}
+\dualfigure{ch02-fig02}{Read the top row as a ruler. In (a) each group of eight lanes fills one sector. In (b) the blue strip marks the one word used in each sector. The omitted lanes follow the same pattern through lane 31. Both warps use 128 B, but their requests cover 4 and 32 sectors respectively.}
 
-When a wider access straddles a boundary (e.g., a 16 B read at byte 24 spanning bytes 24 to 39 across sectors 0 and 1), both the interactive simulator and \texttt{sectors\_touched} in \texttt{ex02} take the union over all lanes, $S_{\text{warp}} = \mathop{\cup}_{\ell=0}^{31} \{ \lfloor a_\ell / 32 \rfloor, \dots, \lfloor (a_\ell + \text{size} - 1) / 32 \rfloor \}$.
+For a byte range of length $w$ starting at $a$, count sectors from $\lfloor a/32 \rfloor$ through $\lfloor(a+w-1)/32\rfloor$ inclusive.
+Take the union across active lanes. The subtraction matters. A 16 B range starting at byte 16 ends at byte 31 and stays in sector 0.
+A range of the same length starting at byte 24 crosses into sector 1. This second example describes a byte range only. A single 16 B vector load requires a 16 B aligned address (section~\ref{ch02:vector}).
 Contiguous aligned warp loads set the ideal sector floor for Nsight Compute’s \texttt{sectors/request} metric (\xref{ch11:ncu}{Chapter 5}):
 
 \begin{tablewrap}
@@ -130,7 +143,7 @@ Contiguous aligned warp loads set the ideal sector floor for Nsight Compute’s 
 \begin{itemize}
 \item \textbf{Aligned contiguous \texttt{Float32} ($a_\ell = 4\ell$, 4 B):} bytes $0\dots 127 \to$ sectors $0\dots 3$ (4 sectors, 1 line), $\eta_{\text{sector}} = 128 / 128 = 100\%$.
 \item \textbf{Uniform broadcast \texttt{Float32} ($a_\ell = 64$, all 32 lanes read one scalar):} bytes $64\dots 67 \to$ sector $\lfloor 64/32 \rfloor = 2$ only (1 sector, 1 line, 4 distinct useful B $\div 32\text{ B} = 12.5\%$, served in 1 wavefront).
-\item \textbf{Misaligned 8 B \texttt{Float64} ($a_\ell = 4 + 8\ell$, 8 B):} bytes $4\dots 259 \to$ sectors $\lfloor 4/32 \rfloor = 0$ through $\lfloor 259/32 \rfloor = 8$ (9 sectors, 3 lines), $\eta_{\text{sector}} = 256 / (9 \times 32) = 88.9\%$.
+\item \textbf{Naturally aligned \texttt{Float64} at an 8 B offset ($a_\ell = 8 + 8\ell$):} bytes $8\dots 263$ touch sectors 0 through 8 (9 sectors, 3 lines). Each lane meets the 8 B alignment requirement, yet the warp uses only $256 / (9 \times 32) = 88.9\%$ of the requested sector bytes.
 \end{itemize}
 
 \subsection{Counting the stride effect by hand}\label{ch02:counting-the-stride-effect-by-hand}
@@ -153,8 +166,9 @@ For power-of-two strides $s$, sector efficiency follows $\eta_{\text{sector}}(s)
 \end{tabular}
 \end{tablewrap}
 
-At stride 4 (16 B spacing: $0, 16, 32, 48, \dots, 496\text{ B}$, last byte 499), pairs of lanes share sectors $(0,1) \to 0$ through $(30,31)$ at 480 and 496 B in sector 15, opening $32 \div 2 = 16$ sectors ($512\text{ B}$, $\eta_{\text{sector}} = 128 / 512 = 25\%$) across $\lfloor 496 / 128 \rfloor + 1 = 4$ cache lines.
-Doubling stride does not halve efficiency indefinitely: once stride reaches 8 (32 B spacing), every lane already occupies its own sector, clamping the warp at $32 \times 32\text{ B} = 1{,}024\text{ B}$ moved for 128 B used—a \textbf{12.5\% floor} (8x waste) for all strides $\ge 8$ (Figure~\ref{ch02-fig01}).
+At stride 4, lanes 0 and 1 read bytes 0 and 16. Lane 2 starts the next sector at byte 32.
+Sixteen such pairs fill the warp, so the request covers 16 sectors.
+At stride 8 each lane gets its own sector. Increasing the stride again spreads those 32 sectors over more lines, but the sector count has reached its limit for one naturally aligned FP32 load per lane (Figure~\ref{ch02-fig01}).
 
 \dualfigure{ch02-fig01}{32-lane sector efficiency across Strides 1 (\texttt{gX[tidx]}, 4 sectors, 1 line, 100\%), 2 (\texttt{gX[2 * tidx]}, 8 sectors, 2 lines, 50\%), and 32 (\texttt{gX[32 * tidx]}, 32 sectors, 32 lines, 12.5\%) for 4 B \texttt{Float32} loads. Lanes sharing the same highlight color land in the same 32 B sector.}
 
@@ -187,14 +201,14 @@ DRAM Throughput    : 77.8 % of peak (8 TB/s)
 
 Questions.
 (a) Explain, using addresses, why the load shows \texttt{sectors/request = 32}.
-(b) How many bytes does the kernel move, and how many bytes does it need?
+(b) How many sector bytes do the loads and stores request? How many bytes does the operation use?
 
-(c) If the read ran at 100 \% efficiency, what is the ideal time and the speedup?
-(d) What do you do if you cannot change the layout?
+(c) Assume every requested sector reaches HBM once and bandwidth stays fixed at 8 TB/s. How much time would perfectly packed reads save? Ignore the cost of changing the layout.
+
+(d) What can you do if the input must remain in NHWC layout?
 
 \begin{solution}
-\textbf{(a)} First fix the units.
-A sector is the smallest piece of memory that the GPU moves, and it is 32 B. A warp is a group of 32 threads, and a lane is one thread position inside a warp (0 to 31).
+\textbf{(a)} Compare the distance between adjacent pixels with the 32 B sector size.
 
 To count the sectors that one load touches, find the address that each lane reads.
 One pixel has 64 channels, and each float is 4 B. So one pixel takes 64 channels/pixel × 4 B/channel = 256 B/pixel.
@@ -214,93 +228,41 @@ The B300 measurement of this access pattern agrees.
 For a run of 262,144 pixels (1024 blocks of 256 threads), ncu reports 8,192 load requests and 262,144 load sectors, which is 32.0 sectors/request.
 It also reports 8,192 store requests and 32,768 store sectors, which is 4.0 sectors/request.
 
-Efficiency follows from the same numbers.
-One request moves 32 sectors/request × 32 B/sector = 1,024 B/request.
-It uses only 32 lanes/request × 4 B/lane = 128 B/request, so efficiency is 128 B ÷ 1,024 B = 12.5 \%.
+\textbf{(b)} Picture the first sector of a pixel as eight FP32 words.
+Only the first word contributes to the mask. By contrast, the output packs eight consecutive pixels into each sector.
 
-\textbf{Result: one load touches 32 sectors because each lane needs its own sector.
-Efficiency is 12.5 \%.}
+\begin{tablewrap}
+\begin{tabular}{lrrr}
+\toprule
+Operation & Sectors per warp & Requested & Useful \\
+\midrule
+Read channel 0 & 32 & 512 MiB & 64 MiB \\
+Write mask & 4 & 64 MiB & 64 MiB \\
+\midrule
+Total & 36 & 576 MiB & 128 MiB \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
 
-\textbf{(b)} Multiply requests, sectors, and 32 B to get the bytes moved.
-Count reads and writes separately, and then add them.
+For example, the reads request $524{,}288 \times 32 \times 32 = 536{,}870{,}912$ B.
+They use one eighth of those bytes. The stores use every requested byte.
 
-Reads: 524,288 requests × 32 sectors/request × 32 B/sector = 536,870,912 B (512 MiB).
+\textbf{(c)} At 8 TB/s the original 576 MiB would take $75.50$ µs.
+Packing channel 0 contiguously reduces reads to 64 MiB and leaves writes at 64 MiB.
+Together they take $16.78$ µs, saving $58.72$ µs in this model.
+The read traffic falls by a factor of eight. The whole operation speeds up by only $576/128 = 4.5$ because the writes remain.
 
-Writes: a store writes consecutive elements.
-So one warp writes 32 lanes × 4 B = 128 B, which is 4 sectors.
-That gives 524,288 requests × 4 sectors/request × 32 B/sector = 67,108,864 B (64 MiB).
+The logged 97 µs is longer than the peak-rate estimate.
+Dividing 576 MiB by 97 µs gives about 6.23 TB/s, close to the reported 77.8\% of peak.
+This agreement depends on the traffic assumption in the question. For a workload with reuse, check the profiler's DRAM byte counts separately.
 
-Total moved: 536,870,912 B + 67,108,864 B = 603,979,776 B.
+\textbf{(d)} Each sector belongs to one pixel. Reassigning pixels to lanes cannot put two channel-0 values in the same sector.
+If you control the producer, have it write the mask while it still holds channel 0 in a register.
+If another pass already reads all 64 channels, extract the mask in that pass.
+Both approaches preserve the NHWC tensor and remove a separate read of channel 0.
 
-Now count the bytes the kernel needs.
-Each pixel needs one float of channel 0, which is 4 B. Reads need 16,777,216 pixels × 4 B/pixel = 67,108,864 B (64 MiB), and writes are the same 64 MiB.
-
-Needed total: 67,108,864 B + 67,108,864 B = 134,217,728 B.
-
-Of the 536,870,912 B read, only 67,108,864 B are used.
-Each 32 B sector gives 1 useful float (4 B) and wastes 28 B. So 7/8 of the read bytes are waste, which is 1 − 4 B/32 B.
-
-Time is bytes divided by bandwidth.
-DRAM is the off-chip memory of the GPU, which is HBM here.
-
-The vendor peak of the B300 is 8 TB/s = 8 × $10^{12}$ B/s.
-So the time at peak is 603,979,776 B ÷ (8 × $10^{12}$ B/s) = 75.5 µs.
-
-This assumes that every L1/TEX sector reaches DRAM with no reuse.
-To see the real DRAM bytes, read the DRAM metrics in ncu.
-
-The log shows Duration 97 µs.
-The ratio is 75.5 µs ÷ 97 µs = 0.778, which is 77.8 \%, and this matches the DRAM line of the log.
-
-The same 77.8 \% is the share of the peak that the measured copy kernel reached: 6221.7 GB/s ÷ 8000 GB/s (8 TB/s).
-So the kernel does not lack bandwidth.
-It moves many bytes that nobody uses.
-
-\textbf{Result: the kernel moves 603,979,776 B and needs 134,217,728 B. The time at peak bandwidth is 75.5 µs.
-The logged 97 µs runs at 77.8 \% of that peak rate.}
-
-\textbf{(c)} At 100 \% read efficiency the kernel moves only the needed 134,217,728 B. At the same peak bandwidth, the time is 134,217,728 B ÷ (8 × $10^{12}$ B/s) = 16.78 µs.
-
-For a memory-bound kernel at fixed bandwidth, time is proportional to the bytes moved.
-So the speedup is the old bytes divided by the ideal bytes: 603,979,776 B ÷ 134,217,728 B = 4.5.
-
-The same ratio comes from 75.5 µs ÷ 16.78 µs.
-Reads alone give 536,870,912 B ÷ 67,108,864 B = 8.
-The writes are already contiguous, so the total gain falls to 4.5.
-
-At the measured copy rate of 6221.7 GB/s, the two times are 97.1 µs and 21.6 µs.
-Their ratio stays 4.5.
-
-\textbf{Result: the ideal time is 16.78 µs at peak bandwidth (21.6 µs at the measured copy rate).
-The speedup is 4.5.}
-
-\textbf{(d)} Even with a fixed layout, you can cut the waste.
-First see why a different thread arrangement does not help.
-The operation uses one channel per pixel, so the sectors of the other 63 channels are useless to it.
-
-All values in one sector belong to the same pixel and differ only in channel.
-Values of neighbor pixels are not in that sector.
-So loading a tile into SMEM (on-chip memory that one CTA shares) adds no useful values.
-
-The fix lies in the data.
-You have three options.
-
-(1) If the mask is used many times, convert the tensor once to NCHW. In NCHW (channel-major layout), the pixels of one channel sit next to each other.
-
-(2) Fuse the extraction into the kernel that creates the channels (fusion, \xref{ch10}{Chapter 10}).
-Fusion means one kernel does the work of 2 kernels.
-That kernel can also write channel 0 into its own contiguous array.
-
-(3) If another kernel needs all channels, share one read between them.
-One read then serves all 64 channels, and nothing is wasted.
-
-\textbf{Result: change the layout, or fuse the extraction with another kernel.}
-
-\textbf{Common wrong turn.} Some readers say, “Issue a 16 B 128-bit vector load and the problem goes away.” A 16 B load at \texttt{p * 64} reads channels 0 to 3 of pixel \texttt{p}, while the lane gap stays 256 B, so the sector count does not drop.
-The 16 B load simply pulls 12 B of unused channels 1..3 into registers while DRAM still transfers 32 sectors per warp; vectorizing (per-thread wide loads) and coalescing (packing a warp’s addresses into few sectors) are independent checks (section~\ref{ch02:vector}).
-
-Another wrong idea is that L2 will merge the requests.
-Channel 0 of neighbor pixels is 256 B apart, so no sector holds two of them, and the cache has nothing to reuse.
+\textbf{Common wrong turn.} A 16 B vector load reads channels 0 through 3 of one pixel. The next lane still starts 256 B away.
+The warp requests the same 32 sectors and now holds three unused values per lane.
 
 \end{solution}
 
@@ -308,18 +270,48 @@ Channel 0 of neighbor pixels is 256 B apart, so no sector holds two of them, and
 
 \subsection{A misaligned start: even a contiguous read wastes bandwidth}\label{ch02:a-misaligned-start-even-a-contiguous}
 
-Even a unit-stride warp read loses efficiency when its \textbf{base address is misaligned}: shifting start address 0 by 4 B (bytes 4 to 131) spans sectors $0\dots 4$ (5 sectors, 2 cache lines, $128 / (5 \times 32) = 80\%$ efficiency), whereas \texttt{base = 32 B} hits 4 sectors (100\% sector efficiency) split across 2 cache lines.
-In a 2D array of 33 floats/row, \texttt{cudaMalloc}’s 256 B alignment applies only to row 0: row $r$ starts at $a_r = 33 \times 4 r = 132 r\text{ B}$ with $132 r \bmod 32 = (4 r) \bmod 32$, so only $r \equiv 0 \pmod 8$ (e.g., row 8 at $1056 = 33 \cdot 32\text{ B}$) lands on a sector boundary.
-Row 1 spans $[132, 259]\text{ B}$ (sectors $\lfloor 132/32 \rfloor = 4$ to $\lfloor 259/32 \rfloor = 8$, 5 sectors) and row 2 spans $[264, 391]\text{ B}$ (sectors 8 to 12, 5 sectors), yielding sector counts $4, 5, 5, 5, 5, 5, 5, 5, 4$ across rows $0\dots 8$—dropping \textbf{7 of 8 rows} to 80\% efficiency.
+Slide a 128 B window along an array of floats. Starting at byte 4 costs one extra sector.
+Starting at byte 32 crosses the same cache-line boundary, yet costs no extra sector.
+The numbers in the diagram count FP32 words used in each sector. The second cache line begins at S4 (byte 128).
+
+\begin{tablewrap}
+\begin{tabular}{lrrrr|rr}
+\toprule
+Start & S0 & S1 & S2 & S3 & S4 & Sectors touched \\
+\midrule
+0 B  & 8 & 8 & 8 & 8 & 0 & 4 \\
+4 B  & 7 & 8 & 8 & 8 & 1 & 5 \\
+32 B & 0 & 8 & 8 & 8 & 8 & 4 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
+
+\begin{practice}{1}{Two warps share an edge}
+Two consecutive warps each load 32 consecutive FP32 values, one per lane. Count aligned 32 B sectors from byte 0. The first warp starts at byte 4 and the second at byte 132.
+How many sectors does each request touch? How many distinct sectors contain the 64 floats?
+\begin{solution}
+The first warp reads bytes 4 through 131 (sectors 0 through 4).
+The second reads bytes 132 through 259 (sectors 4 through 8).
+Each request touches five sectors. Together they touch nine distinct sectors.
+In sector 4 the first warp uses one word and the second uses the remaining seven.
+If a profiler reports sectors per request, the total for the two instructions is $5+5=10$ and the average is five. Counting the union of their addresses gives nine.
+A cache hit on that shared sector can save a fetch even though both requests count it.
+\end{solution}
+\end{practice}
+
+Now put 33 floats in each row. The first 32 floats of row $r$ start at byte $132r$, so their offset within a sector is $4r \bmod 32$.
+Row 1 starts 4 B into a sector, just like the middle row of the diagram.
+Row 8 starts at byte 1056, exactly on a sector boundary. The pattern repeats every eight rows. More generally, with an aligned base and a pitch of $p$ bytes, row $r$ starts at offset $rp\bmod a$ within an $a$-byte boundary. Alignment recurs every $a/\gcd(p,a)$ rows. Use $a=32$ for sectors and $a=16$ for 128-bit loads. A single load width must work even on the rows between aligned starts.
 
 \dualfigureunnumbered{c03-pitch-drift}{For 1,001 tightly packed FP32 pixels per row, follow the orange strips from row 1 to row 7. The first warp uses one more word of the fifth sector at each step. The nine-pixel tail still touches two sectors in every row.}
 
 \begin{callout}{Trap: pointers with an offset}
 Standard GPU allocations (PyTorch's caching allocator and the underlying CUDA Runtime \texttt{cudaMalloc}) align base addresses to at least 256 B (\href{https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html}{CUDA Best Practices Guide}), but slicing at \texttt{x[1:]} shifts the base by +4 B and inflates a 4-sector warp read to 5 sectors.
-For 2D arrays whose row width is not a multiple of 32 B, pad the row stride onto a 128 B boundary via \texttt{torch.empty((H, pitch\_elems))} + \texttt{as\_strided} (or via the CUDA Runtime C API \texttt{cudaMallocPitch}, which has no direct PyTorch/CuTe wrapper).
+For the full FP32 warp reads here, a pitch divisible by 32 B preserves sector alignment from row to row.
+A pitch divisible by 128 B also preserves the starting position within a cache line.
 \end{callout}
 
-\begin{practice}{2}{Why 7 of 8 rows are slow on a 1001-pixel-wide image, and how much padding fixes it}
+\begin{practice}{2}{How much padding does a 1,001-pixel row need?}
 \label{ch02:p02}
 An image service runs a filter on a grayscale float image of width \texttt{W = 1001} and 1001 rows.
 For each row, one warp reads 32 pixels at a time.
@@ -331,96 +323,64 @@ L1/TEX Global Load: sectors/request  avg 4.78   (W = 1001, tail requests include
 \end{lstlisting}
 
 Questions.
-(a) Show, row by row, how the average of 4.78 sectors/request comes out.
-(b) What is the efficiency?
+(a) Recover the reported average of 4.78 sectors per request. Count full warps and the last partial warp separately.
 
-(c) If you round the row pitch up to a multiple of 128 B, what is the pitch in B? By how many \% does memory grow?
+(b) What fraction of all requested sector bytes holds image data?
+
+(c) Find the smallest pitch that aligns every row to a sector. How much more storage would you need to align every row to a 128 B line instead? Would that save any sectors?
+
 (d) Write the indexing code that does the same with \texttt{cudaMallocPitch}.
 
 \begin{solution}
-\textbf{(a)} One warp reads 32 pixels from one row.
-That is 32 pixels/request × 4 B/pixel = 128 B. How many 32 B sectors these 128 B cover depends on where the row starts, so we start from the row start address.
+\textbf{(a)} Each row contains $31 \times 32 + 9 = 1{,}001$ pixels.
+The 31 full requests start 128 B apart, so they all have the same offset within a sector.
+The row pitch is $4{,}004 = 125 \times 32 + 4$ B. Thus row $r$ starts at offset $4r \bmod 32$.
 
-The pitch is the distance in B from the start of one row to the start of the next.
-Here it is 1,001 pixels/row × 4 B/pixel = 4,004 B/row.
-So row r starts at 4,004 B/row × r, and chunk k of that row starts at 4004 r + 128 k B.
+The tail starts $31 \times 128 = 3{,}968$ B into the row, at that same offset.
+Its nine floats occupy 36 B. Even at offset 0 they spill into a second sector.
+At the largest offset, 28 B, they end at byte $28+36-1=63$, the last byte of the second sector.
 
-128 k is a multiple of 32, so only the row start decides whether a chunk fits the sector grid.
-We have $4004 = 125 \times 32 + 4$, so the remainder of $4004 r$ divided by 32 is $4004 r \bmod 32 = (4 r) \bmod 32\text{ B}$.
+\begin{tablewrap}
+\begin{tabular}{lrrr}
+\toprule
+Row offset & 31 full requests & Tail & Sectors per row \\
+\midrule
+0 B & $31 \times 4$ & 2 & 126 \\
+4, 8, \ldots, 28 B & $31 \times 5$ & 2 & 157 \\
+\bottomrule
+\end{tabular}
+\end{tablewrap}
 
-Now go row by row.
-The offset inside the sector decides how many sectors the 128 B span touches.
+There are 125 complete groups of eight rows and one extra row.
+That last row, number 1,000, starts at offset 0. This gives 126 aligned rows and 875 shifted rows.
+\begin{formula}
+$\dfrac{126 \times 126 + 875 \times 157}{1{,}001 \times 32}
+= \dfrac{153{,}251}{32{,}032} \approx 4.784 \text{ sectors/request}$
+\end{formula}
 
-r = 0: the offset is 0 B. The 128 B fill exactly 4 sectors, so the count is 4 sectors.
+\textbf{(b)} Count the pixels once. The image contains $1{,}001^2 \times 4 = 4{,}008{,}004$ useful bytes.
+The requests cover $153{,}251 \times 32 = 4{,}904{,}032$ sector bytes.
+The ratio is \textbf{81.73\%}.
+Using 128 useful bytes for every request would credit the tail with 23 pixels that it never reads.
 
-r = 1: the offset is 4 B, and the span is [4004, 4131] B. The first sector is ⌊4,004 B ÷ 32 B/sector⌋ = 125, and the last is ⌊4131 ÷ 32⌋ = 129.
-So 129 − 125 + 1 = 5 sectors.
+\textbf{(c)} The next sector boundary is $126 \times 32 = 4{,}032$ B, just 28 B of padding per row.
+The next line boundary is $32 \times 128 = 4{,}096$ B, or 92 B of padding per row.
+That is 2.30\% more storage than the packed image and $64 \times 1{,}001 = 64{,}064$ B more than sector alignment alone.
 
-r = 2 to 7: the offsets are 8, 12, …, 28 B. The 128 B span is as long as 4 sectors, so any shift off the sector grid touches the end of one extra sector.
-Each of these rows needs 4 + 1 = 5 sectors, so any non-zero offset gives 5.
+Both pitches give 126 sectors per row. Full requests use every word, but the tail still uses only 36 of its 64 B.
+The resulting efficiency is $4{,}004 / 4{,}032$, or \textbf{99.31\%}, for either pitch.
+The extra 64 B of line padding never enter the requests.
 
-r = 8: the offset is 4 × 8 = 32 B, which is 0 B on the grid.
-So this row needs 4 sectors again.
-The pattern 4, 5, 5, 5, 5, 5, 5, 5 repeats every 8 rows.
-
-The average over one period is (4 + 7 × 5) / 8 = 4.875 sectors/request.
-This average counts only the full 32-pixel requests, and the tail request comes next.
-
-The tail request at the end of a row has 9 lanes and 2 sectors.
-With it, the period average is (31 × 4.875 + 2) sectors ÷ 32 requests ≈ 4.785 sectors/request.
-Over all 1001 rows the exact total is 31 × 4,879 + 2 × 1001 = 153,251 sectors for 32 × 1001 = 32,032 requests, which is 4.784 sectors/request.
-The log uses 4.78.
-
-Check the tail.
-A row of 1001 pixels splits into 31 full requests (31 × 32 = 992 pixels) and one tail request of 9 pixels.
-The tail starts 31 × 128 B = 3,968 B after the row start, which is on the same sector grid.
-
-The 9 pixels are 9 × 4 B = 36 B. With the smallest row offset (0 B) the span is [0, 35] B, which touches sectors 0 and 1.
-
-With the largest offset (28 B) the span is [28, 63] B, which still ends before the 64 B mark.
-So the 9-pixel tail request always takes 2 sectors.
-
-The W = 1000 image has rows of 1000 × 4 B = 4000 B = 125 × 32 B. So every row starts on a 32 B boundary.
-Its tail has 8 pixels (1000 − 992), which is 32 B and 1 sector.
-
-So one row costs (31 × 4 + 1) sectors ÷ 32 requests = 125 sectors ÷ 32 requests ≈ 3.906 sectors/request.
-
-\textbf{Result: in each group of 8 rows, row 0 uses 4 sectors and the other 7 rows use 5 sectors.
-The average is 4.875 sectors/request.
-Including the tail requests, the average is 4.78 sectors/request.}
-
-\textbf{(b)} Efficiency is the used bytes divided by the moved bytes.
-One request uses 32 pixels/request × 4 B/pixel = 128 B/request.
-
-On average, a request moves 4.784 sectors/request × 32 B/sector = 153.1 B/request.
-So efficiency = 128 B ÷ 153.1 B = 0.836, which is 83.6 \%.
-
-Per row, row 0 has 100 \% (128 B ÷ 128 B), and the other 7 rows have 80 \% (128 B ÷ 160 B).
-Each group of 8 rows therefore has 2 efficiency values.
-
-\textbf{Result: efficiency is 83.6 \%.}
-
-\textbf{(c)} A cache line is a 128 B unit that caches move, and it holds four 32 B sectors.
-To start every row on a line boundary, round the pitch up to a multiple of 128 B.
-
-We have 4004 B ÷ 128 B = 31.28, and rounding up gives 32.
-So the pitch is 32 × 128 B = 4096 B.
-
-After padding, every row starts on a 128 B boundary.
-Each chunk then covers exactly 4 sectors, and efficiency is 128 B ÷ (4 × 32 B) = 100 \%.
-
-Memory grows by 4096 B ÷ 4004 B − 1 = 0.02298, which is 2.30 \%.
-Each row gets 4096 − 4004 = 92 extra B, so 1001 rows need 92 B/row × 1001 rows = 92,092 B, about 89.9 KiB.
-
-The same method gives 3.906 for W = 1000.
-A row is 4000 B = 125 × 32 B, so every row starts on a 32 B boundary.
-Each of the 31 full requests covers 4 sectors, and the 8-pixel tail covers 1 sector, so the average is (31 × 4 + 1) ÷ 32 = 3.906.
-The B300 measurement gives 97,125 sectors ÷ 24,864 requests = 3.906.
-
-\textbf{Result: the pitch is 4096 B, memory grows 2.30 \%, and efficiency after padding is 100 \%.}
+\textbf{Cross-check.} Remove one pixel from the original packed row.
+At width 1,000 the pitch is exactly 125 sectors and the eight remaining pixels fill one sector.
+The average drops to $125/32 = 3.90625$ sectors per request, matching the B300 count of $97{,}125/24{,}864$.
+An average below four is possible because the last request has only eight active lanes.
 
 \textbf{(d)} \texttt{cudaMallocPitch} rounds the pitch up to the alignment unit of the device, so you do not compute the pitch yourself.
-On the host, \texttt{cudaMallocPitch(\&d\_img, \&pitch, W * 4, H)} returns \texttt{pitch} in \emph{bytes}, so row $r$, column $c$ starts $r \times \text{pitch}$ bytes after the base—which equals \texttt{pitch\_elems = pitch\_bytes // 4} FP32 elements per row when wrapped as a 2D strided tensor for CuTe Python (verified on B300 in \texttt{labs/ch02\_cute\_dsl\_b300.py}):
+On the host, \texttt{cudaMallocPitch(\&d\_img, \&pitch, W * 4, H)} returns the pitch in bytes.
+Pixel $(r,c)$ lies at byte offset $r \times \text{pitch} + 4c$.
+For an FP32 tensor, divide the returned pitch by four to get the row stride in elements.
+The following example uses a returned pitch of 4,096 B.
 
 \begin{lstlisting}[language=Python,title={filt\_pitched.py · CuTe Python on a pitched 2D buffer (labs/ch02\_cute\_dsl\_b300.py)}]
 @cute.kernel
@@ -449,7 +409,7 @@ pitch_elems = pitch_bytes // 4
 img_pitched = torch.as_strided(backing, size=(H, W), stride=(pitch_elems, 1))
 \end{lstlisting}
 
-\textbf{Result: convert \texttt{pitch\_bytes} to element stride \texttt{pitch\_bytes // sizeof(dtype)} (or skip \texttt{pitch} bytes via \texttt{char*} in C++) so row $r$ lands on its aligned 4,096 B boundary.}
+\textbf{Result.} Use the pitch returned by the allocator. For a pitch of 4,096 B, the first pixel of row 1 is element 1,024 and the last is element 2,024.
 
 \textbf{Common wrong turn.} Passing \texttt{pitch\_bytes} directly as an FP32 element stride (or writing \texttt{(float*)img + r * pitch} in C++) moves $4\times$ too far and reads out of bounds.
 
@@ -769,8 +729,11 @@ off = 1 & \textbf{31} & 33 & 41 & 39 & 44 & 38 & 32 & 48 \\
 \end{tabular}
 \end{tablewrap}
 
-At \texttt{off = 4}, lanes $0\dots 3$ add lanes $4\dots 7$ ($3+5=8$, $1+9=10$, $4+2=6$, $1+6=7$) while out-of-range lanes $4\dots 7$ double ($10, 18, 4, 12$); at \texttt{off = 2}, lane 0 adds lane 2’s $4+2=6$ to its $3+5=8$ for 14 (while lanes 6–7 double to 8 and 24); and at \texttt{off = 1}, lane 0 adds lane 1’s 17 to reach $14 + 17 = 31$ in $\log_2(8) = 3$ steps ($3 \to 8 \to 14 \to 31$).
-Only \textbf{lane 0} holds the exact sum: higher lanes double out-of-range partial sums (e.g., 33 and 41 above; on inputs $1\dots 32$, lane 31 reaches $32 \times 2^{5} = 1024$ instead of 528).
+Trace the last addition backward. Lane 0 receives 17 from lane 1 and adds it to 14.
+The 14 came from lanes 0, 2, 4 and 6, and the 17 from lanes 1, 3, 5 and 7. The two sets are disjoint and cover all eight inputs.
+
+Only lane 0 is guaranteed to hold the reduction. With shuffle width eight, lane 7 has no higher partner at any step. It reads itself three times, so its 6 becomes 48.
+The same effect takes lane 31 from 32 to $32\times2^5=1024$ on input $1,\ldots,32$, while lane 0 holds 528.
 
 \dualfigureunnumbered{ch02-shfl-reduce}{Register-to-register \texttt{arch.shuffle\_sync\_down(v, off)} reduction of 8 lanes \texttt{[3, 1, 4, 1, 5, 9, 2, 6]} across offsets 4, 2, and 1: diagonal arrows show partner reads at each step as lane 0 accumulates \texttt{3 -> 8 -> 14 -> 31}, while lanes 1..7 hold overlapping partial sums.}
 
@@ -1856,7 +1819,8 @@ Inside an SM, \texttt{arch.shuffle\_sync\_*} collectives replace SMEM barriers f
 
 \label{ch02:bridge}
 \begin{callout}{Bridge to the next chapter}
-Part II opens in \xref{ch03:pipeline}{Chapter 4} by dropping beneath \texttt{@cute.kernel} to the multi-stage compilation pipeline (\texttt{Python -> MLIR -> NVVM -> PTX -> SM103 SASS})—inspecting emitted \texttt{LDG.E.128}, \texttt{SHFL}, \texttt{cp.async}, \texttt{mbarrier} byte-parity signals, and generic vs.\ asynchronous memory proxies (\xref{ch03:proxy}{Chapter 4, section 8})—followed by systematic \texttt{nsys}, \texttt{ncu}, \texttt{compute-sanitizer}, and bitwise-determinism triage in \xref{ch11:measure}{Chapter 5}.
+A layout tells us which addresses a warp visits. To find out whether the compiler combined four scalar loads into one \texttt{LDG.E.128}, follow the kernel from Python through MLIR, NVVM and PTX to SM103 SASS in \xref{ch03:pipeline}{Chapter 4}.
+For an asynchronous copy, also check \xref{ch03:proxy}{when the destination becomes visible}. \xref{ch11:measure}{Chapter 5} compares these predictions with timing and profiler data.
 \end{callout}
 
 \section{Further reading}\label{ch02:further}
