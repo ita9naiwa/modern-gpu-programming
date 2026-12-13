@@ -5,7 +5,7 @@
 \emph{Avoiding bank conflicts with padding, XOR swizzles, and TMA layouts}
 
 \begin{chapterlead}
-Write a $32\times32$ FP32 tile into shared memory by rows and read it back by columns. Each warp still reads 32 words, but one column can take 32 service passes.
+A warp loads 32 consecutive FP32 words from an aligned row. That takes four 32 B sectors in global memory. Now store the rows of a $32\times32$ tile side by side in shared memory and have a warp read a column. It still needs 32 words, but the read can take 32 service passes.
 We will trace the bank of each word, see why adding one column helps, and find where that remedy breaks down for wider accesses. An XOR swizzle changes the bank mapping while keeping the tile the same size.
 \end{chapterlead}
 
@@ -29,6 +29,8 @@ All CuTe Python kernels (and preserved CUDA/PTX microbenchmarks) were compiled a
 
 In hardware (compute capability 5.x and later, CUDA C++ Best Practices Guide), shared memory (\texttt{smem}) is partitioned into 32 independent on-chip SRAM \textbf{banks}, each delivering one 32-bit (4 B) word per clock cycle, with consecutive 4 B words assigned to consecutive banks.
 When the 32 lanes (0 to 31) of a warp issue \texttt{data[tid * stride]} simultaneously, bank throughput peaks at 32 words/cycle if every lane addresses a distinct bank, whereas multiple lanes targeting distinct words in the same bank serialize across cycles.
+
+The same element offset answers two different questions. In \xref{ch02:transactions}{global memory}, dividing the byte address by 32 and rounding down gives the sector. In shared memory, divide by 4 to find the word, then take the remainder modulo 32 to find its bank. For a $32\times32$ FP32 tile stored by rows starting at word 0, words 0 and 32 lie in different rows of the tile but both use bank 0.
 
 Because lane $t$ accesses word $t \cdot \text{stride}$ in bank $(t \cdot \text{stride}) \bmod 32$, as $t$ runs from 0 to 31, $t s \bmod 32$ hits exactly $32 / \gcd(s, 32)$ distinct banks, each $\gcd(s, 32)$ times.
 The \textbf{conflict degree} ($N$-way) is therefore $N = \gcd(\text{stride}, 32)$: odd strides satisfy $\gcd(s, 32) = 1$ (conflict-free), whereas even strides always conflict.
@@ -1425,7 +1427,7 @@ What is the conflict degree?
 
 \begin{solution}
 \textbf{(a)} Goal: find the average wavefronts per request, the excess wavefronts, and the wasted share.
-Why: the excess shows how much time the layout costs (section~\ref{ch06:conflict-cost}).
+A wavefront is one service pass through the banks. The counter measures the extra passes the layout requires (section~\ref{ch06:conflict-cost}). To find their cost in time, compare kernel durations as in \xref{ch11:measure}{Chapter 5}.
 
 The ideal count is one wavefront for each request.
 The request count is not in the excerpt, so get it from the ideal count: ideal = actual − excess = 16,902,669 − 16,378,381 = \textbf{524,288}.
@@ -1436,8 +1438,8 @@ A column read of a 32-bank tile with a 32-word stride is 32-way, which is the 32
 
 Excess wavefronts = \textbf{16,378,381}, and the wasted share = 16,378,381 ÷ 16,902,669 = \textbf{96.9\%}.
 
-Check with a second method: each request has 32 wavefronts, and 31 of them are extra.
-Then 31 ÷ 32 = 0.969, which is 96.9\%, so the two methods agree.
+For comparison, the idealized bank mapping predicts 32 passes per column, of which 31 are extra.
+The predicted fraction $31/32$ and the measured fraction both round to $96.9\%$. The measured average of 32.24 is a ratio of counters across the kernel. A single 32-lane column access still has a conflict degree of 32.
 
 \textbf{(b)} Goal: find the strides of 64 or less that give a conflict degree of 8.
 Why: the rule from section~\ref{ch06:intuition} turns each stride into one number, so a short calculation can test every stride.
