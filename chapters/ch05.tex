@@ -5,8 +5,9 @@
 \emph{Timing kernels with Nsight, tracing memory errors, and testing determinism}
 
 \begin{chapterlead}
-Part I derived Roofline, occupancy, and sector-coalescing bounds analytically, and Chapter 4 inspected lowered MLIR, PTX, and SM103 SASS; this chapter closes Part II by verifying CuTe Python kernels on B300 through trustworthy stream-event timing, timeline traces, single-kernel \texttt{ncu} counter diagnosis, \texttt{compute-sanitizer} fault checks, and bitwise reproducibility.
-The core discipline is fixed: state one hypothesis, collect the minimum counters, change one variable, and re-measure without the profiler attached.
+Suppose the SASS shows the load you expected, but the application still runs slowly.
+First locate the time on a stream timeline. Then choose a counter that can distinguish two explanations for the delay.
+The B300 examples change one variable at a time and measure again with the profiler detached. They also check for memory errors and changes in numerical results.
 \end{chapterlead}
 
 \begin{objectives}
@@ -25,8 +26,9 @@ The triage thresholds here—40\% and 60\% SM/DRAM throughput, 4.5 sectors per r
 Section~\ref{ch11:tools} and section~\ref{ch11:b300} profile CuTe Python coalescing, strided AoS-vs.-SoA, and tree-reduction kernels (\texttt{labs/ch11\_cute\_python\_b300.py}) on B300 alongside \texttt{ncu} and \texttt{compute-sanitizer} captures.
 \end{callout}
 
-\begin{callout}{Earlier chapters this chapter uses}
-Prerequisites come strictly from Chapters 1–4: Roofline, occupancy (\xref{ch01:occupancy}{Chapter 1, section 4}), and warp stalls (\xref{ch01:pitfalls}{Chapter 1, section 8}); \texttt{cute.Layout} strides (\xref{ch05}{Chapter 2}); 32 B sectors, coalescing (\xref{ch02:transactions}{Chapter 3, section 2}), \texttt{cute.arch.sync\_threads()}, and \texttt{cute.arch.atomic\_add}; and MLIR/PTX/SASS inspection with \texttt{CUTE\_DSL\_LINEINFO=1} (\xref{ch03:sass}{Chapter 4, section 3}).
+\begin{callout}{From an instruction to a measurement}
+Suppose 32 lanes each load one FP32 value from consecutive locations. The \xref{ch05}{layout} gives a stride of one element. If the first address is a multiple of 32 B, the warp covers $32\times4=128$ B in \xref{ch02:transactions}{four sectors}. Starting one float later shifts the last word into a fifth sector.
+Use \texttt{CUTE\_DSL\_LINEINFO=1} to find the \xref{ch03:sass}{SASS instruction} for that line. If its sector count agrees with your prediction, check how many warps are \xref{ch01:occupancy}{resident} and how many can issue their next instruction. A warp waiting for data still counts toward occupancy. That distinction matters when interpreting \xref{ch01:pitfalls}{utilization}.
 Later chapters apply this triage loop directly to shared-memory swizzling (\xref{ch06}{Chapter 6}), the GEMM ladder (\xref{ch04}{Chapter 7}), kernel fusion and CUDA Graphs (\xref{ch10}{Chapter 10}), and multi-GPU collectives (\xref{ch12}{Chapter 14}).
 \end{callout}
 
@@ -96,7 +98,8 @@ Three details in \texttt{bench} prevent systematic error:
 
 For A/B comparisons, exclude warm-up, match input shapes, interleave A–B–A to expose thermal clock drift or background load, and report median, p90, p95 (90\% and 95\% quantiles), and trial count.
 If A has median 1.00 ms (p90 1.04 ms, 4\% spread) and B has median 0.99 ms (p90 1.05 ms), the 1\% median delta sits inside A’s 4\% spread.
-Likewise, if re-running A after B shifts from 1.00 ms to 1.02 ms (2\% baseline drift, or a throughput drift from 70.0 to 71.0 TFLOP/s within a 1.0 TFLOP/s thermal swing), a 2\% shift sits at the noise floor—report “no detectable difference” unless more interleaved runs and a resampled bootstrap confidence interval separate the medians (Quick Drill~\ref{ch11:p01}).
+The p90 describes slow individual runs. It gives no confidence interval for the median difference. Even a small difference can be reproducible across many paired trials. The two summaries alone establish neither a speedup nor equal performance.
+If repeating A after B shifts its median from 1.00 to 1.02 ms, the baseline itself drifted by 2\%. A change from 70.0 to 71.0 TFLOP/s could likewise reflect a 1.0 TFLOP/s thermal swing. Repeat interleaved blocks and estimate uncertainty in the difference, for example by bootstrapping independent pairs of runs (Quick Drill~\ref{ch11:p01}).
 
 \dualfigureunnumbered{c05-timing-spread}{Across three sets of 20 timings, B has a 2\% lower median than A. The change matches the baseline drift and falls within the 4\% timing spread.}
 
@@ -170,16 +173,16 @@ The second value is the spread of row A, which is 4.0\%, so the noise floor is 4
 
 The effect of 2.0\% is below the noise floor of 4.0\%.
 The two ranges also overlap, since B reaches 1.03 ms and A falls to 0.99 ms.
-The verdict is not distinguishable, so do not write that B is faster.
+The change fails this conservative screening rule. Overlapping individual timings do not establish that the medians are equal.
 
 \textbf{(d)} As a conservative review rule, the effect must be larger than the noise floor of 4.0\% before it counts as an improvement.
 
 Requiring $(1.00 - t_{\text{med},B}) / 1.00 > 0.04$ gives $t_{\text{med},B} < t_{\text{med},A}(1 - \text{noise})$, so the B median must be below $1.00 \times (1 - 0.04) = 0.96\text{ ms}$.
 
 As a test, scale B to 0.9 times its median: 0.98 ms × 0.9 = 0.882 ms.
-Then the effect is (1.00 − 0.882) ÷ 1.00 = 11.8\%, and the verdict is an improvement.
+Then the effect is $(1.00-0.882)/1.00=11.8\%$, large enough to pass this screen. Confirm it on fresh interleaved runs.
 
-Result: the B median must be under 0.96 ms before this log can support an improvement claim.
+The 0.96 ms cutoff belongs to this review rule. It is not a statistical significance threshold.
 
 \textbf{(e)} The comment must tell the author what to do next.
 Each action below fixes one problem found above.
@@ -311,8 +314,8 @@ If a unit runs for 500 of 1000 elapsed cycles at 80\% peak while active, the act
 Because these two-metric heuristics omit L1/L2 saturation, tiny grids, and host gaps, always inspect \texttt{nsys} timelines and overall \texttt{Memory Throughput} next.
 Reading pairs as $(\text{SM}, \text{DRAM})$: $(12\%, 87\%)$ and $(75\%, 80\%)$ are memory-bound ($\text{DRAM} \ge 60\%$ and $\text{DRAM} > \text{SM}$), $(85\%, 30\%)$ is compute-bound, $(18\%, 22\%)$ is latency-bound, and $(50\%, 50\%)$ is balanced.
 
-Always interpret both numbers together: high DRAM with low SM—such as $(8\%, 91\%)$—means HBM bandwidth is saturated and SMs legitimately wait on data, not that math units are misconfigured; high SM means execution pipes are saturated; and low DRAM alongside low SM means neither data delivery nor execution is saturated because launch gaps, barrier/dependency stalls, or low occupancy starve instruction issue.
-For kernel B at $(35\%, 30\%, 900\text{ µs})$, inspect warp stall reasons and occupancy next.
+Use the pair to choose the next question. At $(8\%,91\%)$, how much of the requested data does the kernel use?
+At $(35\%,30\%,900\text{ µs})$, kernel B runs long enough to look for dependencies, barriers and too few eligible warps. For a 3.2 µs kernel like C, first look for gaps between launches on the timeline. The two percentages alone cannot distinguish those causes.
 
 \dualfigureunnumbered{c05-triage}{Both A and D have high DRAM throughput. For 32 lanes loading 4 B each, A requests four sectors. D requests sixteen sectors for the same useful bytes.}
 
@@ -322,12 +325,23 @@ D (20\%, 78\%) is memory-bound with poor coalescing, and E (88\%, 25\%) is compu
 
 \subsection{For memory: check coalescing first}\label{ch11:for-memory-check-coalescing-first}
 
-For a memory-bound kernel, check whether HBM traffic carries useful bytes via \emph{sectors per request}—the count of 32 B memory sectors touched by one warp load instruction.
+\begin{practice}{1}{Which load would you change first?}
+A and D each load one distinct FP32 value per lane of a full warp. A requests four sectors and D requests sixteen.
+If each kernel issues 1,024 such loads, how many sector bytes could perfect packing save? Can you predict the change in HBM traffic from these counts?
+\begin{solution}
+Each warp uses $32\times4=128$ B. One sector is 32 B, so A requests $4\times32=128$ B and D requests $16\times32=512$ B.
+Packing D's values saves $(512-128)\times 1{,}024 = 393{,}216$ sector bytes (384 KiB).
+If adjacent warps reuse sectors in cache, the reduction in HBM traffic can be smaller. Check DRAM bytes separately.
+\end{solution}
+\end{practice}
+
+To interpret \emph{sectors per request}, first establish the access width, the number of active lanes and the starting alignment.
+Assume a sector-aligned base below.
 Contiguous 4 B floats span $32 \times 4\text{ B} = 128\text{ B}$ across 4 ideal 32 B sectors; for \texttt{gA[tidx * stride]} (\texttt{tidx = cute.arch.thread\_idx()[0]}), lane $t$ accesses byte $\text{addr}(t) = 4 t \cdot \text{stride}$ in sector $\text{sector}(t) = \lfloor \text{addr}(t) / 32 \rfloor$ (efficiency $\eta_{\text{sector}} = S_{\min} / S_{\text{touched}}$), touching 4, 8, 12, 16, and 32 sectors at strides 1, 2, 3, 4, and 32:
 
 \dualfigure{ch11-fig03}{\texttt{ncu MemoryWorkloadAnalysis} sectors per request for 4 B CuTe Python loads against the 4.5 triage cutoff: SoA stride 1 (\texttt{gPx[i]}) touches 4 sectors (128 B moved, 100\% efficiency), AoS stride 3 (\texttt{gP[i, 0]}) touches 12 sectors (384 B moved, 33.3\%), and column stride 32 (\texttt{gA[tidx, c]}) touches 32 sectors (1,024 B moved, 12.5\%).}
 
-High sectors per request means each warp instruction pulls excess 32 B sectors rather than issuing extra instructions, saturating HBM early (Practice~\ref{ch11:p03}):
+A high sector count means that a single warp instruction touches many 32 B regions. A wider load can do that even with perfect packing. For the scalar loads below, compare the count with four and check how much traffic reaches HBM (Practice~\ref{ch11:p03}).
 
 \begin{itemize}
 \item \textbf{Stride 1:} bytes $0, 4, \dots, 124$ hit sectors 0–3 (\textbf{4} sectors, 128 B used / 128 B fetched = 100\%).
@@ -620,9 +634,14 @@ Follow three operational rules (implemented in \texttt{labs/ch11\_ncu\_profile\_
 
 \section{Numerical Verification: Define What “Correct” Means}\label{ch11:numerics}
 
-Because FP32 evaluates \texttt{(1e8 + 1) - 1e8} to 0 rather than 1, lock down the numerical contract before tuning: compare against a trusted \texttt{float64} reference across every supported shape, dtype, layout, option, in-place input mutation, side output (such as logsumexp, LSE), and gradient, backed by hand-derived edge cases so the reference cannot mirror an indexing bug.
-Check maximum absolute error, relative L2 error $\|y - y_{\text{ref}}\|_2 / \|y_{\text{ref}}\|_2$, and exact NaN/Inf locations.
-Pair relative tolerance (\texttt{rtol}) with absolute tolerance (\texttt{atol}) for near-zero references via \texttt{torch.testing.assert\_close(out, ref, rtol=…, atol=…)} ($|y - y_{\text{ref}}| \le \text{atol} + \text{rtol} \cdot |y_{\text{ref}}|$), and test tail tiles, sizes 0 and 1, ragged batches, large offsets, extreme magnitudes, and empty masks.
+In FP32, \texttt{(1e8 + 1) - 1e8} gives 0. Decide how much error the operation permits before tuning it.
+Use a trusted \texttt{float64} reference and check a small case by hand to catch shared indexing errors. Include every supported shape, dtype, layout and option, along with input mutations, side outputs such as logsumexp (LSE), and gradients.
+
+Record maximum absolute error and compare the locations of NaNs and signed infinities.
+Report $\|y-y_{\text{ref}}\|_2/\|y_{\text{ref}}\|_2$ only for a nonzero reference norm. At zero, use absolute error.
+For finite elements, \texttt{torch.testing.assert\_close} allows an error of $\text{atol}+\text{rtol}\cdot |y_{\text{ref}}|$.
+For example, an error of 0.012 with \texttt{atol = 0.002} leaves 0.010 to cover. At \texttt{rtol = 0.02}, the reference magnitude must reach $0.010/0.02=0.5$.
+Include tail tiles, sizes 0 and 1, ragged batches, large offsets, extreme magnitudes and empty masks.
 
 \dualfigureunnumbered{c05-tolerance}{With atol = 0.002 and rtol = 0.02, an absolute error of 0.012 passes at a reference magnitude of 0.5 or higher. At zero only atol contributes.}
 
@@ -1578,7 +1597,9 @@ Keep three numerical baselines at hand:
 \end{itemize}
 
 \begin{callout}{Bridge to the next chapter}
-With \texttt{Event} timing, \texttt{ncu} sector/stall triage, \texttt{compute-sanitizer}, and deterministic reductions in place, Part III moves on-chip: \xref{ch06}{Chapter 6} eliminates shared-memory bank conflicts with \texttt{cute.make\_swizzle(B, M, S)}, and \xref{ch04}{Chapter 7} climbs the full CuTe Python GEMM optimization ladder from naive SIMT to B300 \texttt{tcgen05} Tensor Cores—measuring every rung with this chapter’s discipline, which later scales to multi-GPU collectives in \xref{ch12}{Chapter 14} and the full-book capstones in \xref{ch12:capstone}{Chapter 17, section 12}.
+A warp can load a row of 32 FP32 values from global memory in four sectors. Suppose it writes that row into a shared tile. Why might a later read down a column take 32 passes?
+\xref{ch06}{Chapter 6} traces the second access through the banks. \xref{ch04}{Chapter 7} measures the effect of changing that layout in GEMM.
+The same distinction between a local counter and elapsed time matters for \xref{ch12}{collectives in Chapter 14} and the \xref{ch12:capstone}{capstone problems in Chapter 17}.
 \end{callout}
 
 \section{Further reading}\label{ch11:further}
