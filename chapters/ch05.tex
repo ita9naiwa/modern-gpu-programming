@@ -5,8 +5,9 @@
 \emph{Timing kernels with Nsight, tracing memory errors, and testing determinism}
 
 \begin{chapterlead}
-Part I derived Roofline, occupancy, and sector-coalescing bounds analytically, and Chapter 4 inspected lowered MLIR, PTX, and SM103 SASS; this chapter closes Part II by verifying CuTe Python kernels on B300 through trustworthy stream-event timing, timeline traces, single-kernel \texttt{ncu} counter diagnosis, \texttt{compute-sanitizer} fault checks, and bitwise reproducibility.
-The core discipline is fixed: state one hypothesis, collect the minimum counters, change one variable, and re-measure without the profiler attached.
+Suppose the SASS shows the load you expected, but the application still runs slowly.
+First locate the time on a stream timeline. Then choose a counter that can distinguish two explanations for the delay.
+The B300 examples change one variable at a time and measure again with the profiler detached. They also check for memory errors and changes in numerical results.
 \end{chapterlead}
 
 \begin{objectives}
@@ -311,8 +312,8 @@ If a unit runs for 500 of 1000 elapsed cycles at 80\% peak while active, the act
 Because these two-metric heuristics omit L1/L2 saturation, tiny grids, and host gaps, always inspect \texttt{nsys} timelines and overall \texttt{Memory Throughput} next.
 Reading pairs as $(\text{SM}, \text{DRAM})$: $(12\%, 87\%)$ and $(75\%, 80\%)$ are memory-bound ($\text{DRAM} \ge 60\%$ and $\text{DRAM} > \text{SM}$), $(85\%, 30\%)$ is compute-bound, $(18\%, 22\%)$ is latency-bound, and $(50\%, 50\%)$ is balanced.
 
-Always interpret both numbers together: high DRAM with low SM—such as $(8\%, 91\%)$—means HBM bandwidth is saturated and SMs legitimately wait on data, not that math units are misconfigured; high SM means execution pipes are saturated; and low DRAM alongside low SM means neither data delivery nor execution is saturated because launch gaps, barrier/dependency stalls, or low occupancy starve instruction issue.
-For kernel B at $(35\%, 30\%, 900\text{ µs})$, inspect warp stall reasons and occupancy next.
+Use the pair to choose the next question. At $(8\%,91\%)$, how much of the requested data does the kernel use?
+At $(35\%,30\%,900\text{ µs})$, kernel B runs long enough to look for dependencies, barriers and too few eligible warps. For a 3.2 µs kernel like C, first look for gaps between launches on the timeline. The two percentages alone cannot distinguish those causes.
 
 \dualfigureunnumbered{c05-triage}{Both A and D have high DRAM throughput. For 32 lanes loading 4 B each, A requests four sectors. D requests sixteen sectors for the same useful bytes.}
 
@@ -322,7 +323,18 @@ D (20\%, 78\%) is memory-bound with poor coalescing, and E (88\%, 25\%) is compu
 
 \subsection{For memory: check coalescing first}\label{ch11:for-memory-check-coalescing-first}
 
-For a memory-bound kernel, check whether HBM traffic carries useful bytes via \emph{sectors per request}—the count of 32 B memory sectors touched by one warp load instruction.
+\begin{practice}{1}{Which load would you change first?}
+A and D each load one distinct FP32 value per lane of a full warp. A requests four sectors and D requests sixteen.
+If each kernel issues 1,024 such loads, how many sector bytes could perfect packing save? Can you predict the change in HBM traffic from these counts?
+\begin{solution}
+Each warp uses 128 B. A already requests exactly that much. D requests $16 \times 32 = 512$ B.
+Packing D's values saves $(512-128)\times 1{,}024 = 393{,}216$ sector bytes (384 KiB).
+If adjacent warps reuse sectors in cache, the reduction in HBM traffic can be smaller. Check DRAM bytes separately.
+\end{solution}
+\end{practice}
+
+To interpret \emph{sectors per request}, first establish the access width, the number of active lanes and the starting alignment.
+Assume a sector-aligned base below.
 Contiguous 4 B floats span $32 \times 4\text{ B} = 128\text{ B}$ across 4 ideal 32 B sectors; for \texttt{gA[tidx * stride]} (\texttt{tidx = cute.arch.thread\_idx()[0]}), lane $t$ accesses byte $\text{addr}(t) = 4 t \cdot \text{stride}$ in sector $\text{sector}(t) = \lfloor \text{addr}(t) / 32 \rfloor$ (efficiency $\eta_{\text{sector}} = S_{\min} / S_{\text{touched}}$), touching 4, 8, 12, 16, and 32 sectors at strides 1, 2, 3, 4, and 32:
 
 \dualfigure{ch11-fig03}{\texttt{ncu MemoryWorkloadAnalysis} sectors per request for 4 B CuTe Python loads against the 4.5 triage cutoff: SoA stride 1 (\texttt{gPx[i]}) touches 4 sectors (128 B moved, 100\% efficiency), AoS stride 3 (\texttt{gP[i, 0]}) touches 12 sectors (384 B moved, 33.3\%), and column stride 32 (\texttt{gA[tidx, c]}) touches 32 sectors (1,024 B moved, 12.5\%).}
@@ -620,9 +632,14 @@ Follow three operational rules (implemented in \texttt{labs/ch11\_ncu\_profile\_
 
 \section{Numerical Verification: Define What “Correct” Means}\label{ch11:numerics}
 
-Because FP32 evaluates \texttt{(1e8 + 1) - 1e8} to 0 rather than 1, lock down the numerical contract before tuning: compare against a trusted \texttt{float64} reference across every supported shape, dtype, layout, option, in-place input mutation, side output (such as logsumexp, LSE), and gradient, backed by hand-derived edge cases so the reference cannot mirror an indexing bug.
-Check maximum absolute error, relative L2 error $\|y - y_{\text{ref}}\|_2 / \|y_{\text{ref}}\|_2$, and exact NaN/Inf locations.
-Pair relative tolerance (\texttt{rtol}) with absolute tolerance (\texttt{atol}) for near-zero references via \texttt{torch.testing.assert\_close(out, ref, rtol=…, atol=…)} ($|y - y_{\text{ref}}| \le \text{atol} + \text{rtol} \cdot |y_{\text{ref}}|$), and test tail tiles, sizes 0 and 1, ragged batches, large offsets, extreme magnitudes, and empty masks.
+In FP32, \texttt{(1e8 + 1) - 1e8} gives 0. Decide how much error the operation permits before tuning it.
+Use a trusted \texttt{float64} reference and check a small case by hand to catch shared indexing errors. Include every supported shape, dtype, layout and option, along with input mutations, side outputs such as logsumexp (LSE), and gradients.
+
+Record maximum absolute error and compare the locations of NaNs and signed infinities.
+Report $\|y-y_{\text{ref}}\|_2/\|y_{\text{ref}}\|_2$ only for a nonzero reference norm. At zero, use absolute error.
+For finite elements, \texttt{torch.testing.assert\_close} allows an error of $\text{atol}+\text{rtol}\cdot |y_{\text{ref}}|$.
+For example, an error of 0.012 with \texttt{atol = 0.002} leaves 0.010 to cover. At \texttt{rtol = 0.02}, the reference magnitude must reach $0.010/0.02=0.5$.
+Include tail tiles, sizes 0 and 1, ragged batches, large offsets, extreme magnitudes and empty masks.
 
 \dualfigureunnumbered{c05-tolerance}{With atol = 0.002 and rtol = 0.02, an absolute error of 0.012 passes at a reference magnitude of 0.5 or higher. At zero only atol contributes.}
 
@@ -1578,7 +1595,9 @@ Keep three numerical baselines at hand:
 \end{itemize}
 
 \begin{callout}{Bridge to the next chapter}
-With \texttt{Event} timing, \texttt{ncu} sector/stall triage, \texttt{compute-sanitizer}, and deterministic reductions in place, Part III moves on-chip: \xref{ch06}{Chapter 6} eliminates shared-memory bank conflicts with \texttt{cute.make\_swizzle(B, M, S)}, and \xref{ch04}{Chapter 7} climbs the full CuTe Python GEMM optimization ladder from naive SIMT to B300 \texttt{tcgen05} Tensor Cores—measuring every rung with this chapter’s discipline, which later scales to multi-GPU collectives in \xref{ch12}{Chapter 14} and the full-book capstones in \xref{ch12:capstone}{Chapter 17, section 12}.
+A warp can fetch a tile in four global-memory sectors and still serialize its next read from shared memory.
+\xref{ch06}{Chapter 6} traces the second access through the banks. \xref{ch04}{Chapter 7} measures the effect of changing that layout in GEMM.
+The same distinction between a local counter and elapsed time matters for \xref{ch12}{collectives in Chapter 14} and the \xref{ch12:capstone}{capstone problems in Chapter 17}.
 \end{callout}
 
 \section{Further reading}\label{ch11:further}
