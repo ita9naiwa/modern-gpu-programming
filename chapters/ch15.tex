@@ -3,9 +3,10 @@
 \emph{Routing tokens and multiplying NVFP4 expert weights on Blackwell}
 
 \begin{chapterlead}
-Frontier language models decouple total parameter capacity from active compute per token by replacing one dense feed-forward network with dozens or hundreds of routed experts.
-That single architectural change splits execution into two opposite hardware regimes: small-batch decode streams cold expert weights from HBM at single-digit arithmetic intensity, whereas prefill packs ragged, skewed token buckets onto Tensor Cores.
-On NVIDIA B300 (\texttt{sm\_103a}), dual-level \texttt{NVFP4} quantization and \texttt{tcgen05} grouped GEMM cut expert weight memory and decode traffic by $3.56\times$ while opening a 13,500 TFLOP/s per GPU dense FP4 ceiling.
+A router selects a few experts for each token. The model stores every expert's weights, but the cost of a step depends on how many tokens reach each expert.
+During small-batch decode, a weight may be read from HBM for a single token. During prefill, many tokens can share that read, although uneven groups leave partially filled tiles.
+
+On B300 (\texttt{sm\_103a}), \texttt{NVFP4} reduces the weight footprint by about $3.56\times$ relative to BF16. The dense FP4 peak is 13,500 TFLOP/s per GPU. To see how much of it a grouped GEMM can use, count the rows that perform useful work.
 \end{chapterlead}
 
 \begin{objectives}
@@ -19,8 +20,13 @@ On NVIDIA B300 (\texttt{sm\_103a}), dual-level \texttt{NVFP4} quantization and \
 \end{itemize}
 \end{objectives}
 
-\begin{callout}{Earlier chapters this chapter builds on}
-This chapter combines Chapter 1’s roofline (\xref{ch01:roofline}{section 6}), Chapter 2’s CuTe \texttt{coalesce} algebra (\xref{ch05:coalesce}{section 6}), Chapter 3’s GPU prefix scan and atomics (\xref{ch02:scan}{sections 5–6}), Chapters 6 and 8’s 128 B TMA swizzle and persistent warp-specialized pipelines (\xref{ch07:warp-spec}{Chapter 8, sections 7–8}), Chapter 9’s \texttt{tcgen05}, 512-column TMEM, SM103 $K = 96$ Ultra MMA, and \texttt{NVFP4} formats (\xref{ch08:sm103}{Chapter 9, sections 7–8}), Chapter 10’s HBM-elision fusion, Chapter 12’s \texttt{--enable-tvm-ffi} CuTe Python compilation (\xref{ch13:torch-tvmffi}{Chapter 12, section 7.3}), and Chapter 14’s expert parallelism, stream contention, and CUDA Graphs (\xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}).
+\begin{callout}{From one token to two matrix rows}
+Suppose a router picks experts 1 and 4 for a token. The token contributes one row to each expert's input matrix. With \xref{ch12:cuda-graphs-the-fix-when-many-small-}{CUDA Graphs} we can replay the same launches, even though the next token may go to different experts. The buffers must have room for both assignments.
+
+A \xref{ch02:scan}{prefix scan} turns expert counts into starting rows. For counts $(3,0,2)$, the starts are $(0,3,3)$ before padding. The empty expert takes no space. The next expert starts at row 3.
+Once the rows are grouped, a \xref{ch05:coalesce}{CuTe layout} locates each value and \xref{ch07:warp-spec}{producer warps} stage tiles for the matrix multiply. The \xref{ch01:roofline}{Roofline} question is how many rows share each weight read.
+
+Keep the two uses of $K$ separate. Top-$K$ counts experts chosen per token. The $K=96$ of an \xref{ch08:sm103}{SM103 NVFP4 instruction} counts products per output element. The \xref{ch13:torch-tvmffi}{PyTorch launch interface} passes the grouped tensors to the kernel.
 \end{callout}
 
 \section{Why MoE Breaks Dense GEMM Assumptions: Capacity, Sparsity, and Two Regimes}\label{ch15:why-moe}
@@ -39,10 +45,14 @@ Each gated SwiGLU expert with hidden dimension $H$ and intermediate dimension $I
 It multiplies the elementwise SiLU-gated branch $\operatorname{SiLU}(z) = z\,\sigma(z) = z / (1 + e^{-z})$ against the linear \texttt{up} branch before projecting back to $H$, $\operatorname{FFN}_{e}(x) = \big(\operatorname{SiLU}(x W_{\text{gate},e}^{\mathsf{T}}) \odot (x W_{\text{up},e}^{\mathsf{T}})\big) W_{\text{down},e}^{\mathsf{T}}$.
 Concatenating \texttt{up} and \texttt{gate} into one $2I \times H$ matrix \texttt{W1} alongside the $H \times I$ matrix \texttt{W2} stores $2IH + HI = 3HI$ parameters per expert ($3EHI$ per layer), yet each token touches only $K$ routed experts for $6KHI$ multiply-add FLOPs.
 
+Follow one output coordinate through the unpermute step. Two experts return 4 and 12 for the same token. Routing weights 0.75 and 0.25 give $0.75\times4+0.25\times12=6$. Add the shared expert's output separately. It never entered the routed top-$K$ selection.
+
 \dualfigure{ch15-fig01}{End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on \texttt{aux\_stream} and routed Top-$K$ path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.}
 
-Fitting $3EHI$ parameters per layer into HBM is the first reason B300’s \texttt{NVFP4} format (\xref{ch08:formats}{Chapter 9, section 8}) transforms MoE serving.
-Whereas BF16 costs $2\text{ B/parameter}$, \texttt{NVFP4} pairs a $4$-bit \texttt{E2M1} value ($0.5\text{ B}$) with one $8$-bit \texttt{UE4M3} micro-scale per 16 $K$-elements ($0.0625\text{ B}$), totaling $0.5625\text{ B/parameter}$ ($4.5\text{ bits}$) plus two 4 B FP32 scalars per expert—a $3.56\times$ compression that collapses multi-GPU BF16 deployments onto one B300 (\xref{ch12:memory}{Chapter 14, section 4}).
+All $3EHI$ routed weights must fit in memory even though a token uses only $K$ experts.
+BF16 uses 2 B per weight. In \texttt{NVFP4} (\xref{ch08:formats}{Chapter 9, section 8}), sixteen \texttt{E2M1} values occupy eight bytes and share one byte of \texttt{UE4M3} scale along K.
+That gives $9/16=0.5625$ B (4.5 bits) per weight, plus two 4 B FP32 scalars per expert.
+The weight storage ratio of $3.56\times$ can bring a model that spans several GPUs in BF16 within one B300's capacity. Check the remaining space for activations and workspace separately (\xref{ch12:memory}{Chapter 14, section 4}).
 
 \begin{itemize}
 \item \textbf{Routed-only layer ($E = 64, S_{\text{shared}} = 0, K = 8, H = 4096, I = 1536$)}: $3 E H I = 1{,}207{,}959{,}552$ parameters ($648.0\text{ MiB}$ in \texttt{NVFP4} data + micro-scales), active $6 K H I = 301{,}989{,}888\text{ FLOP/token}$ ($12.5\%$ active).
@@ -268,6 +278,7 @@ Every expert can add at most $\text{tile\_M} - 1$ padding rows (occurring when $
 Summing that worst-case remainder across all $E$ experts yields a routing-independent host integer $M_{\text{alloc}}$ used to pre-allocate workspace tensors before \texttt{CUDAGraph} capture.
 \end{enumerate}
 
+Read a padded total as a count of all slots in the tiles used this step. Subtract $R$ to count padding inside those tiles. Subtract $M_{\text{post\_pad}}$ from $M_{\text{alloc}}$ to count reserved slots outside them. An empty expert uses zero tiles.
 \dualfigureunnumbered{c15-padding}{For one expert with 129 assignments, a tile height of 128 rounds up to 256 slots. Just one real assignment occupies the second tile.}
 
 \dualfigure{ch15-fig02}{Token permutation, sentinel padding, and Swap-AB tile utilization under skewed expert routing: \texttt{tile\_M = 128} pads 1,024 routed tokens to 1,536 slots (50.0\% overhead), whereas Swap-AB \texttt{MMA\_N = 16} cuts \texttt{M\_post\_pad} to 1,072 slots (4.7\% overhead).}
@@ -288,10 +299,12 @@ Rounding the same counts to multiples of 16 gives $[320, 0, 48, 128, 32, 512, 16
 
 \begin{practice}{2}{Three token counts and when $M_{\text{post\_pad}}$ reaches $M_{\text{alloc}}$}
 \label{ch15:p04}
-Given $T = 256, K = 4, E = 16, \text{tile\_M} = 128$, compute $R$ and $M_{\text{alloc}}$, find the exact achievable minimum and maximum of $M_{\text{post\_pad}}$, and state the modular condition under which $M_{\text{post\_pad}} = M_{\text{alloc}}$ is achievable.
+Route $T=256$ tokens to $K=4$ distinct experts each, chosen from $E=16$ experts. Each expert processes tiles of 128 rows. Round that expert's row count up to a multiple of 128, leaving an empty expert at zero.
+How many rows contain real assignments ($R$)? How many rows should a fixed buffer reserve if every expert might need 127 padding rows ($M_{\text{alloc}}$)? Find the smallest and largest possible totals after padding ($M_{\text{post\_pad}}$). In general, when can the padded total reach the reservation?
 
 \begin{solution}
 $R = 256 \times 4 = \mathbf{1,024}$ and $M_{\text{alloc}} = 1,024 + 16 \times 127 = \mathbf{3,056}$.
+For one expert, the most expensive remainder is one row in a fresh tile. It takes 127 more rows to fill that tile. A count divisible by 128 costs no padding.
 The minimum $M_{\text{post\_pad}} = \mathbf{1,024}$ occurs whenever every expert count $m_{e}$ is a multiple of $128$ (for example, $8$ experts with $128$ tokens each and $8$ empty experts).
 
 To maximize $M_{\text{post\_pad}}$ subject to $0 \le m_{e} \le T = 256$, note that $M_{\text{post\_pad}}$ is a multiple of $\text{tile\_M} = 128$, so $M_{\text{post\_pad}} \le \lfloor M_{\text{alloc}} / 128 \rfloor \times 128 = \lfloor 3,056 / 128 \rfloor \times 128 = 23 \times 128 = \mathbf{2,944}$ (achieved by giving $7$ experts $m_{e} = 129 \to 7 \times 256 = 1,792$, $1$ expert $m_{e} = 113 \to 128$, and $8$ experts $m_{e} = 1 \to 8 \times 128 = 1,024$, obeying $m_{e} \le 256$ with $\sum m_{e} = 1,024$ and $\sum m_{\text{pad}} = 2,944$).
@@ -521,7 +534,10 @@ On SM100 ($K_{\text{inst}} = 64$ elements $= 32\text{ B}$), four MMAs divide one
 On SM103 ($K_{\text{inst}} = 96$ elements $= 48\text{ B}$), $48$ does \textbf{not} divide $128$.
 
 The least common multiple is $\operatorname{lcm}(256, 96) = \mathbf{768\text{ FP4 elements}} = \mathbf{384\text{ B}}$, which spans \textbf{three} $128\text{ B}$ SMEM buffers (\texttt{buf0}, \texttt{buf1}, \texttt{buf2}) and \textbf{eight} $48\text{ B}$ MMA instructions (\texttt{MMA0}..\texttt{MMA7}).
-Two of those eight instructions—\texttt{MMA2} and \texttt{MMA5}—straddle the boundary between consecutive $128\text{ B}$ SMEM buffers.
+To find a crossing, start instruction $i$ at byte $48i$ and compute its offset $u=(48i)\bmod128$ within the buffer. The next buffer is needed only when $u+48>128$.
+For \texttt{MMA2}, $u=96$, so 32 B fit and 16 B spill into the next buffer.
+For \texttt{MMA5}, $u=112$, reversing the split to 16 B and 32 B.
+The last instruction starts at byte 336. Its offset of 80 leaves exactly 48 B, so it ends at the boundary without crossing.
 SM103 hardware solves this without copying SMEM data via the \textbf{leading-byte-offset wrap mode} (\texttt{lbo\_mode = 1} in PTX ISA 9.5 §9.7.18.4.1.1), which repurposes the single 64-bit SMEM descriptor’s 14-bit \texttt{leading\_byte\_offset} field (\texttt{bits [16:30)}) to store \texttt{next\_src >> 4} so the Tensor Core wraps from the end of $\texttt{buf}_{i}$ into the start of $\texttt{buf}_{i+1}$ mid-instruction.
 
 \dualfigure{ch15-fig04}{SM103 FP4 Ultra $K = 96$ circular shared-memory descriptor wrap across \texttt{TileK = 768} (three 128 B swizzled SMEM buffers = 384 B consumed by eight 48 B \texttt{UTCOMMA.BLOCK16} instructions, with \texttt{MMA2} and \texttt{MMA5} straddling buffer boundaries via \texttt{lbo\_mode = 1}).}
@@ -655,7 +671,7 @@ At $m_{e} = \mathbf{17}$, Swap-AB with fixed $\text{MMA\_N} = 16$ jumps to $\lce
 A full MoE layer transforms $[T, H] \to [M_{\text{pad}}, 2I] \to [M_{\text{pad}}, I] \to [T, H]$ on the routed branch while evaluating $[T, H] \to [T, 2 S_{\text{shared}} I] \to [T, H]$ on the shared expert.
 Eliminating the $[M_{\text{pad}}, 2I]$ HBM round-trip (\xref{ch10:fusion}{Chapter 10, section 1}) and overlapping the shared expert behind router setup (\xref{ch12:sm-contention-fusion}{Chapter 14, section 5.4}) govern end-to-end latency.
 
-\dualfigureunnumbered{c15-gate}{FC1 produces two I-wide vectors per row. SwiGLU applies SiLU to the gate and multiplies matching elements of the other half, leaving I values for FC2.}
+\dualfigureunnumbered{c15-gate}{FC1 stores the $I$ up values first, then the $I$ gate values. For feature $j$, read columns $j$ and $I+j$ of the same row. Here columns 1 and 5 give $h_1=\operatorname{SiLU}(g_1)\,u_1$. Each pair supplies one of the $I$ inputs to FC2.}
 
 \subsection{Fusing SwiGLU and dynamic NVFP4 quantization between FC1 and FC2}\label{ch15:swiglu-quant-fusion}
 
@@ -965,9 +981,9 @@ Summing $M_{\text{alloc}}(T) = 8T + 64 \times 127 = 8T + 8,128$ across the 8 buc
 \item SM103’s $K_{\text{inst}} = 96$ (\texttt{UTCOMMA.BLOCK16}) tiles $\operatorname{lcm}(256, 96) = 768$ FP4 elements across three 128 B SMEM buffers using \texttt{lbo\_mode = 1} wrap on \texttt{MMA2} and \texttt{MMA5}, while Swap-AB ($\text{MMA\_N} = 16$) slashes decode tile-padding waste by up to $8\times$.
 \end{itemize}
 
-\begin{callout}{Bridge to Chapter 16: from multi-kernel MoE graphs to persistent megakernels}
-Even inside a captured CUDA Graph, a 60-layer MoE decode step still crosses hundreds of kernel boundaries and global barriers between attention, routing, FC1, FC2, and communication.
-Chapter 16 asks the next question: how do we collapse those boundaries into a single persistent megakernel using Blackwell Cluster Launch Control (\texttt{UGETNEXTWORKID}) and GPU release-acquire barriers?
+\begin{callout}{Bridge to the next chapter}
+A 60-layer MoE decode step can still cross hundreds of kernel boundaries after CUDA Graph capture. Replay reduces host submission work. It does not let the next kernel inherit a CTA's shared memory.
+Chapter 16 asks which intermediate values can stay local if a CTA persists, and which results still need a GPU-wide handoff.
 \end{callout}
 
 \section{Further Reading}\label{ch15:further}
