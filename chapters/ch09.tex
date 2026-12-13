@@ -5,8 +5,9 @@
 \emph{Tensor Memory, two-CTA matrix multiplication, and block-scaled formats}
 
 \begin{chapterlead}
-On Hopper, a warpgroup (four warps, 128 threads) issued \texttt{wgmma} collectively and held the accumulator in its registers.
-Blackwell replaces almost every part of that execution model: one elected thread issues \texttt{tcgen05.mma} with 64-bit \textbf{SMEM descriptors} encoding tile addresses and layouts, while the Tensor Core accumulates into dedicated \textbf{Tensor Memory (TMEM)} instead of registers—traced here step by step in CuTe Python and PTX with every column, mask, and microscaling block count worked by hand.
+On Hopper, four warps (128 threads) issue \texttt{wgmma} together and hold the accumulator in registers.
+On Blackwell, one elected thread can issue \texttt{tcgen05.mma}. A 64-bit descriptor tells the Tensor Core how to find an operand in shared memory. The result accumulates in \textbf{Tensor Memory (TMEM)}.
+We will decode a descriptor, locate a result by row and column, and determine when the epilogue can read it.
 \end{chapterlead}
 
 \begin{objectives}
@@ -26,9 +27,12 @@ Primary references are NVIDIA PTX ISA 9.5 (§9.7.18) and \texttt{nvidia-cutlass-
 All formulas, quantization rules, and kernel traces match the interactive labs, the CPU Python oracle, and our B300 (\texttt{sm\_103a}) benchmark logs.
 \end{callout}
 
-\begin{callout}{Earlier chapters this one builds on}
-Layouts and TV-layouts come from \xref{ch05:tv}{Chapter 2, section 11}; SMEM swizzles from \xref{ch06}{Chapter 6}; \texttt{make\_tiled\_mma} and \texttt{cute.gemm} from \xref{ch04:step9}{Chapter 7, section 9}; and TMA, \texttt{mbarrier} phases, full/empty ring pipelines (\xref{ch07:ring}{Chapter 8, section 5}), warp specialization, and clusters (\xref{ch07:cluster}{Chapter 8, section 9}) from \xref{ch07}{Chapter 8}.
-Blackwell upgrades Chapter 8’s asynchronous pipeline by moving the accumulator into TMEM; section~\ref{ch08:formats} derives FP8, MXFP8, and NVFP4 from the bit level.
+\begin{callout}{What survives a change of input tiles?}
+In the \xref{ch07:ring}{circular buffer} of \xref{ch07}{Chapter 8}, a full stage holds inputs ready for the consumer. Once all readers have finished, the producer can refill the stage. In a \xref{ch07:cluster}{cluster}, that can mean waiting for readers in several thread blocks.
+The \xref{ch04:step9}{matrix multiply} still needs the partial sum from those inputs. If the first pair of tiles contributes 17 and the second contributes 53, the first pair can go away, but the 17 must survive until the addition that gives 70.
+
+A \xref{ch06}{swizzle} tells us where to find the inputs in shared memory. A \xref{ch05:tv}{thread-value layout} tells us which values each thread holds when it reads the result into registers. Between those two steps, Blackwell keeps the partial sums in TMEM.
+Section~\ref{ch08:formats} derives the FP8, MXFP8 and NVFP4 formats used for low-precision inputs.
 \end{callout}
 
 \begin{callout}{Words used in this chapter}
@@ -74,6 +78,8 @@ Blackwell \texttt{tcgen05.mma} & One thread (with \texttt{cta\_group::2}, one th
 \end{tablewrap}
 
 Per PTX ISA 9.5 (§9.7.18.10), \texttt{tcgen05.mma} reads $A$ from SMEM or TMEM, $B$ solely from SMEM, and writes $D$ to TMEM, issued by one thread in \texttt{.cta\_group::1} or one thread of the CTA pair in \texttt{.cta\_group::2} (Figure~\ref{ch08-fig01}).
+
+Follow the accumulator through the last K step. On Hopper its registers stay live until the epilogue uses them. On Blackwell the epilogue can read the result from TMEM a few columns at a time. Its register demand then depends on how many columns it holds at once.
 
 \dualfigure{ch08-fig01}{Hopper \texttt{wgmma} pins a 64×256 FP32 accumulator into 128 registers/thread across all 128 threads of the warpgroup, whereas Blackwell \texttt{tcgen05.mma} accumulates a 128×256 FP32 tile into 256 of the SM’s 512 TMEM columns (256 KiB/SM, 0 thread registers held during MMA) until epilogue warps stage columns out via \texttt{make\_tmem\_copy(Ld32x32bOp)}.}
 
@@ -176,7 +182,10 @@ A 32-bit TMEM address ($\text{taddr} = \text{base} + (\text{lane} \cdot 2^{16}) 
 Standard \texttt{ld}/\texttt{st} cannot address TMEM; only \texttt{tcgen05.alloc}, \texttt{dealloc}, \texttt{mma}, \texttt{ld}, \texttt{st}, \texttt{cp}, and \texttt{shift} access it.
 
 Per PTX ISA 9.5 (§9.7.18.1), TMEM on \texttt{sm\_100a}/\texttt{sm\_100f} provides 128 rows (lanes) × 512 columns × 4 B (32-bit cells) = 262,144 B = 256 KiB per SM—matching the SM’s 65,536 × 4 B = 256 KiB register file and verified bit-for-bit on B300 (\texttt{sm\_103a}) in \texttt{labs/ch08\_tmem512\_cluster\_mcast\_b300.cu} (section~\ref{ch08:b300-measured}).
-Distinguish \emph{warp lanes} (0..31 within a warp, \xref{ch02}{Chapter 3}) from \emph{TMEM lanes} (storage rows 0..127): in \texttt{tcgen05.ld.32x32b}, warp lane \texttt{t} reads TMEM lane $32 q + t$ in quadrant $q = \texttt{warp\_id} \bmod 4$ (section~\ref{ch08:access-rule-a-warp-sees-only-its-own}), so element \texttt{(70, 5)} ($70 = 2 \cdot 32 + 6$, quadrant 2) goes to warp lane 6 of a warp with $\texttt{warp\_id} \bmod 4 = 2$.
+A warp lane is a thread position from 0 to 31 (\xref{ch02}{Chapter 3}). A TMEM lane is a storage row from 0 to 127.
+For \texttt{tcgen05.ld.32x32b}, warp lane $t$ reads row $32q+t$, where $q=\texttt{warp\_id}\bmod4$ (section~\ref{ch08:access-rule-a-warp-sees-only-its-own}).
+Divide row 70 by 32. The quotient 2 selects the warp within its group of four, and the remainder 6 selects the lane.
+The row and column occupy separate 16-bit fields. With a zero base, row 70 (\texttt{0x46}) and column 5 give \texttt{0x00460005}. Advancing one column adds one to this encoding, even though a cell holds four bytes.
 
 \dualfigureunnumbered{c09-tmem-address}{For TMEM row 70 and column 5, the offset is 0x00460005. Warp 2 receives the value in lane 6, slot 5 of its first eight-column load.}
 
@@ -419,7 +428,18 @@ CuTe Python’s \texttt{cutlass.pipeline.PipelineTmaUmma} pairs \texttt{tma2mma}
 
 \dualfigureunnumbered{c09-barrier-handoffs}{Each of four K tiles needs one mma2tma release before its input stage can be reused. The TMEM accumulator remains live across all four tiles.}
 
-Because \texttt{tcgen05} executes on an asynchronous proxy separate from normal thread order (\xref{ch03}{Chapter 4}), \texttt{mbarrier} or \texttt{cute.arch.sync\_threads()} alone is insufficient; PTX ISA 9.5 requires \texttt{tcgen05.fence::before\_thread\_sync} before entering a barrier that hands off TMEM state, and \texttt{tcgen05.fence::after\_thread\_sync} after a barrier wait before issuing \texttt{tcgen05.ld} or the next \texttt{tcgen05.mma} (needed only around pending \texttt{tcgen05} work, not ordinary SMEM reads).
+\begin{practice}{2}{Which storage can be reused?}
+A matrix multiply builds one output tile in four K steps. Each step reads a pair of input tiles from shared memory and adds their product to the same accumulator in TMEM. After step two, the multiply signals \texttt{mma2tma} for the second pair.
+Can TMA refill that input stage? Can the epilogue read the final result? When can a new output use the same TMEM columns?
+\begin{solution}
+The release returns the second input stage to TMA. Two more products must still contribute to the accumulator.
+This is the \texttt{empty} event from \xref{ch07:ring}{Chapter 8}. It describes the input buffer. To decide whether the output is ready, count the contributions to the sum instead.
+After the fourth step the epilogue waits for \texttt{mma2ld}. Even then the accumulator belongs to the epilogue until its readers finish and signal \texttt{ld2mma}.
+\end{solution}
+\end{practice}
+
+The barrier communicates completion across threads. PTX ISA 9.5 also specifies how to order \texttt{tcgen05} operations relative to that synchronization (\xref{ch03}{Chapter 4}).
+Use \texttt{tcgen05.fence::before\_thread\_sync} before handing off TMEM state and \texttt{tcgen05.fence::after\_thread\_sync} after waiting, before the dependent \texttt{tcgen05.ld} or \texttt{tcgen05.mma}. Ordinary SMEM reads do not need these TMEM fences.
 In the CuTe Python lifecycle below, \texttt{pipeline.NamedBarrier(barrier\_id, num\_threads)} synchronizes a thread subgroup via hardware \texttt{bar.sync}, \texttt{cutlass.range} drives device-side dynamic or fully unrolled (\texttt{unroll\_full=True}) loops, \texttt{cute.arch.fence\_view\_async\_tmem\_load()} emits \texttt{tcgen05.wait::ld}, and \texttt{cute.autovec\_copy} vectorizes the register-to-GMEM epilogue store:
 
 \begin{lstlisting}[language=Python,title={labs/ch08\_tmem\_lifecycle\_cute\_b300.py · CuTe Python (nvidia-cutlass-dsl 4.9.0) · sm\_103a · B300-verified}]
@@ -781,7 +801,7 @@ For a $256 \times 256$ BF16 output at $B_K = 64$, a 2-CTA pair loads 64 KiB per 
 
 \textbf{2-CTA (M = 256):} Each CTA loads $A$ at 128×64 (16 KiB) plus half of $B$ at 128×64 (16 KiB) = 32 KiB (32,768 B)/stage (64 KiB across both CTAs), keeping 4,194,304 FLOP/CTA in its 128×256 TMEM accumulator for 4,194,304 ÷ 32,768 = \textbf{128 FLOP/B}—1.5× the 1-CTA intensity (Figure~\ref{ch08-fig03}):
 
-\dualfigureunnumbered{c09-pair-loads}{For the same 256 $\times$ 256 output and K step of 64, sharing B reduces the total BF16 operand load from 96 to 64 KiB across the two CTAs.}
+\dualfigureunnumbered{c09-pair-loads}{For the same 256 $\times$ 256 output and K step of 64, the two CTAs stage 96 KiB of BF16 inputs if each loads all of B. With one half of B per CTA, they stage 64 KiB in total. These are shared-memory footprints. Cache reuse can change the bytes fetched from HBM.}
 
 \dualfigure{ch08-fig03}{1-CTA (\texttt{CtaGroup.ONE}, $128 \times 256$, $b_K = 64$: 48 KiB/CTA SMEM, 85.3 FLOP/B) vs.\ 2-CTA Pair-UMMA (\texttt{CtaGroup.TWO}, $256 \times 256$: 32 KiB/CTA SMEM, 128 FLOP/B, 256/512 TMEM columns/SM). On B300 ($8192^{3}$ BF16, \texttt{labs/ch08\_cluster\_mcast\_cute\_b300.py}), switching from $1 \times 1$ \texttt{CtaGroup.ONE} to $2 \times 1$ \texttt{CtaGroup.TWO} lifts CuTe Python GEMM throughput from 1,200.2 to 1,823.2 TFLOP/s ($1.52\times$).}
 
@@ -847,8 +867,8 @@ A cluster is a group of CTAs that share data.
 You must choose the cluster shape: 4×2 (8 CTAs, x = 4 and y = 2), or 2×4 (x = 2 and y = 4).
 
 Section~\ref{ch08:derive-the-multicast-mask-by-hand-cl} gives the rules for the masks.
-The A mask covers all CTAs with the same x.
-The B mask covers CTAs with the same y and the same x parity.
+The A mask fixes $x$ and varies $y$. These CTAs use the same rows of A to compute different output columns.
+The B mask fixes $y$ and varies $x$ to reach different output rows. Keep only CTAs with the same $x$ parity, since the two members of a pair load different halves of B.
 
 The MMA mask covers CTAs with the same \texttt{x / 2} (integer part) or the same y.
 The consumer arrival count for one consumer warpgroup is $X / 2 + Y - 1$.
@@ -1765,7 +1785,7 @@ Here the tensor scale is set to 1, so only the block scale acts.
 Apply the quantization rules from section~\ref{ch08:rules-for-choosing-a-scale}.
 
 (a) What are the scales of the two MXFP4 blocks, elements 0 to 31 and elements 32 to 63?
-How many nonzero values decode to zero?
+How many inputs were nonzero before quantization but decode to zero?
 (b) Answer the same question for the four NVFP4 blocks.
 
 (c) Compare the overall SQNR, computed as $10 \log_{10}(\text{mean } x^{2} \div \text{MSE})$.
@@ -2100,7 +2120,8 @@ For sub-byte quantization, MXFP4’s 32-element UE8M0 blocks can underflow whole
 SM103 (B300) retains this model while adding $K = 96$ FP4 block-scaled MMA and \texttt{tcgen05.ld.red} and dropping \texttt{.kind::i8}—requiring explicit target checks and profiler verification—all exposed in Python CuTe DSL (\texttt{MmaF16BF16Op}, \texttt{TmemAllocator}, \texttt{cute.gemm}, \texttt{Ld32x32bOp}) as used by FlashAttention-4.
 
 \begin{callout}{Bridge to the next chapter}
-Part V moves from single-GEMM pipelines to multi-operator fusion: \textbf{\xref{ch10}{Chapter 10}} fuses memory-bound norms and activations in CuTe Python, Triton, and \texttt{torch.compile} (eliminating HBM round-trips and host launch gaps), and \textbf{\xref{ch09:fa4}{Chapter 11}} chains $S = QK^{\mathsf{T}}$ and $PV$ directly through TMEM in FlashAttention-4—combining TMEM-resident $A$, B300’s doubled \texttt{MUFU.EX2} pipe, and 2-CTA SMEM savings.
+Once an accumulator is ready, must the epilogue write it to HBM? That depends on who reads it next.
+\xref{ch10}{Chapter 10} considers adjacent operations such as a residual add and a normalization. \xref{ch09:fa4}{Chapter 11} follows a longer dependency in FlashAttention-4, where the scores from $QK^{\mathsf{T}}$ become probabilities that feed $PV$.
 \end{callout}
 
 \section{Further reading}\label{ch08:further}
