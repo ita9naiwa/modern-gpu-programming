@@ -4,9 +4,9 @@
 \emph{Distributing tiles with Stream-K and Blackwell Cluster Launch Control}
 
 \begin{chapterlead}
-Chapter 15 fused MoE routing, SwiGLU, and NVFP4 grouped GEMMs inside an expert block, yet discrete kernel launches and even CUDA Graphs still leave pipeline bubbles, bulk-synchronous straggler drains, and wiped shared memory between consecutive operators in a Transformer decode step.
-On NVIDIA B300 (\texttt{sm\_103a}, 148 SMs, 126 MiB L2), Blackwell’s hardware Cluster Launch Control (CLC) unifies persistent execution, dynamic work stealing, and stream preemption in one instruction (\texttt{UGETNEXTWORKID.BROADCAST}).
-Combining persistent scheduling with GPU-scope release--acquire counters, 256 KiB/SM Tensor Memory (TMEM), and asymmetric \texttt{setmaxnreg} turns a multi-kernel decoder layer into a single zero-bubble persistent megakernel.
+When one expert finishes early, can its CTA take work from a busier expert? What must the CTA release before it starts the next task?
+We follow a persistent CTA on B300 (\texttt{sm\_103a}, 148 SMs, 126 MiB L2). Blackwell Cluster Launch Control (CLC) lets it request work that has not started.
+A longer-lived CTA can keep data on chip. It must also divide registers, shared memory and 256 KiB of TMEM per SM among tasks with different lifetimes.
 \end{chapterlead}
 
 \begin{objectives}
@@ -14,20 +14,24 @@ Combining persistent scheduling with GPU-scope release--acquire counters, 256 Ki
 \begin{itemize}
 \item Classify the five GPU tile schedulers (Non-Persistent, Static Persistent, Atomic Queue, Blackwell CLC, and Stream-K) by wave quantization, ragged-$K$ load balance, and multi-stream preemption turnaround.
 \item Write and audit SM103 Cluster Launch Control (\texttt{clusterlaunchcontrol.try\_cancel} / \texttt{query\_cancel}) inline PTX, decode raw 128-bit \texttt{UGETNEXTWORKID.BROADCAST} responses, and enforce the proxy fence and both undefined-behavior rules.
-\item Prove the co-residency invariant for cross-CTA spinning, trace FlashInfer’s reset-free \texttt{0x80000000u} sense-reversing L2 barrier across epochs, and pair \texttt{red.release.gpu} with \texttt{ld.global.acquire.gpu} (\texttt{CCTL.IVALL}) to prevent stale-L1 reads.
+\item Identify when spinning CTAs can prevent a producer from running, trace FlashInfer’s reset-free \texttt{0x80000000u} sense-reversing L2 barrier across epochs, and pair \texttt{red.release.gpu} with \texttt{ld.global.acquire.gpu} (\texttt{CCTL.IVALL}) to prevent stale-L1 reads.
 \item Budget B300’s 227 KiB opt-in shared memory, 126 MiB L2 cache (with TMA \texttt{EVICT\_FIRST} and persisting windows), 256 KiB/SM TMEM, and 65,536 registers/SM (\texttt{setmaxnreg.dec}/\texttt{.inc}) inside a 640-thread Transformer megakernel.
 \item Quantify the batch-size crossover $B^*$ where CUDA Graphs calling Tensor Core cuBLASLt/CUTLASS kernels overtake a persistent megakernel.
 \end{itemize}
 \end{objectives}
 
-\begin{callout}{Earlier chapters this chapter builds on}
-This chapter combines Chapter 1’s memory hierarchy and SM occupancy (\xref{ch01:memory-hierarchy}{sections 3–4}), Chapter 4’s \texttt{mbarrier} phases and async-proxy fences (\xref{ch03:mbarrier}{sections 7–8}), Chapter 8’s TMA pipelines, warp specialization, and persistent kernels (\xref{ch07:tma}{Chapter 8, sections 4–8}), Chapter 9’s \texttt{tcgen05} and 256 KiB/SM TMEM (\xref{ch08:tcgen05}{Chapter 9, sections 2–3}), Chapter 5’s bit-exact deterministic reductions (\xref{ch11:determinism}{Chapter 5, section 7}), Chapter 14’s KV-cache serving and CUDA Graphs (\xref{ch12:inference}{Chapter 14, section 6}), Chapter 12’s \texttt{@cute.struct} shared-storage packing (\xref{ch13:advanced-patterns}{Chapter 12, section 7.6}), and Chapter 15’s MoE routing and \texttt{NVFP4} weight footprints (\xref{ch15:routing}{Chapter 15, sections 2 \& 4}).
+\begin{callout}{Which work can a thread block take next?}
+After \xref{ch15:routing}{routing}, one expert may have one tile to process and another may have ten. A persistent thread block (CTA) stays on its streaming multiprocessor (SM) after finishing a tile and looks for another. It can take an unstarted tile only if the kernel has a way to assign that tile to it.
+
+Before reusing \xref{ch13:advanced-patterns}{shared storage}, the CTA must know that the last reader has finished. A \xref{ch07:tma}{TMA copy} moves a tile asynchronously. Its \xref{ch03:mbarrier}{completion barrier} can tell a consumer that data has arrived. Releasing the buffer for another copy is a separate event. An \xref{ch08:tcgen05}{accumulator in Tensor Memory} can outlive both input tiles.
+
+The CTA can keep its \xref{ch01:memory-hierarchy}{registers and shared memory} across tasks. Passing a partial sum to another CTA requires communication, and the order of additions matters for \xref{ch11:determinism}{reproducibility}. In \xref{ch12:inference}{decode}, these handoffs recur for every generated token.
 \end{callout}
 
 \section{Why Kernel Boundaries Hurt: Launch Bubbles, Stragglers, and the Pre-Blackwell Dilemma}\label{ch16:why-persistent}
 
 A single Transformer decode layer executes seven to nine distinct operators: \texttt{RMSNorm1}, \texttt{QKV + RoPE + KV-Append}, \texttt{Split-KV GQA Decode}, \texttt{O-Proj + Residual}, \texttt{RMSNorm2}, \texttt{Gate/Up + SwiGLU}, and \texttt{Down-Proj + Residual}.
-Running each operator as a separate kernel forces all 148 SMs on B300 to drain to zero active CTAs at every boundary, discarding on-chip shared memory and flushing register-resident activations back to global memory or L2.
+For dependent kernels launched in order on one stream, even the first CTA of the next kernel waits for the last CTA of the current kernel. On B300 that can leave most of the 148 SMs idle near the end of a launch. A later kernel cannot inherit the earlier CTA’s registers or shared memory. Values it needs must survive in global memory and may still be cached in L2.
 
 \subsection{Anatomy of an inter-kernel bubble: Eager vs CUDA Graphs vs PDL}\label{ch16:inter-kernel-bubbles}
 
@@ -83,7 +87,8 @@ Decoding the 128-bit response extracts:
 (\text{first\_x},\ \text{first\_y},\ \text{first\_z}) = \big(R_{4},\ R_{5} \mathbin{\&} \texttt{0xffff},\ (R_{5} \gg 16) \mathbin{\&} \texttt{0xffff}\big).
 \end{equation}
 
-Each peer CTA at cluster coordinate $(c_x, c_y, c_z)$ adds its rank inside the cluster to obtain its logical tile coordinate $(\text{first\_x} + c_x,\ \text{first\_y} + c_y,\ \text{first\_z} + c_z)$.
+Each peer CTA at cluster coordinate $(c_x, c_y, c_z)$ adds its local coordinates to obtain its logical tile coordinate $(\text{first\_x} + c_x,\ \text{first\_y} + c_y,\ \text{first\_z} + c_z)$.
+For a $2\times 2\times 1$ cluster, $x$ varies fastest. A linear rank $r$ gives $(c_x,c_y,c_z)=(r\bmod 2,\lfloor r/2\rfloor,0)$. Rank 2 therefore moves one tile along $y$ from the anchor.
 Before recycling the shared-memory response buffer for the next \texttt{try\_cancel}, every thread reading the response must execute \texttt{fence.proxy.async.shared::cta} (SM103 SASS: \texttt{FENCE.VIEW.ASYNC.S}, \xref{ch03:proxy}{Chapter 4, section 8}) prior to arriving on the empty \texttt{mbarrier}, because \texttt{UGETNEXTWORKID.BROADCAST} writes through the async proxy while \texttt{query\_cancel} reads through the generic proxy.
 In CuTe Python (\texttt{nvidia-cutlass-dsl 4.9.0}), \texttt{cute.arch.issue\_clc\_query(mbar\_ptr, resp\_ptr, multicast=True)} issues the hardware work-stealing request and \texttt{cute.arch.clc\_response(resp\_ptr)} decodes \texttt{(m\_idx, n\_idx, l\_idx, is\_valid)} from the 16-byte shared-memory response.
 Paired with \texttt{cute.arch.fence\_view\_async\_shared()}, our 2-CTA multicast \texttt{@cute.kernel} in \texttt{labs/ch16/ch16\_cute\_companions\_b300.py} executes 592 tiles across 148 B300 SMs in $39.55\ \mu\text{s}$ (\texttt{max\_err = 0.0}, emitting \texttt{UGETNEXTWORKID.BROADCAST} and \texttt{FENCE.VIEW.ASYNC.S} in \texttt{labs/ch16/logs/ch16\_cute\_companions\_b300.log}):
@@ -265,9 +270,12 @@ Composing CLC with Stream-K splits those 352 tiles across all 148 SMs in $\lceil
 \end{workedexample}
 
 \begin{practice}{1}{Wave Quantization vs Stream-K Speedup Ceiling}\label{ch16:practice-1}
-Compute whole-tile wave efficiency (\%) and ideal two-phase Stream-K speedup on B300 ($N_{\text{SM}} = 148$) for $T \in \{148, 149, 222, 296, 300\}$ homogeneous output tiles at $K_{\text{iters}} = 64$.
+
+Assume one worker CTA on each of 148 B300 SMs. Each output tile takes 64 equal steps along the reduction dimension ($K_{\text{iters}}=64$). For $T\in\{148,149,222,296,300\}$ tiles, find the fraction of tile slots used across all waves. Then estimate the ideal speedup if two-phase Stream-K can distribute the last wave's individual steps across all workers. Ignore the cost of combining partial sums.
 \end{practice}
 \begin{solution}
+The wave capacity is 148 here. In \xref{ch01:waves-and-the-tail-effect}{Chapter 1} two CTAs per SM gave 296 slots. With one CTA per SM, tile 149 already starts a second wave.
+For 149 tiles, every worker first does 64 steps. Keeping the last tile whole gives one worker another 64 steps. Splitting it adds only one step to the longest path here because 64 steps fit on 148 workers in one round. In general, count the steps left across all remaining tiles, divide by the worker count and round up. For 222 tiles, the last 74 tiles contain $74\times64=4{,}736$ steps, so each worker takes 32 more.
 Apply $\eta_{\text{whole}} = T / (148\,\lceil T / 148 \rceil)$ and $K_{\max}^{\text{SK}} = \lfloor T/148 \rfloor \cdot 64 + \lceil (T \bmod 148)\cdot 64 / 148 \rceil$:
 \begin{itemize}
 \item $T = 148$: 1 wave, $\eta_{\text{whole}} = 100.00\%$, $K_{\max}^{\text{SK}} = 64$, ideal speedup $= 1.00\times$.
@@ -285,28 +293,31 @@ Once a kernel spans multiple dependent stages across all 148 SMs without returni
 
 \subsection{Cooperative launch vs manual persistent grids and the co-residency deadlock rule}\label{ch16:co-residency}
 
-If CTA $A$ waits on a signal from CTA $B$, CTA $B$ must be simultaneously resident on an SM; otherwise CTA $A$ occupies its SM forever and CTA $B$ can never launch, causing a permanent GPU hang.
+A spinning CTA keeps its resources. If CTA $A$ waits for a signal from a queued CTA $B$, ask which resident CTA can finish without that signal. A third CTA might finish, freeing a slot for $B$. If every resident CTA needs the signal before it can leave, $B$ cannot start and the wait cannot end. CUDA does not promise to launch CTAs in index order.
 Let $b_{\text{SM}}$ be the maximum resident CTAs per SM given the kernel’s thread count, register allocation, and dynamic SMEM (computed from B300’s occupancy limits or queried via \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor} in the CUDA Runtime).
-Cross-CTA waiting is deadlock-free if and only if the launched grid satisfies the \textbf{co-residency invariant}:
+For a grid-wide barrier where every participant must arrive before any can leave, first check whether the whole grid can fit:
 
 \begin{equation}
 G_{\text{grid}} \le b_{\text{SM}} \cdot N_{\text{SM}}.
 \end{equation}
 
-Legacy \texttt{cudaLaunchCooperativeKernel} checks this invariant automatically but cannot be captured inside a CUDA Graph; modern CUDA 13 uses \texttt{cudaLaunchKernelEx} with \texttt{cudaLaunchAttributeCooperative}, which \emph{is} CUDA-Graph capturable.
+This inequality checks capacity. An ordinary launch gives no guarantee that the whole grid will run together. For grid-wide synchronization use a supported cooperative launch, such as \texttt{cudaLaunchCooperativeKernel} or \texttt{cudaLaunchKernelEx} with \texttt{cudaLaunchAttributeCooperative} in CUDA 13. Check launch support and resource limits for the target and the capture mode when using CUDA Graphs.
+
+Even with every CTA resident, two CTAs that each wait before signaling the other can deadlock. A barrier can also stall if a required participant skips it. Check the dependencies and the arrival count separately.
 
 \begin{practice}{3}{Co-Residency Deadlock Analysis}\label{ch16:practice-9}
 A persistent DAG kernel launches $G = 296$ CTAs (256 threads, 96 regs/thread) on B300 (148 SMs, 65,536 regs/SM, 228 KiB/SM SMEM).
 CTA 10 signals \texttt{event\_A} in L2 and spins waiting for CTA 200’s \texttt{event\_B}.
-Prove why 96 KiB dynamic SMEM/CTA finishes cleanly while 128 KiB dynamic SMEM/CTA deadlocks forever.
+Compare 96 KiB and 128 KiB of dynamic SMEM per CTA. Suppose CTA 200 signals as soon as it runs and only CTA 10 waits. Does either capacity force a deadlock? What changes if every CTA must reach a spinning grid barrier before any can exit?
 \end{practice}
 \begin{solution}
 Register limit per SM: $\lfloor 65{,}536 / (256 \times 96) \rfloor = \lfloor 2.667 \rfloor = 2$ CTAs/SM.
 \begin{itemize}
-\item At 96 KiB SMEM/CTA: SMEM allows $\lfloor 228 / 96 \rfloor = 2$ CTAs/SM, so $b_{\text{SM}} = \min(2, 2) = 2$ and $b_{\text{SM}} \cdot 148 = 296 \ge G$. All 296 CTAs (including CTA 200) launch in Wave 0; no deadlock.
-\item At 128 KiB SMEM/CTA: SMEM allows $\lfloor 228 / 128 \rfloor = 1$ CTA/SM, so $b_{\text{SM}} = 1$ and only 148 CTAs reside concurrently. CTA 10 holds an SM in Wave 0 waiting for CTA 200, which sits in the unlaunched queue waiting for a Wave-0 CTA to exit: permanent deadlock.
+\item At 96 KiB per CTA, shared memory allows $\lfloor228/96\rfloor=2$ CTAs per SM. The grid fits exactly, $148\times2=296$. A cooperative launch can address the scheduling requirement if these resource limits hold.
+\item At 128 KiB per CTA, $\lfloor228/128\rfloor=1$, so at most 148 CTAs fit. Even if CTA 10 starts and CTA 200 is queued, another CTA can finish and free a slot. The single wait alone does not establish deadlock.
 \end{itemize}
-Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p9\_coresidency\_deadlock\_check}).
+With the spinning grid barrier and only 148 slots, all 148 residents can end up waiting for the other 148 arrivals while holding every slot. No queued CTA can enter. A cooperative launch of that size would exceed capacity. Use fewer persistent CTAs or separate the phases into ordered kernels.
+The capacity calculation in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p9\_coresidency\_deadlock\_check}) cannot by itself establish a particular execution order.
 \end{solution}
 
 \subsection{Single-word sense-reversing full-grid barrier in 4 bytes of L2}\label{ch16:sense-barrier}
@@ -319,7 +330,8 @@ On every barrier epoch, CTA 0 atomically adds $\Delta_0 = 2^{31} - (N_{\text{SM}
 \Delta_0 + \sum_{i=1}^{N_{\text{SM}}-1} \Delta_i = \big(2^{31} - (N_{\text{SM}} - 1)\big) + (N_{\text{SM}} - 1) = 2^{31} \equiv \texttt{0x80000000u} \pmod{2^{32}}.
 \end{equation}
 
-Because unsigned 32-bit addition is commutative and associative modulo $2^{32}$, the partial sum after any strict subset of arrivals has bit 31 unchanged; only the $N_{\text{SM}}$-th arrival flips bit 31 and simultaneously wraps bits $30\dots 0$ back to zero, requiring zero host or device reset across infinite epochs.
+At the start of an epoch the low 31 bits are zero. Every increment is positive and all increments together sum to $2^{31}$. Any proper subset therefore sums to less than $2^{31}$ and cannot change the phase bit.
+The last arrival adds exactly what is missing. It flips bit 31 and clears the low bits, even when the initial phase was one, because unsigned addition wraps modulo $2^{32}$. This argument assumes one arrival per participating CTA per epoch.
 
 \dualfigureunnumbered{c16-barrier-word}{After CTA 0 and 146 followers arrive, bit 31 still holds the initial phase. The last follower adds one, flipping the phase and clearing the low 31 bits.}
 
@@ -327,7 +339,7 @@ Because unsigned 32-bit addition is commutative and associative modulo $2^{32}$,
 For $N_{\text{SM}} = 148$, $\Delta_0 = 2^{31} - 147 = 2{,}147{,}483{,}501 = \texttt{0x7FFFFF6Du}$ and $\Delta_{i > 0} = 1$.
 \begin{itemize}
 \item \textbf{Epoch 0} (start \texttt{0x00000000}, target bit 31 = 1): If CTA 0 arrives first and 146 followers follow, the word reaches $\texttt{0x7FFFFF6D} + 146 = \texttt{0x7FFFFFFF}$ (bit 31 still 0). The 148th arrival adds 1, wrapping to \texttt{0x80000000} (bit 31 flips $0 \to 1$, low 31 bits reset to 0).
-\item \textbf{Epoch 1} (start \texttt{0x80000000}, target bit 31 = 0): After 147 arrivals, the word reaches \texttt{0xFFFFFFFF}; the 148th arrival wraps modulo $2^{32}$ back to \texttt{0x00000000}.
+\item \textbf{Epoch 1} (start \texttt{0x80000000}, target bit 31 = 0). With CTA 0 among the first 147 arrivals, the word reaches \texttt{0xFFFFFFFF}. If CTA 0 arrives last, the 147 increments instead leave \texttt{0x80000093}. Adding \texttt{0x7FFFFF6D} then gives the same final \texttt{0x00000000} modulo $2^{32}$.
 \end{itemize}
 In \texttt{labs/ch16/logs/exp2\_cross\_cta\_sync.log}, 1,000 back-to-back epochs across 148 SMs measure $1{,}348.9\text{ ns/step}$ ($2{,}738.7\text{ cycles/step}$) with \texttt{nanosleep.u32 20} (beating cooperative \texttt{this\_grid().sync()} at $1{,}836.3\text{ ns/step}$) and finish at \texttt{final\_bar = 0x00000000}.
 \end{workedexample}
@@ -401,6 +413,8 @@ Production megakernel systems use two contrasting scheduling architectures:
 \item \textbf{Homogeneous bytecode interpreter} (Hazy Research’s Llama-1B megakernel): all 148 SMs run the same 640-thread warp-specialized CTA (16 consumer warps + 4 system warps: \texttt{controller}, \texttt{loader}, \texttt{storer}, \texttt{launcher}) executing an ahead-of-time instruction tape from global memory with a $13 \times 16\text{ KiB}$ paged shared-memory allocator. Zero SMs are sacrificed to scheduling, but dynamic control flow (such as variable MoE token counts) requires padded static tapes.
 \item \textbf{SM-partitioned task-graph runtime} (CMU Mirage MPK): dedicates a small subset of SMs (e.g., 16 scheduler SMs) to dispatch tasks dynamically to the remaining 132 worker SMs over L2 queues. It handles dynamic DAGs without padding waste at the cost of $16/148 = 10.8\%$ fewer compute SMs and a 2-hop queue latency ($\approx 1.2\ \mu\text{s}$).
 \end{itemize}
+
+In the interpreter, a page stays occupied until its last reader finishes. Count the pages held by all four roles at the same instant. A page that the storer is draining cannot yet serve the next prefetch.
 
 \dualfigure{ch16-fig04}{Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300: 16 consumer warps (104 regs) and 4 system warps (64 regs) total 61,440 registers ($\le 65{,}536$), paired with $13 \times 16\text{ KiB}$ paged SMEM + 19 KiB static state (227 KiB opt-in limit), 256 KiB TMEM, and a persisting L2 activation/barrier window.}
 
@@ -532,7 +546,7 @@ A production megakernel must pair persistent scheduling with \texttt{tcgen05} + 
 \item \textbf{L2 polling storms}: tight spin loops without \texttt{nanosleep.u32 20} saturate L2 tag pipelines ($1{,}403.8$ vs $1{,}348.9\text{ ns/step}$ in Exp 2).
 \item \textbf{Stale L1 reads}: omitting \texttt{.acquire.gpu} drops \texttt{CCTL.IVALL} (100\% corruption in Exp 2 litmus test).
 \item \textbf{Premature TMA release}: using \texttt{cp.async.bulk.wait\_group.read 0} instead of \texttt{wait\_group 0} before \texttt{red.release.gpu} races with in-flight L2 writes.
-\item \textbf{Co-residency deadlock}: launching $G > b_{\text{SM}} \cdot 148$ when CTAs spin on peer CTAs hangs the GPU permanently.
+\item \textbf{Waiting for queued work.} With $G>b_{\text{SM}}\cdot148$, a spinning grid barrier can occupy all slots before all CTAs arrive. For a point-to-point wait, identify which CTA could release a slot and whether it depends on the queued producer.
 \end{enumerate}
 
 \begin{practice}{3}{Megakernel vs CUDA Graph Crossover Modeling}\label{ch16:practice-10}
@@ -684,8 +698,10 @@ Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p12\_moe\_me
 
 \section{Summary and Bridge to Chapter 17}\label{ch16:summary}
 
-Persistent scheduling on B300 closes the gap between hardware capability and low-latency LLM serving: Blackwell CLC (\texttt{UGETNEXTWORKID.BROADCAST}) resolves the pre-Blackwell tradeoff between prologue amortization, load balance, and stream preemption; Stream-K eliminates fractional-wave waste orthogonally; GPU-scope release--acquire counters and reset-free \texttt{0x80000000u} barriers turn B300’s 126 MiB L2 into a cross-SM dataflow fabric; and TMEM + asymmetric \texttt{setmaxnreg} prevent the megakernel register cliff.
-Hand-authoring these PTX sequences, register budgets, and tiled pipelines reveals why modern GPU compilers matter—in Chapter 17 we go inside the MLIR, Triton, and NVPTX compiler stack that lowers high-level tile IR into the exact SM103 SASS we just measured.
+CLC (\texttt{UGETNEXTWORKID.BROADCAST}) changes which CTA takes an unstarted tile. Stream-K changes the unit of work by splitting the reduction. The latter can distribute a partial wave more evenly, at the cost of combining partial sums.
+
+For a handoff through global memory, the 126 MiB L2 can retain the data. GPU-scope release and acquire operations establish the ordering. The \texttt{0x80000000u} phase change tells participants when the last arrival occurred.
+Within a CTA, \texttt{setmaxnreg} redistributes a fixed register budget. To find out how much storage a warp needs, look at the instructions it actually executes. For example, when a thread reads eight BF16 values, does the compiler fetch them together? Chapter 17 follows that decision into SM103 SASS.
 
 \section{Further Reading}\label{ch16:further}
 
