@@ -25,8 +25,9 @@ For an asynchronous transfer, the instruction that starts the copy tells only pa
 CuTe Python examples use \texttt{nvidia-cutlass-dsl 4.9.0} (\texttt{cutlass.cute} and \texttt{cutlass.cute.arch}), PTX syntax follows the official PTX ISA specification, and inline-PTX listings annotate correspondence with \texttt{[CUTLASS]}, \texttt{[ISA]}, and \texttt{[LOCAL]}; all B300 (\texttt{sm\_103a}) dumps and measurements come from \texttt{labs/ch03\_vec\_add\_cute\_b300.py} and \texttt{labs/ch03\_ptx\_inline\_fence.cu} in section~\ref{ch03:labs-drills}.
 \end{callout}
 
-\begin{callout}{What this chapter builds on}
-Prerequisites: \xref{ch01:memory-hierarchy}{Chapter 1, section 3} (SM, warp, registers, SMEM, HBM), \xref{ch05}{Chapter 2} (\texttt{cute.Layout} and \texttt{cute.Tensor}), and \xref{ch02:vector}{Chapter 3, section 3} (128-bit \texttt{CopyUniversalOp} with \texttt{assumed\_align=16}, warp shuffles, and \texttt{cute.arch.sync\_threads()}).
+\begin{callout}{What to look for in a load}
+A warp issues one instruction across its active lanes. The width of a load tells you how much each lane reads into its \xref{ch01:memory-hierarchy}{registers}. For example, a 128-bit load fetches 16 B per lane, enough for four FP32 values.
+The \xref{ch05}{tensor layout} determines whether the four values assigned to a lane are adjacent. For a 128-bit \xref{ch02:vector}{\texttt{CopyUniversalOp}}, the first address must also be a multiple of 16 B. The promise \texttt{assumed\_align=16} tells the compiler it may rely on that alignment. It cannot move a misaligned pointer.
 Sections 1–5 trace MLIR/PTX/SASS lowering and inline PTX; sections 6–8 introduce the asynchronous copy, \texttt{mbarrier}, and cross-proxy ordering primitives used immediately by \xref{ch11}{Chapter 5}’s profiler triage and assembled into multi-stage GEMM and TMA pipelines in \xref{ch04:step8}{Chapter 7, section 8} and \xref{ch07:mbarrier}{Chapter 8, section 3}.
 \end{callout}
 
@@ -1709,7 +1710,7 @@ BF16 uses 2 B per element.
 \item The array start is a multiple of 16 B. So only the row pitch decides where each row starts.
 \item \texttt{cp.async.cg} accepts a 16 B piece only at a 16 B aligned address.
 This is a rule of the PTX ISA.
-\item The allowed cp.async piece sizes are 4 B, 8 B and 16 B.
+\item The \texttt{.cg} form requires 16 B pieces. The \texttt{.ca} form accepts 4 B, 8 B or 16 B pieces. In part (d) you may change the form.
 \end{itemize}
 
 (a) What we want: proof that the row pitch at K = 1000 is a multiple of 16 B. The row pitch is 1000 elements × 2 B/element = 2,000 B/row.
@@ -1790,7 +1791,7 @@ The caller, the data loader, must supply a tensor with that row pitch.
 
 Way 2 falls back to \texttt{cp.async.ca} with 8 B pieces.
 The host side does not change.
-But it needs twice as many instructions, so it is slower.
+A full 64 B tile row now takes eight copy instructions instead of four. Whether the extra instructions affect elapsed time depends on how much of the copy overlaps computation.
 
 When the same model runs with many K values, Way 1 is the standard fix.
 When K is misaligned only now and then, keep Way 2 as a fallback.
