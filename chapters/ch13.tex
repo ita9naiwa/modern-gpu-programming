@@ -22,13 +22,14 @@ The examples revisit \xref{ch10}{fusion} and \xref{ch09}{attention}. Use the sav
 \end{objectives}
 
 \begin{callout}{How the chapter reads}
-Kernel IDs K1 to K5 (and K2P for the flagship pair) refer to the same source files across sections 1 through 12.
+Kernel names start over here. In \xref{ch13}{Chapter 12}, K2a and K2b were matrix multiplies and K6 was attention. Here K2 is residual add plus RMSNorm, K3 is matrix multiplication and K4 is attention. K2P compares Triton and cuTile on the same normalization problem. RMSNorm scales each row by the reciprocal of its root mean square, then applies a weight to each feature. The names K1 through K5 and K2P stay fixed across sections 1 through 12.
 Rates use GB/s and TFLOP/s, capacities use KiB and MiB, and evidence paths are relative to \texttt{labs/ch14\_evidence/}.
 \end{callout}
 
 \subsection*{Concept ledger}\label{ch14:ledger}
 
-Ten concepts from Chapters 1 to 11 reappear in this chapter’s B300 runs:
+Take one row of 4,096 values in K2. With 256 threads, each thread can handle 16 values. An explicit implementation assigns those values to lanes. A tile implementation can ask for the whole row and let the compiler choose the assignment. Either way, all 4,096 values must contribute to the same sum of squares.
+The table links ten concepts from Chapters 1 through 11 to the B300 examples that use them.
 
 \begin{tablewrap}
 \begin{tabular}{ll>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}}
@@ -1269,7 +1270,7 @@ Triton emits 376 SASS instructions (at both $D = 4000$ and $D = 4096$, since run
 
 Where Triton computes pointer \texttt{X + row * D + cols} and predicate mask \texttt{cols < D} on every load, cuTile takes the array, row index, and tile shape directly, lowering them into a \texttt{partition\_view} with \texttt{padding\_value = zero} (Tile IR line 66).
 \begin{practice}{1}{Two ways to get the same padded row wrong}
-Place $[1,2,3,4,5,6]$ in a tile of width eight. Use unit weights and zero epsilon.
+Place $[1,2,3,4,5,6]$ in a tile of width eight. For this RMSNorm row, divide each value by the square root of the mean of the six squares. Use unit weights and zero epsilon.
 If the first normalized value is too large, which mistake could explain it: dividing by eight after zero padding, or including two extra values of 10 while dividing by six?
 \begin{solution}
 The six squares sum to 91. The correct mean is $91/6 \approx 15.167$ and the first output is $\sqrt{6/91}\approx0.2568$.
@@ -1341,9 +1342,9 @@ The fused add + RMSNorm kernel reads x and r, and it writes h and y.
 Each of the four arrays holds one row of 4096 BF16 values, and each value takes 2 B. Count the bytes that one row moves across HBM.
 
 \begin{solution}
-Step 1: one value takes 2 B. Step 2: one row has 4096 values, so one array takes 4096 × 2 = 8,192 B, which is 8 KiB.
+One BF16 row takes $4096\times2=8{,}192$ B, or 8 KiB.
 
-Step 3: the kernel moves four arrays, x, r, h and y.
+The residual $h=x+r$ serves two purposes. It feeds the normalization and is also an output. As in \xref{ch10:p01}{Chapter 10}, count two reads ($x,r$) and two writes ($h,y$).
 So one row moves 4 × 8,192 = 32,768 B, which is 32 KiB.
 
 This is the same count as the code model, which uses 4 × 2 B = 8 B for each element.
