@@ -26,8 +26,10 @@ Model times come from compulsory HBM traffic (\texttt{labs/ch10\_fused\_rmsnorm\
 \textbf{CUDA Graph} (\texttt{torch.cuda.CUDAGraph}) captures a sequence of GPU kernel launches once and replays them with a single host submission (section~\ref{ch10:three-cases-where-the-gain-differs-f}; extended to multi-GPU serving in \xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}).
 \end{callout}
 
-\begin{callout}{Earlier chapters and terms you need first}
-\textbf{Prerequisites:} Roofline, arithmetic intensity, ridge point, launch overhead, and occupancy (Chapter 1); CuTe \texttt{Layout} algebra, \texttt{local\_tile}, and \texttt{SmemAllocator} (Chapter 2); 128-bit vectorized \texttt{CopyUniversalOp}, \texttt{make\_tiled\_copy\_tv}, and \texttt{warp\_reduction\_sum} (Chapter 3); PTX/SASS inspection and register spills (Chapter 4); CUDA Event timing and \texttt{nsys}/\texttt{ncu} profiling (Chapter 5); and GEMM tiling, TMA, and \texttt{tcgen05} pipelines (Chapters 7–9).
+\begin{callout}{Which results have to leave the kernel?}
+At the end of a matrix multiply, the \xref{ch08}{epilogue} reads the finished sums and prepares the output. If the next operation adds a bias, the thread holding each sum can add the bias before it stores the result. That saves one write and one read of the unmodified matrix.
+
+RMSNorm adds a dependency. To scale the first element of a row, we need the sum of squares over the whole row. If a thread block owns the row, its threads can combine their partial sums and share the scale. If the row spans blocks, we need a way to combine their results first.
 \textbf{Fusion} merges multiple operators into one kernel.
 \begin{itemize}
 \item \emph{RMSNorm} / \emph{residual connection}: row-wise scaling by inverse root mean square, paired with adding a layer’s input shortcut to its output.
@@ -42,7 +44,7 @@ Model times come from compulsory HBM traffic (\texttt{labs/ch10\_fused\_rmsnorm\
 \section{The core of fusion: remove the HBM round trip}\label{ch10:fusion}
 
 Recall the Roofline (Chapter 1): an elementwise operator with arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) near 1 FLOP/B sits far below B300’s 281.25 FLOP/B BF16 Tensor Core ridge point (2250 TFLOP/s ÷ 8 TB/s).
-Its run time is $t \approx \text{Bytes} / (\eta B_{\text{peak}})$, so cutting byte traffic is the only lever.
+When bandwidth limits the kernel, $t \approx \text{Bytes} / (\eta B_{\text{peak}})$. At a fixed sustained bandwidth $\eta B_{\text{peak}}$, halving the traffic halves this estimate.
 
 PyTorch eager executes Python line by line, launching one kernel per operator.
 Each intermediate tensor written by one kernel and consumed only by the next incurs a redundant HBM write plus read (two transfers); fusing the chain into a single kernel keeps intermediates in registers and eliminates that round trip.
@@ -173,13 +175,14 @@ Over all 16,777,216 elements, that is 46 B/element × 16,777,216 elements = \tex
 
 The \texttt{ms + eps} and \texttt{rsqrt} steps touch only M elements, so their traffic is tiny and the table leaves them out.
 
-\textbf{(b) The fused kernel.} Only x and r are read from HBM, and only y and h are written to HBM.
+\textbf{(b) The fused kernel.} The return statement asks for both $y$ and $h=x+r$. Even if the normalization uses $h$ directly from registers, the kernel still has to write $h$ for the caller. Ignoring the small weight vector as in part (a), the kernel reads $x$ and $r$ and writes $y$ and $h$.
 
 Registers hold the intermediate tensors hf, sq, n, and nw, so their FP32 values never reach HBM.
 
 Two inputs of 2 B each, x and r, are read.
 Two outputs of 2 B each, y and h, are written.
 The sum is 8 B/element, so the total is 8 B/element × 16,777,216 elements = \textbf{134,217,728 B}.
+The \xref{ch01:p05}{plain RMSNorm example} read one BF16 input and wrote one BF16 output for 4 B per element after fusion. Here the extra input $r$ and output $h$ account for the other 4 B.
 
 Time equals bytes divided by effective bandwidth.
 Here the effective bandwidth is 0.8 × 8 TB/s = 6.4 TB/s = 6.4×$10^{12}$ B/s, where 0.8 is the efficiency this chapter assumes.
