@@ -244,9 +244,9 @@ O_{\text{new}} &= \text{rescale} \cdot O_{\text{old}} + e^{S_j - m_{\text{new}}}
 
 Here $m$ tracks the running row max, $l$ (written $\ell$ in the FlashAttention papers) tracks the unnormalized denominator $\sum e^{s-m}$, and $O$ tracks the unnormalized weighted value sum $\sum e^{s-m} V$; deferring $O / l$ to the epilogue yields $\operatorname{softmax}(S) V$.
 The first tile with a finite score sets $\alpha=0$ because the old maximum is $-\infty$. Once the maximum is finite, $\alpha$ stays in $[0,1]$ and equals one whenever the maximum stays put.
-Skip a fully masked tile. In particular, subtracting two initial $-\infty$ values would give an undefined exponent. If the entire row is masked, handle it according to the operator's empty-row convention before dividing by $\ell$.
+Skip a fully masked tile and continue to the next one with the state unchanged. This avoids subtracting two initial $-\infty$ values. Only after the last tile, if no score was finite, apply the empty-row convention before dividing by $\ell$.
 
-Apply the factor to both running sums (section~\ref{ch09:checklist}). The new tile already uses the new maximum. FlashAttention-4 uses the same recurrence for $(m_j,\ell_j,O_j)$.
+Apply the factor to both old sums (section~\ref{ch09:checklist}). Evaluate every incoming score against the updated maximum. The score that sets a new maximum contributes $e^{m_{\rm new}-m_{\rm new}}=1$ to the denominator and its value vector to the numerator. FlashAttention-4 uses the same recurrence for $(m_j,\ell_j,O_j)$.
 Section~\ref{ch09:proof-by-induction} shows why it works.
 
 \subsection{Proof by induction}\label{ch09:proof-by-induction}
