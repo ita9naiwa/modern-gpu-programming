@@ -13,7 +13,7 @@ Count the bytes and operations, then compare the two time estimates. The larger 
 \textbf{After this chapter you can}\par
 \begin{itemize}
 \item Contrast latency-oriented CPU cores with throughput-oriented GPU streaming multiprocessors (SMs) built from the same transistor budget.
-\item Map work across the grid, cooperative thread array (CTA, or thread block), warp, and thread hierarchy, and compute warp divergence efficiency $\eta = 1/P$ across $P$ serialized branch paths.
+\item Map work across the grid, cooperative thread array (CTA, or thread block), warp, and thread hierarchy, and compute warp divergence efficiency $\eta = 1/P$ across $P$ equal-length serialized branch paths.
 \item Apply Little’s law ($Q_{\text{flight}} = B \cdot L$, and per SM $Q_{\text{SM}} = B \cdot L / N_{\text{SM}}$) to size in-flight memory traffic via resident occupancy and 128-bit (16 B, $4 \times \text{Float32}$) vectorized loads.
 \item Compute occupancy ($W_{\text{active}} / W_{\max}$) by hand from register, shared-memory, thread, and CTA limits, and identify the binding resource.
 \item Calculate arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) and the ridge point ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{peak}}$) to classify vector add, RMSNorm, GEMV, and GEMM and bound their runtime floor.
@@ -122,6 +122,7 @@ On \texttt{if lane < 16:}, the hardware serializes execution with an active-lane
 
 Across $P$ equal-length paths, runtime scales by $P$ and SIMT lane efficiency drops to $\eta = 1/P$.
 For unequal path durations, total warp time is the sum $T_{\text{warp}} = \sum_{p=1}^{P} t_{p}$: a 10-cycle path A and 40-cycle path B take $10 + 40 = 50$ cycles (a $50 / 40 = 1.25\times$ slowdown over an unsplit 40-cycle path B, rather than the naive $P \times \max = 2 \times 40 = 80$ cycles).
+If $n_p$ lanes take path $p$, they contribute $n_p t_p$ useful lane-cycles. Divide the sum by the $32 T_{\text{warp}}$ lane-cycles available. A long path taken by one lane can leave the other 31 idle for most of the branch.
 
 \begin{itemize}
 \item \textbf{Uniform warp (all 32 lanes run 20-cycle \texttt{cute.math.exp}):} $T_{\text{warp}} = 20$ cycles, $32 \times 20 = 640$ useful of $640$ lane-cycles $\to \eta = 100\%$.
