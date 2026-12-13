@@ -5,9 +5,9 @@
 \emph{Overlapping NVLink collectives and serving requests with paged KV caches}
 
 \begin{chapterlead}
-A fast kernel stalls if the interconnect between GPUs cannot feed it.
-Having built single-GPU kernels across CuTe Python (\xref{ch13}{Chapter 12}) and the Python-native tile ecosystem (\xref{ch14}{Chapter 13}), Part VII scales execution out across multiple GPUs.
-This chapter extends Chapter 1’s roofline to \textbf{inter-GPU links} ($t = \text{Bytes} / B$), contrasts stream-ordered collectives with in-kernel symmetric memory in CuTe Python, models communication-compute overlap and SM contention, and sizes LLM inference serving (KV cache, PagedAttention, continuous batching, multi-GPU CUDA Graphs) ahead of \xref{ch15}{Chapter 15}’s Mixture-of-Experts and grouped \texttt{NVFP4} kernels.
+A GPU finishes its part of a matrix multiplication. Can it start the next layer, or must it wait for a result from another GPU?
+Keep the single-GPU time from \xref{ch13}{Chapter 12} or \xref{ch14}{Chapter 13} and add the communication dependencies. For each transfer, count bytes per link and identify the computation that can overlap it.
+The same accounting helps size a serving batch when the KV cache competes with model weights for memory.
 \end{chapterlead}
 
 \begin{objectives}
@@ -51,11 +51,17 @@ Inline listings are excerpts; runnable B300 programs live in \texttt{labs/} with
 \section{The roofline of the link: communication time is bytes divided by bandwidth}\label{ch12:network-roofline}
 
 \begin{callout}{For first-time readers: why the link becomes the bottleneck}
-Across multiple GPUs, inter-GPU transfer time joins compute and HBM traffic on the critical path: sending 2 × $10^{9}$ B (1.86 GiB) takes \texttt{2 × }$10^{9}$\texttt{ B ÷ (720 × }$10^{9}$\texttt{ B/s/GPU) ≈ 2.8 ms} over 720 GB/s/GPU NVLink versus \texttt{2 × }$10^{9}$\texttt{ B ÷ (40 × }$10^{9}$\texttt{ B/s/GPU) = 50 ms} over 40 GB/s/GPU InfiniBand (18× slower).
-Dividing peak compute by link bandwidth gives \texttt{2250e12 FLOP/s / 900e9 B/s = 2500 FLOP/B} ($\text{AI}_{\text{ridge}} = P_{\text{peak}} / B_{\text{link}}$)—Chapter 1’s ridge point applied to the network, setting the minimum compute per communicated byte (the “tokens per GPU” threshold in DP/FSDP) before SMs stall.
-
-\textbf{Common mistake}: Faster GPUs do not automatically speed up distributed training; if link bandwidth stays fixed, $P_{\text{peak}} / B_{\text{link}}$ rises and demands proportionally more work per byte.
+Send $2\times10^9$ B (1.86 GiB) over one link. At an effective 720 GB/s per GPU on NVLink, the payload takes 2.78 ms. At 40 GB/s per GPU on InfiniBand it takes 50 ms. This 18-fold difference excludes startup and protocol costs.
+Both rates assume 80\% of the nominal bandwidths used below.
 \end{callout}
+
+\begin{practice}{1}{How much of the transfer is visible?}
+A 10 ms computation and the transfer above can start together. The next operation needs both results. How much time does communication add at each rate under perfect overlap?
+\begin{solution}
+The NVLink transfer finishes during the computation. The InfiniBand transfer continues for another $50-10=40$ ms.
+If the data becomes available only after the computation, neither transfer can overlap it and the full 2.78 or 50 ms is exposed.
+\end{solution}
+\end{practice}
 
 Just as single-GPU kernel time obeys $\max(t_{\text{comp}}, t_{\text{mem}})$, distributed step time obeys $T \ge \max(T_{\text{math}}, T_{\text{comms}})$ (Google DeepMind’s \emph{How to Scale Your Model}).
 Inside one server node on B300, the intra-node ridge is \texttt{2250 TFLOP/s/GPU ÷ 900 GB/s/GPU = 2500 FLOP/B}.
@@ -1112,11 +1118,16 @@ vLLM’s v1 engine exposes five capture modes (defaulting to \texttt{FULL\_AND\_
 \subsection{Speculative decoding, chunked prefill, prefix caching, and FP8/NVFP4 KV cache}\label{ch12:speculative-chunked-fp8kv}
 
 At batch size 1, streaming 70B FP8 weights (70 GB = 65.2 GiB; decimal $70 \times 10^{9}\text{ B}$) from B300 HBM3e (8 TB/s) takes 8.75 ms/token while Tensor Cores idle.
-\textbf{Speculative decoding} uses a small \textbf{draft model} (or multi-token head) to propose \texttt{k} tokens and verifies all \texttt{k + 1} positions in one target forward pass—reading target weights once—yielding exact target distributions via rejection sampling at 2× to 3× higher tokens/s:
+\textbf{Speculative decoding} uses a small draft model or a multi-token head to propose $k$ tokens. One target pass evaluates $k+1$ positions. Rejection sampling preserves the target distribution.
+The target supplies a correction at the first rejection or a bonus token if all proposals pass. Either way it contributes one token.
 
+Assume the next proposal is accepted with probability $\alpha$ conditional on accepting the prefix so far. The probability of keeping at least $j$ draft tokens is $\alpha^j$. Summing those probabilities counts the expected accepted prefix.
 \begin{formula}
-$E[\text{accepted tokens}] \approx \dfrac{1 - \alpha^{k+1}}{1 - \alpha}$ \; (for $\alpha = \text{accept\_rate} < 1$); \; for $\alpha = 0.8,\; k = 4 \;\rightarrow\;$ \textbf{3.36 tokens per pass}
+$E[\text{tokens emitted}]=1+\alpha+\cdots+\alpha^k
+=\dfrac{1-\alpha^{k+1}}{1-\alpha}\quad(0\le\alpha<1)$
 \end{formula}
+At $\alpha=1$ every pass emits $k+1$ tokens. At $\alpha=0$ it emits one.
+A $2\times$ to $3\times$ speedup requires enough accepted tokens to pay for drafting and verification. The exercise below counts both costs.
 
 \dualfigureunnumbered{c14-draft-prefix}{Four draft tokens at 80 percent conditional acceptance yield 3.36 emitted tokens on average. The target supplies one token even if the first proposal fails.}
 
@@ -1141,7 +1152,7 @@ What is the maximum concurrent batch size in each precision?
 
 \textbf{(c)} Now add a 3B FP8 draft model that proposes \texttt{k = 4} tokens per step with acceptance rate \texttt{$\alpha$ = 0.8}.
 Assume drafting 4 tokens takes \texttt{4 × 0.45 ms = 1.80 ms} total and verifying all 5 tokens on the 70B target model takes \texttt{9.50 ms}.
-Compute the expected accepted tokens per step, effective ms/token, and speedup over standard decode.
+Compute the expected numbers of accepted proposals and emitted tokens per step, the effective ms/token and the speedup over standard decode.
 
 \begin{solution}
 \textbf{(a)} One token’s KV cache across 80 layers in BF16 is \texttt{80 × 2 (K, V) × 8 × 128 × 2 B = 327,680 B = 320 KiB}.
@@ -1152,7 +1163,7 @@ With \texttt{200 GiB} available, max batch size is \texttt{200 / 2.5 = 80 reques
 
 \textbf{(b)} Reading \texttt{70 GB} of FP8 weights at \texttt{8 TB/s} takes \texttt{70 × }$10^{9}$\texttt{ B ÷ (8 × }$10^{12}$\texttt{ B/s) = }\texttt{8.75 ms/token} (about 114 tokens/s).
 
-\textbf{(c)} Expected accepted tokens per step (including the bonus token) = \texttt{(1 − 0.8}$^{5}$\texttt{) / (1 − 0.8) = (1 − 0.32768) / 0.2 = 3.36 tokens}.
+\textbf{(c)} The expected accepted prefix has length $0.8+0.8^2+0.8^3+0.8^4=2.3616$. The target adds one, giving 3.3616 emitted tokens per step (about 3.36).
 
 Total step time = \texttt{1.80 ms + 9.50 ms = 11.30 ms}.
 Effective latency = \texttt{11.30 ms / 3.36 = 3.36 ms/token} (297 tokens/s).
@@ -2309,14 +2320,9 @@ In LLM serving, KV cache capacity governs batch size (819,200 B = 800 KiB/token 
 
 \section{Bridge to the next chapter}\label{ch12:bridge}
 
-Across Chapters 1 through 14, one roofline question has governed every layer of the stack—is execution limited by compute, bytes, or launch/network latency?
-\begin{itemize}
-\item Express layouts, swizzles, async TMA/\texttt{mbarrier} pipelines, and Blackwell \texttt{tcgen05}/TMEM kernels directly in CuTe Python and tile DSLs (Chapters 2--13).
-\item Diagnose hardware stalls, bank conflicts, and register pressure with PTX/SASS inspection (Chapter 4), Nsight Compute and \texttt{compute-sanitizer} (Chapter 5), and bank-conflict analysis (Chapter 6).
-\item Size multi-GPU training and inference serving—ZeRO/FSDP/TP/PP/CP/EP traffic, FIFO overlap, symmetric-memory kernels, PagedAttention, and \texttt{CUDAGraph} decode—from bytes and bandwidth.
-\end{itemize}
-
-Next in Part VII, \xref{ch15}{Chapter 15} combines this chapter’s expert parallelism, stream overlap, and CUDA Graph invariants with Chapter 9’s \texttt{tcgen05} Ultra instructions to build Mixture-of-Experts routing, ragged token permutation, dual-level \texttt{NVFP4} ($K = 96$) quantization, and grouped GEMM on Blackwell B300—before Part VIII closes the book with persistent megakernels (\xref{ch16}{Chapter 16}) and GPU compiler internals plus the full-book capstones (\xref{ch17}{Chapter 17}; \xref{ch12:retro}{section 12.2}).
+With expert parallelism, a rank can receive a different number of tokens on every step. Two ranks may send the same number of bytes and still finish at different times if one receives many small expert batches.
+\xref{ch15}{Chapter 15} follows a token from dispatch through padded groups to the weighted result, using Blackwell's $K=96$ \texttt{NVFP4} instructions.
+\xref{ch16}{Chapter 16} asks how to schedule the uneven work. The \xref{ch17}{final chapter} returns to the compiler and the \xref{ch12:retro}{review checklist}.
 
 \section{Further reading}\label{ch12:further}
 
