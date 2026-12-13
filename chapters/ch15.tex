@@ -671,7 +671,7 @@ At $m_{e} = \mathbf{17}$, Swap-AB with fixed $\text{MMA\_N} = 16$ jumps to $\lce
 A full MoE layer transforms $[T, H] \to [M_{\text{pad}}, 2I] \to [M_{\text{pad}}, I] \to [T, H]$ on the routed branch while evaluating $[T, H] \to [T, 2 S_{\text{shared}} I] \to [T, H]$ on the shared expert.
 Eliminating the $[M_{\text{pad}}, 2I]$ HBM round-trip (\xref{ch10:fusion}{Chapter 10, section 1}) and overlapping the shared expert behind router setup (\xref{ch12:sm-contention-fusion}{Chapter 14, section 5.4}) govern end-to-end latency.
 
-\dualfigureunnumbered{c15-gate}{FC1 produces two I-wide vectors per row. SwiGLU applies SiLU to the gate and multiplies matching elements of the other half, leaving I values for FC2.}
+\dualfigureunnumbered{c15-gate}{FC1 stores the $I$ up values first, then the $I$ gate values. For feature $j$, read columns $j$ and $I+j$ of the same row. Here columns 1 and 5 give $h_1=\operatorname{SiLU}(g_1)\,u_1$. Each pair supplies one of the $I$ inputs to FC2.}
 
 \subsection{Fusing SwiGLU and dynamic NVFP4 quantization between FC1 and FC2}\label{ch15:swiglu-quant-fusion}
 
