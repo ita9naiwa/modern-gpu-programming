@@ -98,7 +98,8 @@ Three details in \texttt{bench} prevent systematic error:
 
 For A/B comparisons, exclude warm-up, match input shapes, interleave A–B–A to expose thermal clock drift or background load, and report median, p90, p95 (90\% and 95\% quantiles), and trial count.
 If A has median 1.00 ms (p90 1.04 ms, 4\% spread) and B has median 0.99 ms (p90 1.05 ms), the 1\% median delta sits inside A’s 4\% spread.
-Likewise, if re-running A after B shifts from 1.00 ms to 1.02 ms (2\% baseline drift, or a throughput drift from 70.0 to 71.0 TFLOP/s within a 1.0 TFLOP/s thermal swing), a 2\% shift sits at the noise floor—report “no detectable difference” unless more interleaved runs and a resampled bootstrap confidence interval separate the medians (Quick Drill~\ref{ch11:p01}).
+The p90 describes slow individual runs. It gives no confidence interval for the median difference. Even a small difference can be reproducible across many paired trials. The two summaries alone establish neither a speedup nor equal performance.
+If repeating A after B shifts its median from 1.00 to 1.02 ms, the baseline itself drifted by 2\%. A change from 70.0 to 71.0 TFLOP/s could likewise reflect a 1.0 TFLOP/s thermal swing. Repeat interleaved blocks and estimate uncertainty in the difference, for example by bootstrapping independent pairs of runs (Quick Drill~\ref{ch11:p01}).
 
 \dualfigureunnumbered{c05-timing-spread}{Across three sets of 20 timings, B has a 2\% lower median than A. The change matches the baseline drift and falls within the 4\% timing spread.}
 
@@ -172,16 +173,16 @@ The second value is the spread of row A, which is 4.0\%, so the noise floor is 4
 
 The effect of 2.0\% is below the noise floor of 4.0\%.
 The two ranges also overlap, since B reaches 1.03 ms and A falls to 0.99 ms.
-The verdict is not distinguishable, so do not write that B is faster.
+The change fails this conservative screening rule. Overlapping individual timings do not establish that the medians are equal.
 
 \textbf{(d)} As a conservative review rule, the effect must be larger than the noise floor of 4.0\% before it counts as an improvement.
 
 Requiring $(1.00 - t_{\text{med},B}) / 1.00 > 0.04$ gives $t_{\text{med},B} < t_{\text{med},A}(1 - \text{noise})$, so the B median must be below $1.00 \times (1 - 0.04) = 0.96\text{ ms}$.
 
 As a test, scale B to 0.9 times its median: 0.98 ms × 0.9 = 0.882 ms.
-Then the effect is (1.00 − 0.882) ÷ 1.00 = 11.8\%, and the verdict is an improvement.
+Then the effect is $(1.00-0.882)/1.00=11.8\%$, large enough to pass this screen. Confirm it on fresh interleaved runs.
 
-Result: the B median must be under 0.96 ms before this log can support an improvement claim.
+The 0.96 ms cutoff belongs to this review rule. It is not a statistical significance threshold.
 
 \textbf{(e)} The comment must tell the author what to do next.
 Each action below fixes one problem found above.
