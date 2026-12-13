@@ -33,8 +33,9 @@ One \textbf{FMA} (\texttt{acc += a * b}, $\text{acc} \leftarrow \text{acc} + a \
 \textbf{BM, BN, BK} denote the CTA tile dimensions along $M, N, K$, and \textbf{TM, TN} denote the per-thread register sub-tile dimensions.
 \end{callout}
 
-\begin{callout}{Earlier chapters this chapter uses}
-Roofline, arithmetic intensity, and occupancy come from \xref{ch01:roofline}{Chapter 1, section 6}; CuTe \texttt{Layout}, \texttt{zipped\_divide}, \texttt{SmemAllocator}, and \texttt{make\_rmem\_tensor} from \xref{ch05:why}{Chapter 2}; coalescing and 128-bit \texttt{TiledCopy} from \xref{ch02:transactions}{Chapter 3, sections 2--3}; \texttt{CUTE\_DSL\_KEEP=ptx,sass} (\texttt{LDG.128}, spills) and \texttt{cp\_async\_*} from \xref{ch03:cp-async}{Chapter 4, section 6}; \texttt{nsys}/\texttt{ncu} triage from \xref{ch11:tools}{Chapter 5}; and bank-conflict-free \texttt{make\_swizzle(B, M, S)} + \texttt{ldmatrix} from \xref{ch06:ldmatrix}{Chapter 6}.
+\begin{callout}{Following one tile from memory to the arithmetic}
+A \xref{ch05:why}{layout} assigns elements to threads. For one load, read across the warp to count \xref{ch02:transactions}{32 B sectors}. When those elements reach shared memory, group the addresses by \xref{ch06:ldmatrix}{bank} instead. A layout that packs a row into a few sectors can still make a column read serialize.
+The memory term in the \xref{ch01:roofline}{Roofline} estimate divides the bytes moved by the available bandwidth. Reusing a tile reduces those bytes. An \xref{ch03:cp-async}{asynchronous copy} can hide some of the time spent moving the remaining bytes. Use \xref{ch11:tools}{timings and profiler counters} to tell the effects apart.
 Steps 1 to 8 combine Chapters 1--6 in CuTe Python, Step 9 introduces \texttt{make\_tiled\_mma} + \texttt{cute.gemm}, and Step 10 caps the ladder on B300 with TMA + \texttt{tcgen05} + TMEM (detailed in \xref{ch07}{Chapter 8} and \xref{ch08}{Chapter 9}).
 \end{callout}
 
@@ -1052,6 +1053,8 @@ At $M = N = K = 4096$, a GEMM executes $4096^{3} = 68,719,476,736$ multiply-adds
 \subsection{Tensor Core tile intensity: 85.3 FLOP/B is below the 281.3 ridge point, so why is it fast?}\label{ch04:tensor-core-tile-intensity-85-3-flop}
 
 On B300, cuBLAS runs a $4096^{3}$ BF16 GEMM at 1524.1 TFLOP/s (67.7\% of the 2250 TFLOP/s vendor peak; 86.1\% of our 1770.6 TFLOP/s measured roofline benchmark peak), even though a single 128×256 BF16 tile has only 85.3 FLOP/B against the 281.3 FLOP/B vendor ridge point.
+
+The two intensities in this example count different transfers. In \xref{ch01:four-kernels-by-hand}{Chapter 1} we read each BF16 input matrix once and wrote the result once. That gives $2n^3/(3\cdot 2n^2)=n/3$ FLOP/B, or 1365.3 at $n=4096$. Now count the inputs one CTA requests for each step of the reduction. Another CTA may request the very same data. A hit in L2 satisfies the second request without another HBM read.
 
 \begin{callout}{Hand calculation: ridge point and the 85.3 FLOP/B tile intensity}
 Dividing B300’s 2250 TFLOP/s vendor peak by 8 TB/s HBM gives $\text{AI}_{\text{ridge}} = 2250 \div 8 = 281.3\text{ FLOP/B}$ (or $1770.6\text{ TFLOP/s} \div 6720.7\text{ GB/s} = 263.5\text{ FLOP/B}$ measured).
@@ -2250,6 +2253,8 @@ Only odd rows, therefore, break the alignment.
 Rows 0 to 4,099 are 4,100 rows, and half of them are odd.
 That gives 2,050 misaligned rows.
 
+This is the column-stride calculation from \xref{ch05:p07}{Chapter 2} with the axes exchanged. FP16 and BF16 both occupy 2 B. In that example the compiler chose 8 B loads that worked for every column. Here the kernel explicitly asks for a 16 B copy, so the odd rows violate its alignment requirement.
+
 Rows 1, 3, 5, 7, and 9 are the first five misaligned rows.
 This matches the symptom, because only the CTAs that read odd rows with a 16 B vector load fail.
 
@@ -2280,14 +2285,14 @@ One 16 B vector holds 16 B ÷ 2 B per element = 8 BF16 elements.
 \item Round K up to a multiple of 8.
 Then 4,100 becomes 4,104 (= 513 × 8).
 \item Each row is then 4,104 × 2 B = 8,208 B = 16 × 513 B, so every row starts on a 16 B boundary.
-The extra work is 4 ÷ 4,100 = 0.098\%.
+The extra storage per row is $4/4{,}100\approx0.098\%$. If the kernel also multiplies the four added entries, set them to zero.
 \item But 4,104 is not a multiple of 32.
-A tail remains, because 4,104 = 128 × 32 + 8, so the last tile has 8 valid columns.
+A tail remains. Since $4{,}104=128\times32+8$, the last tile has room in the allocation for eight columns. Four hold original data and four are padding. The other 24 columns still need a bounds check.
 \item Tile padding.
 Round K up to a multiple of 32.
 Then 4,100 becomes 4,128 (= 129 × 32).
 \item The extra work is 28 ÷ 4,100 = 0.683\%.
-Because 4,128 is also a multiple of 8, the alignment problem and the tail go away together.
+With zero padding on the reduction dimension, the kernel can process all 129 full K tiles. The last partial tile along M still needs a row guard.
 \end{itemize}
 
 Pick K = 4,128.
