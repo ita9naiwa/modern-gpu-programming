@@ -4,9 +4,9 @@
 \emph{Distributing tiles with Stream-K and Blackwell Cluster Launch Control}
 
 \begin{chapterlead}
-Chapter 15 fused MoE routing, SwiGLU, and NVFP4 grouped GEMMs inside an expert block, yet discrete kernel launches and even CUDA Graphs still leave pipeline bubbles, bulk-synchronous straggler drains, and wiped shared memory between consecutive operators in a Transformer decode step.
-On NVIDIA B300 (\texttt{sm\_103a}, 148 SMs, 126 MiB L2), Blackwell’s hardware Cluster Launch Control (CLC) unifies persistent execution, dynamic work stealing, and stream preemption in one instruction (\texttt{UGETNEXTWORKID.BROADCAST}).
-Combining persistent scheduling with GPU-scope release--acquire counters, 256 KiB/SM Tensor Memory (TMEM), and asymmetric \texttt{setmaxnreg} turns a multi-kernel decoder layer into a single zero-bubble persistent megakernel.
+When one expert finishes early, can its CTA take work from a busier expert? What must the CTA release before it starts the next task?
+We follow a persistent CTA on B300 (\texttt{sm\_103a}, 148 SMs, 126 MiB L2). Blackwell Cluster Launch Control (CLC) lets it request work that has not started.
+A longer-lived CTA can keep data on chip. It must also divide registers, shared memory and 256 KiB of TMEM per SM among tasks with different lifetimes.
 \end{chapterlead}
 
 \begin{objectives}
@@ -319,7 +319,8 @@ On every barrier epoch, CTA 0 atomically adds $\Delta_0 = 2^{31} - (N_{\text{SM}
 \Delta_0 + \sum_{i=1}^{N_{\text{SM}}-1} \Delta_i = \big(2^{31} - (N_{\text{SM}} - 1)\big) + (N_{\text{SM}} - 1) = 2^{31} \equiv \texttt{0x80000000u} \pmod{2^{32}}.
 \end{equation}
 
-Because unsigned 32-bit addition is commutative and associative modulo $2^{32}$, the partial sum after any strict subset of arrivals has bit 31 unchanged; only the $N_{\text{SM}}$-th arrival flips bit 31 and simultaneously wraps bits $30\dots 0$ back to zero, requiring zero host or device reset across infinite epochs.
+At the start of an epoch the low 31 bits are zero. Every increment is positive and all increments together sum to $2^{31}$. Any proper subset therefore sums to less than $2^{31}$ and cannot change the phase bit.
+The last arrival adds exactly what is missing. It flips bit 31 and clears the low bits, even when the initial phase was one, because unsigned addition wraps modulo $2^{32}$. This argument assumes one arrival per participating CTA per epoch.
 
 \dualfigureunnumbered{c16-barrier-word}{After CTA 0 and 146 followers arrive, bit 31 still holds the initial phase. The last follower adds one, flipping the phase and clearing the low 31 bits.}
 
@@ -327,7 +328,7 @@ Because unsigned 32-bit addition is commutative and associative modulo $2^{32}$,
 For $N_{\text{SM}} = 148$, $\Delta_0 = 2^{31} - 147 = 2{,}147{,}483{,}501 = \texttt{0x7FFFFF6Du}$ and $\Delta_{i > 0} = 1$.
 \begin{itemize}
 \item \textbf{Epoch 0} (start \texttt{0x00000000}, target bit 31 = 1): If CTA 0 arrives first and 146 followers follow, the word reaches $\texttt{0x7FFFFF6D} + 146 = \texttt{0x7FFFFFFF}$ (bit 31 still 0). The 148th arrival adds 1, wrapping to \texttt{0x80000000} (bit 31 flips $0 \to 1$, low 31 bits reset to 0).
-\item \textbf{Epoch 1} (start \texttt{0x80000000}, target bit 31 = 0): After 147 arrivals, the word reaches \texttt{0xFFFFFFFF}; the 148th arrival wraps modulo $2^{32}$ back to \texttt{0x00000000}.
+\item \textbf{Epoch 1} (start \texttt{0x80000000}, target bit 31 = 0). With CTA 0 among the first 147 arrivals, the word reaches \texttt{0xFFFFFFFF}. If CTA 0 arrives last, the 147 increments instead leave \texttt{0x80000093}. Adding \texttt{0x7FFFFF6D} then gives the same final \texttt{0x00000000} modulo $2^{32}$.
 \end{itemize}
 In \texttt{labs/ch16/logs/exp2\_cross\_cta\_sync.log}, 1,000 back-to-back epochs across 148 SMs measure $1{,}348.9\text{ ns/step}$ ($2{,}738.7\text{ cycles/step}$) with \texttt{nanosleep.u32 20} (beating cooperative \texttt{this\_grid().sync()} at $1{,}836.3\text{ ns/step}$) and finish at \texttt{final\_bar = 0x00000000}.
 \end{workedexample}
@@ -401,6 +402,8 @@ Production megakernel systems use two contrasting scheduling architectures:
 \item \textbf{Homogeneous bytecode interpreter} (Hazy Research’s Llama-1B megakernel): all 148 SMs run the same 640-thread warp-specialized CTA (16 consumer warps + 4 system warps: \texttt{controller}, \texttt{loader}, \texttt{storer}, \texttt{launcher}) executing an ahead-of-time instruction tape from global memory with a $13 \times 16\text{ KiB}$ paged shared-memory allocator. Zero SMs are sacrificed to scheduling, but dynamic control flow (such as variable MoE token counts) requires padded static tapes.
 \item \textbf{SM-partitioned task-graph runtime} (CMU Mirage MPK): dedicates a small subset of SMs (e.g., 16 scheduler SMs) to dispatch tasks dynamically to the remaining 132 worker SMs over L2 queues. It handles dynamic DAGs without padding waste at the cost of $16/148 = 10.8\%$ fewer compute SMs and a 2-hop queue latency ($\approx 1.2\ \mu\text{s}$).
 \end{itemize}
+
+In the interpreter, a page stays occupied until its last reader finishes. Count the pages held by all four roles at the same instant. A page that the storer is draining cannot yet serve the next prefetch.
 
 \dualfigure{ch16-fig04}{Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300: 16 consumer warps (104 regs) and 4 system warps (64 regs) total 61,440 registers ($\le 65{,}536$), paired with $13 \times 16\text{ KiB}$ paged SMEM + 19 KiB static state (227 KiB opt-in limit), 256 KiB TMEM, and a persisting L2 activation/barrier window.}
 
@@ -684,8 +687,10 @@ Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p12\_moe\_me
 
 \section{Summary and Bridge to Chapter 17}\label{ch16:summary}
 
-Persistent scheduling on B300 closes the gap between hardware capability and low-latency LLM serving: Blackwell CLC (\texttt{UGETNEXTWORKID.BROADCAST}) resolves the pre-Blackwell tradeoff between prologue amortization, load balance, and stream preemption; Stream-K eliminates fractional-wave waste orthogonally; GPU-scope release--acquire counters and reset-free \texttt{0x80000000u} barriers turn B300’s 126 MiB L2 into a cross-SM dataflow fabric; and TMEM + asymmetric \texttt{setmaxnreg} prevent the megakernel register cliff.
-Hand-authoring these PTX sequences, register budgets, and tiled pipelines reveals why modern GPU compilers matter—in Chapter 17 we go inside the MLIR, Triton, and NVPTX compiler stack that lowers high-level tile IR into the exact SM103 SASS we just measured.
+CLC (\texttt{UGETNEXTWORKID.BROADCAST}) changes which CTA takes an unstarted tile. Stream-K changes the unit of work by splitting the reduction. The latter can distribute a partial wave more evenly, at the cost of combining partial sums.
+
+For a handoff through global memory, the 126 MiB L2 can retain the data. GPU-scope release and acquire operations establish the ordering. The \texttt{0x80000000u} phase change tells participants when the last arrival occurred.
+Within a CTA, \texttt{setmaxnreg} redistributes a fixed register budget. Chapter 17 follows those allocations and synchronization decisions into SM103 SASS.
 
 \section{Further Reading}\label{ch16:further}
 
