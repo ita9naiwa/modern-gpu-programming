@@ -278,6 +278,7 @@ Every expert can add at most $\text{tile\_M} - 1$ padding rows (occurring when $
 Summing that worst-case remainder across all $E$ experts yields a routing-independent host integer $M_{\text{alloc}}$ used to pre-allocate workspace tensors before \texttt{CUDAGraph} capture.
 \end{enumerate}
 
+Read a padded total as a count of all slots in the tiles used this step. Subtract $R$ to count padding inside those tiles. Subtract $M_{\text{post\_pad}}$ from $M_{\text{alloc}}$ to count reserved slots outside them. An empty expert uses zero tiles.
 \dualfigureunnumbered{c15-padding}{For one expert with 129 assignments, a tile height of 128 rounds up to 256 slots. Just one real assignment occupies the second tile.}
 
 \dualfigure{ch15-fig02}{Token permutation, sentinel padding, and Swap-AB tile utilization under skewed expert routing: \texttt{tile\_M = 128} pads 1,024 routed tokens to 1,536 slots (50.0\% overhead), whereas Swap-AB \texttt{MMA\_N = 16} cuts \texttt{M\_post\_pad} to 1,072 slots (4.7\% overhead).}
