@@ -27,9 +27,12 @@ Primary references are NVIDIA PTX ISA 9.5 (§9.7.18) and \texttt{nvidia-cutlass-
 All formulas, quantization rules, and kernel traces match the interactive labs, the CPU Python oracle, and our B300 (\texttt{sm\_103a}) benchmark logs.
 \end{callout}
 
-\begin{callout}{Earlier chapters this one builds on}
-Layouts and TV-layouts come from \xref{ch05:tv}{Chapter 2, section 11}; SMEM swizzles from \xref{ch06}{Chapter 6}; \texttt{make\_tiled\_mma} and \texttt{cute.gemm} from \xref{ch04:step9}{Chapter 7, section 9}; and TMA, \texttt{mbarrier} phases, full/empty ring pipelines (\xref{ch07:ring}{Chapter 8, section 5}), warp specialization, and clusters (\xref{ch07:cluster}{Chapter 8, section 9}) from \xref{ch07}{Chapter 8}.
-Blackwell upgrades Chapter 8’s asynchronous pipeline by moving the accumulator into TMEM; section~\ref{ch08:formats} derives FP8, MXFP8, and NVFP4 from the bit level.
+\begin{callout}{What survives a change of input tiles?}
+In the \xref{ch07:ring}{circular buffer} of \xref{ch07}{Chapter 8}, a full stage holds inputs ready for the consumer. Once all readers have finished, the producer can refill the stage. In a \xref{ch07:cluster}{cluster}, that can mean waiting for readers in several thread blocks.
+The \xref{ch04:step9}{matrix multiply} still needs the partial sum from those inputs. If the first pair of tiles contributes 17 and the second contributes 53, the first pair can go away, but the 17 must survive until the addition that gives 70.
+
+A \xref{ch06}{swizzle} tells us where to find the inputs in shared memory. A \xref{ch05:tv}{thread-value layout} tells us which values each thread holds when it reads the result into registers. Between those two steps, Blackwell keeps the partial sums in TMEM.
+Section~\ref{ch08:formats} derives the FP8, MXFP8 and NVFP4 formats used for low-precision inputs.
 \end{callout}
 
 \begin{callout}{Words used in this chapter}
@@ -426,10 +429,11 @@ CuTe Python’s \texttt{cutlass.pipeline.PipelineTmaUmma} pairs \texttt{tma2mma}
 \dualfigureunnumbered{c09-barrier-handoffs}{Each of four K tiles needs one mma2tma release before its input stage can be reused. The TMEM accumulator remains live across all four tiles.}
 
 \begin{practice}{2}{Which storage can be reused?}
-One output tile takes four K steps. The second \texttt{mma2tma} release has arrived.
+A matrix multiply builds one output tile in four K steps. Each step reads a pair of input tiles from shared memory and adds their product to the same accumulator in TMEM. After step two, the multiply signals \texttt{mma2tma} for the second pair.
 Can TMA refill that input stage? Can the epilogue read the final result? When can a new output use the same TMEM columns?
 \begin{solution}
 The release returns the second input stage to TMA. Two more products must still contribute to the accumulator.
+This is the \texttt{empty} event from \xref{ch07:ring}{Chapter 8}. It describes the input buffer. To decide whether the output is ready, count the contributions to the sum instead.
 After the fourth step the epilogue waits for \texttt{mma2ld}. Even then the accumulator belongs to the epilogue until its readers finish and signal \texttt{ld2mma}.
 \end{solution}
 \end{practice}
