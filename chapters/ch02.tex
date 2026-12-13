@@ -5,9 +5,9 @@
 \emph{Mapping tensor coordinates to memory offsets and warp lanes}
 
 \begin{chapterlead}
-Chapter 1 mapped 1-D vectors onto warps with \texttt{i = bidx * bdim + tidx}, yet real GPU workloads—2-D matrices, 4-D attention tensors, multi-level tiles, and vectorized per-thread fragments—turn hand-written offset math into an error-prone tangle.
-Most kernel indexing bugs come down to one question: which linear memory offset does a given thread read or write for a given logical coordinate?
-CuTe answers that question through the algebra of integer functions, progressing from \texttt{IntTuple}, colexicographic coordinates, \texttt{Shape:Stride}, and hierarchy to \texttt{coalesce}, composition, complement, logical divide/product, and thread-value (TV) layouts.
+In Chapter 1, \texttt{i = bidx * bdim + tidx} identified a thread's element in a vector.
+Now give that thread a cell in a matrix. To find the cell in memory we need its row and column, the distance between rows and the distance between columns.
+CuTe packages those sizes and strides into a layout. The same calculation works when a thread owns several cells or a tile has smaller tiles inside it.
 \end{chapterlead}
 
 \begin{objectives}
@@ -105,9 +105,10 @@ Dotting leaf coordinates $(3, 1, 1, 0, 2)$ with $(1, 4, 8, 16, 32)$ gives $L(c) 
 
 \section{Colex: the bridge between a 1-D index and a coordinate}\label{ch05:colex}
 
-A layout accepts either a multi-dimensional coordinate or a single 1-D integer index \texttt{i}, unpacking \texttt{i} via \textbf{colexicographic (colex)} order—the reverse of dictionary order, with the leftmost coordinate advancing fastest.
-This is a mixed-radix representation with radices $(M_0, M_1, \dots)$ (just as base-10 extracts ones via \texttt{i mod 10} and tens via \texttt{⌊i/10⌋ mod 10}): for shape \texttt{(3,4)}, mode 0 cycles through 0, 1, 2 via \texttt{i mod 3} before mode 1 increments via \texttt{⌊i/3⌋ mod 4}.
-CuTe implements this bijection in \texttt{idx2crd}:
+To find the element at index 7, first ask for the shape. The strides can wait.
+CuTe's \texttt{idx2crd} expands a scalar index in \textbf{colexicographic (colex)} order. The leftmost coordinate changes fastest.
+For shape \texttt{(3,4)}, write $7=2\times3+1$. Two complete columns take six indices, leaving row 1 of column 2.
+For more modes, repeat this division on the quotient using the next mode size. This is a mixed-radix representation with radices $(M_0,M_1,\ldots)$.
 
 \begin{tablewrap}
 \begin{tabular}{lllllllllllll}
@@ -130,8 +131,8 @@ $\operatorname{idx2crd}(i, (M_0, M_1, M_2, \dots)) = \bigl(i \bmod M_0,\; \lfloo
 \item \textbf{Shape \texttt{((2,2),3)}, i = 7}: mode 0 has size 4, so \texttt{7 mod 4 = 3} (which unpacks in \texttt{(2,2)} to \texttt{(1,1)}) and \texttt{⌊7/4⌋ = 1}, giving \texttt{((1,1),1)}.
 \end{itemize}
 
-In the \texttt{(3,4)} table, \texttt{i = 7} yields \texttt{(7 mod 3, ⌊7/3⌋) = (1,2)}.
-\textbf{Common mistake:} C programmers expect row-major \texttt{(0,0), (0,1), (0,2), …} where the rightmost index varies fastest; forgetting CuTe’s colex convention is the \#1 source of layout bugs (section~\ref{ch05:pitfalls}, item 1).
+Now apply the strides to $(1,2)$. Column-major strides $(1,3)$ give offset $1+2\times3=7$. Row-major strides $(4,1)$ give $4+2=6$.
+Changing storage order leaves the coordinate unchanged (section~\ref{ch05:pitfalls}, item 1).
 
 \dualfigureunnumbered{c02-colex}{In shape (3, 4), three consecutive colex indices fill a column. Dividing 7 by 3 gives column 2 and remainder 1, the row.}
 
@@ -248,29 +249,62 @@ Each cell displays its linear memory offset (bold) and colex index \texttt{i0..i
 
 \subsection*{size and cosize: the input count and the output range}
 
-Viewed as a function, a layout $L$ has two fundamental extents: \texttt{size(L)} is the number of valid input coordinates in its domain ($\operatorname{size}(L) = \prod_{k} s_k$), and \texttt{cosize(L)} is the span of its output offset range (codomain), defined in CuTe as $\operatorname{cosize}(A) = A(\operatorname{size}(A) - 1) + 1$.
-When all strides are non-negative, the final coordinate attains the maximum offset, yielding $\operatorname{cosize}(L) = 1 + \sum_{k} (s_k - 1) d_k$ where $s_k$ is the $k$-th leaf shape: on \texttt{(4,8):(1,5)}, the last coordinate \texttt{(3,7)} lands at offset \texttt{3·1 + 7·5 = 38}, so \texttt{cosize = 1 + 3·1 + 7·5 = 39}.
+Imagine writing one mark above a memory slot each time a coordinate maps to it.
+Count the marks to get \texttt{size}. Measure the span from slot 0 through the largest offset, including empty slots, to get \texttt{cosize} for a layout with non-negative strides.
 
-Three mapping properties classify any layout: it is \textbf{injective} when distinct coordinates never map to the same offset ($c \neq c' \Rightarrow L(c) \neq L(c')$), \textbf{surjective} when every integer offset in $[0, \operatorname{cosize}(L))$ is hit by at least one coordinate, and \textbf{compact} when it is injective and satisfies $\operatorname{size}(L) = \operatorname{cosize}(L)$ (covering every cell in its span exactly once).
-Equal size and cosize alone do not guarantee compactness—broadcast layout \texttt{(2,2):(0,3)} has size 4 and cosize 4, yet maps pairs of coordinates to colliding offsets 0, 0, 3, 3—whereas $\operatorname{cosize}(L) < \operatorname{size}(L)$ leaves fewer target offsets than input coordinates and therefore forces collisions.
+For example, \texttt{(4,8):(1,5)} has $4 \times 8 = 32$ coordinates.
+Each column starts five slots after the previous one and uses four slots.
+The last coordinate $(3,7)$ lands at $3+7 \times 5=38$, so the span is 39 slots.
+There are seven gaps between the eight columns. No gap is needed after the last column.
+
+For non-negative strides, the last coordinate maximizes the offset. With leaf sizes $s_k$ and strides $d_k$,
+\begin{formula}
+$\operatorname{size}(L)=\prod_k s_k \qquad
+\operatorname{cosize}(L)=1+\sum_k (s_k-1)d_k$
+\end{formula}
+
+Now inspect the marks. At most one mark per slot means the layout is \textbf{injective}.
+At least one mark per slot means it is \textbf{surjective} onto its span.
+Exactly one mark in every slot makes it \textbf{compact}.
+If the span is shorter than the number of marks, a collision is inevitable. Equal counts leave two possibilities.
 
 \dualfigureunnumbered{c02-layout-collisions}{Follow the arrows in pairs. Changing the row adds zero, so both rows of column 0 land at offset 0 and both rows of column 1 land at offset 3. The empty slots at 1 and 2 explain how four coordinates can occupy only two places in a span of four.}
 
+\begin{practice}{1}{Repair the layout without adding storage}
+Keep the shape $(2,2)$ and the span of four slots in the diagram.
+Choose non-negative integer strides so that every cell has a different offset.
+Find both solutions and explain why there are no others.
+\begin{solution}
+The four offsets in colex order are $0,d_m,d_n,d_m+d_n$.
+The span requires $d_m+d_n=3$. A zero stride would send two cells to the same slot, so both strides must be positive.
+The only pairs are $(1,2)$ and $(2,1)$. Their offset sequences are $(0,1,2,3)$ and $(0,2,1,3)$.
+Each sequence visits all four slots exactly once.
+\end{solution}
+\end{practice}
+
 \subsection*{Worked example: compact, padded, and broadcast 2×4 layouts}
 
-Compare three strides on shape \texttt{(2,4)}:
+Read each row as a strip of memory for the same eight coordinates.
+A letter identifies the mapping. Each number counts the coordinates that land in that slot.
+A dot marks a slot beyond the span, while a zero marks an unused slot inside it.
 
 \begin{tablewrap}
-\begin{tabular}{lrl>{\raggedright\arraybackslash}p{0.34\linewidth}ll}
+\begin{tabular}{lrrrrrrrrrrr}
 \toprule
-\textbf{Layout} & \textbf{size} & \textbf{cosize} & \textbf{Offsets for (m,n), m = 0 to 1, n = 0 to 3} & \textbf{Holes} & \textbf{Injective} \\
+Offset & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
 \midrule
-Compact \texttt{(2,4):(1,2)} & 8 & 1 + 1·1 + 3·2 = 8 & 0, 1, 2, 3, 4, 5, 6, 7 & none & yes \\
-Padded \texttt{(2,4):(1,3)} & 8 & 1 + 1·1 + 3·3 = 11 & 0, 1, 3, 4, 6, 7, 9, 10 & 2, 5, 8 & yes \\
-Broadcast \texttt{(2,4):(0,1)} & 8 & 1 + 1·0 + 3·1 = 4 & 0, 1, 2, 3, each used by two coordinates & none & no \\
+A & 1 & 1 & 1 & 1 & 1 & 1 & 1 & 1 & . & . & . \\
+B & 1 & 1 & \textbf{0} & 1 & 1 & \textbf{0} & 1 & 1 & \textbf{0} & 1 & 1 \\
+C & \textbf{2} & \textbf{2} & \textbf{2} & \textbf{2} & . & . & . & . & . & . & . \\
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+\begin{itemize}
+\item \textbf{A, compact} \texttt{(2,4):(1,2)}. Each column begins just after the preceding pair. All eight slots have one mark.
+\item \textbf{B, padded} \texttt{(2,4):(1,3)}. Move the column starts to 0, 3, 6 and 9. The last pair ends at 10, so the span grows to 11.
+\item \textbf{C, broadcast} \texttt{(2,4):(0,1)}. Both rows use the same four slots. The span falls to four, but the marks still add up to eight.
+\end{itemize}
 
 An unhit offset inside $[0, \operatorname{cosize}(L))$—such as 2, 5, and 8 in \texttt{(2,4):(1,3)}—is a \textbf{hole}, while a stride-0 mode repeats offsets across coordinates:
 \begin{itemize}
@@ -1993,8 +2027,10 @@ Comparing domain \texttt{size} against codomain \texttt{cosize} reveals padding,
 Pairing a pointer engine with a Layout forms a \texttt{Tensor}, MMA TV layouts express PTX register-fragment ownership in the same algebra, and every identity is CPU-provable by enumerating index \texttt{i}.
 
 \begin{callout}{Bridge to the next chapter}
-With \texttt{Layout}, \texttt{zipped\_divide}, and \texttt{make\_layout\_tv} in hand, \xref{ch02:transactions}{Chapter 3} connects layout algebra directly to GPU memory and warp hardware: how 32 warp lanes coalesce into 32 B sectors and 128 B cache lines, how \texttt{make\_tiled\_copy\_tv} turns a \texttt{TV-Layout} into 128-bit vectorized \texttt{CopyUniversalOp} transfers with predicated tail handling, and how lanes cooperate across registers and CTAs via warp shuffles, scans, and warp-aggregated atomics.
-Later in Part III, \xref{ch06:compose}{Chapter 6} composes shared-memory layouts with XOR swizzles (\texttt{cute.make\_composed\_layout(cute.make\_swizzle(3, 4, 3), 0, ...)}, formalized by Cecka over $F_{2} = (\mathbb{Z}, \text{XOR}, \cdot)$) to eliminate 32-bank conflicts with zero padding waste before \xref{ch04:step3}{Chapter 7} climbs the tiled GEMM optimization ladder.
+A thread-value layout gives a list of offsets for each lane. Read one column of that list across 32 lanes.
+\xref{ch02:transactions}{Chapter 3} groups the resulting addresses into 32 B sectors and 128 B cache lines.
+When the destination is shared memory, the same addresses raise a different question. Which lanes need different words from the same bank?
+\xref{ch06:compose}{Chapter 6} uses Cecka's XOR swizzles to change that mapping without padding the tile. \xref{ch04:step3}{Chapter 7} applies it to GEMM.
 \end{callout}
 
 \begin{callout}{Self-check checklist}
