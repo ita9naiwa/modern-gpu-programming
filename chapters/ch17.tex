@@ -4,8 +4,8 @@
 \emph{Tracing Triton, CuTe, and cuTile lowering to NVIDIA machine code}
 
 \begin{chapterlead}
-Across Chapters 1–16—from warps and coalesced loads through CuTe Python layouts, Blackwell \texttt{tcgen05}/TMEM, MoE \texttt{NVFP4}, and persistent CLC megakernels—every high-level Python or CUDA kernel ultimately executes on NVIDIA B300 (\texttt{sm\_103a}) as 128-bit SASS instructions with physical register IDs, explicit shared-memory and Tensor Memory offsets, proxy fences, and 6-bit hardware wait scoreboards.
-This chapter opens the compiler black box across Triton, CuTe DSL, cuTile, MLIR, LLVM NVPTX, and \texttt{ptxas}, showing how each stack infers or preserves layouts, pipelines asynchronous operations, allocates registers, and emits SM103 machine code—and how to intervene surgically when a pass makes the wrong choice.
+A kernel asks for eight adjacent BF16 values. What lets the compiler issue one 128-bit load? Where did it learn the alignment, which thread owns the values, and what could prevent the transformation?
+We follow those decisions through Triton, CuTe DSL and cuTile to B300 (\texttt{sm\_103a}). At the machine-code end, 128-bit SASS instructions name physical registers, and six wait bits identify scoreboard dependencies.
 \end{chapterlead}
 
 \begin{objectives}
@@ -116,13 +116,17 @@ In our Experiment 3 CLI pipeline (\texttt{labs/ch17/logs/exp3\_cli\_pipeline.log
 \subsection{From Python AST to layout-free TTIR}\label{ch17:ast-to-ttir}
 
 Triton’s \texttt{CodeGenerator} walks the Python AST of a \texttt{@triton.jit} function and emits layout-free TTIR.
-Compile-time \texttt{tl.constexpr} arguments are constant-folded immediately, while runtime kernel arguments receive alignment metadata inferred by the Python launcher: if a base pointer and stride are multiples of 16 elements, Triton attaches \texttt{tt.divisibility = 16 : i32} to the argument.
+The compiler can fold \texttt{tl.constexpr} arguments immediately. For runtime arguments the launcher can still supply facts such as \texttt{tt.divisibility = 16 : i32}.
+Track the units. For a pointer, 16-byte alignment puts its address on a 16-byte boundary. For an integer row stride expressed in elements, divisibility by 16 means a multiple of 16 elements.
+
+Follow one entry through the SSA values below. The pointer determines where the load reads. Multiplication defines a new value, so another use of the load still sees the original element. No step here assigns a physical lane.
 On SM90 and SM103, TMA tensor descriptors (\texttt{TensorDescriptor}) remain first-class \texttt{!tt.tensordesc} values so later passes can emit \texttt{UTMALDG} and \texttt{UTMASTG} without address-arithmetic lowering.
 
 \dualfigureunnumbered{c17-ttir-values}{The load produces the four values 1, 2, 3 and 4. Multiplication creates a new value with doubled elements. Addition then yields 3, 5, 7 and 9.}
 
 Before layout inference begins, Triton runs a target-independent cleanup pipeline: \texttt{Inliner} $\to$ \texttt{Canonicalizer} $\to$ \texttt{TritonCombine} $\to$ \texttt{ReorderBroadcast} $\to$ \texttt{CSE} $\to$ \texttt{LoopUnroll}.
-The key attribute preserved here is \texttt{tt.divisibility}, which bounds the maximum contiguous vector load width $W_{\text{bytes}}$ in bytes that \texttt{Coalesce} can legally issue for element width $b$ bytes:
+For the contiguous examples below, let $d_{\text{div}}$ be the guaranteed alignment in elements after accounting for offsets. A 16 B aligned BF16 address gives eight elements of alignment.
+With $b$ bytes per element and a 16 B cap, the following model gives an upper bound on vector width. The layout and active mask must also allow that many consecutive elements per thread.
 
 \begin{equation}
 W_{\text{bytes}} = \min\bigl(16,\; d_{\text{div}} \cdot b\bigr), \qquad \text{sizePerThread} = \frac{W_{\text{bytes}}}{b}.
@@ -244,7 +248,8 @@ On \texttt{sm\_103a}, Triton’s TTGIR pipeline executes eight key transformatio
 \label{ch17:prac8}
 A TTGIR attention kernel has four SMEM buffers with inclusive liveness intervals $[\text{start}, \text{end}]$ and sizes: \texttt{Q\_smem} $[0,10]$ ($32\text{ KiB}$), \texttt{K\_stage0} $[1,5]$ ($32\text{ KiB}$), \texttt{V\_stage0} $[3,8]$ ($32\text{ KiB}$), and \texttt{K\_stage1} $[6,10]$ ($32\text{ KiB}$).
 It also has three TMEM tiles: \texttt{O\_acc} $[0,10]$ (256 cols), \texttt{S\_acc} $[1,4]$ (128 cols), and \texttt{P\_tmem} $[4,7]$ (128 cols).
-Run greedy first-fit 2D liveness packing to find the peak SMEM bytes and peak TMEM columns, and check both against B300 limits ($232{,}448\text{ B}$ SMEM, 512 TMEM columns).
+Run greedy first-fit packing in order of first use. Find the peak SMEM bytes and TMEM columns, and check both against the B300 limits (232,448 B and 512 columns).
+If the first use of \texttt{P\_tmem} moves from step 4 to step 5 with the same end step, how does the TMEM peak change?
 \begin{solution}
 \textbf{SMEM packing:} \texttt{Q\_smem} $[0,10]$ takes offset $0\text{ KiB}$.
 \texttt{K\_stage0} $[1,5]$ overlaps \texttt{Q\_smem} and takes $32\text{ KiB}$.
@@ -255,7 +260,9 @@ Peak SMEM is $96\text{ KiB} = 98{,}304\text{ B} \le 232{,}448\text{ B}$ (fits B3
 \textbf{TMEM packing:} \texttt{O\_acc} $[0,10]$ takes columns $[0, 256)$.
 \texttt{S\_acc} $[1,4]$ takes $[256, 384)$.
 Because \texttt{P\_tmem} $[4,7]$ overlaps \texttt{S\_acc} at op 4 ($4 \le 4$), it cannot reuse $[256, 384)$ and takes $[384, 512)$.
-Peak TMEM is $512\text{ cols} \le 512$ (fits B300 exactly).
+Peak TMEM is 512 columns, exactly the limit.
+Delaying the first use to step 5 frees columns $[256,384)$ before \texttt{P\_tmem} needs them. The peak falls to 384 columns.
+The time intervals include their endpoints, while the column ranges exclude the right endpoint. That distinction decides whether reuse is legal at step 4.
 \end{solution}
 \end{practice}
 
@@ -691,7 +698,7 @@ Answer each chapter’s check question with concrete numbers and no calculator; 
 
 \section{Summary and Synthesis of the 17-Chapter Arc}\label{ch17:summary}
 
-This chapter completed the full vertical stack of GPU systems engineering on NVIDIA B300 (\texttt{sm\_103a}):
+When two kernels with the same arithmetic run at different speeds, locate the first point where their implementations differ.
 \begin{itemize}
 \item \textbf{Three compiler contracts:} Triton infers $\mathbb{F}_{2}$ layouts and pipelines; CuTe DSL preserves explicit \texttt{Shape:Stride} and \texttt{CopyAtom} choices; cuTile compiles token-ordered \texttt{.tileirbc} straight to SASS via \texttt{tileiras}.
 \item \textbf{Layout algebra governs data movement:} $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod{2}$ separates free SSA renames (Tiers 0–1, 234 µs) from warp shuffles (Tier 2, 424 µs) and cross-warp SMEM exchanges (Tier 3, 1,021 µs).
@@ -699,7 +706,8 @@ This chapter completed the full vertical stack of GPU systems engineering on NVI
 \item \textbf{\texttt{ptxas} and SASS scoreboards close the loop:} Respect \texttt{.maxnreg} over \texttt{-maxrregcount}, watch for \texttt{LDTM.x128} register spikes and \texttt{.local} spill cliffs, and read \texttt{word1[63:41]} directly when diagnosing \texttt{ncu} scoreboard stalls.
 \end{itemize}
 
-Across Chapters 1–17, every abstraction—from threads, Roofline, and first \texttt{@cute.kernel} launches (Chapter 1), CuTe layout algebra (Chapter 2), coalescing and 128-bit \texttt{TiledCopy} (Chapter 3), PTX/SASS and proxy fences (Chapter 4), \texttt{ncu} triage and determinism (Chapter 5), XOR swizzling (Chapter 6), the CuTe Python GEMM ladder (Chapter 7), TMA warp specialization and Blackwell \texttt{tcgen05}/TMEM (Chapters 8–9), Triton fusion and FlashAttention-4 (Chapters 10–11), CuTe DSL synthesis and Python tile compilers (Chapters 12–13), multi-GPU serving and MoE/\texttt{NVFP4} grouped GEMM (Chapters 14–15), persistent CLC megakernels (Chapter 16), and compiler internals (Chapter 17)—converges on the same hardware truth: performance is the exact alignment of algorithmic dataflow with physical register, cache, and Tensor Core pipelines.
+Return to the estimate from Chapter 1. A vector load can reduce the instruction count while leaving the requested sectors unchanged. Fusion can remove entire transfers. A new schedule can hide part of a transfer while moving exactly the same bytes.
+For each capstone, state which quantity should change, give the expected change in its own units, and compare it with the measured runtime. If the runtime barely moves, identify the dependency that still determines when the result is ready.
 
 \section{Further Reading}\label{ch17:further}
 
