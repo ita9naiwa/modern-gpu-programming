@@ -25,8 +25,10 @@ Online softmax makes that correction using a running maximum and two sums. We de
 Every TFLOP/s figure, speedup, and cycle count cites its paper, vendor spec, or measured NVIDIA B300 (SM103) log; byte and FLOP counts such as the N = 8192 table follow directly from the formulas.
 \end{callout}
 
-\begin{callout}{Earlier chapters this chapter uses}
-Roofline analysis comes from \xref{ch01:roofline}{Chapter 1, section 6}, warp shuffle max/sum reductions from Chapter 3, \texttt{ncu} DRAM/L2 counters and ULP numerics from Chapter 5, GEMM tiling from \xref{ch04:step3}{Chapter 7, step 3}, Hopper TMA, \texttt{mbarrier} ring buffers, and \texttt{warpgroup\_reg\_dealloc}/\texttt{alloc} from \xref{ch07:warp-spec}{Chapter 8, section 7}, Blackwell \texttt{tcgen05}, \texttt{256 KiB/SM} TMEM, and 2-CTA clusters from \xref{ch08:tmem}{Chapter 9, section 3}, and HBM-elision fusion plus Triton \texttt{@triton.jit}/\texttt{tl.dot} from \xref{ch10:triton}{Chapter 10, section 2}; section~\ref{ch09:memory-bound} defines attention from scratch.
+\begin{callout}{Why one row is enough to understand attention}
+In \xref{ch10:triton}{fused RMSNorm}, a row reduction produces a scale shared by all elements. A softmax row also needs a common scale. Here we can use each weight immediately, multiplying it by a value vector and adding the product to a running sum. We need a way to update that sum if a later tile changes the scale.
+
+The \xref{ch04:step3}{GEMM tiles} determine which scores we see together. The \xref{ch01:roofline}{bandwidth estimate} counts the bytes saved when those scores stay on chip. Warp reductions combine partial results, \xref{ch07:warp-spec}{specialized warps} fetch the next inputs, and on Blackwell \xref{ch08:tmem}{Tensor Memory} holds the matrix accumulators. Section~\ref{ch09:memory-bound} starts with one attention head.
 \end{callout}
 
 \section{Starting point: why attention is memory-bound}\label{ch09:memory-bound}
@@ -1463,7 +1465,7 @@ It sends each partition to a different SM, which is a streaming multiprocessor.
 An SM is the unit that runs CTAs on the GPU.
 
 Each partition writes its normalized output \texttt{o} and its LSE \texttt{s}.
-LSE is the logsumexp of the scores, and the merge needs it.
+Each partition normalizes its weights to sum to one, so its output alone cannot tell us how much weight that partition should have in the whole row. For natural logarithms, $s=\ln\sum_i e^{x_i}$ for the scores $x_i$ in that partition. Exponentiating $s$ recovers the missing weight sum.
 The merge computes $m = \max(s_{A}, s_{B})$, $a = e^{s_{A} - m}$, $b = e^{s_{B} - m}$, and $o = \frac{a\, o_{A} + b\, o_{B}}{a + b}$.
 
 The data is the same as in section~\ref{ch09:by-hand-two-tiles}.
@@ -1483,7 +1485,7 @@ But the new partition kernel writes LSE in base 2, so $s_{2} = s_{e} / \ln 2$.
 Softmax turns the scores into weights that add up to 1.
 LSE is s = m + ln(Σ $e^{s_{i} - m}$), where m is the largest score and ln is the natural log (base e).
 
-Scores have no unit, so o and s have no unit either.
+The scores and their logsumexp are dimensionless. The output is a weighted average and has the same units as the values.
 Subtracting the largest score first keeps the exponents small.
 Subtracting the maximum does not change the ratio of the weights.
 
@@ -1904,7 +1906,7 @@ Each generation removes the bottleneck exposed by the previous one—FlashAttent
 Always enforce five numerical invariants: safe reference 0 and an explicit empty-row rule on all-$-\infty$ rows, row-max subtraction before $\exp$, FP32 accumulators for $(m, l, O, L)$, documented LSE log bases, and deterministic reductions when bitwise gradient reproducibility is required.
 
 \begin{callout}{Bridge to the next chapter}
-A tiled attention kernel relies on assumptions about shape, stride and the stream that produced its inputs. Which of those assumptions can change after compilation?
+For one query, the dot product pairs its feature $j$ with feature $j$ of a key. A transpose can change the distance between those features in memory without moving a single value. Can the compiled kernel still use the same load?
 Chapter 12 follows a CuTe kernel from its PyTorch arguments to its launch. Chapter 13 compares how six Python tools express the same work and what their compilers generate.
 \end{callout}
 
