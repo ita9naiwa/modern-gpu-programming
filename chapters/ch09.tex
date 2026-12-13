@@ -867,8 +867,8 @@ A cluster is a group of CTAs that share data.
 You must choose the cluster shape: 4×2 (8 CTAs, x = 4 and y = 2), or 2×4 (x = 2 and y = 4).
 
 Section~\ref{ch08:derive-the-multicast-mask-by-hand-cl} gives the rules for the masks.
-The A mask covers all CTAs with the same x.
-The B mask covers CTAs with the same y and the same x parity.
+The A mask fixes $x$ and varies $y$. These CTAs use the same rows of A to compute different output columns.
+The B mask fixes $y$ and varies $x$ to reach different output rows. Keep only CTAs with the same $x$ parity, since the two members of a pair load different halves of B.
 
 The MMA mask covers CTAs with the same \texttt{x / 2} (integer part) or the same y.
 The consumer arrival count for one consumer warpgroup is $X / 2 + Y - 1$.
@@ -1785,7 +1785,7 @@ Here the tensor scale is set to 1, so only the block scale acts.
 Apply the quantization rules from section~\ref{ch08:rules-for-choosing-a-scale}.
 
 (a) What are the scales of the two MXFP4 blocks, elements 0 to 31 and elements 32 to 63?
-How many nonzero values decode to zero?
+How many inputs were nonzero before quantization but decode to zero?
 (b) Answer the same question for the four NVFP4 blocks.
 
 (c) Compare the overall SQNR, computed as $10 \log_{10}(\text{mean } x^{2} \div \text{MSE})$.
