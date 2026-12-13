@@ -20,8 +20,13 @@ On B300 (\texttt{sm\_103a}), \texttt{NVFP4} reduces the weight footprint by abou
 \end{itemize}
 \end{objectives}
 
-\begin{callout}{Earlier chapters this chapter builds on}
-This chapter combines Chapter 1’s roofline (\xref{ch01:roofline}{section 6}), Chapter 2’s CuTe \texttt{coalesce} algebra (\xref{ch05:coalesce}{section 6}), Chapter 3’s GPU prefix scan and atomics (\xref{ch02:scan}{sections 5–6}), Chapters 6 and 8’s 128 B TMA swizzle and persistent warp-specialized pipelines (\xref{ch07:warp-spec}{Chapter 8, sections 7–8}), Chapter 9’s \texttt{tcgen05}, 512-column TMEM, SM103 $K = 96$ Ultra MMA, and \texttt{NVFP4} formats (\xref{ch08:sm103}{Chapter 9, sections 7–8}), Chapter 10’s HBM-elision fusion, Chapter 12’s \texttt{--enable-tvm-ffi} CuTe Python compilation (\xref{ch13:torch-tvmffi}{Chapter 12, section 7.3}), and Chapter 14’s expert parallelism, stream contention, and CUDA Graphs (\xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}).
+\begin{callout}{From one token to two matrix rows}
+Suppose a router picks experts 1 and 4 for a token. The token contributes one row to each expert's input matrix. With \xref{ch12:cuda-graphs-the-fix-when-many-small-}{CUDA Graphs} we can replay the same launches, even though the next token may go to different experts. The buffers must have room for both assignments.
+
+A \xref{ch02:scan}{prefix scan} turns expert counts into starting rows. For counts $(3,0,2)$, the starts are $(0,3,3)$ before padding. The empty expert takes no space. The next expert starts at row 3.
+Once the rows are grouped, a \xref{ch05:coalesce}{CuTe layout} locates each value and \xref{ch07:warp-spec}{producer warps} stage tiles for the matrix multiply. The \xref{ch01:roofline}{Roofline} question is how many rows share each weight read.
+
+Keep the two uses of $K$ separate. Top-$K$ counts experts chosen per token. The $K=96$ of an \xref{ch08:sm103}{SM103 NVFP4 instruction} counts products per output element. The \xref{ch13:torch-tvmffi}{PyTorch launch interface} passes the grouped tensors to the kernel.
 \end{callout}
 
 \section{Why MoE Breaks Dense GEMM Assumptions: Capacity, Sparsity, and Two Regimes}\label{ch15:why-moe}
@@ -293,10 +298,12 @@ Rounding the same counts to multiples of 16 gives $[320, 0, 48, 128, 32, 512, 16
 
 \begin{practice}{2}{Three token counts and when $M_{\text{post\_pad}}$ reaches $M_{\text{alloc}}$}
 \label{ch15:p04}
-Given $T = 256, K = 4, E = 16, \text{tile\_M} = 128$, compute $R$ and $M_{\text{alloc}}$, find the exact achievable minimum and maximum of $M_{\text{post\_pad}}$, and state the modular condition under which $M_{\text{post\_pad}} = M_{\text{alloc}}$ is achievable.
+Route $T=256$ tokens to $K=4$ distinct experts each, chosen from $E=16$ experts. Each expert processes tiles of 128 rows. Round that expert's row count up to a multiple of 128, leaving an empty expert at zero.
+How many rows contain real assignments ($R$)? How many rows should a fixed buffer reserve if every expert might need 127 padding rows ($M_{\text{alloc}}$)? Find the smallest and largest possible totals after padding ($M_{\text{post\_pad}}$). In general, when can the padded total reach the reservation?
 
 \begin{solution}
 $R = 256 \times 4 = \mathbf{1,024}$ and $M_{\text{alloc}} = 1,024 + 16 \times 127 = \mathbf{3,056}$.
+For one expert, the most expensive remainder is one row in a fresh tile. It takes 127 more rows to fill that tile. A count divisible by 128 costs no padding.
 The minimum $M_{\text{post\_pad}} = \mathbf{1,024}$ occurs whenever every expert count $m_{e}$ is a multiple of $128$ (for example, $8$ experts with $128$ tokens each and $8$ empty experts).
 
 To maximize $M_{\text{post\_pad}}$ subject to $0 \le m_{e} \le T = 256$, note that $M_{\text{post\_pad}}$ is a multiple of $\text{tile\_M} = 128$, so $M_{\text{post\_pad}} \le \lfloor M_{\text{alloc}} / 128 \rfloor \times 128 = \lfloor 3,056 / 128 \rfloor \times 128 = 23 \times 128 = \mathbf{2,944}$ (achieved by giving $7$ experts $m_{e} = 129 \to 7 \times 256 = 1,792$, $1$ expert $m_{e} = 113 \to 128$, and $8$ experts $m_{e} = 1 \to 8 \times 128 = 1,024$, obeying $m_{e} \le 256$ with $\sum m_{e} = 1,024$ and $\sum m_{\text{pad}} = 2,944$).
