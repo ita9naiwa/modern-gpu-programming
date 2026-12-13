@@ -5,8 +5,11 @@
 \emph{Tracing CuTe DSL through MLIR and calling compiled kernels via TVM-FFI}
 
 \begin{chapterlead}
-Chapters 1 through 11 authored GPU kernels directly in CuTe Python—from layout algebra (\xref{ch05}{Chapter 2}), 128-bit \texttt{TiledCopy} (\xref{ch02}{Chapter 3}), and XOR swizzling (\xref{ch06}{Chapter 6}) to Blackwell \texttt{tcgen05}/TMEM pipelines (\xref{ch07}{Chapters 8}--\xref{ch08}{9}), custom PyTorch fusion (\xref{ch10}{Chapter 10}), and FlashAttention-4 (\xref{ch09}{Chapter 11}).
-This chapter synthesizes those constructs across the 5-stage Python $\to$ MLIR $\to$ NVVM $\to$ PTX $\to$ SM103 SASS lowering pipeline, audits end-to-end Blackwell GEMM (K2a/K2b/K4/K5) and FMHA (K6) dumps, introduces \texttt{@cute.struct} shared-storage packing, and benchmarks zero-overhead PyTorch dispatch via \texttt{mark\_layout\_dynamic()}, \texttt{--enable-tvm-ffi}, and CUDA Graphs on B300.
+A PyTorch view can share its storage with another tensor while presenting a different shape or stride. Can the same compiled kernel safely read both?
+Start with the \xref{ch05}{layout} and \xref{ch02}{vector access} requirements of the kernel. Check which arguments the compiler fixed and which remain dynamic at launch.
+
+For the B300 GEMM examples (K2a, K2b, K4 and K5) and attention example (K6), we follow Python through MLIR, NVVM, PTX and SM103 SASS.
+The dumps connect \xref{ch06}{swizzles} and the pipelines in \xref{ch07}{Chapters 8} and \xref{ch08}{9} to the \xref{ch10}{PyTorch integration} and \xref{ch09}{attention} examples.
 \end{chapterlead}
 
 \begin{objectives}
@@ -506,7 +509,15 @@ Static (compile-time) values—\texttt{cutlass.Constexpr} parameters, Python lit
 \end{tabular}
 \end{tablewrap}
 
-In K7 (section~\ref{ch13:layout}), \texttt{for r in cutlass.range\_constexpr(32)} unrolls completely into 32 branchless \texttt{ld.global.b32} instructions at constant offsets \texttt{[\%rd4]}, \texttt{[\%rd4+128]}, \texttt{[\%rd4+256]}, etc., whereas experimental \texttt{prefetch\_stages} (sm90+, e.g., \texttt{cutlass.range(num\_k\_tiles, prefetch\_stages=ab\_stages - 2)}) software-pipelines loop loads and compute. Runtime loops forbid \texttt{break}/\texttt{continue}/exceptions, body-scoped values escaping past the loop, and type changes; Python \texttt{int}/\texttt{float} arguments default to \texttt{Int32}/\texttt{Float32} (with a truncation warning—\texttt{Int32(1 << 34)} yields 0 and \texttt{Int32(2**31)} yields -2,147,483,648), so large byte offsets require explicit \texttt{Int64}.
+In K7 (section~\ref{ch13:layout}), \texttt{cutlass.range\_constexpr(32)} exposes all 32 row indices at compile time.
+Each row occupies 128 B. The first four of the 32 branchless \texttt{ld.global.b32} instructions therefore use offsets 0, 128, 256 and 384 from the same per-lane address in \texttt{\%rd4}.
+The later address diagram separates the constant row offset from the lane offset.
+
+A runtime loop can instead overlap loads with computation using the experimental \texttt{prefetch\_stages} option on sm90+ (for example, \texttt{cutlass.range(num\_k\_tiles, prefetch\_stages=ab\_stages - 2)}).
+Keep loop-carried types fixed. Runtime loops disallow \texttt{break}, \texttt{continue}, exceptions and values defined only in the body escaping its scope.
+
+Choose the index width before computing a byte offset. Python \texttt{int} and \texttt{float} arguments default to \texttt{Int32} and \texttt{Float32}.
+With a truncation warning, \texttt{Int32(1 << 34)} yields 0 and \texttt{Int32(2**31)} yields $-2{,}147{,}483{,}648$. Promote to \texttt{Int64} before multiplying.
 
 \subsection{\texttt{cute.compile}, the cache, and JIT cost}\label{ch13:compile-cache}
 
@@ -611,8 +622,11 @@ Start of tile (1, 0) & 1 × 512 + 0 × 16 = 512 words, which is 2,048 B & ptr in
 
 \dualfigureunnumbered{c12-index}{Index 37 expands in colexicographic order to (5, 1). The stride (32, 1) maps that coordinate to word 161, or 644 bytes from the FP32 base.}
 
-Under colex (column-major) 1-D indexing, linear index 37 unpacks to coordinate $(5, 1)$ and lands at word offset $5 \times 32 + 1 = 161$ rather than 37—illustrating \xref{ch05}{Chapter 2}’s core distinction between logical index and physical offset.
-Next, \texttt{local\_tile(mIn, (16, 16), (1, 0))} evaluates \texttt{zipped\_divide(mIn, (16, 16))[(None, (1, 0))]} over tiled layout \texttt{((16,16),(2,2)):((32,1),(512,16))} (stepping 512 words down one tile row and 16 words across one tile column), selecting rows 16 to 31 and columns 0 to 15 at base offset 512 words (2,048 B) with intra-tile layout \texttt{(16,16):(32,1)}.
+To check the diagram, reverse the calculation. Divide 644 B by four to get word 161. The physical row stride is 32 words, so $161=5\times32+1$ gives row 5 and column 1.
+Now reconstruct the logical index in colex order, $5+32\times1=37$ (\xref{ch05}{Chapter 2}). The two divisions use the same number only because this matrix is square and unpadded.
+For \texttt{local\_tile(mIn, (16, 16), (1, 0))}, moving down one tile advances 16 rows, or $16\times32=512$ words (2,048 B). Moving right one tile advances only 16 words.
+These are the outer strides of \texttt{((16,16),(2,2)):((32,1),(512,16))}.
+The selection \texttt{zipped\_divide(mIn, (16, 16))[(None, (1, 0))]} covers rows 16 through 31 and columns 0 through 15. The view keeps the parent's row stride, giving \texttt{(16,16):(32,1)}.
 
 Finally, composition $R(c) = A(B(c))$ first evaluates $B = \texttt{(8,4):(4,1)}$ to produce 1-D indices $B(i,j) = 4i + j \in 0\dots 31$, and then maps each index through column 0 of $A = \texttt{base}$ ($A(x) = 32x$) to yield $R(i,j) = 32(4i + j) = 128i + 32j$, printed as \textbf{\texttt{(8,4):(128,32)}}.
 Every offset is a multiple of 32 words, placing all 32 elements of column 0 into SMEM bank 0—the exact 32-way bank conflict that section 4.4 eliminates.
@@ -2889,7 +2903,8 @@ Check: 1,280 ÷ 256 = 5, and 5 × 32 = 160 tiles, which is more than 148.
 \end{itemize}
 
 \begin{callout}{Bridge to the next chapter}
-\xref{ch14}{Chapter 13} compares thread-level CuTe Python against the broader Python-native GPU ecosystem—\texttt{cuTile}, \texttt{Helion}, \texttt{TileLang}, \texttt{Triton}, and \texttt{cuda.core}—running matched kernels across all six tools on B300 and inspecting their lowered Tile IR, TTGIR, PTX, and SM103 SASS.
+The same row reduction can be described by assigning values to threads or by naming a tile and letting the compiler distribute it.
+\xref{ch14}{Chapter 13} compares CuTe Python, Triton, cuTile, Helion, TileLang and \texttt{cuda.core} on B300. The generated instructions help explain when two descriptions lead to the same memory accesses.
 \end{callout}
 
 \section{Further reading}\label{ch13:further}
