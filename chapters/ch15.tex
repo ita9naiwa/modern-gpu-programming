@@ -3,9 +3,10 @@
 \emph{Routing tokens and multiplying NVFP4 expert weights on Blackwell}
 
 \begin{chapterlead}
-Frontier language models decouple total parameter capacity from active compute per token by replacing one dense feed-forward network with dozens or hundreds of routed experts.
-That single architectural change splits execution into two opposite hardware regimes: small-batch decode streams cold expert weights from HBM at single-digit arithmetic intensity, whereas prefill packs ragged, skewed token buckets onto Tensor Cores.
-On NVIDIA B300 (\texttt{sm\_103a}), dual-level \texttt{NVFP4} quantization and \texttt{tcgen05} grouped GEMM cut expert weight memory and decode traffic by $3.56\times$ while opening a 13,500 TFLOP/s per GPU dense FP4 ceiling.
+A router selects a few experts for each token. The model stores every expert's weights, but the cost of a step depends on how many tokens reach each expert.
+During small-batch decode, a weight may be read from HBM for a single token. During prefill, many tokens can share that read, although uneven groups leave partially filled tiles.
+
+On B300 (\texttt{sm\_103a}), \texttt{NVFP4} reduces the weight footprint by about $3.56\times$ relative to BF16. The dense FP4 peak is 13,500 TFLOP/s per GPU. To see how much of it a grouped GEMM can use, count the rows that perform useful work.
 \end{chapterlead}
 
 \begin{objectives}
@@ -39,10 +40,14 @@ Each gated SwiGLU expert with hidden dimension $H$ and intermediate dimension $I
 It multiplies the elementwise SiLU-gated branch $\operatorname{SiLU}(z) = z\,\sigma(z) = z / (1 + e^{-z})$ against the linear \texttt{up} branch before projecting back to $H$, $\operatorname{FFN}_{e}(x) = \big(\operatorname{SiLU}(x W_{\text{gate},e}^{\mathsf{T}}) \odot (x W_{\text{up},e}^{\mathsf{T}})\big) W_{\text{down},e}^{\mathsf{T}}$.
 Concatenating \texttt{up} and \texttt{gate} into one $2I \times H$ matrix \texttt{W1} alongside the $H \times I$ matrix \texttt{W2} stores $2IH + HI = 3HI$ parameters per expert ($3EHI$ per layer), yet each token touches only $K$ routed experts for $6KHI$ multiply-add FLOPs.
 
+Follow one output coordinate through the unpermute step. Two experts return 4 and 12 for the same token. Routing weights 0.75 and 0.25 give $0.75\times4+0.25\times12=6$. Add the shared expert's output separately. It never entered the routed top-$K$ selection.
+
 \dualfigure{ch15-fig01}{End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on \texttt{aux\_stream} and routed Top-$K$ path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.}
 
-Fitting $3EHI$ parameters per layer into HBM is the first reason B300’s \texttt{NVFP4} format (\xref{ch08:formats}{Chapter 9, section 8}) transforms MoE serving.
-Whereas BF16 costs $2\text{ B/parameter}$, \texttt{NVFP4} pairs a $4$-bit \texttt{E2M1} value ($0.5\text{ B}$) with one $8$-bit \texttt{UE4M3} micro-scale per 16 $K$-elements ($0.0625\text{ B}$), totaling $0.5625\text{ B/parameter}$ ($4.5\text{ bits}$) plus two 4 B FP32 scalars per expert—a $3.56\times$ compression that collapses multi-GPU BF16 deployments onto one B300 (\xref{ch12:memory}{Chapter 14, section 4}).
+All $3EHI$ routed weights must fit in memory even though a token uses only $K$ experts.
+BF16 uses 2 B per weight. In \texttt{NVFP4} (\xref{ch08:formats}{Chapter 9, section 8}), sixteen \texttt{E2M1} values occupy eight bytes and share one byte of \texttt{UE4M3} scale along K.
+That gives $9/16=0.5625$ B (4.5 bits) per weight, plus two 4 B FP32 scalars per expert.
+The weight storage ratio of $3.56\times$ can bring a model that spans several GPUs in BF16 within one B300's capacity. Check the remaining space for activations and workspace separately (\xref{ch12:memory}{Chapter 14, section 4}).
 
 \begin{itemize}
 \item \textbf{Routed-only layer ($E = 64, S_{\text{shared}} = 0, K = 8, H = 4096, I = 1536$)}: $3 E H I = 1{,}207{,}959{,}552$ parameters ($648.0\text{ MiB}$ in \texttt{NVFP4} data + micro-scales), active $6 K H I = 301{,}989{,}888\text{ FLOP/token}$ ($12.5\%$ active).
@@ -521,7 +526,10 @@ On SM100 ($K_{\text{inst}} = 64$ elements $= 32\text{ B}$), four MMAs divide one
 On SM103 ($K_{\text{inst}} = 96$ elements $= 48\text{ B}$), $48$ does \textbf{not} divide $128$.
 
 The least common multiple is $\operatorname{lcm}(256, 96) = \mathbf{768\text{ FP4 elements}} = \mathbf{384\text{ B}}$, which spans \textbf{three} $128\text{ B}$ SMEM buffers (\texttt{buf0}, \texttt{buf1}, \texttt{buf2}) and \textbf{eight} $48\text{ B}$ MMA instructions (\texttt{MMA0}..\texttt{MMA7}).
-Two of those eight instructions—\texttt{MMA2} and \texttt{MMA5}—straddle the boundary between consecutive $128\text{ B}$ SMEM buffers.
+To find a crossing, start instruction $i$ at byte $48i$ and compute its offset $u=(48i)\bmod128$ within the buffer. The next buffer is needed only when $u+48>128$.
+For \texttt{MMA2}, $u=96$, so 32 B fit and 16 B spill into the next buffer.
+For \texttt{MMA5}, $u=112$, reversing the split to 16 B and 32 B.
+The last instruction starts at byte 336. Its offset of 80 leaves exactly 48 B, so it ends at the boundary without crossing.
 SM103 hardware solves this without copying SMEM data via the \textbf{leading-byte-offset wrap mode} (\texttt{lbo\_mode = 1} in PTX ISA 9.5 §9.7.18.4.1.1), which repurposes the single 64-bit SMEM descriptor’s 14-bit \texttt{leading\_byte\_offset} field (\texttt{bits [16:30)}) to store \texttt{next\_src >> 4} so the Tensor Core wraps from the end of $\texttt{buf}_{i}$ into the start of $\texttt{buf}_{i+1}$ mid-instruction.
 
 \dualfigure{ch15-fig04}{SM103 FP4 Ultra $K = 96$ circular shared-memory descriptor wrap across \texttt{TileK = 768} (three 128 B swizzled SMEM buffers = 384 B consumed by eight 48 B \texttt{UTCOMMA.BLOCK16} instructions, with \texttt{MMA2} and \texttt{MMA5} straddling buffer boundaries via \texttt{lbo\_mode = 1}).}
@@ -965,9 +973,9 @@ Summing $M_{\text{alloc}}(T) = 8T + 64 \times 127 = 8T + 8,128$ across the 8 buc
 \item SM103’s $K_{\text{inst}} = 96$ (\texttt{UTCOMMA.BLOCK16}) tiles $\operatorname{lcm}(256, 96) = 768$ FP4 elements across three 128 B SMEM buffers using \texttt{lbo\_mode = 1} wrap on \texttt{MMA2} and \texttt{MMA5}, while Swap-AB ($\text{MMA\_N} = 16$) slashes decode tile-padding waste by up to $8\times$.
 \end{itemize}
 
-\begin{callout}{Bridge to Chapter 16: from multi-kernel MoE graphs to persistent megakernels}
-Even inside a captured CUDA Graph, a 60-layer MoE decode step still crosses hundreds of kernel boundaries and global barriers between attention, routing, FC1, FC2, and communication.
-Chapter 16 asks the next question: how do we collapse those boundaries into a single persistent megakernel using Blackwell Cluster Launch Control (\texttt{UGETNEXTWORKID}) and GPU release-acquire barriers?
+\begin{callout}{Bridge to the next chapter}
+A 60-layer MoE decode step can still cross hundreds of kernel boundaries after CUDA Graph capture. Replay reduces host submission work. It does not let the next kernel inherit a CTA's shared memory.
+Chapter 16 asks which intermediate values can stay local if a CTA persists, and which results still need a GPU-wide handoff.
 \end{callout}
 
 \section{Further Reading}\label{ch15:further}
