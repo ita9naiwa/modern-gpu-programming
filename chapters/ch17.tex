@@ -152,7 +152,7 @@ Using $W_{\text{bytes}} = \min(16, d_{\text{div}} \cdot b)$, compute the new \te
 For BF16, $b = 2\text{ B}$.
 With $d_{\text{div}} = 16$, $W_{\text{bytes}} = \min(16, 16 \times 2) = 16\text{ B}$ so \texttt{Coalesce} selects \texttt{sizePerThread = [8]} and lowers to one 128-bit \texttt{LDG.E.128} per 8 elements.
 When $d_{\text{div}}$ drops to 1, $W_{\text{bytes}} = \min(16, 1 \times 2) = 2\text{ B}$, forcing \texttt{sizePerThread = [1]} and scalarizing each 128-bit load into eight 16-bit \texttt{LDG.E.U16} loads (matching \texttt{labs/ch17/logs/exp4\_llvm\_nvptx.log}: \texttt{LDG.E.128=0, LDG.E.U16=8}).
-Padding the physical stride back to a multiple of 16 elements restores the original guarantee for an aligned base. Eight BF16 elements already span 16 B. Use \texttt{tl.multiple\_of(offs, 8)} only when the relevant group starts really are multiples of eight elements. A compiler hint cannot realign an odd row. Check the emitted SASS for \texttt{LDG.E.128}.
+Padding the physical stride back to a multiple of 16 elements restores the original guarantee for an aligned base. Eight BF16 elements already span 16 B. Use \texttt{tl.multiple\_of(offs, 8)} only when the relevant group starts really are multiples of eight elements. For an odd stride of $s$ BF16 elements, row $r$ starts $2rs\bmod 16$ bytes past a 16 B boundary. Every eighth row regains alignment, but the compiler needs a guarantee for every row that takes the vector path. A hint cannot change the addresses. Check the emitted SASS for \texttt{LDG.E.128}.
 \end{solution}
 \end{practice}
 
