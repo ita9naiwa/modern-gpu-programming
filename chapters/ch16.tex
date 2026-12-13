@@ -20,14 +20,18 @@ A longer-lived CTA can keep data on chip. It must also divide registers, shared 
 \end{itemize}
 \end{objectives}
 
-\begin{callout}{Earlier chapters this chapter builds on}
-This chapter combines Chapter 1’s memory hierarchy and SM occupancy (\xref{ch01:memory-hierarchy}{sections 3–4}), Chapter 4’s \texttt{mbarrier} phases and async-proxy fences (\xref{ch03:mbarrier}{sections 7–8}), Chapter 8’s TMA pipelines, warp specialization, and persistent kernels (\xref{ch07:tma}{Chapter 8, sections 4–8}), Chapter 9’s \texttt{tcgen05} and 256 KiB/SM TMEM (\xref{ch08:tcgen05}{Chapter 9, sections 2–3}), Chapter 5’s bit-exact deterministic reductions (\xref{ch11:determinism}{Chapter 5, section 7}), Chapter 14’s KV-cache serving and CUDA Graphs (\xref{ch12:inference}{Chapter 14, section 6}), Chapter 12’s \texttt{@cute.struct} shared-storage packing (\xref{ch13:advanced-patterns}{Chapter 12, section 7.6}), and Chapter 15’s MoE routing and \texttt{NVFP4} weight footprints (\xref{ch15:routing}{Chapter 15, sections 2 \& 4}).
+\begin{callout}{Which work can a thread block take next?}
+After \xref{ch15:routing}{routing}, one expert may have one tile to process and another may have ten. A persistent thread block (CTA) stays on its streaming multiprocessor (SM) after finishing a tile and looks for another. It can take an unstarted tile only if the kernel has a way to assign that tile to it.
+
+Before reusing \xref{ch13:advanced-patterns}{shared storage}, the CTA must know that the last reader has finished. A \xref{ch07:tma}{TMA copy} moves a tile asynchronously. Its \xref{ch03:mbarrier}{completion barrier} can tell a consumer that data has arrived. Releasing the buffer for another copy is a separate event. An \xref{ch08:tcgen05}{accumulator in Tensor Memory} can outlive both input tiles.
+
+The CTA can keep its \xref{ch01:memory-hierarchy}{registers and shared memory} across tasks. Passing a partial sum to another CTA requires communication, and the order of additions matters for \xref{ch11:determinism}{reproducibility}. In \xref{ch12:inference}{decode}, these handoffs recur for every generated token.
 \end{callout}
 
 \section{Why Kernel Boundaries Hurt: Launch Bubbles, Stragglers, and the Pre-Blackwell Dilemma}\label{ch16:why-persistent}
 
 A single Transformer decode layer executes seven to nine distinct operators: \texttt{RMSNorm1}, \texttt{QKV + RoPE + KV-Append}, \texttt{Split-KV GQA Decode}, \texttt{O-Proj + Residual}, \texttt{RMSNorm2}, \texttt{Gate/Up + SwiGLU}, and \texttt{Down-Proj + Residual}.
-Running each operator as a separate kernel forces all 148 SMs on B300 to drain to zero active CTAs at every boundary, discarding on-chip shared memory and flushing register-resident activations back to global memory or L2.
+For dependent kernels launched in order on one stream, even the first CTA of the next kernel waits for the last CTA of the current kernel. On B300 that can leave most of the 148 SMs idle near the end of a launch. A later kernel cannot inherit the earlier CTA’s registers or shared memory. Values it needs must survive in global memory and may still be cached in L2.
 
 \subsection{Anatomy of an inter-kernel bubble: Eager vs CUDA Graphs vs PDL}\label{ch16:inter-kernel-bubbles}
 
@@ -265,9 +269,12 @@ Composing CLC with Stream-K splits those 352 tiles across all 148 SMs in $\lceil
 \end{workedexample}
 
 \begin{practice}{1}{Wave Quantization vs Stream-K Speedup Ceiling}\label{ch16:practice-1}
-Compute whole-tile wave efficiency (\%) and ideal two-phase Stream-K speedup on B300 ($N_{\text{SM}} = 148$) for $T \in \{148, 149, 222, 296, 300\}$ homogeneous output tiles at $K_{\text{iters}} = 64$.
+
+Assume one worker CTA on each of 148 B300 SMs. Each output tile takes 64 equal steps along the reduction dimension ($K_{\text{iters}}=64$). For $T\in\{148,149,222,296,300\}$ tiles, find the fraction of tile slots used across all waves. Then estimate the ideal speedup if two-phase Stream-K can distribute the last wave's individual steps across all workers. Ignore the cost of combining partial sums.
 \end{practice}
 \begin{solution}
+The wave capacity is 148 here. In \xref{ch01:waves-and-the-tail-effect}{Chapter 1} two CTAs per SM gave 296 slots. With one CTA per SM, tile 149 already starts a second wave.
+For 149 tiles, every worker first does 64 steps. Keeping the last tile whole gives one worker another 64 steps. Splitting it gives 64 workers one extra step each, so the slowest finishes after 65 steps.
 Apply $\eta_{\text{whole}} = T / (148\,\lceil T / 148 \rceil)$ and $K_{\max}^{\text{SK}} = \lfloor T/148 \rfloor \cdot 64 + \lceil (T \bmod 148)\cdot 64 / 148 \rceil$:
 \begin{itemize}
 \item $T = 148$: 1 wave, $\eta_{\text{whole}} = 100.00\%$, $K_{\max}^{\text{SK}} = 64$, ideal speedup $= 1.00\times$.
@@ -690,7 +697,7 @@ Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p12\_moe\_me
 CLC (\texttt{UGETNEXTWORKID.BROADCAST}) changes which CTA takes an unstarted tile. Stream-K changes the unit of work by splitting the reduction. The latter can distribute a partial wave more evenly, at the cost of combining partial sums.
 
 For a handoff through global memory, the 126 MiB L2 can retain the data. GPU-scope release and acquire operations establish the ordering. The \texttt{0x80000000u} phase change tells participants when the last arrival occurred.
-Within a CTA, \texttt{setmaxnreg} redistributes a fixed register budget. Chapter 17 follows those allocations and synchronization decisions into SM103 SASS.
+Within a CTA, \texttt{setmaxnreg} redistributes a fixed register budget. To find out how much storage a warp needs, look at the instructions it actually executes. For example, when a thread reads eight BF16 values, does the compiler fetch them together? Chapter 17 follows that decision into SM103 SASS.
 
 \section{Further Reading}\label{ch16:further}
 
