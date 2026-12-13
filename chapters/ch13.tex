@@ -5,9 +5,9 @@
 \emph{Comparing cuTile, cuda.core, Helion, and TileLang}
 
 \begin{chapterlead}
-Chapters 1 through 12 authored GPU kernels in CuTe Python (\texttt{cutlass.cute}) alongside Triton and \texttt{torch.compile} (\xref{ch10}{Chapter 10}) and FlashAttention (\xref{ch09}{Chapter 11}).
-Beyond CuTe DSL and Triton, four additional Python-native packages—\texttt{cuTile} (\texttt{cuda.tile}), \texttt{Helion}, \texttt{TileLang}, and \texttt{cuda.core}—compile or launch GPU kernels directly from Python.
-This chapter runs matched kernels across all six paths on one NVIDIA B300, inspects their emitted Tile IR, TTGIR, MLIR, PTX, and SM103 SASS, translates thread-level CuTe Python into each tool, and ties every measurement to its kept log.
+In CuTe Python you can name the thread that owns each value. A tile program can leave that assignment to the compiler. Does the difference survive in machine code?
+We compare matched kernels on one NVIDIA B300 using CuTe Python, Triton, cuTile (\texttt{cuda.tile}), Helion, TileLang and \texttt{cuda.core}.
+The examples revisit \xref{ch10}{fusion} and \xref{ch09}{attention}. Use the saved timings to find a difference, then follow the relevant load or reduction through the compiler dumps.
 \end{chapterlead}
 
 \begin{objectives}
@@ -901,8 +901,8 @@ Pinning that config in \texttt{kernels/k3\_gemm\_helion\_tuned.py} (\texttt{raw/
 PTX (\texttt{map/k3\_gemm\_helion.md}) emits 23 \texttt{tcgen05}, 14 \texttt{cp.async.bulk.tensor} (TMA), and 24 \texttt{mbarrier} instructions—pure \xref{ch08}{Chapter 9} Blackwell UMMA with zero \texttt{wgmma} or \texttt{mma.sync}.
 
 Under locked clocks, \texttt{ncu/k3\_gemm\_helion\_tuned.txt} records 149.86 µs, 72.12\% SM throughput, and 58.14\% memory throughput across 256 CTAs of 256 threads at 170 registers/thread (12.50\% theoretical occupancy).
-Each stage buffers $(B_M B_K + B_K B_N) \times 2\text{ B}$—$256 \times 32 \times 2\text{ B}$ (16,384 B) for $A$ plus $32 \times 256 \times 2\text{ B}$ (16,384 B) for $B$, totaling 32,768 B (32.0 KiB); $S = 5$ stages require $5 \times 32{,}768\text{ B}$ = 163,840 B (160.0 KiB).
-\texttt{ncu} reports 163.90 kB (163,900 B = 160.1 KiB/CTA at 1,000 B/kB, +60 B for alignment/barriers) out of 233.47 kB (228 KiB/SM), capping residency at 1 CTA/SM.
+The two operands have different shapes but the same footprint. A is $256\times32$ and B is $32\times256$. At two bytes per element each takes 16,384 B. Five stages reserve $5\times32{,}768=163{,}840$ B (160 KiB).
+The profiler reports 163.90 kB per CTA, about 163,900 B (160.1 KiB). The roughly 60 B difference is consistent with alignment and barrier storage. Even the operands alone rule out two CTAs on a 233.47 kB (228 KiB) SM.
 
 \dualfigureunnumbered{c13-helion-smem}{For a 256 by 256 BF16 output tile and K chunks of 32, each A and B pair uses 32 KiB. Five stages reserve 160 KiB before barriers and alignment.}
 
@@ -1268,9 +1268,16 @@ Triton emits 376 SASS instructions (at both $D = 4000$ and $D = 4096$, since run
 \subsection{What cuTile hides, and how padding replaces masks}\label{ch14:what-cutile-hides-and-how-padding-re}
 
 Where Triton computes pointer \texttt{X + row * D + cols} and predicate mask \texttt{cols < D} on every load, cuTile takes the array, row index, and tile shape directly, lowering them into a \texttt{partition\_view} with \texttt{padding\_value = zero} (Tile IR line 66).
-Trace a small hand example with one $D = 6$ row $[1, 2, 3, 4, 5, 6]$ inside an 8-element tile: the sum of squares is $\sum_{j=1}^{6} j^{2} = 91$, giving true mean $91 / 6 \approx 15.167$ and $\operatorname{rstd} = 1 / \sqrt{15.167} \approx 0.2568$.
-Dividing by tile width 8 instead gives $91 / 8 = 11.375$ and $\operatorname{rstd}_{\text{bug}} = 1 / \sqrt{11.375} \approx 0.2965$, making \texttt{rstd}—and every output element $y$ in the row—too large by $\sqrt{T_N / D} = \sqrt{8/6} \approx 1.1547$.
-Nonzero padding corrupts the reduction just as badly: if the two pad slots hold 10 instead of 0, the sum jumps by 200 to 291 and the mean jumps to 291 / 6 = 48.5, which is why all three loads set \texttt{padding\_mode=ZERO} rather than leaving cuTile’s \texttt{UNDETERMINED} default.
+\begin{practice}{1}{Two ways to get the same padded row wrong}
+Place $[1,2,3,4,5,6]$ in a tile of width eight. Use unit weights and zero epsilon.
+If the first normalized value is too large, which mistake could explain it: dividing by eight after zero padding, or including two extra values of 10 while dividing by six?
+\begin{solution}
+The six squares sum to 91. The correct mean is $91/6 \approx 15.167$ and the first output is $\sqrt{6/91}\approx0.2568$.
+Dividing by eight makes the mean 11.375 and raises the output to 0.2965. Every output grows by $\sqrt{8/6}\approx1.1547$.
+The two extra tens have the opposite effect. They add 200 to the sum and raise the mean to $291/6=48.5$, so the reciprocal square root falls.
+Zero the padding and keep the divisor at six. All three loads here use \texttt{padding\_mode=ZERO} instead of cuTile's \texttt{UNDETERMINED} default.
+\end{solution}
+\end{practice}
 
 \dualfigureunnumbered{c13-rms-padding}{Six valid values have squared sum 91. Dividing by the padded width of eight inflates the first output from 0.2568 to 0.2965 with unit weights and zero epsilon.}
 
@@ -2392,7 +2399,16 @@ torch eager (unfused) & 215.077 & 624 & 0 \\
 \end{tabular}
 \end{tablewrap}
 
-Vectorizing 16 B loads brings CuTe Python (27.44 µs) right alongside Triton (23.75 µs) and Helion (25.67 µs), whereas scalar 2 B loads in the 1-to-1 thread twin (51.164 µs) and register-heavy TMA staging in cuTile (70.603 µs) illustrate how memory-instruction width and occupancy govern HBM-bound kernels—all still $3\times$ to $9\times$ faster than unfused PyTorch eager (215.077 µs).
+Compare the two CuTe Python kernels first. The scalar 2 B version takes 51.164 µs and the 16 B version takes 27.440 µs. Triton takes 23.749 µs, Helion 25.672 µs and cuTile with register-heavy TMA staging 70.603 µs. These times are roughly $3\times$ to $9\times$ faster than the unfused eager path at 215.077 µs.
+
+\begin{practice}{1}{Which baseline repays compilation?}
+Suppose the application already uses Torch add plus \texttt{F.rms\_norm}. Triton adds 500 ms of setup once per process. Would 40,000 calls at this shape recover that cost? How many calls would?
+\begin{solution}
+The relevant Torch time is 34.077 µs. Each call saves $34.077-23.749=10.328$ µs, so 40,000 calls save 413.12 ms.
+The first whole call count that covers setup is $\lceil500{,}000/10.328\rceil=48{,}413$.
+This assumes the same compiled kernel serves every call. The 500 ms is an assumption, separate from the measured medians.
+\end{solution}
+\end{practice}
 
 \dualfigureunnumbered{c13-jit-crossover}{For K2 at M = D = 4096 on B300, Triton saves 10.328 microseconds per call over Torch add plus RMSNorm. An assumed 500 ms setup cost pays off after 48,413 calls.}
 
@@ -2885,8 +2901,10 @@ Across six Python-native GPU paths on B300, identical mathematical kernels diver
 
 Use the chapter exercises and companion lab to apply the same dump-and-profile workflow to your own kernels.
 
-\begin{callout}{Bridge to Part VII and Part VIII: multi-GPU serving, MoE, megakernels, and compiler internals}
-Single-GPU Python kernels now scale out across NVLink 5 and frontier LLM workloads: in Part VII, \xref{ch12}{Chapter 14} builds multi-GPU collectives, \texttt{TP/PP/CP/FSDP/EP} overlap, PagedAttention, continuous batching, and CUDA Graph serving, preparing every systems prerequisite for \xref{ch15}{Chapter 15}’s Mixture-of-Experts routing, dual-level NVFP4 quantization, and SM103 $K = 96$ grouped GEMMs; in Part VIII, \xref{ch16}{Chapter 16} fuses persistent multi-stage megakernels with Blackwell Cluster Launch Control (CLC) and Stream-K, and \xref{ch17}{Chapter 17} opens the compiler internals across CuTe-MLIR, Triton TTGIR/$\mathrm{GF}(2)$ linear layouts, cuTile Tile IR, and 128-bit SM103 SASS scoreboards before closing with full-book capstones.
+\begin{callout}{Bridge to the next chapter}
+For a kernel running on one GPU we count the bytes that cross a memory boundary. For a sharded operator we must also count the bytes that cross a link and ask when the next kernel needs them.
+\xref{ch12}{Chapter 14} follows that dependency across GPUs. \xref{ch15}{Chapter 15} considers what happens when routing changes the work on each GPU.
+Part VIII returns to the division of work between the \xref{ch16}{scheduler} and the \xref{ch17}{compiler}.
 \end{callout}
 
 \section{Further reading}\label{ch14:further}
