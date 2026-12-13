@@ -26,8 +26,9 @@ The triage thresholds here—40\% and 60\% SM/DRAM throughput, 4.5 sectors per r
 Section~\ref{ch11:tools} and section~\ref{ch11:b300} profile CuTe Python coalescing, strided AoS-vs.-SoA, and tree-reduction kernels (\texttt{labs/ch11\_cute\_python\_b300.py}) on B300 alongside \texttt{ncu} and \texttt{compute-sanitizer} captures.
 \end{callout}
 
-\begin{callout}{Earlier chapters this chapter uses}
-Prerequisites come strictly from Chapters 1–4: Roofline, occupancy (\xref{ch01:occupancy}{Chapter 1, section 4}), and warp stalls (\xref{ch01:pitfalls}{Chapter 1, section 8}); \texttt{cute.Layout} strides (\xref{ch05}{Chapter 2}); 32 B sectors, coalescing (\xref{ch02:transactions}{Chapter 3, section 2}), \texttt{cute.arch.sync\_threads()}, and \texttt{cute.arch.atomic\_add}; and MLIR/PTX/SASS inspection with \texttt{CUTE\_DSL\_LINEINFO=1} (\xref{ch03:sass}{Chapter 4, section 3}).
+\begin{callout}{From an instruction to a measurement}
+Suppose 32 lanes each load one FP32 value from consecutive locations. The \xref{ch05}{layout} gives a stride of one element. If the first address is a multiple of 32 B, the warp covers $32\times4=128$ B in \xref{ch02:transactions}{four sectors}. Starting one float later shifts the last word into a fifth sector.
+Use \texttt{CUTE\_DSL\_LINEINFO=1} to find the \xref{ch03:sass}{SASS instruction} for that line. If its sector count agrees with your prediction, check how many warps are \xref{ch01:occupancy}{resident} and how many can issue their next instruction. A warp waiting for data still counts toward occupancy. That distinction matters when interpreting \xref{ch01:pitfalls}{utilization}.
 Later chapters apply this triage loop directly to shared-memory swizzling (\xref{ch06}{Chapter 6}), the GEMM ladder (\xref{ch04}{Chapter 7}), kernel fusion and CUDA Graphs (\xref{ch10}{Chapter 10}), and multi-GPU collectives (\xref{ch12}{Chapter 14}).
 \end{callout}
 
@@ -327,7 +328,7 @@ D (20\%, 78\%) is memory-bound with poor coalescing, and E (88\%, 25\%) is compu
 A and D each load one distinct FP32 value per lane of a full warp. A requests four sectors and D requests sixteen.
 If each kernel issues 1,024 such loads, how many sector bytes could perfect packing save? Can you predict the change in HBM traffic from these counts?
 \begin{solution}
-Each warp uses 128 B. A already requests exactly that much. D requests $16 \times 32 = 512$ B.
+Each warp uses $32\times4=128$ B. One sector is 32 B, so A requests $4\times32=128$ B and D requests $16\times32=512$ B.
 Packing D's values saves $(512-128)\times 1{,}024 = 393{,}216$ sector bytes (384 KiB).
 If adjacent warps reuse sectors in cache, the reduction in HBM traffic can be smaller. Check DRAM bytes separately.
 \end{solution}
@@ -339,7 +340,7 @@ Contiguous 4 B floats span $32 \times 4\text{ B} = 128\text{ B}$ across 4 ideal 
 
 \dualfigure{ch11-fig03}{\texttt{ncu MemoryWorkloadAnalysis} sectors per request for 4 B CuTe Python loads against the 4.5 triage cutoff: SoA stride 1 (\texttt{gPx[i]}) touches 4 sectors (128 B moved, 100\% efficiency), AoS stride 3 (\texttt{gP[i, 0]}) touches 12 sectors (384 B moved, 33.3\%), and column stride 32 (\texttt{gA[tidx, c]}) touches 32 sectors (1,024 B moved, 12.5\%).}
 
-High sectors per request means each warp instruction pulls excess 32 B sectors rather than issuing extra instructions, saturating HBM early (Practice~\ref{ch11:p03}):
+A high sector count means that a single warp instruction touches many 32 B regions. A wider load can do that even with perfect packing. For the scalar loads below, compare the count with four and check how much traffic reaches HBM (Practice~\ref{ch11:p03}).
 
 \begin{itemize}
 \item \textbf{Stride 1:} bytes $0, 4, \dots, 124$ hit sectors 0–3 (\textbf{4} sectors, 128 B used / 128 B fetched = 100\%).
@@ -1595,7 +1596,7 @@ Keep three numerical baselines at hand:
 \end{itemize}
 
 \begin{callout}{Bridge to the next chapter}
-A warp can fetch a tile in four global-memory sectors and still serialize its next read from shared memory.
+A warp can load a row of 32 FP32 values from global memory in four sectors. Suppose it writes that row into a shared tile. Why might a later read down a column take 32 passes?
 \xref{ch06}{Chapter 6} traces the second access through the banks. \xref{ch04}{Chapter 7} measures the effect of changing that layout in GEMM.
 The same distinction between a local counter and elapsed time matters for \xref{ch12}{collectives in Chapter 14} and the \xref{ch12:capstone}{capstone problems in Chapter 17}.
 \end{callout}
