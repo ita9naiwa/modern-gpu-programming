@@ -99,6 +99,8 @@ Start with one load instruction. Which bytes does each active lane ask for?
 Group those bytes into aligned 32 B \textbf{sectors}, then count each sector once for this instruction.
 Four consecutive sectors starting at a multiple of 128 B form one \textbf{cache line}.
 
+Use the \xref{ch05:tv}{thread-value layout} to read off one element offset per lane. A stride is measured in elements. For a 4 B float and stride $s$, lane $t$ reads at byte address $a_0+4st$. Assume $a_0$ starts a cache line. With $s=8$, every step advances exactly 32 B, so each lane starts a new sector. With $s=1$, eight lanes share a sector.
+
 For the sector model, see the \href{https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html}{CUDA Programming Guide}. Let lane $t$ read a 4 B float at byte $4t$.
 Lane 7 reads bytes 28 through 31, the last word of sector 0.
 Lane 8 starts at byte 32, the first word of sector 1.
@@ -285,13 +287,14 @@ Start & S0 & S1 & S2 & S3 & S4 & Sectors touched \\
 \end{tablewrap}
 
 \begin{practice}{1}{Two warps share an edge}
-Two consecutive warps read 32 floats each. The first starts at byte 4 and the second at byte 132.
+Two consecutive warps each load 32 consecutive FP32 values, one per lane. Count aligned 32 B sectors from byte 0. The first warp starts at byte 4 and the second at byte 132.
 How many sectors does each request touch? How many distinct sectors contain the 64 floats?
 \begin{solution}
 The first warp reads bytes 4 through 131 (sectors 0 through 4).
 The second reads bytes 132 through 259 (sectors 4 through 8).
 Each request touches five sectors. Together they touch nine distinct sectors.
 In sector 4 the first warp uses one word and the second uses the remaining seven.
+If a profiler reports sectors per request, the total for the two instructions is $5+5=10$ and the average is five. Counting the union of their addresses gives nine.
 A cache hit on that shared sector can save a fetch even though both requests count it.
 \end{solution}
 \end{practice}
