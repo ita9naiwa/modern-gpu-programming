@@ -5,9 +5,8 @@
 \emph{Online softmax, FlashAttention 1 through 4, and skipping masked tiles}
 
 \begin{chapterlead}
-Chapters 7 to 9 built high-throughput GEMM pipelines up to Blackwell’s \texttt{tcgen05} and TMEM, and Chapter 10 fused memory-bound operator chains so intermediate tensors never round-trip to HBM.
-Attention chains two GEMMs ($Q K^{\mathsf{T}}$ and $P V$) around a softmax, and naive implementations stall on off-chip HBM traffic from the $N \times N$ score matrix.
-This chapter derives online softmax, implements tiled attention in CuTe Python alongside Triton, traces how FlashAttention-1 through -4 eliminate successive hardware bottlenecks through Blackwell, and extends the tiled loop to block-sparse attention.
+Suppose we discard the first tile of attention scores after adding its contribution to the output. A later tile contains a larger score. Every earlier softmax weight must now change.
+Online softmax makes that correction using a running maximum and two sums. We derive the update for one row, then follow the tiles through FlashAttention-1 to FlashAttention-4 and examine which tiles a sparse mask lets us skip.
 \end{chapterlead}
 
 \begin{objectives}
@@ -220,8 +219,8 @@ The ratio does depend on d, because the math time grows with d and the memory ti
 For scores $[100, 98]$, evaluating $e^{100}$ directly overflows FP32’s $3.4 \times 10^{38}$ ($e^{88.7}$) ceiling; subtracting the row max $m = 100$ yields $e^{0} = 1$ and $e^{-2} = 0.1353$ in $(0, 1]$, leaving the ratio unchanged because $e^{-m}$ cancels between numerator and denominator.
 Safe softmax therefore subtracts \texttt{m = max(x)} before exponentiating: $\operatorname{softmax}(x)_{i} = \dfrac{e^{x_{i} - m}}{\sum_{j=1}^{N} e^{x_{j} - m}}$, $m = \max_{j} x_{j}$.
 
-Naive safe softmax requires three row passes (max, exponential sum, division), which fails when $K$ and $V$ stream tile by tile and a later tile raises the row maximum.
-If tile 1 has local max $m = 3$ ($e^{3-3} = 1$) and a later tile introduces score 5, every previously accumulated $e^{x-3}$ term sits at the stale exponent reference 3; multiplying the running sums by the exact rescaling factor $\alpha = e^{3-5} = 0.1353$ shifts all prior terms to the new reference $m = 5$ in one step.
+A three-pass softmax finds the maximum, sums the exponentials and normalizes. Streaming K and V leaves a problem after the first tile. If a later score raises the maximum from 3 to 5, how can we correct a weight without rereading its score?
+Factor it as $e^{s-5}=e^{s-3}e^{-2}$. The correction $e^{-2}\approx0.1353$ is the same for every earlier score. We can apply it once to each running sum.
 
 \subsection{The update rule and the two-tile split}\label{ch09:the-update-rule-and-the-two-tile-spl}
 
@@ -242,9 +241,11 @@ O_{\text{new}} &= \text{rescale} \cdot O_{\text{old}} + e^{S_j - m_{\text{new}}}
 \end{align*}
 
 Here $m$ tracks the running row max, $l$ (written $\ell$ in the FlashAttention papers) tracks the unnormalized denominator $\sum e^{s-m}$, and $O$ tracks the unnormalized weighted value sum $\sum e^{s-m} V$; deferring $O / l$ to the epilogue yields $\operatorname{softmax}(S) V$.
-Because $m_{\text{new}} \ge m_{\text{old}}$, the rescaling factor $\alpha = e^{m_{\text{old}} - m_{\text{new}}}$ (\texttt{rescale = exp(m\_old - m\_new)} in code) lies in $[0, 1]$: $\alpha = 0$ on tile 1 ($m_{\text{old}} = -\infty$), $\alpha = 1$ when the max is unchanged, and $e^{S_{j} - m_{\text{new}}}$ already uses $m_{\text{new}}$.
-Crucially, $\alpha$ must scale both $l$ and $O$ (first item in section~\ref{ch09:checklist}); FlashAttention-4 writes the same recurrence over $(m_{j}, \ell_{j}, O_{j})$.
-Section~\ref{ch09:proof-by-induction} proves that these formulas are exact.
+The first tile with a finite score sets $\alpha=0$ because the old maximum is $-\infty$. Once the maximum is finite, $\alpha$ stays in $[0,1]$ and equals one whenever the maximum stays put.
+Skip a fully masked tile. In particular, subtracting two initial $-\infty$ values would give an undefined exponent. If the entire row is masked, handle it according to the operator's empty-row convention before dividing by $\ell$.
+
+Apply the factor to both running sums (section~\ref{ch09:checklist}). The new tile already uses the new maximum. FlashAttention-4 uses the same recurrence for $(m_j,\ell_j,O_j)$.
+Section~\ref{ch09:proof-by-induction} shows why it works.
 
 \subsection{Proof by induction}\label{ch09:proof-by-induction}
 
@@ -600,8 +601,12 @@ Every $N \times N$ tile ($S, P, dP, dS$) stays in SRAM, costing 5 Tensor Core MM
 
 LSE also merges \textbf{split-KV} partitions: on \texttt{[1, 3 | 2, 5]} and \texttt{[2, −1 | 4, 0.5]} (section~\ref{ch09:by-hand-two-tiles}), partition A yields $o_{A} = -0.64239$, $s_{A} = 3 + \ln 1.135335 = 3.12693$ and partition B yields $o_{B} = 0.66599$, $s_{B} = 5 + \ln 1.049787 = 5.04859$.
 Setting $m = \max(s_{A}, s_{B}) = 5.04859$, $a = e^{s_{A} - m} = 0.14636$, $b = e^{s_{B} - m} = 1$ gives $o = (a\, o_{A} + b\, o_{B}) / (a + b) = (0.146364 \cdot (-0.642391) + 0.665991) / 1.146364 = 0.498941$.
-Never guess the logarithm base of \texttt{lse} ($s_{2} = s_{e} / \ln 2$): feeding base-2 LSEs (4.5112 and 7.2836) into a natural-$e$ merge computes $a = e^{-2.7724} = 0.0625$ and $o = 0.5890$ (an 18\% silent error).
-Guard empty partitions explicitly: if both are $-\infty$, return 0 to avoid $-\infty - (-\infty) = \text{NaN}$; if one has $s = -\infty$, $e^{-\infty - s_{A}} = 0$ is safe when its $o = 0$, whereas $0 \div 0 = \text{NaN}$ requires skipping $s = -\infty$ partitions (Practice~\ref{ch09:p04}, part d).
+A partition's unnormalized weight $a$ and its share $a/(a+b)$ differ. Here $0.146364/1.146364$ gives A about 12.77\% of the result.
+If the kernel stores base-2 log sums, $s_2=s_e/\ln2$. The two stored values are about 4.5112 and 7.2836.
+Their difference is $-2.7724$. Using $2^{-2.7724}$ recovers the original weight. Using $e^{-2.7724}$ gives only 0.0625, so A's share falls to 5.88\% and the output rises to 0.5890, about 18\% high.
+
+Skip a partition with log sum $-\infty$ before reading its normalized output. Multiplying zero by a NaN from $0/0$ would still give NaN.
+If both partitions are empty, return zero under the convention in Practice~\ref{ch09:p04}, part d. This also avoids subtracting two negative infinities.
 
 \dualfigureunnumbered{c11-split-kv}{Applying exp to base-2 log sums gives partition A only 5.88\% of the weight instead of 12.77\%. The merged output rises from 0.49894 to 0.58901.}
 
@@ -1899,7 +1904,8 @@ Each generation removes the bottleneck exposed by the previous one—FlashAttent
 Always enforce five numerical invariants: safe reference 0 and an explicit empty-row rule on all-$-\infty$ rows, row-max subtraction before $\exp$, FP32 accumulators for $(m, l, O, L)$, documented LSE log bases, and deterministic reductions when bitwise gradient reproducibility is required.
 
 \begin{callout}{Bridge to the next chapter}
-\textbf{Part VI} turns from individual kernel families to the compiler and DSL machinery behind Python-native GPU programming: \textbf{Chapter 12} unpacks CuTe DSL’s MLIR lowering, \texttt{@cute.struct} shared-memory storage, dynamic-shape guards, \texttt{--enable-tvm-ffi} C-ABI dispatch, and end-to-end Blackwell GEMM and FlashAttention-4 synthesis, while \textbf{Chapter 13} compares CuTe Python and Triton side by side against \texttt{cuTile}, \texttt{Helion}, \texttt{TileLang}, and \texttt{cuda.core}.
+A tiled attention kernel relies on assumptions about shape, stride and the stream that produced its inputs. Which of those assumptions can change after compilation?
+Chapter 12 follows a CuTe kernel from its PyTorch arguments to its launch. Chapter 13 compares how six Python tools express the same work and what their compilers generate.
 \end{callout}
 
 \section{Further reading}\label{ch09:further}
