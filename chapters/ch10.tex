@@ -5,9 +5,9 @@
 \emph{Fusing operator chains with TorchInductor and custom autograd operators}
 
 \begin{chapterlead}
-Chapters 7 to 9 pushed matrix multiplication onto Tensor Cores, TMA pipelines, and TMEM; surrounding every GEMM, however, sit normalization, positional, and activation chains—RMSNorm + Residual, RoPE, SwiGLU, and AdaLN—that perform barely 1 FLOP per byte moved.
-Because HBM (high-bandwidth memory) transfers set their run time, eliminating intermediate tensor round trips delivers the primary speedup.
-This chapter counts those bytes, implements single-pass fused kernels in CuTe Python alongside Triton and \texttt{torch.compile}, captures launch-bound decode chains in \texttt{torch.cuda.CUDAGraph}, connects custom kernels to PyTorch training via \texttt{torch.library.custom\_op} and \texttt{torch.autograd.Function}, and establishes an evidence-driven framework ladder.
+A residual add followed by RMSNorm produces two results the model may need later, the residual and the normalized output.
+Between them, a sequence of separate kernels also writes intermediates that the next kernel immediately reads back.
+For operations doing about one FLOP per byte, those transfers can dominate the arithmetic. We will count which reads and writes fusion can remove, then separate the time saved on memory traffic from the time saved on launches.
 \end{chapterlead}
 
 \begin{objectives}
@@ -26,8 +26,10 @@ Model times come from compulsory HBM traffic (\texttt{labs/ch10\_fused\_rmsnorm\
 \textbf{CUDA Graph} (\texttt{torch.cuda.CUDAGraph}) captures a sequence of GPU kernel launches once and replays them with a single host submission (section~\ref{ch10:three-cases-where-the-gain-differs-f}; extended to multi-GPU serving in \xref{ch12:cuda-graphs-the-fix-when-many-small-}{Chapter 14, section 6.4}).
 \end{callout}
 
-\begin{callout}{Earlier chapters and terms you need first}
-\textbf{Prerequisites:} Roofline, arithmetic intensity, ridge point, launch overhead, and occupancy (Chapter 1); CuTe \texttt{Layout} algebra, \texttt{local\_tile}, and \texttt{SmemAllocator} (Chapter 2); 128-bit vectorized \texttt{CopyUniversalOp}, \texttt{make\_tiled\_copy\_tv}, and \texttt{warp\_reduction\_sum} (Chapter 3); PTX/SASS inspection and register spills (Chapter 4); CUDA Event timing and \texttt{nsys}/\texttt{ncu} profiling (Chapter 5); and GEMM tiling, TMA, and \texttt{tcgen05} pipelines (Chapters 7–9).
+\begin{callout}{Which results have to leave the kernel?}
+At the end of a matrix multiply, the \xref{ch08}{epilogue} reads the finished sums and prepares the output. If the next operation adds a bias, the thread holding each sum can add the bias before it stores the result. That saves one write and one read of the unmodified matrix.
+
+RMSNorm adds a dependency. To scale the first element of a row, we need the sum of squares over the whole row. If a thread block owns the row, its threads can combine their partial sums and share the scale. If the row spans blocks, we need a way to combine their results first.
 \textbf{Fusion} merges multiple operators into one kernel.
 \begin{itemize}
 \item \emph{RMSNorm} / \emph{residual connection}: row-wise scaling by inverse root mean square, paired with adding a layer’s input shortcut to its output.
@@ -42,7 +44,7 @@ Model times come from compulsory HBM traffic (\texttt{labs/ch10\_fused\_rmsnorm\
 \section{The core of fusion: remove the HBM round trip}\label{ch10:fusion}
 
 Recall the Roofline (Chapter 1): an elementwise operator with arithmetic intensity ($\text{AI} = \text{FLOP} / \text{Bytes}$) near 1 FLOP/B sits far below B300’s 281.25 FLOP/B BF16 Tensor Core ridge point (2250 TFLOP/s ÷ 8 TB/s).
-Its run time is $t \approx \text{Bytes} / (\eta B_{\text{peak}})$, so cutting byte traffic is the only lever.
+When bandwidth limits the kernel, $t \approx \text{Bytes} / (\eta B_{\text{peak}})$. At a fixed sustained bandwidth $\eta B_{\text{peak}}$, halving the traffic halves this estimate.
 
 PyTorch eager executes Python line by line, launching one kernel per operator.
 Each intermediate tensor written by one kernel and consumed only by the next incurs a redundant HBM write plus read (two transfers); fusing the chain into a single kernel keeps intermediates in registers and eliminates that round trip.
@@ -88,15 +90,18 @@ Consider the Transformer post-block chain at $M = 8192$ tokens and hidden size $
 \end{tabular}
 \end{tablewrap}
 
-(Eager PyTorch actually dispatches seven kernels—traced step by step in Practice~\ref{ch10:p01} below—though the $M$-element \texttt{eps}/\texttt{rsqrt} ops add negligible traffic.)
-Summing the four stages gives $3 + 1 + 2 + 2 = 8$ tensor sweeps plus vector terms ($8MD + 2M + D$), whereas one fused kernel reads $x, r, w$ and writes $y, h$ ($4MD + D$): fusion eliminates the two re-reads of $h$ in ②–③ ($2MD$) and the write/read round trip of $n$ across ③–④ ($2MD$), while keeping the single write of $h$ required by the downstream residual stream.
+Read the table by following $h$. The first stage writes it once. The next two stages each read it. Fusion can keep $h$ on chip for both reads, but the downstream residual path still needs the write.
+Keeping $n$ local saves another write and read. Those four saved sweeps account for the drop from $8MD+2M+D$ to $4MD+D$ elements.
+The four rows describe operations. Eager PyTorch dispatches seven kernels in Practice~\ref{ch10:p01}, since the $M$-element \texttt{eps} and \texttt{rsqrt} operations also run separately.
 
 \dualfigureunnumbered{c10-sweeps}{For Add + RMSNorm, two rereads of h and the write and read of n disappear. Returning the residual h still costs a write. Counts omit row statistics and the weight vector.}
 
 \dualfigure{ch10-fig01}{Unfused four-kernel Add + RMSNorm vs.\ single-CTA-per-row fusion at $M = D = 8192$ BF16. Blue arrows denote HBM reads and red arrows denote HBM writes; keeping intermediates in SM registers cuts HBM traffic $2.0\times$ ($167.8 \to 83.9\text{ µs}$ on B300; small vectors \texttt{ms} and \texttt{w} omitted).}
 
-In decimal SI ($1\text{ GB} = 10^{9}\text{ B}$, 7.4\% smaller than $1\text{ GiB} = 2^{30}\text{ B}$), the unfused chain transfers $8 \times 67,108,864 = 536,870,912$ tensor elements plus $2 \times 8192 + 8192 = 24,576$ vector elements = 536,895,488 elements = \textbf{1,073,790,976 B ≈ 1.074 GB ≈ 1024 MiB} ($1.0738 \times 10^{9}\text{ B}$).
-The fused kernel transfers $4 \times 67,108,864 + 8192 = 268,443,648$ elements = \textbf{536,887,296 B ≈ 0.537 GB ≈ 512 MiB} ($0.5369 \times 10^{9}\text{ B}$), a byte ratio of 2.00003 ($\approx 2.0\times$).
+One full BF16 sweep at this shape moves $8192^2 \times 2 = 134{,}217{,}728$ B (128 MiB).
+The eight unfused sweeps move 1,024 MiB. Including the 24,576 vector elements gives 536,895,488 elements or 1,073,790,976 B (1.074 GB).
+Four fused sweeps move 512 MiB. Including the 8,192 weights gives 268,443,648 elements or 536,887,296 B (0.537 GB). The ratio is 2.00003.
+Here $1\text{ GB}=10^9$ B and $1\text{ GiB}=2^{30}$ B.
 
 At B300’s $0.8 \times 8\text{ TB/s} = 6.4\text{ TB/s} = 6.4 \times 10^{12}\text{ B/s}$ model bandwidth (close to B300’s 6221.7 GB/s measured copy rate; profile real kernels via Nsight Compute \texttt{ncu} SpeedOfLight DRAM Throughput in \xref{ch11:ncu}{Chapter 5, section 3}), unfused execution takes $1.0738 \times 10^{9}\text{ B} \div 6.4 \times 10^{12}\text{ B/s} = 1.678 \times 10^{-4}\text{ s} = \textbf{167.8 µs}$ ($1\text{ µs} = 10^{-6}\text{ s}$) and fused takes \textbf{83.9 µs}.
 On H100 ($3.35\text{ TB/s} \times 0.8 = 2.68\text{ TB/s}$), times are 400.7 µs → 200.3 µs—the identical 2.0× ratio because bandwidth cancels.
@@ -170,13 +175,14 @@ Over all 16,777,216 elements, that is 46 B/element × 16,777,216 elements = \tex
 
 The \texttt{ms + eps} and \texttt{rsqrt} steps touch only M elements, so their traffic is tiny and the table leaves them out.
 
-\textbf{(b) The fused kernel.} Only x and r are read from HBM, and only y and h are written to HBM.
+\textbf{(b) The fused kernel.} The return statement asks for both $y$ and $h=x+r$. Even if the normalization uses $h$ directly from registers, the kernel still has to write $h$ for the caller. Ignoring the small weight vector as in part (a), the kernel reads $x$ and $r$ and writes $y$ and $h$.
 
 Registers hold the intermediate tensors hf, sq, n, and nw, so their FP32 values never reach HBM.
 
 Two inputs of 2 B each, x and r, are read.
 Two outputs of 2 B each, y and h, are written.
 The sum is 8 B/element, so the total is 8 B/element × 16,777,216 elements = \textbf{134,217,728 B}.
+The \xref{ch01:p05}{plain RMSNorm example} read one BF16 input and wrote one BF16 output for 4 B per element after fusion. Here the extra input $r$ and output $h$ account for the other 4 B.
 
 Time equals bytes divided by effective bandwidth.
 Here the effective bandwidth is 0.8 × 8 TB/s = 6.4 TB/s = 6.4×$10^{12}$ B/s, where 0.8 is the efficiency this chapter assumes.
@@ -790,6 +796,16 @@ def _fused_add_rmsnorm_kernel(X, R, W, Y, H, RSTD, D, eps, BLOCK: tl.constexpr):
 \end{lstlisting}
 
 \dualfigureunnumbered{c10-triton-mask}{With D = 5, program 1 owns H offsets 5 through 9. Without a store mask its three padded zeros also target offsets 10 through 12 in row 2.}
+
+\begin{practice}{1}{Can a zero spill into a valid row?}
+There are three rows of five values and eight positions per program. Loads use zero for missing values. Suppose only the store of $h$ loses its mask.
+Which incorrect stores stay inside the allocation? Which ones cross its end?
+\begin{solution}
+Program $r$ writes offsets $5r$ through $5r+7$.
+Program 0 overlaps the first three entries of row 1 at offsets 5 through 7. Program 1 overlaps row 2 at offsets 10 through 12. Both can race with valid writes.
+Program 2 writes offsets 15 through 17 beyond the allocation. A masked load defines the value of a padded lane but gives it no destination.
+\end{solution}
+\end{practice}
 
 \begin{lstlisting}[language=Python,title={eager · one kernel per operator (rows ② and ③ of the table group operators) · the byte model of this chapter = 8MD+2M+D}]
 import torch
@@ -2101,7 +2117,9 @@ For memory-bound operators, HBM byte traffic sets runtime, so eliminating interm
 Three regimes break that rule—launch-bound $M = 1$ decode ($\approx 4\times$ from kernel fusion alone, and $26.9\times$ on B300 when paired with \texttt{torch.cuda.CUDAGraph}), register-overflowing rows at $D = 32768$ (1.6× from pass-2 \texttt{store\_h}), and compute-bound $8192^{3}$ GEMM epilogues (6.4\% saving)—and you climb PyTorch → \texttt{torch.compile} → Triton → CuTe Python (CuTe DSL) only when measured B300 profiling proves the lower rung falls short.
 
 \begin{callout}{Bridge to the next chapter}
-\textbf{Chapter 11} applies HBM-elision fusion to the hardest multi-operator chain in a Transformer: scaled dot-product attention ($S = Q K^{\mathsf{T}} / \sqrt{d}$, $P = \operatorname{softmax}(S)$, $O = P V$), deriving online softmax so the $N \times N$ score matrix never touches HBM and tracing FlashAttention-1 through FlashAttention-4 onto Hopper TMA warpgroups and Blackwell \texttt{tcgen05}, TMEM, and 2-CTA clusters.
+In attention, $S=QK^{\mathsf{T}}/\sqrt{d}$ feeds $P=\operatorname{softmax}(S)$, which feeds $O=PV$.
+Keeping an entire $N\times N$ intermediate on chip would quickly exhaust the available space.
+Chapter 11 asks what information must survive when a tile of scores is discarded. The answer lets us compute the result without writing either full matrix to HBM.
 \end{callout}
 
 \section{Further reading}\label{ch10:further}
