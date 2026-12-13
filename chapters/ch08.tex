@@ -941,9 +941,11 @@ Profile barrier and MMA-pipe stalls in Nsight Compute and add stages one by one 
 
 \subsection{Fitting the SMEM budget}\label{ch07:fitting-the-smem-budget}
 
+Count allocations by lifetime. The CTA reserves one epilogue buffer for its final output. Each stage adds another pair of input tiles. With $S$ stages the total is $B_{\rm fixed}+S B_{\rm stage}$, where the fixed term includes the epilogue. Add any per-stage barrier storage to the stage cost. A stage becomes readable when its \texttt{full} barrier completes. Only the readers' release through \texttt{empty} lets the producer overwrite it.
+
 At $b_M = 128, b_N = 256, b_K = 64$ in BF16 (2 B/element), one $A$ tile is $128 \times 64 \times 2 = 16,384\text{ B}$ ($b_M b_K \cdot 2$) and one $B$ tile is $256 \times 64 \times 2 = 32,768\text{ B}$ ($b_N b_K \cdot 2$), totaling $B_{\text{stage}} = (b_M + b_N) b_K \cdot \text{sizeof}(T) = \textbf{49,152 B}$ (\texttt{transaction\_bytes}).
 B300 (SM103, CUDA Device Query) and H100 (CC 9.0, Hopper Tuning Guide) provide 228 KiB/SM of SMEM; subtracting the 1 KiB runtime reservation leaves \textbf{227 KiB = 232,448 B/CTA} opt-in (measured on B300), and reserving 32,768 B for the epilogue caps depth at $S_{\max} = \lfloor (B_{\text{SMEM,CTA}} - B_{\text{epilogue}}) / B_{\text{stage}} \rfloor = \lfloor (232,448\text{ B} - 32,768\text{ B}) / 49,152\text{ B} \rfloor = \lfloor 4.06 \rfloor = \textbf{4 stages}$.
-When $S_{\max} = 4 < S_{\min} = 5$, either shrink $b_K$ to 32 (24 KiB/stage), shrink epilogue SMEM, or widen $b_M, b_N$ to raise arithmetic intensity (FLOP/B) and $t_{\text{mma}}$ while re-checking SMEM, registers, and occupancy.
+Five input stages alone need $5\times48=240$ KiB. Even removing the entire epilogue would leave them too large for 227 KiB. When $S_{\max}=4<S_{\min}=5$, try shrinking $b_K$ to 32 (24 KiB/stage), then recompute the timing requirement. Widening $b_M,b_N$ can increase arithmetic intensity and $t_{\text{mma}}$, but changes the storage, register and occupancy limits too.
 
 \dualfigureunnumbered{c08-stage-budget}{Four 48 KiB stages, a 32 KiB epilogue and 64 bytes of barriers leave 3008 bytes free. The timing model needs a fifth stage to hide latency.}
 
