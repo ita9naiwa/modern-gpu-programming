@@ -72,7 +72,7 @@ Feeding those pipelines requires two levers: first, sustain enough in-flight byt
 \end{callout}
 
 Compute cores alone never guarantee speed; an SM runs at peak only when supplied with both independent instructions and sufficient memory bandwidth (bytes/s, in GB/s or TB/s).
-Sections~\ref{ch01:sm-warp-simt}--\ref{ch01:roofline} quantify both requirements across SMs and warps (section~\ref{ch01:sm-warp-simt}), the memory hierarchy (section~\ref{ch01:memory-hierarchy}), occupancy (section~\ref{ch01:occupancy}), Little’s-law latency hiding (section~\ref{ch01:latency-hiding}), and the roofline model (section~\ref{ch01:roofline}).
+To see how the SM finds independent work, start with the way a kernel divides its threads into groups.
 
 \section{SM, warp, SIMT: the units a GPU really runs}\label{ch01:sm-warp-simt}
 
@@ -173,6 +173,8 @@ x_c, y_c = from_dlpack(x), from_dlpack(y)
 fn = cute.compile(launch_bad, x_c, y_c, cutlass.Int32(x.numel()))
 fn(x_c, y_c, cutlass.Int32(x.numel()))
 \end{lstlisting}
+
+These kernels compare two ways of assigning work. At index 1, for example, \texttt{divergence\_bad} takes the square root and \texttt{divergence\_good} takes the exponential. To preserve the original result, group inputs by operation and scatter each result back to its original index.
 
 In \texttt{divergence\_bad}, lane parity splits every warp: if \texttt{exp} takes 20 cycles and \texttt{sqrt} takes 10, each warp takes 20 + 10 = 30 cycles, completing 16 × 20 + 16 × 10 = 480 useful lane-cycles out of 32 × 30 = 960 (50\% efficiency).
 In \texttt{divergence\_good}, \texttt{i // 32} ($\text{warp} = \lfloor i / 32 \rfloor$, uniform across a warp whenever \texttt{bdim} is a multiple of 32) routes whole warps to one branch at 100\% efficiency, averaging (20 + 10) / 2 = 15 cycles—a 30 / 15 = 2x model ratio when data can be sorted by warp, though on this memory-bound 8 B/element kernel B300 measures $1.05\times$--$1.06\times$ in CuTe Python (and $1.09\times$ in the preserved C++ baseline; compute-isolated two-way divergence reaches $1.70\times$ in CuTe Python, section~\ref{ch01:b300-measured}).
@@ -335,8 +337,8 @@ $C_{\text{SM}} = \min\!\left(\left\lfloor \dfrac{R_{\text{SM}}}{R_{\text{CTA}}} 
 $\text{occ} = \dfrac{C_{\text{SM}} \cdot W_{\text{CTA}}}{W_{\max}}$ \quad (B300: $W_{\max} = 64$ warps/SM)
 \end{formula}
 
-Because a CTA schedules as one indivisible unit, each per-SM ratio rounds down and the smallest cap governs theoretical occupancy.
-Achieved occupancy measured by a profiler is lower due to scheduling gaps between CTAs and the tail effect (section~\ref{ch01:waves-and-the-tail-effect}).
+When a CTA uses no shared memory, omit the shared-memory term. Because a CTA schedules as one indivisible unit, each per-SM ratio rounds down and the smallest cap governs theoretical occupancy.
+Achieved occupancy measured by a profiler can be lower due to scheduling gaps between CTAs and the tail effect (section~\ref{ch01:waves-and-the-tail-effect}).
 
 \begin{callout}{Four independent SM resource caps per CTA}
 Each B300 SM partitions four hardware pools across resident CTAs:
@@ -349,7 +351,7 @@ Each B300 SM partitions four hardware pools across resident CTAs:
 An SM schedules a whole CTA only when all four partitions have capacity, so resident CTAs equal the minimum of the four floored ratios.
 \end{callout}
 
-\subsection*{The exact formula: the hardware allocates in chunks}
+\subsection*{Accounting for allocation granularity}
 
 Hardware allocates registers, threads, and shared memory in fixed chunks (the allocation granularity) rather than single units.
 Registers allocate per warp in 256-register blocks (100 registers per thread gives 3,200 per warp, rounding up to 13 × 256 = 3,328), and threads round up to whole 32-thread warps (a 65-thread CTA consumes 3 warps = 96 thread slots, fitting floor(2,048 / 96) = 21 CTAs per SM rather than 31).
@@ -411,7 +413,7 @@ H1 counts registers only, $H_{1} = \lfloor 65{,}536 / (R \cdot T) \rfloor$; H2 r
 \begin{tablewrap}
 \begin{tabular}{>{\raggedright\arraybackslash}p{0.34\linewidth}rrrrr}
 \toprule
-\textbf{Launch setting (T threads/CTA, S dynamic shared memory/CTA)} & \textbf{R (registers/thread)} & \textbf{H1 (CTAs/SM, registers only)} & \textbf{H2 (CTAs/SM, warp-rounded)} & \textbf{H3 (CTAs/SM, H2 with caps)} & \textbf{API (CTAs/SM, runtime count)} \\
+\textbf{Launch setting (T threads/CTA, S dynamic shared memory/CTA)} & \textbf{R (registers/thread)} & \textbf{H1 (CTAs/SM)} & \textbf{H2 (CTAs/SM, warp-rounded)} & \textbf{H3 (CTAs/SM, H2 with caps)} & \textbf{API (CTAs/SM, runtime count)} \\
 \midrule
 T = 256, S = 0 & 15 & 17 & 16 & 8 & 8 \\
 T = 100 (not a multiple of 32), S = 0 & 30 & 21 & 16 & 16 & 16 \\
@@ -425,6 +427,8 @@ T = 64, S = 100 KiB & 15 & 2 & 64 & 2 & 2 \\
 \bottomrule
 \end{tabular}
 \end{tablewrap}
+
+In the last two rows, H1 also reflects the shared-memory limit. Registers alone would allow $\lfloor 65{,}536/(15 \times 128)\rfloor=34$ and $\lfloor 65{,}536/(15 \times 64)\rfloor=68$ CTAs. The requests for 48 and 100 KiB bring those counts down to 4 and 2.
 
 H1 misses in 5 of 9 settings and H2 in 4 of 9 (ignoring shared memory and thread caps), whereas H3 matches the API in 8 of 9, missing only $T = 64, R = 46$.
 There each warp needs 32 × 46 = 1,472 registers, rounded to 1,536, and each of the four SM sub-partitions holds 65,536 ÷ 4 = 16,384 registers—capping each sub-partition at floor(16,384 / 1,536) = 10 warps (4 × 10 = 40 warps, or 40 ÷ 2 = 20 two-warp CTAs versus H3's unsplit 21).
@@ -797,9 +801,9 @@ The memory term is larger, so the time floor is 100.7 µs.
 The kernel takes 130.0 µs, and 130.0 ÷ 100.7 = 1.291, so it runs \textbf{29.1 \% slower} than the floor—stating part (a) from the other side via 1 ÷ 0.7743 = 1.291.
 
 \textbf{(c)} Kernels rarely reach the 8 TB/s theoretical peak.
-On the same B300, a large copy kernel measures 6.22 TB/s, and the measured vector add reaches 6.72 TB/s, the closer baseline for this kernel.
+The kernel reaches $6.1947/6.22 \approx 99.6\%$ of the copy rate on this B300. A copy reads one input and writes one output. Vector add reads two inputs, so the lab's BF16 vector add (6.72 TB/s in run 1) gives a closer comparison of the traffic pattern.
 The ratio is 6.1947 ÷ 6.7207 = 0.9217, or \textbf{92.2 \%} of the measured add rate, changing the verdict from broken to well tuned.
-The remaining 7.8 \% can come from launch delay and the tail effect (section~\ref{ch01:waves-and-the-tail-effect}), which a profiler such as Nsight Compute (\xref{ch11}{Chapter 5}) can separate.
+The two adds use different precisions and element counts. Check the tail effect (section~\ref{ch01:waves-and-the-tail-effect}) and profile the kernel in Nsight Compute (\xref{ch11}{Chapter 5}) before attributing the remaining 7.8 \% to any one cause.
 
 \textbf{(d)} The colleague’s 0.69 \% compares achieved FLOP/s—$67{,}108{,}864\text{ FLOP} / (130.0 \times 10^{-6}\text{ s}) = 0.5162\text{ TFLOP/s}$—against the FP32 peak: 0.5162 ÷ 75 = 0.69 \%.
 However, this kernel’s arithmetic intensity (AI, FLOP per byte moved) is 1 FLOP ÷ 12 B = 0.0833 FLOP/B, setting a roofline ceiling of AI × peak bandwidth = 0.0833 FLOP/B × 8 TB/s = 0.667 TFLOP/s, of which the kernel reaches 0.5162 ÷ 0.667 = 77.4 \%.
@@ -926,9 +930,7 @@ The efficiency is about 1/P = 25 \%, assuming the four paths have equal length.}
 A warp issues one instruction stream at a time, so the paths run one after another.}
 \incorrect{Independent thread scheduling makes the cost 0}{Independent thread scheduling, introduced in Volta, prevents deadlock.
 It does not remove the serial cost of diverged paths.}
-\incorrect{A warp branch never costs anything}{A branch costs time only when lanes in one warp take different paths.
-If the condition is uniform across the warp, only one path runs and the cost is 0.
-Here the lanes differ, so the cost is real.}
+\incorrect{A warp branch never costs anything}{A uniform branch can still cost an instruction to issue. Here the warp also spends issue slots on four paths with only eight lanes active on each.}
 \end{quiz}
 
 \begin{quiz}{Q4.
@@ -985,7 +987,7 @@ python3 -m pytest exercises/test_part1.py -k ex01 -q
 \begin{enumerate}
 \item Check all five presets in Section~\ref{ch01:lab} and rework the three occupancy cases in Section~\ref{ch01:three-cases-by-hand-b300-65-536-regi}.
 \item Run \texttt{labs/ch01\_roofline\_bench.py} and compare against Section~\ref{ch01:b300-measured}.
-\item On a B300 GPU machine, run \texttt{python3 labs/ch01\_cute\_basics\_b300.py} (and \texttt{query\_device.py} / \texttt{query\_device.cu} to verify SM limits), then solve ex01, the three inline Quick Drills, and the four integrative problems in Section~\ref{ch01:practice}.
+\item On a B300 GPU machine, run \texttt{python3 labs/ch01\_cute\_basics\_b300.py} (and \texttt{query\_device.py} / \texttt{query\_device.cu} to verify SM limits), then solve ex01, the four inline Quick Drills, and the four integrative problems in Section~\ref{ch01:practice}.
 \end{enumerate}
 
 \subsection{Measured: this lab on NVIDIA B300}\label{ch01:b300-measured}
@@ -1121,7 +1123,7 @@ Practice~\ref{ch01:p03}'s unrolled \texttt{copy\_ilp4} ($K = 4$, 148 × 8 CTAs o
 
 \section{Practice problems}\label{ch01:practice}
 
-Alongside the three inline Quick Drills earlier in the chapter, solve these four integrative problems on paper first (two to four stars) and open the solution only when stuck.
+Alongside the four inline Quick Drills earlier in the chapter, solve these four integrative problems on paper first (two to four stars) and open the solution only when stuck.
 Each solution shows every intermediate value and unit, recomputed for the B300 from the constants below.
 
 The B300 has 148 SMs (section~\ref{ch01:b300-measured}), 8 TB/s of HBM bandwidth (vendor datasheet), a 2,250 TFLOP/s BF16 dense Tensor Core peak, a 75 TFLOP/s FP32 CUDA-core peak, and a 2.032 GHz maximum SM clock ceiling.
@@ -1379,7 +1381,7 @@ With 3 CTAs (768 resident threads, 37.5\% occupancy), each thread needs 8,034 ÷
 \textbf{(d)} A 16 B 128-bit vector load (requiring 16 B address alignment) quadruples in-flight bytes per SM without adding threads: on A100, 512 threads × 16 B = 8,192 B (102\% of 8,034 B), so one load per thread reaches a 100\% ceiling; on B300, 1,024 threads × 16 B = 16,384 B (103\% of 15,961 B, reaching 100\% with one load per thread there too).
 Vectorizing loads avoids cutting shared memory; verify per-thread registers with \texttt{CUTE\_DSL\_KEEP=ptx} + \texttt{ptxas -v} (or runtime residency with \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor}) before and after porting.
 
-\textbf{Common mistake.} Do not blame A100’s 108 SMs for the whole slowdown—SM count is already in the per-SM calculation; shared memory cutting residency from 4 CTAs to 2 is the real cause.
+\textbf{Common mistake.} Compare bandwidth in TB/s as well as the fraction of peak. The two fractions are close ($25.7\%$ and $25.5\%$), but they correspond to about $2.06$ TB/s on B300 and $0.52$ TB/s on A100. Reducing shared memory on A100 lets a third CTA contribute outstanding loads. The bandwidth ceiling still depends on the clock, SM count and bytes in flight.
 \end{solution}
 
 \end{practice}
