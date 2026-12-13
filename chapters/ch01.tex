@@ -439,7 +439,7 @@ Suppose each of the 148 SMs can keep two CTAs resident. A grid of 296 CTAs fits 
 Where does CTA 297 go? It must wait for a slot to open. If every CTA takes the same time and all 296 start together, that last CTA finishes a full CTA time later.
 
 Call one round of work a \textbf{wave}. With $C_{\text{SM}}$ resident CTAs per SM, the capacity of a wave is $N_{\text{SM}} C_{\text{SM}}$.
-Divide the grid size by that capacity and round up to count waves.
+For $G$ CTAs and $C=N_{\text{SM}} C_{\text{SM}}$ slots per wave, the grid takes $W=\lceil G/C\rceil$ waves. Count the $C$ slots once for each wave, even the last one. The fraction used over the run is $G/(WC)$.
 This model assumes equal running times. On hardware, an SM can admit another CTA as soon as it has enough free resources. There is no grid-wide barrier between waves.
 
 \dualfigureunnumbered{c01-wave-tail}{The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.}
