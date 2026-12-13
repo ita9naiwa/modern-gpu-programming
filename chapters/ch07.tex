@@ -5,9 +5,9 @@
 \emph{From a naive matrix multiply to tiled Tensor Core kernels on B300}
 
 \begin{chapterlead}
-Chapters 1 to 6 built the Roofline model, CuTe \texttt{Layout} algebra, 128-bit \texttt{TiledCopy}, PTX/SASS/\texttt{cp.async} lowering, \texttt{nsys}/\texttt{ncu} profiling, and bank-conflict-free \texttt{make\_swizzle(B, M, S)}.
-Matrix multiplication (GEMM) drives deep learning compute and puts every one of those building blocks to work inside a single kernel.
-This chapter climbs from a three-line naive CuTe Python loop to Blackwell B300 Tensor Cores, counting memory accesses per multiply-add and verifying every rung on B300.
+One entry of $C=AB$ needs a row of A and a column of B. The next entry in the same row uses that row of A again.
+How many times does a kernel fetch it?
+Starting with a CuTe Python loop, we count the loads saved by sharing a tile across threads and then across instructions. The B300 measurements show where the next limit appears.
 \end{chapterlead}
 
 \begin{objectives}
@@ -1059,9 +1059,18 @@ Per $K$ step, a 128×256 BF16 tile loads $(128 + 256) \times 2\text{ B} = 384 \t
 \end{callout}
 
 In practice, each $A$ tile feeds $N / B_N$ CTAs and each $B$ tile feeds $M / B_M$ CTAs, so L2 hits and TMA cluster multicast (\xref{ch07:cluster}{Chapter 8, section 9}) filter HBM traffic toward the whole-problem compulsory AI ($\text{AI}_{\text{problem}} = \frac{2 M N K}{(M K + K N + M N)\cdot 2}$): for 4096 × 4096 × 4096 BF16, $2 \times 4096^{3} \div (3 \times 4096^{2} \times 2\text{ B}) = 1365.3\text{ FLOP/B}$.
-Swizzled CTA scheduling—Triton’s \texttt{GROUP\_SIZE\_M} (cutting tile loads from 90 to 54) or Pranjal’s 16×8 group—raises L2 hit rate so GPU-wide DRAM AI far exceeds the conservative single-CTA bound.
+A CTA schedule changes how soon another CTA needs the same input. Triton's \texttt{GROUP\_SIZE\_M} and Pranjal's $16\times8$ grouping exploit this reuse. Count distinct inputs first. Whether they remain in L2 depends on the rest of the working set.
 
 \dualfigureunnumbered{c07-cta-reuse}{With nine K tiles, the first nine CTAs touch 90 distinct input tiles in row-major order. Grouping three output rows reduces that count to 54.}
+
+\begin{practice}{2}{Nine outputs in two orders}
+Suppose the reduction spans nine K tiles. Compare nine output tiles in one row with a $3 \times 3$ square. How many distinct input tiles does each order touch? Does either order change the number of operand tiles consumed by each CTA?
+\begin{solution}
+For each K tile, a row needs one A tile and nine B tiles. The square needs three of each.
+Over nine steps the counts are $9(1+9)=90$ and $9(3+3)=54$.
+Each CTA still consumes nine pairs. Across the nine CTAs there are 162 operand uses in either order. The smaller set of distinct inputs gives the cache more opportunities to serve those uses.
+\end{solution}
+\end{practice}
 
 \begin{mininote}
 Generation note: BF16-to-FP32 peak ratios were $989 \div 67 = 14.8$ ($\approx 15$, ridge 295 FLOP/B) on H100 and $312 \div 19.5 = 16$ on A100.
@@ -1120,7 +1129,10 @@ Register 1 is $k \in \{2t+8, 2t+9\}$, column $g$.
 
 \begin{callout}{Worked example: lane 5 in the \texttt{m16n8k16} fragment layout}
 Across the 16×8 = 128 output cells, each of the 32 lanes holds 4 cells ($32 \times 4 = 128$): four lanes sharing \texttt{g} span the 8 columns of rows \texttt{g} and \texttt{g+8} via column pairs $(2t, 2t+1)$.
-For lane 5, $\texttt{g} = 5 \div 4 = 1$ and $\texttt{t} = 5 \bmod 4 = 1$: its $A$ registers hold rows 1 and 9 at $k \in \{2, 3\}$ and $k \in \{10, 11\}$, its $B$ registers hold column 1 at $k \in \{2, 3\}$ and $k \in \{10, 11\}$, and its $C$ accumulators (\texttt{c0..c3}) hold row 1 and row $9 = 1 + 8$ at columns 2 and 3—while $k \in \{0\dots 15\}$ of row 1 and column 2 (held by lanes 8 to 11 with \texttt{g = 2}) are exchanged inside hardware during \texttt{mma.sync}.
+For lane 5 the quotient and remainder of division by four are both 1.
+Its A registers hold rows 1 and 9 at $k\in\{2,3,10,11\}$. Its B registers hold column 1 at those same K positions.
+Yet its four C registers hold columns 2 and 3 in rows 1 and 9. Where does column 2 come from?
+Lanes 8 through 11 supply that B column across $k=0,\ldots,15$, while lanes 4 through 7 supply row 1 of A. The warp exchanges operands inside \texttt{mma.sync}.
 \end{callout}
 
 \dualfigureunnumbered{c07-fragment}{For the m16n8k16 C fragment, row 10 belongs to lane group 2 and column 5 selects lane 2 in that group. Lane 10 owns the result in its fourth register.}
@@ -1129,7 +1141,10 @@ For lane 5, $\texttt{g} = 5 \div 4 = 1$ and $\texttt{t} = 5 \bmod 4 = 1$: its $A
 Each cell shows the number of the lane that holds it.
 The color marks the group \texttt{g = lane/4}.}
 
-Because \texttt{cute.arch.inline\_ptx} in \texttt{nvidia-cutlass-dsl 4.9.0} rewrites \texttt{\%} to \texttt{\$} and hides raw \texttt{asm volatile} register-constraint bindings (\texttt{"+f"} read-write FP32 accumulators, \texttt{"r"} packed 32-bit \texttt{half2} registers), this 1-warp hardware microkernel stays in CUDA C++ / inline PTX to expose the exact per-lane PTX \texttt{mma.sync} register ownership (interactive viewer in section~\ref{ch04:fragment-viewer-what-one-lane-holds-}) right before \texttt{cute.make\_tiled\_mma} abstracts it below:
+Check the mapping in reverse. Row 10 selects group $10\bmod8=2$. Column 5 selects position $\lfloor5/2\rfloor=2$ in that group, hence lane $4\times2+2=10$. The lower row of the pair and the odd column select \texttt{c3}.
+
+The CUDA C++ example exposes the \texttt{asm volatile} bindings for one warp. Read \texttt{"+f"} as a read-write FP32 accumulator and \texttt{"r"} as a packed 32-bit \texttt{half2} register.
+In \texttt{nvidia-cutlass-dsl 4.9.0}, \texttt{cute.arch.inline\_ptx} rewrites \texttt{\%} to \texttt{\$} and hides those bindings. Compare the viewer in section~\ref{ch04:fragment-viewer-what-one-lane-holds-} with the \texttt{cute.make\_tiled\_mma} version below.
 
 \begin{lstlisting}[language=C++,title={mma\_16x8x16 · one warp, one instruction · runs on sm\_80 or newer}]
 // Step 9a: mma.sync.m16n8k16. One warp (32 threads) computes the 16×8×16 matrix product D = A·B + C in one instruction.
@@ -1266,6 +1281,8 @@ Trace the three on-chip capacity budgets of the 1-CTA $128 \times 256 \times 64$
 \section{Comparing with cuBLAS: how to read the numbers honestly}\label{ch04:compare}
 
 On B300, cuBLAS FP32 SGEMM reaches 56,358.5--57,422.4 GFLOP/s at $N = 2048$ and 65,426.2--65,536.0 GFLOP/s at $N = 4096$, with our CuTe Python 128-bit \texttt{TiledCopy} Step 6 reaching \textbf{64.7\%} (36,441.3 GFLOP/s) and \textbf{59.2\%} (38,705.3 GFLOP/s; C++ Step 6: 66\% and 58\%, section~\ref{ch04:b300-measured}).
+
+Check the leading dimensions before comparing layouts. In a compact $2\times3$ matrix, $(0,1)$ is one element from the base in row-major order and two in column-major order. The same logical operand can therefore give adjacent lanes different address strides.
 
 When reading published ladders side by side, compare relative progression within each GPU, precision, and layout rather than raw GFLOP/s across rows:
 
@@ -2350,9 +2367,10 @@ At every step, diagnose bottlenecks from arithmetic intensity, access counts, \t
 3. \textbf{Fixing bank conflicts in isolation:} Kernels 7 and 8 gained only 1.5 to 3\% and trailed vectorized kernel 6—always profile the dominant stall first (\xref{ch11}{Chapter 5}).
 \end{callout}
 
-\begin{callout}{Bridge to Part IV: asynchronous TMA pipelines and Blackwell \texttt{tcgen05} / TMEM}
-Step 9’s 1-stage warp MMA kernel (\texttt{bf16\_warp\_mma\_kernel}, 217.7 TFLOP/s) still spends 211 registers/thread holding accumulators and blocks warps at \texttt{cute.arch.sync\_threads()} every $K$-tile, whereas Step 10 reached 1,867.7 TFLOP/s at just 40 registers/thread.
-Part IV builds the two hardware engines behind that $8.6\times$ leap in CuTe Python: \xref{ch07}{Chapter 8} replaces thread-driven \texttt{cp.async} and \texttt{sync\_threads()} with single-thread 3D TMA atoms (\texttt{make\_tiled\_tma\_atom}), \texttt{PipelineTmaAsync} phase-flip \texttt{mbarrier} rings, warp specialization (\texttt{warpgroup\_reg\_dealloc/alloc}), and persistent L2 tile scheduling; \xref{ch08}{Chapter 9} then pairs those pipelines with Blackwell’s \texttt{tcgen05.Mma*Op}, 256 KiB/SM \texttt{TmemAllocator}, 2-CTA cluster multicast (\texttt{CtaGroup.TWO}), and \texttt{FP8}/\texttt{MXFP8}/\texttt{NVFP4} block-scaled Tensor Cores.
+\begin{callout}{Bridge to the next chapter}
+Step 9's single-stage \texttt{bf16\_warp\_mma\_kernel} uses 211 registers per thread and stops at \texttt{cute.arch.sync\_threads()} on every K tile. It reaches 217.7 TFLOP/s. Step 10 uses 40 registers per thread and reaches 1,867.7 TFLOP/s.
+Several things changed in that $8.6\times$ comparison.
+\xref{ch07}{Chapter 8} follows the input tiles through a TMA pipeline and identifies when a consumer can start. \xref{ch08}{Chapter 9} follows the output through Blackwell's 256 KiB of TMEM per SM and shows which registers the accumulator no longer occupies.
 \end{callout}
 
 \section{Further reading}\label{ch04:further}
