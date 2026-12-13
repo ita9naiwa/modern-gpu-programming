@@ -268,6 +268,7 @@ Now inspect the marks. At most one mark per slot means the layout is \textbf{inj
 At least one mark per slot means it is \textbf{surjective} onto its span.
 Exactly one mark in every slot makes it \textbf{compact}.
 If the span is shorter than the number of marks, a collision is inevitable. Equal counts leave two possibilities.
+To construct a counterexample, keep the first and last slots far enough apart to give the desired span, then make two coordinates share an offset. For a two-row matrix, a zero row stride sends both rows to the same slots. Choose the column stride so the last column still reaches the last slot. Each extra mark on an occupied slot now accounts for one hole.
 
 \dualfigureunnumbered{c02-layout-collisions}{Follow the arrows in pairs. Changing the row adds zero, so both rows of column 0 land at offset 0 and both rows of column 1 land at offset 3. The empty slots at 1 and 2 explain how four coordinates can occupy only two places in a span of four.}
 
