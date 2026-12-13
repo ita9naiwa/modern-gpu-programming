@@ -301,7 +301,7 @@ A cache hit on that shared sector can save a fetch even though both requests cou
 
 Now put 33 floats in each row. The first 32 floats of row $r$ start at byte $132r$, so their offset within a sector is $4r \bmod 32$.
 Row 1 starts 4 B into a sector, just like the middle row of the diagram.
-Row 8 starts at byte 1056, exactly on a sector boundary. The pattern repeats every eight rows.
+Row 8 starts at byte 1056, exactly on a sector boundary. The pattern repeats every eight rows. More generally, with an aligned base and a pitch of $p$ bytes, row $r$ starts at offset $rp\bmod a$ within an $a$-byte boundary. Alignment recurs every $a/\gcd(p,a)$ rows. Use $a=32$ for sectors and $a=16$ for 128-bit loads. A single load width must work even on the rows between aligned starts.
 
 \dualfigureunnumbered{c03-pitch-drift}{For 1,001 tightly packed FP32 pixels per row, follow the orange strips from row 1 to row 7. The first warp uses one more word of the fifth sector at each step. The nine-pixel tail still touches two sectors in every row.}
 
