@@ -274,7 +274,7 @@ Assume one worker CTA on each of 148 B300 SMs. Each output tile takes 64 equal s
 \end{practice}
 \begin{solution}
 The wave capacity is 148 here. In \xref{ch01:waves-and-the-tail-effect}{Chapter 1} two CTAs per SM gave 296 slots. With one CTA per SM, tile 149 already starts a second wave.
-For 149 tiles, every worker first does 64 steps. Keeping the last tile whole gives one worker another 64 steps. Splitting it gives 64 workers one extra step each, so the slowest finishes after 65 steps.
+For 149 tiles, every worker first does 64 steps. Keeping the last tile whole gives one worker another 64 steps. Splitting it adds only one step to the longest path here because 64 steps fit on 148 workers in one round. In general, count the steps left across all remaining tiles, divide by the worker count and round up. For 222 tiles, the last 74 tiles contain $74\times64=4{,}736$ steps, so each worker takes 32 more.
 Apply $\eta_{\text{whole}} = T / (148\,\lceil T / 148 \rceil)$ and $K_{\max}^{\text{SK}} = \lfloor T/148 \rfloor \cdot 64 + \lceil (T \bmod 148)\cdot 64 / 148 \rceil$:
 \begin{itemize}
 \item $T = 148$: 1 wave, $\eta_{\text{whole}} = 100.00\%$, $K_{\max}^{\text{SK}} = 64$, ideal speedup $= 1.00\times$.
