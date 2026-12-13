@@ -445,7 +445,7 @@ This model assumes equal running times. On hardware, an SM can admit another CTA
 \dualfigureunnumbered{c01-wave-tail}{The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.}
 
 \begin{practice}{1}{Which extra CTA costs a wave?}
-At two CTAs per SM, compare grids of 296, 297 and 592 CTAs.
+Assume 148 SMs, two resident CTAs per SM and equal running times. Compare grids of 296, 297 and 592 CTAs.
 For each grid, count the waves and the fraction of slots used across all waves.
 Would changing the grid from 297 to 592 CTAs change the occupancy limit of an SM?
 
@@ -463,6 +463,7 @@ Grid & Wave 1 & Wave 2 & Slots used \\
 \end{tablewrap}
 
 CTA 297 opens a second wave. The next 295 CTAs fit in that wave.
+In the second wave alone the 297-CTA grid uses just $1/296$ of the slots. Across both waves it uses $297/592$. The two fractions answer different questions.
 The per-SM occupancy limit stays the same because each CTA still needs the same registers, shared memory and threads.
 The larger grid simply supplies enough work to fill the available slots.
 \end{solution}
@@ -1402,7 +1403,8 @@ A 4096 × 4096 BF16 GEMM does 2 × $4096^{3}$ = 137.4 GFLOP and moves 100,663,29
 Since square BF16 GEMM has I = n/3 FLOP/B, crossover n* = 3 × ridge sits at n* = 843.75 vendor and n* ≈ 790 at 263.5 FLOP/B measured (H100: n* ≈ 886).
 
 \begin{callout}{Bridge to the next chapter}
-The bandwidth estimate depends on which bytes the threads actually request.
+For vector add, each lane needs one element of each input. We could use the thread index directly as the element offset. What if each lane reads a cell of a matrix instead?
+Consider cell $(2,1)$ of a matrix with four rows and three columns, counting from zero. If each column occupies consecutive locations, we skip one column of four elements and advance two more. If each row occupies consecutive locations, we skip two rows of three and advance one. The same cell is at offset 6 or 7.
 \xref{ch05:why}{Chapter 2} starts with a matrix coordinate and follows it to a memory offset. \xref{ch02:transactions}{Chapter 3} groups the offsets of an entire warp into sectors and asks when \xref{ch02:vector}{128-bit vector loads} help.
 For reductions, \xref{ch02:scan}{scans} and \xref{ch02:atomics}{warp-aggregated atomics}, we also need to know which thread holds each partial result.
 \end{callout}
