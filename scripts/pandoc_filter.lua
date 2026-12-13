@@ -119,6 +119,14 @@ local function heading(h, st)
 end
 
 local F = {}
+-- Pandoc's MathML writer needs an explicit argument for roman math labels.
+F.Math = function(m)
+  if is_html then
+    m.text = m.text:gsub('{\\rm%s+(%a+)}', '{\\mathrm{%1}}')
+    return m
+  end
+end
+
 -- \ref{x} arrives as Link with reference-type=ref: replace "[x]" by the number computed in number_pass
 F.Link = function(l)
   if l.attributes['reference-type'] == 'ref' then

@@ -176,8 +176,9 @@ def pandoc_common(fmt):
     # Keep the legacy flag on the older pandoc packaged by some CI runners.
     help_text = subprocess.check_output(["pandoc", "--help"], text=True)
     style = "--syntax-highlighting" if "--syntax-highlighting" in help_text else "--highlight-style"
+    mathml = "--math-method=mathml" if "--math-method" in help_text else "--mathml"
     return ["pandoc", "-f", "latex-smart", "--lua-filter", "scripts/pandoc_filter.lua",
-            "--metadata-file", "epub/metadata.yaml", "--toc", "--toc-depth=2", "--mathml",
+            "--metadata-file", "epub/metadata.yaml", "--toc", "--toc-depth=2", mathml,
             style + "=monochrome", "--resource-path=.", "-t", fmt]
 
 
