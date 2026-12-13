@@ -1274,7 +1274,7 @@ Place $[1,2,3,4,5,6]$ in a tile of width eight. For this RMSNorm row, divide eac
 If the first normalized value is too large, which mistake could explain it: dividing by eight after zero padding, or including two extra values of 10 while dividing by six?
 \begin{solution}
 The six squares sum to 91. The correct mean is $91/6 \approx 15.167$ and the first output is $\sqrt{6/91}\approx0.2568$.
-Dividing by eight makes the mean 11.375 and raises the output to 0.2965. Every output grows by $\sqrt{8/6}\approx1.1547$.
+Dividing by eight makes the mean 11.375 and raises the output to 0.2965. To see the direction, write the output as $x_i\sqrt{D/S}$, where $S$ is the sum of squares and $D$ is the divisor in the mean. Zero padding leaves $S$ unchanged. Increasing $D$ makes each nonzero output larger in magnitude by $\sqrt{8/6}\approx1.1547$.
 The two extra tens have the opposite effect. They add 200 to the sum and raise the mean to $291/6=48.5$, so the reciprocal square root falls.
 Zero the padding and keep the divisor at six. All three loads here use \texttt{padding\_mode=ZERO} instead of cuTile's \texttt{UNDETERMINED} default.
 \end{solution}
