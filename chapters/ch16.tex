@@ -14,7 +14,7 @@ A longer-lived CTA can keep data on chip. It must also divide registers, shared 
 \begin{itemize}
 \item Classify the five GPU tile schedulers (Non-Persistent, Static Persistent, Atomic Queue, Blackwell CLC, and Stream-K) by wave quantization, ragged-$K$ load balance, and multi-stream preemption turnaround.
 \item Write and audit SM103 Cluster Launch Control (\texttt{clusterlaunchcontrol.try\_cancel} / \texttt{query\_cancel}) inline PTX, decode raw 128-bit \texttt{UGETNEXTWORKID.BROADCAST} responses, and enforce the proxy fence and both undefined-behavior rules.
-\item Prove the co-residency invariant for cross-CTA spinning, trace FlashInfer’s reset-free \texttt{0x80000000u} sense-reversing L2 barrier across epochs, and pair \texttt{red.release.gpu} with \texttt{ld.global.acquire.gpu} (\texttt{CCTL.IVALL}) to prevent stale-L1 reads.
+\item Identify when spinning CTAs can prevent a producer from running, trace FlashInfer’s reset-free \texttt{0x80000000u} sense-reversing L2 barrier across epochs, and pair \texttt{red.release.gpu} with \texttt{ld.global.acquire.gpu} (\texttt{CCTL.IVALL}) to prevent stale-L1 reads.
 \item Budget B300’s 227 KiB opt-in shared memory, 126 MiB L2 cache (with TMA \texttt{EVICT\_FIRST} and persisting windows), 256 KiB/SM TMEM, and 65,536 registers/SM (\texttt{setmaxnreg.dec}/\texttt{.inc}) inside a 640-thread Transformer megakernel.
 \item Quantify the batch-size crossover $B^*$ where CUDA Graphs calling Tensor Core cuBLASLt/CUTLASS kernels overtake a persistent megakernel.
 \end{itemize}
@@ -292,28 +292,31 @@ Once a kernel spans multiple dependent stages across all 148 SMs without returni
 
 \subsection{Cooperative launch vs manual persistent grids and the co-residency deadlock rule}\label{ch16:co-residency}
 
-If CTA $A$ waits on a signal from CTA $B$, CTA $B$ must be simultaneously resident on an SM; otherwise CTA $A$ occupies its SM forever and CTA $B$ can never launch, causing a permanent GPU hang.
+A spinning CTA keeps its resources. If CTA $A$ waits for a signal from a queued CTA $B$, ask which resident CTA can finish without that signal. A third CTA might finish, freeing a slot for $B$. If every resident CTA needs the signal before it can leave, $B$ cannot start and the wait cannot end. CUDA does not promise to launch CTAs in index order.
 Let $b_{\text{SM}}$ be the maximum resident CTAs per SM given the kernel’s thread count, register allocation, and dynamic SMEM (computed from B300’s occupancy limits or queried via \texttt{cudaOccupancyMaxActiveBlocksPerMultiprocessor} in the CUDA Runtime).
-Cross-CTA waiting is deadlock-free if and only if the launched grid satisfies the \textbf{co-residency invariant}:
+For a grid-wide barrier where every participant must arrive before any can leave, first check whether the whole grid can fit:
 
 \begin{equation}
 G_{\text{grid}} \le b_{\text{SM}} \cdot N_{\text{SM}}.
 \end{equation}
 
-Legacy \texttt{cudaLaunchCooperativeKernel} checks this invariant automatically but cannot be captured inside a CUDA Graph; modern CUDA 13 uses \texttt{cudaLaunchKernelEx} with \texttt{cudaLaunchAttributeCooperative}, which \emph{is} CUDA-Graph capturable.
+This inequality checks capacity. An ordinary launch gives no guarantee that the whole grid will run together. For grid-wide synchronization use a supported cooperative launch, such as \texttt{cudaLaunchCooperativeKernel} or \texttt{cudaLaunchKernelEx} with \texttt{cudaLaunchAttributeCooperative} in CUDA 13. Check launch support and resource limits for the target and the capture mode when using CUDA Graphs.
+
+Even with every CTA resident, two CTAs that each wait before signaling the other can deadlock. A barrier can also stall if a required participant skips it. Check the dependencies and the arrival count separately.
 
 \begin{practice}{3}{Co-Residency Deadlock Analysis}\label{ch16:practice-9}
 A persistent DAG kernel launches $G = 296$ CTAs (256 threads, 96 regs/thread) on B300 (148 SMs, 65,536 regs/SM, 228 KiB/SM SMEM).
 CTA 10 signals \texttt{event\_A} in L2 and spins waiting for CTA 200’s \texttt{event\_B}.
-Prove why 96 KiB dynamic SMEM/CTA finishes cleanly while 128 KiB dynamic SMEM/CTA deadlocks forever.
+Compare 96 KiB and 128 KiB of dynamic SMEM per CTA. Suppose CTA 200 signals as soon as it runs and only CTA 10 waits. Does either capacity force a deadlock? What changes if every CTA must reach a spinning grid barrier before any can exit?
 \end{practice}
 \begin{solution}
 Register limit per SM: $\lfloor 65{,}536 / (256 \times 96) \rfloor = \lfloor 2.667 \rfloor = 2$ CTAs/SM.
 \begin{itemize}
-\item At 96 KiB SMEM/CTA: SMEM allows $\lfloor 228 / 96 \rfloor = 2$ CTAs/SM, so $b_{\text{SM}} = \min(2, 2) = 2$ and $b_{\text{SM}} \cdot 148 = 296 \ge G$. All 296 CTAs (including CTA 200) launch in Wave 0; no deadlock.
-\item At 128 KiB SMEM/CTA: SMEM allows $\lfloor 228 / 128 \rfloor = 1$ CTA/SM, so $b_{\text{SM}} = 1$ and only 148 CTAs reside concurrently. CTA 10 holds an SM in Wave 0 waiting for CTA 200, which sits in the unlaunched queue waiting for a Wave-0 CTA to exit: permanent deadlock.
+\item At 96 KiB per CTA, shared memory allows $\lfloor228/96\rfloor=2$ CTAs per SM. The grid fits exactly, $148\times2=296$. A cooperative launch can address the scheduling requirement if these resource limits hold.
+\item At 128 KiB per CTA, $\lfloor228/128\rfloor=1$, so at most 148 CTAs fit. Even if CTA 10 starts and CTA 200 is queued, another CTA can finish and free a slot. The single wait alone does not establish deadlock.
 \end{itemize}
-Verified in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p9\_coresidency\_deadlock\_check}).
+With the spinning grid barrier and only 148 slots, all 148 residents can end up waiting for the other 148 arrivals while holding every slot. No queued CTA can enter. A cooperative launch of that size would exceed capacity. Use fewer persistent CTAs or separate the phases into ordered kernels.
+The capacity calculation in \texttt{exercises/solutions/practice\_ch16.py} (\texttt{p9\_coresidency\_deadlock\_check}) cannot by itself establish a particular execution order.
 \end{solution}
 
 \subsection{Single-word sense-reversing full-grid barrier in 4 bytes of L2}\label{ch16:sense-barrier}
@@ -542,7 +545,7 @@ A production megakernel must pair persistent scheduling with \texttt{tcgen05} + 
 \item \textbf{L2 polling storms}: tight spin loops without \texttt{nanosleep.u32 20} saturate L2 tag pipelines ($1{,}403.8$ vs $1{,}348.9\text{ ns/step}$ in Exp 2).
 \item \textbf{Stale L1 reads}: omitting \texttt{.acquire.gpu} drops \texttt{CCTL.IVALL} (100\% corruption in Exp 2 litmus test).
 \item \textbf{Premature TMA release}: using \texttt{cp.async.bulk.wait\_group.read 0} instead of \texttt{wait\_group 0} before \texttt{red.release.gpu} races with in-flight L2 writes.
-\item \textbf{Co-residency deadlock}: launching $G > b_{\text{SM}} \cdot 148$ when CTAs spin on peer CTAs hangs the GPU permanently.
+\item \textbf{Waiting for queued work.} With $G>b_{\text{SM}}\cdot148$, a spinning grid barrier can occupy all slots before all CTAs arrive. For a point-to-point wait, identify which CTA could release a slot and whether it depends on the queued producer.
 \end{enumerate}
 
 \begin{practice}{3}{Megakernel vs CUDA Graph Crossover Modeling}\label{ch16:practice-10}
