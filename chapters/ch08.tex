@@ -5,8 +5,8 @@
 \emph{Overlapping TMA transfers and compute with barriers and warp specialization}
 
 \begin{chapterlead}
-Chapter 6 designed bank-conflict-free swizzled tiles in shared memory and Chapter 7 built the GEMM ladder up to Tensor Cores; the next question is whether the next tile has already arrived in shared memory when the current Tensor Core math finishes.
-Because B300 Tensor Cores retire tiles far faster than HBM delivers them, overlapping copies with math sets kernel throughput—built here in CuTe Python from TMA, \texttt{mbarrier} phase-flip synchronization, circular buffers, warp specialization, and persistent kernels so you can derive \texttt{PipelineTmaAsync} and diagnose parity deadlocks by hand.
+Suppose a GEMM finishes reading a tile just as the next copy arrives. A pipeline has to answer two questions. Has the copy finished writing the next tile? Has the last reader finished with the old one?
+We will track those events separately in a circular buffer. The same trace explains the two barriers in CuTe Python's \texttt{PipelineTmaAsync} and what can go wrong when the stage index wraps.
 \end{chapterlead}
 
 \begin{objectives}
@@ -26,8 +26,11 @@ This chapter pairs CuTe Python (\texttt{cutlass.cute}, \texttt{cutlass.pipeline.
 Hand traces and simulator runs use abstract time “units” (not cycles or ns); every kernel in \texttt{labs/ch07\_tma\_pipeline\_cute\_b300.py}—\texttt{cp.async} double buffering, 2D/3D TMA loads and TMA stores, \texttt{PipelineState} phase flips, warp-specialized \texttt{PipelineTmaAsync}, 2-CTA cluster remote-arrive, and persistent $S$-stage rings—was compiled and verified on NVIDIA B300 (\texttt{sm\_103a}, \texttt{nvidia-cutlass-dsl 4.9.0}).
 \end{callout}
 
-\begin{callout}{Earlier chapters this one uses}
-Prerequisites: Little’s law (\xref{ch01:latency-hiding}{Chapter 1, section 5}); CuTe layouts (\xref{ch05}{Chapter 2}); \texttt{cp.async}, memory proxies, and \texttt{mbarrier} basics (\xref{ch03:cp-async}{Chapter 4, sections 6–8}); TMA XOR swizzle modes (\xref{ch06:tma-modes}{Chapter 6, section 8}); and double buffering plus \texttt{make\_tiled\_mma} Tensor Cores (\xref{ch04:step8}{Chapter 7, sections 8–9}).
+\begin{callout}{When can a buffer be reused?}
+In the \xref{ch04:step8}{two-buffer GEMM} from Chapter 7, the matrix multiply reads tile 0 from one buffer while the next copy fills the other. Tile 2 will go back into the first buffer. Finishing the copy of tile 1 tells us nothing about whether the multiply has finished reading tile 0.
+
+Keep track of a buffer's address and its owner separately. A \xref{ch05}{layout} maps a tile coordinate to an offset. A \xref{ch06:tma-modes}{swizzle} rearranges those offsets across shared-memory banks. The \xref{ch03:cp-async}{copy and synchronization instructions} determine when another warp may use the data.
+More buffers let us keep more bytes in flight, as \xref{ch01:latency-hiding}{Little's law} suggests. Each one also takes shared memory away from other resident thread blocks.
 \end{callout}
 
 \section{Intuition: why do we need an asynchronous pipeline?}\label{ch07:intuition}
@@ -57,7 +60,8 @@ By Little’s law ($L = \lambda W$: average items in flight equal throughput tim
 \section{Starting point: Ampere cp.async double buffering and its limits}\label{ch07:cp-async}
 
 Ampere (\texttt{sm\_80}) introduced \texttt{cp.async} (SASS \texttt{LDGSTS}) to copy 4, 8, or 16 B directly from GMEM to SMEM without staging through registers (fastest at 128 B alignment; 16 B supports L1-cached \texttt{.ca} or L1-bypassing \texttt{.cg}, whereas 4 B and 8 B support only \texttt{.ca}).
-Even so, moving one $128 \times 64$ BF16 tile (16,384 B) in 16 B chunks requires 1,024 instructions—8 address calculations per thread across 128 threads.
+A $128\times64$ BF16 tile contains 16,384 B. With 16 B per copy, 128 participating threads each compute eight addresses and issue eight copies.
+The 1,024 copies count individual lane operations. A warp can issue 32 of them together.
 
 Below is a 2-stage double buffer in CuTe Python using \texttt{cpasync.CopyG2SOp()}, \texttt{arch.cp\_async\_commit\_group()}, and \texttt{arch.cp\_async\_wait\_group(1)} (Chapter 4; callers pass \texttt{from\_dlpack(..., assumed\_align=16)}), verified on B300 (\texttt{sm\_103a}):
 
@@ -536,7 +540,12 @@ Instead of 32 warp lanes computing per-element pointers, \texttt{cpasync.make\_t
 \subsection{Tensor map: a 64-byte descriptor encoded once on the host}\label{ch07:tensor-map-an-order-sheet-that-the-h}
 
 When a CuTe Python \texttt{@cute.jit} launcher calls \texttt{cpasync.make\_tiled\_tma\_atom(cpasync.CopyBulkTensorTileG2SOp(), mX, smem\_layout, tiler)}, it encodes tensor base address, dimensions, byte strides, swizzle mode, and tile box sizes into a 64 B constant-memory hardware \textbf{tensor map} descriptor (under the hood, the CUDA Driver ABI \texttt{cuTensorMapEncodeTiled} populates a 64 B \texttt{CUtensorMap} struct in fastest-dimension-first order so all threads share one read-only constant-memory descriptor).
-Hardware non-innermost byte strides must be multiples of 16 B (e.g., row-major FP32 requires width $N \bmod 4 = 0$): a BF16 tensor of width $K = 4100$ has row stride $4100 \times 2 = 8,200\text{ B}$ ($8,200 \bmod 16 \neq 0$) and fails descriptor encoding until its contiguous dimension is padded to a multiple of 8 elements (16 B).
+The descriptor records logical dimensions and physical byte strides separately. Each non-innermost stride must be a multiple of 16 B. A packed FP32 row therefore needs a width divisible by four.
+
+For BF16 with $K=4100$, a packed row takes 8,200 B, eight bytes short of the next 16 B boundary.
+Set the pitch to 8,208 B (4,104 BF16 slots) and keep the logical width at 4,100.
+The last 64-element box starts at column 4,096. Four elements are in bounds. TMA zero-fills the other 60, including the four positions that fall in the physical padding.
+If the descriptor instead advertised a width of 4,104, those four positions would be read as data.
 
 \dualfigureunnumbered{c08-tma-tail}{At K = 4100 the padded BF16 pitch is 8208 bytes. Each row of the last TMA box holds four data values and 60 zeros, including the padding positions.}
 
@@ -631,7 +640,8 @@ Store the data with a row width of 4,104 elements.
 The extra elements are padding.
 Keep \texttt{globalDim[0]} = 4,100, the real column count, because the edge handling uses it.
 
-If you cannot change the tensor width, fall back to the \texttt{cp.async} path from section~\ref{ch07:cp-async}.
+In \xref{ch04:p06}{Chapter 7}, padding to 4,128 also filled a 32-element K tile. Here the tensor map only needs a legal stride. The logical width stays 4,100, so the last 64-element box contains four valid columns and TMA zero-fills the rest.
+If the pitch must stay at 8,200 B, the \xref{ch03:p05}{smaller-copy option} applies. With an aligned base, every row starts on an 8 B boundary. Use \texttt{cp.async.ca} with 8 B pieces and guard the tail (section~\ref{ch07:cp-async}).
 
 \textbf{(c)} Take \texttt{\{128, 128\}} first.
 Each value is 128, which is within the limit of 256, so the first rule passes.
@@ -856,7 +866,16 @@ producer: empty parity & 1 & 1 & 1 & 1 & 0 & 0 & 0 & 0 & 1 & 1 \\
 \end{tabular}
 \end{tablewrap}
 
-At $k = 4$, stage 0 re-enters with producer parity 0 on \texttt{empty[0]} and consumer parity 1 on \texttt{full[0]}, separating $k = 4$ from $k = 0$; although $k = 0$ and $k = 8$ share identical table entries, \texttt{empty[0]} keeps the producer at most $S = 4$ tiles ahead so they are never live simultaneously (Figures~\ref{ch07-fig03} and~\ref{ch07-fig04}).
+Read columns 0, 4 and 8 together (Figures~\ref{ch07-fig03} and~\ref{ch07-fig04}).
+At tile 4 the producer waits with parity 0 on \texttt{empty[0]} and the consumer with parity 1 on \texttt{full[0]}. At tile 8 both bits return to their initial values.
+
+\begin{practice}{2}{Can tile 8 overtake tile 4?}
+Tile 4 has filled stage 0. Its consumer is still reading. The other three stages are free. Can the producer put tile 8 into stage 0 because its parity matches tile 0?
+\begin{solution}
+No. Tile 8 must acquire \texttt{empty[0]} with parity 1. The release of tile 0 advanced that barrier to bit 1, where it stays until the consumer releases tile 4.
+Only then does the bit flip to 0 and the wait succeed. A free slot elsewhere cannot satisfy this wait.
+\end{solution}
+\end{practice}
 
 \dualfigureunnumbered{c08-wrap}{Tiles 0, 4 and 8 reuse stage 0. The consumer waits with alternating full-barrier parity and the producer uses the opposite empty-barrier parity.}
 
@@ -922,9 +941,11 @@ Profile barrier and MMA-pipe stalls in Nsight Compute and add stages one by one 
 
 \subsection{Fitting the SMEM budget}\label{ch07:fitting-the-smem-budget}
 
+Count allocations by lifetime. The CTA reserves one epilogue buffer for its final output. Each stage adds another pair of input tiles. With $S$ stages the total is $B_{\rm fixed}+S B_{\rm stage}$, where the fixed term includes the epilogue. Add any per-stage barrier storage to the stage cost. A stage becomes readable when its \texttt{full} barrier completes. Only the readers' release through \texttt{empty} lets the producer overwrite it.
+
 At $b_M = 128, b_N = 256, b_K = 64$ in BF16 (2 B/element), one $A$ tile is $128 \times 64 \times 2 = 16,384\text{ B}$ ($b_M b_K \cdot 2$) and one $B$ tile is $256 \times 64 \times 2 = 32,768\text{ B}$ ($b_N b_K \cdot 2$), totaling $B_{\text{stage}} = (b_M + b_N) b_K \cdot \text{sizeof}(T) = \textbf{49,152 B}$ (\texttt{transaction\_bytes}).
 B300 (SM103, CUDA Device Query) and H100 (CC 9.0, Hopper Tuning Guide) provide 228 KiB/SM of SMEM; subtracting the 1 KiB runtime reservation leaves \textbf{227 KiB = 232,448 B/CTA} opt-in (measured on B300), and reserving 32,768 B for the epilogue caps depth at $S_{\max} = \lfloor (B_{\text{SMEM,CTA}} - B_{\text{epilogue}}) / B_{\text{stage}} \rfloor = \lfloor (232,448\text{ B} - 32,768\text{ B}) / 49,152\text{ B} \rfloor = \lfloor 4.06 \rfloor = \textbf{4 stages}$.
-When $S_{\max} = 4 < S_{\min} = 5$, either shrink $b_K$ to 32 (24 KiB/stage), shrink epilogue SMEM, or widen $b_M, b_N$ to raise arithmetic intensity (FLOP/B) and $t_{\text{mma}}$ while re-checking SMEM, registers, and occupancy.
+Five input stages alone need $5\times48=240$ KiB. Even removing the entire epilogue would leave them too large for 227 KiB. When $S_{\max}=4<S_{\min}=5$, try shrinking $b_K$ to 32 (24 KiB/stage), then recompute the timing requirement. Widening $b_M,b_N$ can increase arithmetic intensity and $t_{\text{mma}}$, but changes the storage, register and occupancy limits too.
 
 \dualfigureunnumbered{c08-stage-budget}{Four 48 KiB stages, a 32 KiB epilogue and 64 bytes of barriers leave 3008 bytes free. The timing model needs a fifth stage to hide latency.}
 
@@ -2142,7 +2163,9 @@ Every asynchronous pipeline invariant comes down to exact hardware accounting:
 \end{itemize}
 
 \begin{callout}{Bridge to the next chapter}
-\textbf{\xref{ch08}{Chapter 9}} moves to Blackwell (SM100/SM103): \texttt{tcgen05.mma} replaces register-heavy WGMMA with dedicated \textbf{Tensor Memory (TMEM)}, single-thread MMA issue, and 2-CTA collaborative MMA (\texttt{CtaGroup.TWO})—adding a second \texttt{mbarrier} phase-flip ring (\texttt{PipelineTmaUmma}) between \texttt{tcgen05} and the epilogue before \textbf{\xref{ch09:memory-bound}{Chapter 11}} applies both to FlashAttention-3 and -4.
+The input stage can be free while the output is still accumulating.
+\xref{ch08}{Chapter 9} follows this second lifetime through \texttt{tcgen05.mma} and the epilogue on Blackwell SM100/SM103.
+\xref{ch09:memory-bound}{Chapter 11} shows how the overlap changes between FlashAttention-3 on Hopper and FlashAttention-4 on Blackwell.
 \end{callout}
 
 \section{Further reading}\label{ch07:further}
