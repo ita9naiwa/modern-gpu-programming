@@ -1,7 +1,7 @@
-// ch12_nvshmem_ring_b300.cu -- the NVSHMEM `ring_put` example of chapter 12 as a complete multi-GPU program (one process per PE).
+// ch12_nvshmem_ring_b300.cu -- the NVSHMEM `ring_put` example of Chapter 14 as a complete multi-GPU program (one process per PE).
 // The kernel `ring_put` is the one printed in ch12 section "NVSHMEM"; init uses the UniqueID bootstrap (no MPI/PMI needed):
 // rank 0 writes the nvshmemx_uniqueid_t to a file that the other ranks read (API: NVSHMEM docs, nvshmemx_init_attr + NVSHMEMX_INIT_WITH_UNIQUEID).
-// verified on NVIDIA B300 (cc 10.3), NVSHMEM 3.4.5 (pip nvidia-nvshmem-cu13), ONE GPU only (1 PE; 2+ PEs on one GPU fail in team setup), 2+ PEs need 2+ GPUs.
+// Verified on four B300 GPUs with NVSHMEM 3.4.5. Use one process per visible GPU and a fresh UID file.
 // build  nvcc -O2 -rdc=true -arch=sm_103a -I$NVSHMEM/include ch12_nvshmem_ring_b300.cu -o ch12_nvshmem_ring -L$NVSHMEM/lib -l:libnvshmem_host.so.3 -lnvshmem_device -lcuda
 //        (NVSHMEM = site-packages/nvidia/nvshmem of the pip wheel; run with LD_LIBRARY_PATH=$NVSHMEM/lib)
 // run    for r in 0 1 2 3; do ./ch12_nvshmem_ring $r 4 /tmp/uid.bin & done; wait      # rank nranks uidfile
@@ -27,7 +27,7 @@ __global__ void ring_put(float* sym_buf, int n) {
     nvshmem_fence();                                     // order the remote writes (visibility scope: the PE pair)
 }
 
-__global__ void fill(float* p, int n, float v) { int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) p[i] = v + i * 1e-3f; }
+__global__ void fill(float* p, int n, float v) { int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) p[i] = __fmaf_rn((float)i, 1e-3f, v); }
 
 int main(int argc, char** argv) {
     if (argc < 4) { printf("usage: %s rank nranks uidfile\n", argv[0]); return 2; }
@@ -43,11 +43,16 @@ int main(int argc, char** argv) {
     }
     nvshmemx_init_attr_t attr = NVSHMEMX_INIT_ATTR_INITIALIZER;
     nvshmemx_set_attr_uniqueid_args(rank, nranks, &id, &attr);
-    nvshmemx_init_attr(NVSHMEMX_INIT_WITH_UNIQUEID, &attr);
+    int nd = 0;
+    CK(cudaGetDeviceCount(&nd));
+    if (rank < 0 || rank >= nranks || nranks > nd) {
+        fprintf(stderr, "Use one PE per visible GPU on a single node.\n");
+        return 2;
+    }
+    CK(cudaSetDevice(rank));
+    if (nvshmemx_init_attr(NVSHMEMX_INIT_WITH_UNIQUEID, &attr) != 0) return 4;
     int me = nvshmem_my_pe(), npes = nvshmem_n_pes();
-    int dev = nvshmem_team_my_pe(NVSHMEMX_TEAM_NODE);       // PE index inside the node = GPU index
-    { int nd = 1; CK(cudaGetDeviceCount(&nd)); dev %= nd; }   // PEs may share fewer GPUs than PEs
-    CK(cudaSetDevice(dev));
+    const int dev = rank;
     int n = 1 << 20;
     float* sym_buf = (float*)nvshmem_malloc(2 * (size_t)n * sizeof(float));   // same layout on every PE
     CK(cudaMemset(sym_buf, 0, 2 * (size_t)n * sizeof(float)));
@@ -60,7 +65,13 @@ int main(int argc, char** argv) {
     // check: second half must hold the LEFT neighbour's data
     std::vector<float> h(n); CK(cudaMemcpy(h.data(), sym_buf + n, (size_t)n * 4, cudaMemcpyDeviceToHost));
     int left = (me + npes - 1) % npes; double maxerr = 0;
-    for (int i = 0; i < n; ++i) { double e = fabs((double)h[i] - (double)((float)left + i * 1e-3f)); if (e > maxerr) maxerr = e; }
+    // Use the same single rounding as fill(). Separate multiply and add
+    // can differ by one ULP for a nonzero sender, even after an exact copy.
+    for (int i = 0; i < n; ++i) {
+        const float expected = std::fma((float)i, 1e-3f, (float)left);
+        if (!std::isfinite(h[i])) { maxerr = INFINITY; break; }
+        maxerr = std::max(maxerr, std::abs((double)h[i] - expected));
+    }
     // timing of the put kernel + barrier, 5 warm-up, 20 timed, per-PE
     cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b); std::vector<float> t;
     for (int w = 0; w < 5; ++w) { ring_put<<<(n + 255) / 256, 256, 0, stream>>>(sym_buf, n); nvshmemx_barrier_all_on_stream(stream); }

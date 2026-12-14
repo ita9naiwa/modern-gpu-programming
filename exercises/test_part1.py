@@ -170,6 +170,12 @@ def test_ex03_missing_fence_is_reported():
 
 
 def test_ex03_insert_missing_syncs():
+    for consumer in (e3.G_LD, e3.G_ST, e3.A_LD):
+        seq = [e3.A_ST, consumer]
+        fixed = e3.insert_missing_syncs(seq)
+        assert fixed == [e3.A_ST, e3.MBAR_TX, consumer]
+        assert not e3.find_races(fixed)
+        assert seq == [e3.A_ST, consumer]
     assert e3.insert_missing_syncs([e3.G_ST, e3.A_LD]) == [e3.G_ST, e3.FENCE_PA, e3.SYNC, e3.A_LD]
     # The fence must come before SYNC. A sequence with only SYNC gets the fence inserted before SYNC.
     assert e3.insert_missing_syncs([e3.G_ST, e3.SYNC, e3.A_LD]) == [e3.G_ST, e3.FENCE_PA, e3.SYNC, e3.A_LD]

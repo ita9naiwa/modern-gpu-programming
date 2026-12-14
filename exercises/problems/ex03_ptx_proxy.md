@@ -62,7 +62,7 @@ Answer format: `answer = [False, True, False, True, False, True]`, where True me
 
 ## Problem 4: Code the missing synchronization (★★★★)
 
-Use `find_races` to find the unsafe pairs. Then implement `insert_missing_syncs(seq)`. This function inserts the missing tokens **just before** the second access of each pair. After the insertion, `find_races` must return an empty list.
+Use `find_races` to find the unsafe pairs. Then implement `insert_missing_syncs(seq)`. Insert missing tokens before the second access. A required fence or read wait must precede the synchronization that communicates it. A TMA load followed by a generic read needs only MBAR_TX in this model. After the insertion, `find_races` must return an empty list.
 
 For example, `[G_ST, A_LD]` becomes `[G_ST, FENCE_PA, SYNC, A_LD]`.
 
@@ -123,7 +123,7 @@ $ ./app        # A100 server
 CUDA error: no kernel image is available for execution on the device
 ```
 
-There are three candidate builds.
+Assume CUDA 13.0, a driver that understands the embedded PTX, and a working generic kernel path. Compare these three builds.
 
 - A: `-gencode arch=compute_80,code=sm_80 -gencode arch=compute_90,code=sm_90 -gencode arch=compute_90,code=compute_90`
 - B: `-arch=sm_90a`
@@ -137,7 +137,7 @@ This problem uses six GPUs: T4 (compute capability 7.5), A100 (8.0), RTX 4090 (8
 
 (b) Explain why the log error appears.
 
-(c) Which build do you deploy?
+(c) Which build covers the A100, RTX 4090, H100, B200 and B300? What happens on B300 if you package only the architecture-specific images from B?
 
 (d) H100 must run the `sm_90a`-only feature (wgmma, the Warp Group Matrix Multiply-Accumulate instruction), and the same binary must also run on A100. How do you write the build line?
 

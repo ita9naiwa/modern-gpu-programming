@@ -176,7 +176,7 @@ def build_fig01() -> None:
     # Main stream container
     c.rect(176, 70 + dy, 992, 232, fill="#fafafa", stroke="#111111", sw=1.2, rx=7)
     c.text(190, 90 + dy, "main_stream — Routed Top-K MoE Pipeline (SM103 FP4 Ultra, K = 96)", size=11.5, bold=True, fill="#1e3a8a")
-    c.text(1154, 90 + dy, "NVFP4: 0.5 B E2M1 + 0.0625 B UE4M3 = 0.5625 B/elem (3.56× < BF16)",
+    c.text(1154, 90 + dy, "NVFP4: 0.5 B E2M1 + 0.0625 B UE4M3 = 0.5625 B/elem (28% of BF16)",
            size=10.2, mono=True, fill="#374151", anchor="end")
 
     stages = [
@@ -207,13 +207,13 @@ def build_fig01() -> None:
         ("5. Fused SwiGLU", [
             "+ NVFP4 Re-Quant",
             "silu(gate) * up",
-            "Zero padded SFA!",
-            "No w_{t,k} mult here",
+            "Zero padded SFA",
+            "Weights applied later",
         ], "H_q [M_alloc, I]", "0.5625 B/elem"),
         ("6. FC2 + Unpermute", [
             "W2 [E, H, I] NVFP4",
-            "Multiply w_{t,k} AFTER",
-            "FC2 (non-linear!)",
+            "Apply linear FC2",
+            "Weight each result",
             "Scatter-sum over K",
         ], "y_routed [T, H]", "BF16 (2.0 B/elem)"),
     ]
@@ -245,7 +245,7 @@ def build_fig01() -> None:
 
     # Aux stream container (Shared Expert)
     c.rect(176, 322 + dy, 992, 108, fill="#f0fdfa", stroke="#0f766e", sw=1.2, rx=7, dash="6,4")
-    c.text(190, 343 + dy, "aux_stream — Always-Active Shared Expert Track (Overlapped when T < T* SM-Contention Threshold)",
+    c.text(190, 343 + dy, "aux_stream — Shared experts can start as soon as the input is ready",
            size=11.2, bold=True, fill="#0f766e")
     c.path(f"M {fx} {fy} L {fx} {382 + dy} L 222 {382 + dy}", stroke="#0f766e", sw=1.4, dash="5,3", marker_end="arr-teal")
     c.rect(226, 355 + dy, 195, 54, fill="#ffffff", stroke="#0f766e", sw=1.1, rx=5)
@@ -288,8 +288,8 @@ def build_fig01() -> None:
         ("Memory Density: NVFP4 vs BF16 (116B MoE, L=48)",
          "BF16:  2.0000 B/elem -> 216.00 GiB (80.4% of B300)",
          "NVFP4: 0.5625 B/elem ->  60.75 GiB (3.56× smaller)",
-         "Frees 207.85 GiB of 268.6 GiB HBM3e for KV cache"),
-        ("Fused-Bridge Invariants",
+         "Saves 155.25 GiB, leaving 207.85 GiB for other uses"),
+        ("Checks before FC2",
          "1. SwiGLU(α·x) != α·SwiGLU(x): apply w_{t,k} after FC2",
          "2. Zero padded UE4M3 scale slots up to align_up(m_e,128)",
          "3. Cast row idx to cutlass.Int64 before × 2I (no Int32 wrap)"),
@@ -1898,7 +1898,7 @@ HTML_LAB = r"""<!doctype html>
 
     var fitsB300 = sel.stackGiB <= B300_HBM_GIB;
     $("c15-v-cap").textContent = sel.eAct.toFixed(1) + " / " + params.E + " · " + sel.stackGiB.toFixed(2) + " GiB";
-    $("c15-s-cap").textContent = sel.totalParamsB.toFixed(2) + "B MoE params (" + (fitsB300 ? ("free KV: " + (B300_HBM_GIB - sel.stackGiB).toFixed(2) + " GiB") : "EXCEEDS 1× B300 268.6 GiB!") + ")";
+    $("c15-s-cap").textContent = sel.totalParamsB.toFixed(2) + "B MoE params (" + (fitsB300 ? ("after expert weights: " + (B300_HBM_GIB - sel.stackGiB).toFixed(2) + " GiB") : "EXCEEDS 1× B300 268.6 GiB!") + ")";
 
     $("c15-v-tok").textContent = sel.R.toLocaleString("en-US") + " / " + sel.mPostPad.toLocaleString("en-US") + " / " + sel.mAlloc.toLocaleString("en-US");
     $("c15-s-tok").textContent = "Sentinel (R): +" + sel.padExtra.toLocaleString("en-US") + " (" + sel.padPct.toFixed(1) + "% pad)" + (sel.int32Overflow ? " · cutlass.Int64 req!" : " · Int32 ok");

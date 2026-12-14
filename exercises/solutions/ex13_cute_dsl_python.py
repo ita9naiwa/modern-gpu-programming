@@ -146,6 +146,11 @@ def stage_bytes(M: int, N: int, K: int, eb: float = 2, cg: int = 1) -> dict:
     return {"a": a, "b": b, "ab": a + b, "expect_tx": (a + b) * cg}
 
 
+def persistent_stages(ab_bytes: int, c_bytes: int, cap: int = SMEM_BLOCK_MAX, occupancy: int = 1) -> int:
+    """K4 divides capacity across CTAs before reserving helper and initial output space."""
+    return (cap // occupancy - MBAR_HELPERS - c_bytes) // ab_bytes
+
+
 def auto_stages(ab_bytes: int, c_bytes: int, cap: int = SMEM_BLOCK_MAX, occupancy: int = 1) -> int:
     """Stage formula of the official example: (cap − (occ + 1) · (1,024 + c_bytes)) // ab_bytes.
 

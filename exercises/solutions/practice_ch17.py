@@ -32,7 +32,7 @@ def p2_decode_four_word1() -> List[Dict[str, object]]:
     samples = [
         ("S2R R0, SR_TID.X", 0x000E6E0000002100),
         ("ISETP.GE.U32.AND P1, PT, R0, 0x20, PT", 0x002FDA0003F26070),
-        ("LDGSTS.E.BYPASS.128 [R9+0x18000], desc[UR18][R]", 0x004FE20009981812),
+        ("IABS R8, R11", 0x004FE20000000000),
         ("LOP3.LUT R5, R134.reuse, R19, RZ, 0xfc, !PT", 0x040FE400078EFCFF),
     ]
     out = []
@@ -100,8 +100,8 @@ def p6_divisibility_vector_width(divisibility_elems: int, elem_bytes: int = 2) -
 
 def p7_addrspacecast_damage() -> Dict[str, object]:
     """Practice 7: Summary of measured Exp 4 addrspacecast vs disjoint static spaces."""
-    generic_us = 1204.27
-    disjoint_us = 92.80
+    generic_us = 436.00
+    disjoint_us = 92.02
     return {
         "generic_us": generic_us,
         "disjoint_us": disjoint_us,
@@ -157,7 +157,7 @@ def p10_anonymized_compiler_triage() -> Dict[str, str]:
     return {
         "Binary_A_REG64_LDG128_22.86us": "CuTe DSL (128-bit CopyAtom, 50.0% occ)",
         "Binary_B_REG77_LDG128_23.52us": "Triton (Coalesce sizePerThread=[8], 37.5% occ)",
-        "Binary_C_REG255_UTMALDG_71.86us": "cuTile default (tileiras 255 regs -> 12.5% occ, fixed by occupancy=4)",
+        "Binary_C_REG255_UTMALDG_71.86us": "cuTile default (tileiras 255 regs -> 12.5% occ, 50.0% register limit at occupancy=4)",
     }
 
 
@@ -170,8 +170,8 @@ def p11_scoreboard_linter_demo() -> Dict[str, object]:
                                                                                       /* 0x002fda0003f26070 */
         /*0210*/                   S2R R11, SR_CTAID.X ;                              /* 0x00000000000b7919 */
                                                                                       /* 0x000ea20000002500 */
-        /*0bf0*/                   LDGSTS.E.BYPASS.128 [R9+0x18000], desc[UR18][R4] ; /* 0x0180000004097380 */
-                                                                                      /* 0x004fe20009981812 */
+        /*0320*/                   IABS R8, R11 ; /* 0x0000000b00087213 */
+                                                                                      /* 0x004fe20000000000 */
     """
     return parse_and_lint_sass_scoreboards(snippet)
 

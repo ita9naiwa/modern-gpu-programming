@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-This program turns the "PyTorch Distributed" example of ch12 (the DDP and FSDP2 fully_shard training loops) into a real multi-GPU program.
+This program turns the "PyTorch Distributed" example of Chapter 14 (the DDP and FSDP2 fully_shard training loops) into a real multi-GPU program.
 The chapter block (dist.init_process_group("nccl") ... opt.step()) stays as it is inside `train()`. This file fills in only build_model() and the loader.
 Check: train a single GPU (the reference), DDP and FSDP2 for STEPS steps each, with the same initial weights and the same global batch. Measure the largest absolute difference in the final parameters (fp32, TF32 off).
-Also, `allreduce` mode prints the busbw of torch.distributed all_reduce for each size (= 2(N-1)/N * S / t, the nccl-tests definition). It compares with the ring all-reduce model of ch12.
-verified on NVIDIA B300 (cc 10.3), torch 2.13.0+cu130, NCCL 2.29.7, ONE GPU: gloo with 4 ranks sharing it (DIST_BACKEND=gloo) or NCCL with 1 rank; NCCL refuses 2 ranks on one device.
+Also, `allreduce` mode prints the busbw of torch.distributed all_reduce for each size (= 2(N-1)/N * S / t, the nccl-tests definition). It compares with the ring all-reduce model of Chapter 14.
+Verified with four NCCL ranks on four B300 GPUs. See ch12_evidence/raw/four_gpu_check.log.
 Run:  torchrun --standalone --nproc_per_node=4 labs/ch12_ddp_fsdp_b300.py [ddp|fsdp|allreduce]      (4 GPUs)
 """
 import os, sys, time, statistics

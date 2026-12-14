@@ -71,7 +71,7 @@
     "kind": "gif",
     "caption": "The same 32 lanes and the same 4 B load. Stride 1 touches 4 sectors and 1 line (efficiency 100%). Stride 2 touches 8 sectors and 2 lines (50%). Stride 32 touches 32 sectors and 32 lines (12.5%). Lanes with the same color share a sector. The numbers come from address arithmetic.",
     "source": {
-      "file": "chapters/ch03.tex",
+      "file": "chapters/ch03.md",
       "generator": "scripts/make_ch02_gifs.py"
     },
     "frame": "Sector 0 and full-warp totals for all three strides",
@@ -120,7 +120,7 @@
     "kind": "svg",
     "caption": "The 5-stage CuTe Python lowering pipeline (@cute.kernel -> MLIR -> NVVM IR -> PTX -> ptxas -> sm_103a SASS), with CUTE_DSL_KEEP=ir,ptx,sass artifact dumps and secondary .cu entry.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/color/ch03-fig01.svg"
     },
     "web": null,
@@ -135,7 +135,7 @@
     "kind": "svg",
     "caption": "Read the guard first. For a lane that executes ld.global.nc.v4.f32, the address in %rd1 supplies four consecutive 4 B words, one per destination register. The 16 B width applies to one lane.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/color/ch03-fig02.svg"
     },
     "web": null,
@@ -150,7 +150,7 @@
     "kind": "svg",
     "caption": "Generic proxy (ld.shared / st.shared) and async proxy (TMA load / TMA store) sharing one 4,096 B SMEM tile, with directional ordering rules.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/color/ch03-fig03.svg"
     },
     "web": null,
@@ -165,7 +165,7 @@
     "kind": "gif",
     "caption": "The 7-step round-trip across async and generic proxies on a 4,096 B SMEM tile: mbarrier (complete_tx + try_wait.parity) on async->generic and fence.proxy.async.shared::cta + bar.sync before TMA store.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "scripts/make_ch03_gifs.py"
     },
     "frame": "two stacked key frames (steps 3 and 7)",
@@ -181,7 +181,7 @@
     "kind": "lab",
     "caption": "Interactive lab: PTX/SASS inspector · proxy fence timeline",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "anchor": "div.lab-box \"PTX/SASS inspector · proxy fence timeline\""
     },
     "web": "web/ch03-fig05.html",
@@ -197,7 +197,7 @@
     "kind": "gif",
     "caption": "Measured NVIDIA B300 (sm_103a) GEMM optimization trajectory at 4096^3 plotted on the B300 FP32 SIMT (75 TFLOP/s, ridge 9.38 FLOP/B) and BF16 Tensor Core (2,250 TFLOP/s, ridge 281.25 FLOP/B) Rooflines: CuTe Python FP32 rungs 1-6 climb from 0.57 to 38.71 TFLOP/s (cuBLAS FP32 65.43 TFLOP/s), and BF16 Tensor Core rungs 9-10 leap to 207.2 and 1,520.8 TFLOP/s (cuBLASLt 1,953.4 TFLOP/s; 2,243.1 TFLOP/s at 8192^3).",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/make_ch04_dbuf_gif.py"
     },
     "frame": "settled final frame showing complete B300 4096^3 trajectory",
@@ -213,7 +213,7 @@
     "kind": "svg",
     "caption": "Measured NVIDIA B300 (sm_103a) GEMM optimization ladder at M = N = K = 4096: (a) CuTe Python FP32 SIMT rungs 1-6 & 8 against cuBLAS FP32 (65.43 TFLOP/s = 100%); (b) BF16 Tensor Core rungs 9 (warp MMA + make_swizzle(3, 3, 3), 207.2 TFLOP/s) and 10 (2-CTA TMA + tcgen05 + TMEM, 1,520.8 TFLOP/s) against autotuned cuBLASLt (1,953.4 TFLOP/s).",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/color_figures.py"
     },
     "web": null,
@@ -228,7 +228,7 @@
     "kind": "svg",
     "caption": "One K step of the 2D register tile in CuTe Python loads 8 floats into regM (8,) from sA[:, dot] and 8 floats into regN (8,) from sB[dot, :], updating all 64 accumulators acc[i, j] += regM[i] * regN[j] (64 FMAs per 16 SMEM reads = 4.0).",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/color_figures.py"
     },
     "web": null,
@@ -243,7 +243,7 @@
     "kind": "svg",
     "caption": "Three-level tile hierarchy in CuTe Python: CTA tile 128x128 (sA, sB in SMEM) -> warp tile 64x64 (32 lanes x 4 iterations = 128 sub-tiles of 8x4) -> thread rmem sub-tile acc (8, 4) += regM (8,) x regN (4,).",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/color_figures.py"
     },
     "web": null,
@@ -274,7 +274,7 @@
     "kind": "lab",
     "caption": "Interactive lab: GEMM Tile, Register, SMEM & Arithmetic Intensity Explorer (default B300 Preset 5 2D + Preset 10 tcgen05 + TMEM)",
     "source": {
-      "file": "chapters/ch07.tex"
+      "file": "chapters/ch07.md"
     },
     "web": "web/ch04-fig06.html",
     "static_note": "static stand-in of default B300 Preset 5 2D state + Preset 10 tcgen05 comparison",
@@ -289,7 +289,7 @@
     "kind": "lab",
     "caption": "Interactive lab: mma.sync.m16n8k16 Fragment Viewer (default lane = 5)",
     "source": {
-      "file": "chapters/ch07.tex"
+      "file": "chapters/ch07.md"
     },
     "web": "web/ch04-fig07.html",
     "static_note": "static stand-in of default lane = 5 A, B, and C/D fragment ownership",
@@ -467,7 +467,7 @@
     "kind": "gif",
     "caption": "An 8x64 FP16 tile (8 rows x 128 B) read by one ldmatrix phase (8 x 16 B): (a) without swizzling, logical chunk k0 of every row lands in physical chunk p0 (banks 0-3, 8-way conflict, 8 wavefronts/matrix); (b) with make_swizzle(3, 3, 3), k0 of row r lands on physical chunk r along the main diagonal, activating all 32 banks in 1 wavefront.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "scripts/make_ch06_bank_gifs.py"
     },
     "frame": "two stacked panels: (a) unswizzled k0 8-way conflict and (b) make_swizzle(3, 3, 3) k0 main diagonal 1-way",
@@ -483,7 +483,7 @@
     "kind": "lab",
     "caption": "Interactive lab: make_swizzle(B, M, S) bank-conflict matrix and live XOR transform explorer",
     "source": {
-      "file": "chapters/ch06.tex"
+      "file": "chapters/ch06.md"
     },
     "web": "web/ch06-fig05.html",
     "static_note": "static stand-in of default preset 7 (16x64 FP16 ldmatrix.x4 + make_swizzle(3, 3, 3) at offset 338 -> 378)",
@@ -498,7 +498,7 @@
     "kind": "svg",
     "caption": "cpasync.make_tiled_tma_atom and tma_partition select each 3D tile by logical coordinates (b_idx, m_idx, k_idx) with tiler (1, 128, 64) rather than per-thread pointers, streaming 16,384 B into make_swizzle(3, 4, 3) SMEM while tracking completion on mbarrier and zero-filling out-of-bounds elements in hardware.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/color/ch07-fig01.svg"
     },
     "web": null,
@@ -513,7 +513,7 @@
     "kind": "svg",
     "caption": "The mbarrier state machine: arch.mbarrier_arrive_and_expect_tx registers 1 arrival and 16,384 B; when TMA complete_tx drains tx_count to 0, phase flips 0 -> 1, pending re-arms 0 -> 1, and mbarrier_try_wait(bar, 0) passes.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/color/ch07-fig02.svg"
     },
     "web": null,
@@ -528,7 +528,7 @@
     "kind": "svg",
     "caption": "Snapshot of an S = 4 PipelineTmaAsync circular buffer while tile 4 runs MMA on stage 0: producer_acquire for tile 8 blocks on empty[0] (bit=1 == parity 1) until consumer_release completes empty[0]s second phase, while stage 1 (tile 5) stands ready.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/color/ch07-fig03.svg"
     },
     "web": null,
@@ -543,7 +543,7 @@
     "kind": "gif",
     "caption": "Discrete-event trace of an S = 3 PipelineTmaAsync ring across 8 tiles (128x256x64 BF16 = 48 KiB/stage, t_load = 4, t_mma = 2): full[s] flips when TMA complete_tx drains 48 KiB to 0 B, and empty[s] flips when both consumer warpgroups call consumer_release.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "scripts/make_ch07_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -559,7 +559,7 @@
     "kind": "svg",
     "caption": "Register budget of a 384-thread warp-specialized CTA on B300 (65,536 x 32-bit registers/SM = 256 KiB/SM): arch.warpgroup_reg_dealloc(40) shrinks WG0 to 5,120 registers so arch.warpgroup_reg_alloc(232) grants 29,696 registers to each of WG1 and WG2 (64,512 allocated, 1,024 free).",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/color/ch07-fig05.svg"
     },
     "web": null,
@@ -574,7 +574,7 @@
     "kind": "lab",
     "caption": "Interactive lab: Multi-Stage Pipeline Gantt & mbarrier Phase-Flip Simulator",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "scripts/make_ch07_gifs.py"
     },
     "web": "web/ch07-fig06.html",
@@ -590,7 +590,7 @@
     "kind": "lab",
     "caption": "Interactive lab: Register Budget (warpgroup_reg_dealloc/alloc) & Persistent Wave Quantization Calculator",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "scripts/make_ch07_gifs.py"
     },
     "web": "web/ch07-fig07.html",
@@ -606,7 +606,7 @@
     "kind": "svg",
     "caption": "Hopper wgmma pins a 64x256 FP32 accumulator into 128 registers/thread across all 128 threads of the warpgroup, whereas Blackwell tcgen05.mma accumulates a 128x256 FP32 tile into 256 of the SMs 512 TMEM columns (256 KiB/SM, 0 thread registers held during MMA) until the epilogue stages columns via make_tmem_copy(Ld32x32bOp).",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "web/color/ch08-fig01.svg"
     },
     "web": null,
@@ -621,7 +621,7 @@
     "kind": "svg",
     "caption": "TMEM per SM: 128 lanes x 512 columns x 4 B = 256 KiB/SM (shared across co-resident CTAs, max 512 columns/CTA). Each warp accesses only quadrant q = warp_id % 4 (lanes 32q..32q+31), so four warps cooperate via Ld32x32bOp across two 128x256 FP32 accumulator stages.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "web/color/ch08-fig02.svg"
     },
     "web": null,
@@ -636,7 +636,7 @@
     "kind": "gif",
     "caption": "1-CTA (CtaGroup.ONE, 128x256, bK=64: 48 KiB/CTA SMEM, 85.3 FLOP/B) vs 2-CTA Pair-UMMA (CtaGroup.TWO, 256x256: 32 KiB/CTA SMEM, 128 FLOP/B, 256/512 TMEM columns/SM), lifting B300 8192^3 BF16 DenseGemmKernel throughput from 1,200.2 to 1,823.2 TFLOP/s.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -652,7 +652,7 @@
     "kind": "lab",
     "caption": "Interactive lab: (A) WGMMA vs tcgen05/TMEM Comparator & (B) 4x4 2-CTA Multicast Mask Calculator",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
     },
     "web": "web/ch08-fig04.html",
@@ -668,7 +668,7 @@
     "kind": "lab",
     "caption": "Interactive lab: (C) MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
     },
     "web": "web/ch08-fig05.html",
@@ -700,7 +700,7 @@
     "kind": "gif",
     "caption": "Online softmax streaming across the two tiles of section 2.4: s = [1, 3 | 2, 5] and v = [2, -1 | 4, 0.5]. When tile 1 raises m from 3 to 5, alpha = exp(3-5) = 0.135335 rescales tile 0's (l, O), yielding exact O / l = 0.498941 (whereas omitting alpha flips the sign to -0.013812).",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "scripts/make_ch09_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -716,7 +716,7 @@
     "kind": "gif",
     "caption": "FlashAttention-3 ping-pong schedule across one producer warpgroup (blue TMA K, V prefetch) and two consumer warpgroups alternating Tensor Core GEMM (green) and MUFU softmax exp (amber).",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "scripts/make_ch09_gifs.py"
     },
     "web": "web/ch09-fig03.gif",
@@ -748,7 +748,7 @@
     "kind": "gif",
     "caption": "Block-sparse mask over an 8x8 tile grid (Q0..Q7 x K0..K7, N = 1024, tile 128): 21 green sink + local-window tiles computed, 15 blue causal-only tiles skipped, and 28 gray upper-diagonal tiles never visited.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "scripts/make_ch09_gifs.py"
     },
     "web": "web/ch09-fig05.gif",
@@ -797,7 +797,7 @@
     "kind": "gif",
     "caption": "Kernel fusion across the five BF16 chains (M = D = 8192, SwiGLU F = 28672, B300 6.4 TB/s model) and the three divergence regimes of section 1.4.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "scripts/make_ch10_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -862,7 +862,7 @@
     "kind": "svg",
     "caption": "Profiling is a loop, not a single look. State one hypothesis, collect the fewest counters that test it, change one thing, and re-time without the profiler; if faster at step 5, loop back to step 2 (nsys).",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "web/color/ch11-fig01.svg"
     },
     "web": null,
@@ -893,7 +893,7 @@
     "kind": "gif",
     "caption": "ncu MemoryWorkloadAnalysis sectors per request for 4 B CuTe Python loads against the 4.5 triage cutoff: SoA stride-1 = 4 sectors (100%), AoS stride-3 = 12 sectors (33.3%), and column stride-32 = 32 sectors (12.5%).",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "scripts/make_ch11_gifs.py"
     },
     "frame": 4,
@@ -909,7 +909,7 @@
     "kind": "lab",
     "caption": "Interactive lab: Nsight Compute Bottleneck & Warp Stall Triage · Determinism Lab",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "anchor": "div.lab-box \"Nsight Compute Bottleneck & Warp Stall Triage · Determinism Lab\""
     },
     "web": "web/ch11-fig04.html",
@@ -941,7 +941,7 @@
     "kind": "gif",
     "caption": "Ring all-reduce across 4 GPUs (3 reduce-scatter steps producing shards [1111, 2222, 3333, 4444] followed by 3 all-gather steps, 1.5 S per GPU) and B300 NVLink 5 sizing for S = 2e9 B across N = 8 GPUs (3.5e9 B/GPU at 720 GB/s/GPU -> 4.86 ms, algbw = 411.4 GB/s, busbw = 720.0 GB/s).",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "scripts/make_ch12_gifs.py"
     },
     "frame": "key frames: RS step 3/3 shards, AG step 6/6 done, B300 NVLink 5 sizing",
@@ -973,7 +973,7 @@
     "kind": "lab",
     "caption": "Interactive lab: Parallelism estimator (arithmetic model · change the assumed values as inputs)",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "scripts/make_ch12_gifs.py"
     },
     "web": "web/ch12-fig04.html",
@@ -1132,7 +1132,7 @@
     "kind": "gif",
     "caption": "Single-pass HBM fusion vs unfused PyTorch eager on B300 at M = D = 4096 BF16.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "scripts/make_ch14_gifs.py"
     },
     "frame": 3,
@@ -1212,7 +1212,7 @@
     "kind": "pdf",
     "caption": "End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on aux_stream and routed Top-K path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.",
     "source": {
-      "file": "chapters/ch15.tex"
+      "file": "chapters/ch15.md"
     },
     "web": null,
     "static": {
@@ -1225,7 +1225,7 @@
     "kind": "gif",
     "caption": "Token permutation, sentinel padding, and Swap-AB tile utilization under skewed expert routing: tile_M = 128 pads 1,024 routed tokens to 1,536 slots (50.0% overhead), whereas Swap-AB MMA_N = 16 cuts M_post_pad to 1,072 slots (4.7% overhead).",
     "source": {
-      "file": "chapters/ch15.tex"
+      "file": "chapters/ch15.md"
     },
     "web": "web/ch15-fig02.gif",
     "static": {
@@ -1238,7 +1238,7 @@
     "kind": "pdf",
     "caption": "Dual-level NVFP4 quantization (E2M1 data + UE4M3 micro-scale per 16 elements + FP32 global scale) and the 512-byte 128x4 scale-factor atom (SWIZZLE_32_4_4) broadcast into the four TMEM warp quadrants via tcgen05.cp...32x128b.warpx4.",
     "source": {
-      "file": "chapters/ch15.tex"
+      "file": "chapters/ch15.md"
     },
     "web": null,
     "static": {
@@ -1251,7 +1251,7 @@
     "kind": "pdf",
     "caption": "SM103 FP4 Ultra K = 96 circular shared-memory descriptor wrap across TileK = 768 (three 128 B swizzled SMEM buffers = 384 B consumed by eight 48 B UTCOMMA.BLOCK16 instructions, with MMA2 and MMA5 straddling buffer boundaries via lbo_mode = 1).",
     "source": {
-      "file": "chapters/ch15.tex"
+      "file": "chapters/ch15.md"
     },
     "web": null,
     "static": {
@@ -1264,7 +1264,7 @@
     "kind": "pdf",
     "caption": "Measured NVIDIA B300 MoE roofline and decode-to-prefill crossover across batch sizes T = 1 to 8,192 comparing BF16 F.grouped_mm against CuTe DSL NVFP4 regular (tile_M = 128) and Swap-AB (MMA_N = 16).",
     "source": {
-      "file": "chapters/ch15.tex"
+      "file": "chapters/ch15.md"
     },
     "web": null,
     "static": {
@@ -1277,7 +1277,7 @@
     "kind": "lab",
     "caption": "Interactive MoE Routing, Tile-Padding, TMEM Scale Budget & B300 Roofline Explorer",
     "source": {
-      "file": "chapters/ch15.tex"
+      "file": "chapters/ch15.md"
     },
     "web": "web/ch15-fig06.html",
     "static": {
@@ -1290,7 +1290,7 @@
     "kind": "gif",
     "caption": "How the CuTe Python ladder kernels read mA and mB and accumulate mC across steps 1, 2, 3, and 5 (sA, sB, arch.sync_threads(), acc[i, j] += regM[i] * regN[j]).",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/make_gemm_access_gif.py"
     },
     "frame": "key frames of steps 1 and 2 (this file) and steps 3 and 5 (ch04-gemm-access-b), two stacked panels per float",
@@ -1306,7 +1306,7 @@
     "kind": "pdf",
     "caption": "Steps 3 and 5 of the same figure.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/make_gemm_access_gif.py"
     },
     "frame": "key frames of steps 3 and 5, two stacked panels",
@@ -1322,7 +1322,7 @@
     "kind": "gif",
     "caption": "Five-stage hardware dataflow of the Blackwell B300 (sm_103a) Step 10 BF16 Tensor Core rung (128x256x64 tile): async 3D TMA + mbarrier stages make_swizzle(3, 4, 3) tiles into a 4-stage 192 KiB SMEM ring, single-thread tcgen05.mma accumulates 128x256 FP32 (128 KiB) in 256 KiB/SM TMEM, and tcgen05.ld (Ld32x32bOp) casts to registers for TMA / 128-bit TiledCopy output stores.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/make_ch04_tcgen05_fig.py"
     },
     "frame": "settled final frame of the 5-stage B300 hardware pipeline",
@@ -1338,7 +1338,7 @@
     "kind": "lab",
     "caption": "Interactive lab: the six (4,8) layouts of Cecka, Figure 3, with click-to-inspect hierarchical coordinates",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch02.md",
       "anchor": "section 5 (ch05:hierarchy): widget web/ch05-hierarchy-lab.html, oracle labs/ch05_hierarchy_oracle.py"
     },
     "web": "web/ch05-hierarchy-lab.html",
@@ -1354,7 +1354,7 @@
     "kind": "gif",
     "caption": "Step 8 timeline for 4 tiles (load 1 µs, compute 2 µs): the single buffer takes 12 µs, the 2-stage cp.async pipeline takes 9 µs because every load after tile 0 hides behind compute. The HTML edition animates it one µs at a time.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "scripts/make_ch04_dbuf_gif.py"
     },
     "frame": "key frames at t = 5 µs and t = 12 µs, two stacked panels",
@@ -1370,7 +1370,7 @@
     "kind": "gif",
     "caption": "Composition (6,2):(8,2) ∘ (4,3):(3,1) one coordinate at a time: B picks cell j = B(i), A turns j into an offset, and the 12 results are the layout ((2,2),3):((24,2),8). The HTML edition animates it.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch02.md",
       "generator": "scripts/make_ch05_layout_gifs.py"
     },
     "frame": "key frames i = 3 and the finished layout, two stacked panels",
@@ -1386,7 +1386,7 @@
     "kind": "gif",
     "caption": "logical_divide of the 4×8 column-major matrix (4,8):(1,4) by the tiler (2:1, 4:1): rows split by complement 2:2, columns by 2:4, four tiles of 8 cells with starts 2c + 16d. The HTML edition steps through the tiles.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch02.md",
       "generator": "scripts/make_ch05_layout_gifs.py"
     },
     "frame": "key frames tile (1,0) and all four tiles, two stacked panels",
@@ -1402,7 +1402,7 @@
     "kind": "gif",
     "caption": "Four-bank toy (4x4 float tile): reading column c = 2 at pitch 4 serializes words 2, 6, 10, 14 at bank 2 in 4 wavefronts, whereas padding to pitch 5 spreads those four reads across banks 2, 3, 0, 1 in 1 wavefront (and make_swizzle(5, 0, 5) achieves the same 1-way permutation on 32 banks with zero dummy columns).",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "scripts/make_ch06_bank_gifs.py"
     },
     "frame": "key frames column-read queue (pitch 4) and column read with pitch 5, two stacked panels",
@@ -1418,7 +1418,7 @@
     "kind": "gif",
     "caption": "Four phases of ldmatrix.x4 on a 16x16 FP16 tile at 128 B row pitch: without swizzling, all 8 rows of Matrix 0 start in banks 0-3 (8 wavefronts/matrix, 32 total); with make_swizzle(3, 3, 3), lane 13 moves from offset 832 (bank 0) to 872 (banks 20-23, chunk 5), cutting service to 1 wavefront/matrix (4 total).",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "scripts/make_ch06_bank_gifs.py"
     },
     "frame": "key frames matrix 0 and lane 13 with the swizzle, two stacked panels",
@@ -1434,7 +1434,7 @@
     "kind": "gif",
     "caption": "Warp divergence, kernel bad: the even lanes run expf (20 cycles) while the odd lanes are masked, then the odd lanes run sqrtf (10 cycles): 30 cycles and 50% efficiency. Kernel good keeps each warp on one path.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "anchor": "T204 visual-richness: scripts/make_ch01_gifs.py"
     },
     "web": "web/ch01-divergence.gif",
@@ -1449,7 +1449,7 @@
     "kind": "gif",
     "caption": "One warp scheduler issues c = 8 instructions per warp and then each warp waits L = 600 cycles for its load: 1 warp uses 8 of 608 slots, 16 warps 128 (21%), 76 warps fill every slot.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "anchor": "T204 visual-richness: scripts/make_ch01_gifs.py"
     },
     "web": "web/ch01-latency-hiding.gif",
@@ -1464,7 +1464,7 @@
     "kind": "gif",
     "caption": "A 2D block is flattened row by row, tid = x + y * blockDim.x, and a warp is 32 consecutive tid values: for blockDim = (32, 32) each row is one warp (tid 64 to 95 is y = 2); if blockDim.x is smaller than 32, a warp spans several rows.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch03.md",
       "anchor": "T204 visual-richness: scripts/make_ch02_gifs.py"
     },
     "web": "web/ch02-thread-index.gif",
@@ -1479,7 +1479,7 @@
     "kind": "gif",
     "caption": "A grid-stride loop with n = 10 elements and 2 blocks of 4 threads: stride = 8, thread 0 handles elements 0 and 8, thread 1 handles 1 and 9, and threads 2 to 7 handle one element each.",
     "source": {
-      "file": "chapters/ch03.tex",
+      "file": "chapters/ch03.md",
       "generator": "scripts/make_ch02_gifs.py"
     },
     "web": "web/ch02-grid-stride.gif",
@@ -1495,7 +1495,7 @@
     "kind": "gif",
     "caption": "A shfl_down reduction of 8 lanes with the values 3, 1, 4, 1, 5, 9, 2, 6 and offsets 4, 2, 1: lane 0 follows 3, 8, 14, 31; the other lanes hold overlapping partial sums.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch03.md",
       "anchor": "T204 visual-richness: scripts/make_ch02_gifs.py"
     },
     "web": "web/ch02-shfl-reduce.gif",
@@ -1510,7 +1510,7 @@
     "kind": "gif",
     "caption": "Warp-level Hillis-Steele scan of 8 lanes with shfl_up and offsets 1, 2, 4: the last row is the running totals 2, 7, 8, 12, 15, 21, 21, 23, computed with 17 additions.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch03.md",
       "anchor": "T204 visual-richness: scripts/make_ch02_gifs.py"
     },
     "web": "web/ch02-scan-hillis-steele.gif",
@@ -1525,7 +1525,7 @@
     "kind": "gif",
     "caption": "Blelloch exclusive scan of 3, 1, 7, 0, 4, 1, 6, 3: the up-sweep builds the total 25 at the root, the root is set to 0, and the down-sweep spreads prefixes to give 0, 3, 4, 11, 11, 15, 16, 22.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch03.md",
       "anchor": "T204 visual-richness: scripts/make_ch02_gifs.py"
     },
     "web": "web/ch02-scan-blelloch.gif",
@@ -1540,7 +1540,7 @@
     "kind": "gif",
     "caption": "A 3-stage cp.async pipeline with wait_group 2 after the commit: after the commits of iterations k = 0, 1, 2 there are 3, 4, 5 commits in total, so 1, 2, 3 groups are done and stage k can be consumed.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "scripts/make_ch03_gifs.py"
     },
     "web": "web/ch03-cp-async.gif",
@@ -1555,7 +1555,7 @@
     "kind": "gif",
     "caption": "An mbarrier phase for an A tile and a B tile of 16,384 B each: init(1), arrive.expect_tx 32,768 B, the two tiles arrive and the phase completes at tx-count 0; registering only the A tile completes the phase too early and leaves tx-count at -16,384 B.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "scripts/make_ch03_gifs.py"
     },
     "web": "web/ch03-mbarrier.gif",
@@ -1570,7 +1570,7 @@
     "kind": "gif",
     "caption": "The timing model of this section for 6 tiles with tload = 8 and tmma = 2 units. Each row is one stage (slot); the bottom row is the MMA unit. S = 1 takes 60 units, S = 2 takes 32 units (37.5 % Tensor Core utilization), and S = 5 reaches the lower bound of 20 units. The HTML edition animates the time cursor; the print edition shows S = 2 and S = 5.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "scripts/make_ch07_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1586,7 +1586,7 @@
     "kind": "gif",
     "caption": "Wave quantization on 148 SMs. 512 tiles need 4 waves and the last one holds 68 tiles (86.5 % efficiency); 149 tiles need 2 waves and the second holds one tile (50.3 %). A persistent loop does not change this. The HTML edition animates the waves; the print edition shows wave 4 and the 149-tile case.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "scripts/make_ch07_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1602,7 +1602,7 @@
     "kind": "gif",
     "caption": "Why PipelineState must not be reset per output tile (S = 2, k_tiles = 3). After tile 0, full[0] has completed 2 phases and full[1] has completed 1. A reset consumer then waits on full[1] with parity 0 while its bit is 1, so the wait passes before the data arrives (a race); the carried state waits with parity 1 and keeps waiting. The HTML edition steps through it; the print edition shows the two decisive frames.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "scripts/make_ch07_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1618,7 +1618,7 @@
     "kind": "gif",
     "caption": "The three multicast masks of CTA 0 in a 4×4 cluster with a 2-CTA MMA (atom (2, 1)); rank r = x + 4y. A: the CTAs with the same x, 0x1111. B: same y and same x parity, 0x0005. C (MMA completion): same x/2 (integer part) or same y, 0x333f. The consumer arrival count is 4/2 + 4/1 − 1 = 5. The HTML edition builds the masks one at a time; the print edition shows all three and the arrival count.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1634,7 +1634,7 @@
     "kind": "gif",
     "caption": "Order of events in the five-step CuTe Python TMEM lifecycle (labs/ch08_tmem_lifecycle_cute_b300.py): mbarrier_init(mma_mbar, 1) + mbarrier_init_fence(), TmemAllocator.allocate(256), four cute.gemm slices, tcgen05.commit(mma_mbar), warps 0..3 reading quadrants q = warp_id % 4 via make_tmem_copy, and tmem.free(tmem_ptr).",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1650,7 +1650,7 @@
     "kind": "gif",
     "caption": "Loop order and HBM traffic for one head (N = 8192, d = 128, FP16, 64 blocks of 128 tokens). FlashAttention-1 (K/V outer) re-reads Q and re-reads and writes O at every step: 388 MiB. FlashAttention-2 (Q outer) re-reads K and V and writes O once: 260 MiB. The HTML edition animates the sweep; the print edition shows the middle and the end.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch11.md",
       "generator": "scripts/make_ch09_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1666,7 +1666,7 @@
     "kind": "gif",
     "caption": "One Triton program per row. For D = 8 the program with row = 2 touches elements 16 to 23 (X + row * D + cols). For D = 5 and BLOCK = 8 the mask cols < D keeps 5 lanes; the 3 masked lanes issue no load, read as 0.0, and the mean divides by D, not BLOCK. The HTML edition steps through it; the print edition shows the pointer and the reduction frames.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "scripts/make_ch10_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1682,7 +1682,7 @@
     "kind": "gif",
     "caption": "Guards of torch.compile over four calls: (8, 4096) compiles, (8, 4096) hits, (8, 2048) fails the static shape guard and recompiles with a symbolic dimension, and (8, 1024) hits that entry. The HTML edition also shows the recompile limit and shape bucketing; the print edition shows calls 3 and 4.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "scripts/make_ch10_gifs.py"
     },
     "frame": "two stacked key frames of the GIF",
@@ -1698,7 +1698,7 @@
     "kind": "gif",
     "caption": "The same three FP32 additions in two orders. In (a + b) + c each + 1 meets a tie and rounds back to 16,777,216; in a + (b + c), b + c = 2 is a float and the sum is exact, 16,777,218. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "scripts/make_ch11_gifs.py"
     },
     "frame": "Both FP32 results on the same scale",
@@ -1714,7 +1714,7 @@
     "kind": "gif",
     "caption": "The loop of sum_block_tree_kernel on s = [1, ..., 8]: offsets 4, 2, and 1 give [6, 8, 10, 12], then [16, 20], then [36] via cute.arch.sync_threads(), and tidx 0 writes gPartial[bidx] = 36.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "scripts/make_ch11_gifs.py"
     },
     "frame": "key frames: after off = 4, after off = 2, after off = 1",
@@ -1730,7 +1730,7 @@
     "kind": "gif",
     "caption": "GPipe forward (p = 4, m = 4) leaves 12 of 28 slots idle. 1F1B (p = 4, m = 8) starts with p - s + 1 warm-up forwards per stage and ends after 22 slots with 6 idle per stage. The HTML edition animates the slots.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "scripts/make_ch12_gifs.py"
     },
     "frame": "GPipe complete and 1F1B complete, with live microbatch counts",
@@ -1746,7 +1746,7 @@
     "kind": "gif",
     "caption": "Three decode slots over four iterations. Static batching leaves the slots of finished requests idle (7 of 12 slot-steps); continuous batching admits D, E and F at iteration boundaries. The HTML edition animates the iterations.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch14.md",
       "generator": "scripts/make_ch12_gifs.py"
     },
     "frame": "key frames: iteration 2, iteration 3, all four iterations with utilisation",
@@ -1762,7 +1762,7 @@
     "kind": "gif",
     "caption": "A request's logical KV blocks map through a block table to scattered physical blocks (block placement is schematic). At 40 tokens, 3 blocks of 16 slots hold the cache and 8 slots are wasted (6.25 MiB on OPT-13B), against 2008 wasted slots (1.53 GiB) for a 2048-slot static reservation. The HTML edition animates the growth.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch14.md",
       "generator": "scripts/make_ch12_gifs.py"
     },
     "frame": "key frames: second block allocated (17 tokens), 40 tokens, waste comparison",
@@ -1778,7 +1778,7 @@
     "kind": "gif",
     "caption": "Two-stream FIFO overlap across 4 backward buckets (10 ms compute each): Case (b) at 6 ms AllReduce/bucket hides buckets 1-3 behind backward compute for 46 ms total (6 ms exposed vs 64 ms serial); Case (a) at 12 ms AllReduce/bucket finishes at 58 ms (18 ms exposed vs 88 ms serial). The HTML edition animates the timeline.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "scripts/make_ch12_gifs.py"
     },
     "frame": "key frames: Case (b) 6 ms -> 46 ms complete, Case (a) 12 ms -> 58 ms complete",
@@ -1794,7 +1794,7 @@
     "kind": "gif",
     "caption": "K2b pairs two CTAs under cta_group::2. Each stages 128 rows of A and half of B (24,576 B per stage); the leader's barrier expects 49,152 B; each CTA holds a 128 x 128 half of the 256 x 128 accumulator in 128 TMEM columns. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch12.md",
       "generator": "scripts/make_ch13_gifs.py"
     },
     "frame": "key frames: per-CTA stage bytes, one MMA for the pair, 8 stages and the measured throughput",
@@ -1810,7 +1810,7 @@
     "kind": "gif",
     "caption": "K4 warp roles over time. With 2 TMEM accumulator stages the epilogue warps drain tile i while the MMA warp accumulates tile i+1, so the Tensor Cores do not wait for the store. The HTML edition animates the slots.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch12.md",
       "generator": "scripts/make_ch13_gifs.py"
     },
     "frame": "key frames: roles and resources, the overlap of drain i with MMA i+1, the full schedule",
@@ -1826,7 +1826,7 @@
     "kind": "gif",
     "caption": "Swizzle<2,0,2> on a 4 x 4 tile, then Swizzle<5,0,5> on the 32-lane column read of K7: element (r, c) goes to bank c xor r, so column 0 moves from bank 0 to 32 distinct banks and the ncu bank conflicts fall from 224 to 0. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch12.md",
       "generator": "scripts/make_ch13_gifs.py"
     },
     "frame": "key frames: 4x4 swizzle, 32 lanes with swizzle, ncu counters",
@@ -1842,7 +1842,7 @@
     "kind": "gif",
     "caption": "One CTA of the cuTile vector add: the CTA with pid = 2 loads tile 2 of a and of b (elements from 2 * tile_size), adds the tiles and stores tile 2 of c. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch13.md",
       "generator": "scripts/make_ch14_gifs.py"
     },
     "frame": "key frames: load a_tile, add, store",
@@ -1858,7 +1858,7 @@
     "kind": "gif",
     "caption": "Two load paths for one row of x. Triton loads 16 B per thread straight into registers (LDG.E.128); cuTile copies the tile to shared memory with UTMALDG.2D and reads it with LDS.128. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch13.md",
       "generator": "scripts/make_ch14_gifs.py"
     },
     "frame": "key frames: Triton path, cuTile TMA + SMEM, both paths",
@@ -1874,7 +1874,7 @@
     "kind": "static",
     "caption": "Timeline comparison across 148 B300 SMs: eager launches, CUDA Graph + PDL, and Persistent Megakernel.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "labs/ch16/make_ch16_figures.py"
     },
     "frame": "3-row timeline Gantt",
@@ -1890,7 +1890,7 @@
     "kind": "gif",
     "caption": "Blackwell Cluster Launch Control (CLC) work-stealing pipeline and preemption flow on SM103.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "labs/ch16/make_ch16_figures.py"
     },
     "frame": "Step 2/4: UGETNEXTWORKID.BROADCAST stealing pending cluster #4",
@@ -1906,7 +1906,7 @@
     "kind": "static",
     "caption": "Orthogonal load balancing on 148 B300 SMs: whole-tile CLC vs two-phase Stream-K at T=160, K=128.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "labs/ch16/make_ch16_figures.py"
     },
     "frame": "side-by-side 148-SM K-iteration histograms",
@@ -1922,7 +1922,7 @@
     "kind": "static",
     "caption": "Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "labs/ch16/make_ch16_figures.py"
     },
     "frame": "CTA warp groups, 13x16 KiB paged SMEM, 256 KiB TMEM, 126 MiB L2",
@@ -1938,7 +1938,7 @@
     "kind": "static",
     "caption": "Measured B300 single-layer GQA decode latency across batch sizes B=1..64 from exp4_layer_megakernel.log.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "labs/ch16/make_ch16_figures.py"
     },
     "frame": "Llama-3.2-1B and Llama-3.1-8B measured latency curves",
@@ -1954,7 +1954,7 @@
     "kind": "lab",
     "caption": "Interactive CLC, Stream-K & Transformer Megakernel Schedule Explorer.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "labs/ch16/make_ch16_figures.py"
     },
     "frame": "Busy-SM skew makespan and analytical 8B BF16 crossover",
@@ -1970,7 +1970,7 @@
     "kind": "gif",
     "caption": "Token permutation of the worked example (T = 512, K = 2, E = 8, tile_M = 128): the counts m_e, their exclusive prefix sum, the counts rounded up to 128, the padded offsets, and the sentinel slots that fill M_{post_pad} = 1,536 rows against the static bound M_{alloc} = 2,040. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch15.tex",
+      "file": "chapters/ch15.md",
       "generator": "scripts/make_ch15_gifs.py"
     },
     "frame": "key frame: padded offsets table + M_post_pad = 1,536 / M_alloc = 2,040 sentinel bars",
@@ -1986,7 +1986,7 @@
     "kind": "gif",
     "caption": "The 12 tiles of the same example as the grouped-GEMM tile list expert_ids[tau]: blue rows are real, rose rows are sentinel padding, and expert 1 (m_1 = 0) owns no tile. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch15.tex",
+      "file": "chapters/ch15.md",
       "generator": "scripts/make_ch15_gifs.py"
     },
     "frame": "key frame: all 12 tiles across 8 experts (blue valid rows + rose sentinel rows)",
@@ -2002,7 +2002,7 @@
     "kind": "gif",
     "caption": "Wave quantization for T = 160 tiles on 148 SMs with K_{iters} = 128: whole-tile scheduling needs two waves and leaves 136 SMs idle in wave 2 (54.05%), while two-phase Stream-K splits the 1,536 remaining K-slices over all SMs (138 or 139 iterations each, 99.55%). The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "scripts/make_ch16_gifs.py"
     },
     "frame": "key frame: Stream-K phase 2",
@@ -2018,7 +2018,7 @@
     "kind": "gif",
     "caption": "The Triton lowering chain Python AST, TTIR, TTGIR, LLIR, PTX, SASS and the cc.asm key that dumps each stage. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "scripts/make_ch17_gifs.py"
     },
     "frame": "key frame: TTGIR",
@@ -2034,7 +2034,7 @@
     "kind": "gif",
     "caption": "Experiment 3: one 29-line scale-bias MLIR kernel lowered by hand through mlir-opt (35 lines), mlir-translate (58), opt -O3 (57), llc (56) and ptxas (40 SASS instructions, 18 registers), against 144 instructions and 30 registers at -O0. The HTML edition animates the steps.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "scripts/make_ch17_gifs.py"
     },
     "frame": "key frame: ptxas with the -O0 comparison",
@@ -2050,7 +2050,7 @@
     "kind": "gif",
     "caption": "make_swizzle(3, 3, 3) on FP16 offset 338 = 101 010 010: yyy_msk keeps YYY = 101, (offset & yyy_msk) >> 3 aligns it under ZZZ, and XOR turns ZZZ = 010 into 111, giving 378 = 101 111 010.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "scripts/make_ch06_swizzle_bits_gif.py"
     },
     "frame": "key frame: the four steps (mask, shift, XOR, result)",
@@ -2064,7 +2064,7 @@
   "ch17-fig01": {
     "caption": "Architecture of the three B300 (SM103) GPU compiler stacks—CuTe DSL 4.9.0 (primary), Triton 3.7.1, and cuTile 1.7.0—from Python AST through intermediate representations to 128-bit SM103 SASS CUBIN.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "labs/ch17/make_ch17_figures.py"
     },
     "static": {
@@ -2075,7 +2075,7 @@
   "ch17-fig02": {
     "caption": "GF(2) linear layout change-of-basis matrix C = L_dst^-1 L_src (mod 2) and measured B300 latency of the four ttg.convert_layout cost tiers on a 128 x 256 BF16 tile (64 iterations, Experiment 2).",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "labs/ch17/make_ch17_figures.py"
     },
     "static": {
@@ -2087,7 +2087,7 @@
   "ch17-fig03": {
     "caption": "Live-register profiles (nvdisasm -plr, Experiment 1): CuTe DSL 1-CTA GEMM (REG=39, 1,190.5 TFLOP/s) vs Triton pointer-epilogue GEMM (REG=170, 1,133.8 TFLOP/s).",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "labs/ch17/make_ch17_figures.py"
     },
     "static": {
@@ -2098,7 +2098,7 @@
   "ch17-fig04": {
     "caption": "Bit-level map of the 23-bit SM103 SASS hardware control word in word1[63:41] paired with a real 5-instruction producer-consumer scoreboard trace decoded from Experiment 5.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "labs/ch17/make_ch17_figures.py"
     },
     "static": {
@@ -2109,7 +2109,7 @@
   "ch17-fig05": {
     "caption": "Measured B300 latency, theoretical occupancy, and .local spill cliff across .maxnreg in {255, 128, 80, 64, 48, 32, 24} on 4096 x 4096 BF16 Fused Add + RMSNorm (Experiment 5).",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "labs/ch17/make_ch17_figures.py"
     },
     "static": {
@@ -2120,7 +2120,7 @@
   "ch17-fig06": {
     "caption": "Interactive CuTe Python & Triton to MLIR, LLVM, PTX, and SM103 SASS Inspector & Scoreboard Decoder.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "labs/ch17/make_ch17_figures.py"
     },
     "static": {
@@ -2134,7 +2134,7 @@
     "kind": "visual",
     "caption": "A cacheable load can hit in L1 or L2. A miss at both levels sends the request to HBM. The return path delivers the requested value to the thread.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "generator": "web/visuals/c01-data-path.js"
     },
     "web": "web/visuals/c01-data-path.js",
@@ -2149,7 +2149,7 @@
     "kind": "visual",
     "caption": "At 128 registers per thread, each 256-thread CTA takes 32,768 registers. Two fit, so only 16 of the 64 warp slots are occupied.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "generator": "web/visuals/c01-occupancy.js"
     },
     "web": "web/visuals/c01-occupancy.js",
@@ -2164,7 +2164,7 @@
     "kind": "visual",
     "caption": "Each of the six example CTAs has 128 threads. One SM hosts all four warps of a CTA. Thread 77 is lane 13 of warp 2 in its CTA.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "generator": "web/visuals/c01-ownership.js"
     },
     "web": "web/visuals/c01-ownership.js",
@@ -2179,7 +2179,7 @@
     "kind": "visual",
     "caption": "Eager RMSNorm on a 4096 by 8192 BF16 tensor makes four full reads and three full writes. At 8 TB/s those 448 MiB take about 58.7 microseconds.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "generator": "web/visuals/c01-rmsnorm-passes.js"
     },
     "web": "web/visuals/c01-rmsnorm-passes.js",
@@ -2194,7 +2194,7 @@
     "kind": "visual",
     "caption": "The orange dot sits just above the step at 296 CTAs. The bar below shows the second wave alone. Only one of its 296 slots is busy, even though the first wave filled every slot.",
     "source": {
-      "file": "chapters/ch01.tex",
+      "file": "chapters/ch01.md",
       "generator": "web/visuals/c01-wave-tail.js"
     },
     "web": "web/visuals/c01-wave-tail.js",
@@ -2209,7 +2209,7 @@
     "kind": "visual",
     "caption": "Layout (4,2):(2,8) visits the even offsets from 0 to 14. The step stays at two across the mode boundary, so coalesce returns 8:2.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-coalesce.js"
     },
     "web": "web/visuals/c02-coalesce.js",
@@ -2224,7 +2224,7 @@
     "kind": "visual",
     "caption": "In shape (3, 4), three consecutive colex indices fill a column. Dividing 7 by 3 gives column 2 and remainder 1, the row.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-colex.js"
     },
     "web": "web/visuals/c02-colex.js",
@@ -2239,7 +2239,7 @@
     "kind": "visual",
     "caption": "One copy of 4:2 visits even addresses. Shifting by one fills the odd addresses. Repeat the pair every eight cells to cover 24 addresses.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-complement.js"
     },
     "web": "web/visuals/c02-complement.js",
@@ -2254,7 +2254,7 @@
     "kind": "visual",
     "caption": "For the same row-major layout, coordinate (1, 2) always gives offset 6. Changing the base pointer changes the FP32 address without changing that offset.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-engine.js"
     },
     "web": "web/visuals/c02-engine.js",
@@ -2269,7 +2269,7 @@
     "kind": "visual",
     "caption": "Follow the arrows in pairs. Changing the row adds zero, so both rows of column 0 land at offset 0 and both rows of column 1 land at offset 3. The empty slots at 1 and 2 explain how four coordinates can occupy only two places in a span of four.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-layout-collisions.js"
     },
     "web": "web/visuals/c02-layout-collisions.js",
@@ -2284,7 +2284,7 @@
     "kind": "visual",
     "caption": "In the SM80 16 by 8 accumulator tile, lane 21 owns columns 2 and 3 in rows 5 and 13. Its second value, V1, maps to offset 53.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-mma-fragment.js"
     },
     "web": "web/visuals/c02-mma-fragment.js",
@@ -2299,7 +2299,7 @@
     "kind": "visual",
     "caption": "Read the shape tree from left to right. The product of all previous leaf sizes gives each compact stride. The five sizes multiply to 128.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-shape-tree.js"
     },
     "web": "web/visuals/c02-shape-tree.js",
@@ -2314,7 +2314,7 @@
     "kind": "visual",
     "caption": "The same eight cells can be split into even and odd addresses or two contiguous runs. Each thread owns four values in either layout.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-thread-values.js"
     },
     "web": "web/visuals/c02-thread-values.js",
@@ -2329,7 +2329,7 @@
     "kind": "visual",
     "caption": "In an 8 by 24 column-major matrix, tile (1, 2) starts at (4, 16). Adding the local cell (3, 7) gives (7, 23), at offset 191.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-tile-address.js"
     },
     "web": "web/visuals/c02-tile-address.js",
@@ -2344,7 +2344,7 @@
     "kind": "visual",
     "caption": "A three-row tiler with stride four visits rows 0, 4 and 8. In mode 0 of the worked layout this gives a stride of 4 × 59 = 236 elements.",
     "source": {
-      "file": "chapters/ch02.tex",
+      "file": "chapters/ch02.md",
       "generator": "web/visuals/c02-tiler.js"
     },
     "web": "web/visuals/c02-tiler.js",
@@ -2359,7 +2359,7 @@
     "kind": "visual",
     "caption": "For 1,001 tightly packed FP32 pixels per row, follow the orange strips from row 1 to row 7. The first warp uses one more word of the fifth sector at each step. The nine-pixel tail still touches two sectors in every row.",
     "source": {
-      "file": "chapters/ch03.tex",
+      "file": "chapters/ch03.md",
       "generator": "web/visuals/c03-pitch-drift.js"
     },
     "web": "web/visuals/c03-pitch-drift.js",
@@ -2374,7 +2374,7 @@
     "kind": "visual",
     "caption": "The orange word belongs to lane 11. It occupies bytes 44 through 47 in sector 1. Trace the other seven words in that sector back to lanes 8 through 10 and 12 through 15.",
     "source": {
-      "file": "chapters/ch03.tex",
+      "file": "chapters/ch03.md",
       "generator": "web/visuals/c03-sector.js"
     },
     "web": "web/visuals/c03-sector.js",
@@ -2389,7 +2389,7 @@
     "kind": "visual",
     "caption": "For 32 lanes, four scalar FP32 loads per lane and one aligned 128-bit vector load per lane both request 512 bytes. The instruction counts differ.",
     "source": {
-      "file": "chapters/ch03.tex",
+      "file": "chapters/ch03.md",
       "generator": "web/visuals/c03-vector.js"
     },
     "web": "web/visuals/c03-vector.js",
@@ -2404,7 +2404,7 @@
     "kind": "visual",
     "caption": "Lanes 1, 4, 5 and 9 pass the test. One atomic by lane 1 reserves slots 100 through 103, which the four lanes fill in rank order.",
     "source": {
-      "file": "chapters/ch03.tex",
+      "file": "chapters/ch03.md",
       "generator": "web/visuals/c03-warp-compact.js"
     },
     "web": "web/visuals/c03-warp-compact.js",
@@ -2419,7 +2419,7 @@
     "kind": "visual",
     "caption": "In a six-element example, reading buf[1:] overlaps writing buf[:-1] at indices 1 through 4. Separate names do not imply separate storage.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/visuals/c04-alias.js"
     },
     "web": "web/visuals/c04-alias.js",
@@ -2434,7 +2434,7 @@
     "kind": "visual",
     "caption": "With four stages and a wait before each issue, skipping empty commits leaves only six of eight tiles guaranteed ready after wait_group 2.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/visuals/c04-copy-drain.js"
     },
     "web": "web/visuals/c04-copy-drain.js",
@@ -2449,7 +2449,7 @@
     "kind": "visual",
     "caption": "After generic stores, all writers issue a proxy fence. A CTA barrier gathers the writers before the elected thread issues the TMA store.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/visuals/c04-proxies.js"
     },
     "web": "web/visuals/c04-proxies.js",
@@ -2464,7 +2464,7 @@
     "kind": "visual",
     "caption": "For n = 1000, the last warp in CTA 3 starts at index 992. Lane 7 loads element 999 at byte offset 3996 while lanes 8 through 31 exit.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/visuals/c04-sass-tail.js"
     },
     "web": "web/visuals/c04-sass-tail.js",
@@ -2479,7 +2479,7 @@
     "kind": "visual",
     "caption": "At M = 1000, TMA zero-fills 24 rows in the last A box. Counting only valid data underestimates the 32,768 B delivered to the barrier by 3,072 B.",
     "source": {
-      "file": "chapters/ch04.tex",
+      "file": "chapters/ch04.md",
       "generator": "web/visuals/c04-tma-fill.js"
     },
     "web": "web/visuals/c04-tma-fill.js",
@@ -2494,7 +2494,7 @@
     "kind": "visual",
     "caption": "Dispatching a 3.2-microsecond kernel every 5 microseconds leaves a 1.8-microsecond gap. The modeled idle share is 35.9% over 300 kernels.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "web/visuals/c05-launch-gaps.js"
     },
     "web": "web/visuals/c05-launch-gaps.js",
@@ -2509,7 +2509,7 @@
     "kind": "visual",
     "caption": "Across three sets of 20 timings, B has a 2% lower median than A. The change matches the baseline drift and falls within the 4% timing spread.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "web/visuals/c05-timing-spread.js"
     },
     "web": "web/visuals/c05-timing-spread.js",
@@ -2524,7 +2524,7 @@
     "kind": "visual",
     "caption": "With atol = 0.002 and rtol = 0.02, an absolute error of 0.012 passes at a reference magnitude of 0.5 or higher. At zero only atol contributes.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "web/visuals/c05-tolerance.js"
     },
     "web": "web/visuals/c05-tolerance.js",
@@ -2539,7 +2539,7 @@
     "kind": "visual",
     "caption": "Both A and D have high DRAM throughput. For 32 lanes loading 4 B each, A requests four sectors. D requests sixteen sectors for the same useful bytes.",
     "source": {
-      "file": "chapters/ch05.tex",
+      "file": "chapters/ch05.md",
       "generator": "web/visuals/c05-triage.js"
     },
     "web": "web/visuals/c05-triage.js",
@@ -2554,7 +2554,7 @@
     "kind": "visual",
     "caption": "Byte 300 is the first byte of word 75. After two full sets of 32 four-byte words, the remaining 11 words place it in bank 11.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "web/visuals/c06-address.js"
     },
     "web": "web/visuals/c06-address.js",
@@ -2569,7 +2569,7 @@
     "kind": "visual",
     "caption": "Eight lanes read four distinct words in bank 0. Each pair receives one broadcast, so the bank needs four wavefronts to serve all eight lanes.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "web/visuals/c06-bank-broadcast.js"
     },
     "web": "web/visuals/c06-bank-broadcast.js",
@@ -2584,7 +2584,7 @@
     "kind": "visual",
     "caption": "In row-major order, (5, 18) is FP16 element 338. XOR of 5 and 2 gives 7, so the new offset is 5 x 64 + 7 x 8 + 2 = 378 elements.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "web/visuals/c06-compose.js"
     },
     "web": "web/visuals/c06-compose.js",
@@ -2599,7 +2599,7 @@
     "kind": "visual",
     "caption": "Padding each FP16 row by eight values puts the eight reads in separate bank groups. A 227 KiB budget fits six 36 KiB stages.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "web/visuals/c06-stage-budget.js"
     },
     "web": "web/visuals/c06-stage-budget.js",
@@ -2614,7 +2614,7 @@
     "kind": "visual",
     "caption": "With a buffer at byte 128, TMA writes chunk 0 of row 9 at byte 1,312. A reader applying the swizzle to the relative offset reads chunk 3 at byte 1,296.",
     "source": {
-      "file": "chapters/ch06.tex",
+      "file": "chapters/ch06.md",
       "generator": "web/visuals/c06-tma-base.js"
     },
     "web": "web/visuals/c06-tma-base.js",
@@ -2629,7 +2629,7 @@
     "kind": "visual",
     "caption": "At fixed k in row-major GEMM, advancing the output column lets adjacent lanes read consecutive B values and share one A value.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-axis.js"
     },
     "web": "web/visuals/c07-axis.js",
@@ -2644,7 +2644,7 @@
     "kind": "visual",
     "caption": "In a 32 by 32 output tile, one A value feeds an entire row and one B value feeds an entire column. At K = 4096 this averages 256 input loads per output.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-cta-broadcast.js"
     },
     "web": "web/visuals/c07-cta-broadcast.js",
@@ -2659,7 +2659,7 @@
     "kind": "visual",
     "caption": "With nine K tiles, the first nine CTAs touch 90 distinct input tiles in row-major order. Grouping three output rows reduces that count to 54.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-cta-reuse.js"
     },
     "web": "web/visuals/c07-cta-reuse.js",
@@ -2674,7 +2674,7 @@
     "kind": "visual",
     "caption": "For the m16n8k16 C fragment, row 10 belongs to lane group 2 and column 5 selects lane 2 in that group. Lane 10 owns the result in its fourth register.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-fragment.js"
     },
     "web": "web/visuals/c07-fragment.js",
@@ -2689,7 +2689,7 @@
     "kind": "visual",
     "caption": "For a single K position, eight values from A and eight from B feed 64 multiply-adds. Accumulator (3, 2) uses A[3] and B[2].",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-register-tile.js"
     },
     "web": "web/visuals/c07-register-tile.js",
@@ -2704,7 +2704,7 @@
     "kind": "visual",
     "caption": "One 128 by 128 output tile contains four 64 by 64 warp tiles. Within a warp each of the 32 lanes updates four subtiles of 8 by 4 outputs each.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-tiling.js"
     },
     "web": "web/visuals/c07-tiling.js",
@@ -2719,7 +2719,7 @@
     "kind": "visual",
     "caption": "A row stride of 1001 FP32 elements shifts each row start by 4 bytes modulo 16. Only rows 0 and 4 in this view support an aligned first vector.",
     "source": {
-      "file": "chapters/ch07.tex",
+      "file": "chapters/ch07.md",
       "generator": "web/visuals/c07-vector-alignment.js"
     },
     "web": "web/visuals/c07-vector-alignment.js",
@@ -2734,7 +2734,7 @@
     "kind": "visual",
     "caption": "The producer has arrived and A has supplied 8 KiB. The remaining 8 KiB from B still holds phase zero open. Both counts must reach zero.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/visuals/c08-barrier.js"
     },
     "web": "web/visuals/c08-barrier.js",
@@ -2749,7 +2749,7 @@
     "kind": "visual",
     "caption": "In a 4 by 2 cluster, five CTAs share a row or column with CTA 2, including itself. With two groups each, one of ten arrivals is still pending.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/visuals/c08-cluster-release.js"
     },
     "web": "web/visuals/c08-cluster-release.js",
@@ -2764,7 +2764,7 @@
     "kind": "visual",
     "caption": "Four 48 KiB stages, a 32 KiB epilogue and 64 bytes of barriers leave 3008 bytes free. The timing model needs a fifth stage to hide latency.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/visuals/c08-stage-budget.js"
     },
     "web": "web/visuals/c08-stage-budget.js",
@@ -2779,7 +2779,7 @@
     "kind": "visual",
     "caption": "At K = 4100 the padded BF16 pitch is 8208 bytes. Each row of the last TMA box holds four data values and 60 zeros, including the padding positions.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/visuals/c08-tma-tail.js"
     },
     "web": "web/visuals/c08-tma-tail.js",
@@ -2794,7 +2794,7 @@
     "kind": "visual",
     "caption": "Tiles 0, 4 and 8 reuse stage 0. The consumer waits with alternating full-barrier parity and the producer uses the opposite empty-barrier parity.",
     "source": {
-      "file": "chapters/ch08.tex",
+      "file": "chapters/ch08.md",
       "generator": "web/visuals/c08-wrap.js"
     },
     "web": "web/visuals/c08-wrap.js",
@@ -2809,7 +2809,7 @@
     "kind": "visual",
     "caption": "Each of four K tiles needs one mma2tma release before its input stage can be reused. The TMEM accumulator remains live across all four tiles.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "web/visuals/c09-barrier-handoffs.js"
     },
     "web": "web/visuals/c09-barrier-handoffs.js",
@@ -2824,7 +2824,7 @@
     "kind": "visual",
     "caption": "The FP4 code 0111 represents 6. A stored scale of 80 and a tensor encoding scale of 64 stretch each FP4 unit by 1.25, reconstructing 7.5.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "web/visuals/c09-nvfp4-decode.js"
     },
     "web": "web/visuals/c09-nvfp4-decode.js",
@@ -2839,7 +2839,7 @@
     "kind": "visual",
     "caption": "For the same 256 × 256 output and K step of 64, sharing B reduces the total BF16 operand load from 96 to 64 KiB across the two CTAs.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "web/visuals/c09-pair-loads.js"
     },
     "web": "web/visuals/c09-pair-loads.js",
@@ -2854,7 +2854,7 @@
     "kind": "visual",
     "caption": "For TMEM row 70 and column 5, the offset is 0x00460005. Warp 2 receives the value in lane 6, slot 5 of its first eight-column load.",
     "source": {
-      "file": "chapters/ch09.tex",
+      "file": "chapters/ch09.md",
       "generator": "web/visuals/c09-tmem-address.js"
     },
     "web": "web/visuals/c09-tmem-address.js",
@@ -2869,7 +2869,7 @@
     "kind": "visual",
     "caption": "Dynamo captures a graph before AOTAutograd and Inductor run. Unsupported Python can split capture. An unmatched guard on a later call can trigger another compilation.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "web/visuals/c10-capture.js"
     },
     "web": "web/visuals/c10-capture.js",
@@ -2884,7 +2884,7 @@
     "kind": "visual",
     "caption": "The normalization path contributes [1, -1] and the residual path contributes [-1, 0]. Both x and r receive the combined gradient [0, -1].",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "web/visuals/c10-residual-gradient.js"
     },
     "web": "web/visuals/c10-residual-gradient.js",
@@ -2899,7 +2899,7 @@
     "kind": "visual",
     "caption": "Half-split RoPE pairs coordinates 0 and 2 of [3, -4, 4, 3]. A 90-degree rotation maps (3, 4) to (-4, 3) and preserves the length of 5.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "web/visuals/c10-rope-pairs.js"
     },
     "web": "web/visuals/c10-rope-pairs.js",
@@ -2914,7 +2914,7 @@
     "kind": "visual",
     "caption": "For Add + RMSNorm, two rereads of h and the write and read of n disappear. Returning the residual h still costs a write. Counts omit row statistics and the weight vector.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "web/visuals/c10-sweeps.js"
     },
     "web": "web/visuals/c10-sweeps.js",
@@ -2929,7 +2929,7 @@
     "kind": "visual",
     "caption": "With D = 5, program 1 owns H offsets 5 through 9. Without a store mask its three padded zeros also target offsets 10 through 12 in row 2.",
     "source": {
-      "file": "chapters/ch10.tex",
+      "file": "chapters/ch10.md",
       "generator": "web/visuals/c10-triton-mask.js"
     },
     "web": "web/visuals/c10-triton-mask.js",
@@ -2944,7 +2944,7 @@
     "kind": "visual",
     "caption": "For d = 128, BF16 probabilities reuse the right 64 columns of each 128-column FP32 score tile after the corresponding scores have been consumed.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-alias.js"
     },
     "web": "web/visuals/c11-alias.js",
@@ -2959,7 +2959,7 @@
     "kind": "visual",
     "caption": "With five queries and two keys, bottom-right alignment masks the first three rows completely. A guarded softmax returns zero on those rows.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-causal-edge.js"
     },
     "web": "web/visuals/c11-causal-edge.js",
@@ -2974,7 +2974,7 @@
     "kind": "visual",
     "caption": "At N = 8192 and d = 128, writing then reading each FP16 score and probability matrix moves 512 MiB per head. The single-pass Q, K, V and O baseline is 8 MiB.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-quadratic.js"
     },
     "web": "web/visuals/c11-quadratic.js",
@@ -2989,7 +2989,7 @@
     "kind": "visual",
     "caption": "Raising the maximum from 3 to 5 multiplies both old sums by exp(−2). The final weighted sum divided by the weight sum is about 0.49894.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-rescale.js"
     },
     "web": "web/visuals/c11-rescale.js",
@@ -3004,7 +3004,7 @@
     "kind": "visual",
     "caption": "A sink and a two-tile causal window keep 21 tiles. Each of the eight diagonal tiles needs a second mask, shown here with four tokens per tile.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-sparse-detail.js"
     },
     "web": "web/visuals/c11-sparse-detail.js",
@@ -3019,7 +3019,7 @@
     "kind": "visual",
     "caption": "Applying exp to base-2 log sums gives partition A only 5.88% of the weight instead of 12.77%. The merged output rises from 0.49894 to 0.58901.",
     "source": {
-      "file": "chapters/ch11.tex",
+      "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-split-kv.js"
     },
     "web": "web/visuals/c11-split-kv.js",
@@ -3034,7 +3034,7 @@
     "kind": "visual",
     "caption": "Within a K6 attention tile, softmax warps turn scores into weights. The second GEMM reads those weights directly from TMEM and multiplies them by V.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-attention.js"
     },
     "web": "web/visuals/c12-attention.js",
@@ -3049,7 +3049,7 @@
     "kind": "visual",
     "caption": "K2a epilogue writers store through the generic proxy and issue a proxy fence. After the writers rendezvous, warp 0 issues the TMA store.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-epilogue.js"
     },
     "web": "web/visuals/c12-epilogue.js",
@@ -3064,7 +3064,7 @@
     "kind": "visual",
     "caption": "Index 37 expands in colexicographic order to (5, 1). The stride (32, 1) maps that coordinate to word 161, or 644 bytes from the FP32 base.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-index.js"
     },
     "web": "web/visuals/c12-index.js",
@@ -3079,7 +3079,7 @@
     "kind": "visual",
     "caption": "Thread 32 of CTA 0 owns rows 4 through 7 and columns 0 through 3. Its value 4 is at row 5, column 0, or 81,920 bytes from the FP32 matrix base.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-k1-fragment.js"
     },
     "web": "web/visuals/c12-k1-fragment.js",
@@ -3094,7 +3094,7 @@
     "kind": "visual",
     "caption": "For row 2 and lane 13, the unrolled row contributes a constant 256 bytes. The lane adds 52 bytes at runtime, giving a 308-byte offset into the input.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-k7-address.js"
     },
     "web": "web/visuals/c12-k7-address.js",
@@ -3109,7 +3109,7 @@
     "kind": "visual",
     "caption": "Plain Python calls a JIT host wrapper. Its launch places the kernel on a CUDA stream. A device call to a JIT helper is inlined during compilation.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-launch.js"
     },
     "web": "web/visuals/c12-launch.js",
@@ -3124,7 +3124,7 @@
     "kind": "visual",
     "caption": "After the first 16,512 bytes, six A stages precede six B stages. Stage 0 begins at byte 16,512 for A and 114,816 for B.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-smem.js"
     },
     "web": "web/visuals/c12-smem.js",
@@ -3139,7 +3139,7 @@
     "kind": "visual",
     "caption": "An executor compiled for three elements skips the final two entries of a five-element row. A dynamic bound covers all five.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-static-length.js"
     },
     "web": "web/visuals/c12-static-length.js",
@@ -3154,7 +3154,7 @@
     "kind": "visual",
     "caption": "Submitting the CuTe launch on the active PyTorch stream orders the read after the write. Independent streams need an explicit dependency for the same guarantee.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-stream.js"
     },
     "web": "web/visuals/c12-stream.js",
@@ -3169,7 +3169,7 @@
     "kind": "visual",
     "caption": "Warp 3, lane 5 owns row 101 of a 128 by 32 slice. Its fourth value sits at column 3, giving column-major offset 101 + 128 x 3 = 485.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-tmem-owner.js"
     },
     "web": "web/visuals/c12-tmem-owner.js",
@@ -3184,7 +3184,7 @@
     "kind": "visual",
     "caption": "Warp 5 feeds SMEM, warp 4 issues MMA into TMEM and warps 0 through 3 drain the accumulator. Two accumulator stages allow different tiles to overlap.",
     "source": {
-      "file": "chapters/ch12.tex",
+      "file": "chapters/ch12.md",
       "generator": "web/visuals/c12-warp-roles.js"
     },
     "web": "web/visuals/c12-warp-roles.js",
@@ -3199,7 +3199,7 @@
     "kind": "visual",
     "caption": "At K = 4000, the last step uses 32 columns of A and 32 rows of B. Zero padding supplies the other 32 positions on each side of the product.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-cutile-k-tail.js"
     },
     "web": "web/visuals/c13-cutile-k-tail.js",
@@ -3214,7 +3214,7 @@
     "kind": "visual",
     "caption": "In the chapter dumps, Triton K3 uses cp.async while Triton K4 uses TMA. Static opcode counts describe the compiled examples and do not measure runtime.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-dumps.js"
     },
     "web": "web/visuals/c13-dumps.js",
@@ -3229,7 +3229,7 @@
     "kind": "visual",
     "caption": "For a 256 by 256 BF16 output tile and K chunks of 32, each A and B pair uses 32 KiB. Five stages reserve 160 KiB before barriers and alignment.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-helion-smem.js"
     },
     "web": "web/visuals/c13-helion-smem.js",
@@ -3244,7 +3244,7 @@
     "kind": "visual",
     "caption": "For K2 at M = D = 4096 on B300, Triton saves 10.328 microseconds per call over Torch add plus RMSNorm. An assumed 500 ms setup cost pays off after 48,413 calls.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-jit-crossover.js"
     },
     "web": "web/visuals/c13-jit-crossover.js",
@@ -3259,7 +3259,7 @@
     "kind": "visual",
     "caption": "Compile the CUDA C++ program and keep the kernel handle. Subsequent launches supply the stream, geometry and arguments again.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-launch.js"
     },
     "web": "web/visuals/c13-launch.js",
@@ -3274,7 +3274,7 @@
     "kind": "visual",
     "caption": "Six valid values have squared sum 91. Dividing by the padded width of eight inflates the first output from 0.2568 to 0.2965 with unit weights and zero epsilon.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-rms-padding.js"
     },
     "web": "web/visuals/c13-rms-padding.js",
@@ -3289,7 +3289,7 @@
     "kind": "visual",
     "caption": "A CuTe thread selects individual columns of row 2. Triton names a vector of column indices while cuTile loads the row as a single tile in this example.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-row.js"
     },
     "web": "web/visuals/c13-row.js",
@@ -3304,7 +3304,7 @@
     "kind": "visual",
     "caption": "In the cuTile example, Tile IR reaches a cubin via tileiras. Other paths can expose PTX along the way. The useful dump depends on the tool.",
     "source": {
-      "file": "chapters/ch13.tex",
+      "file": "chapters/ch13.md",
       "generator": "web/visuals/c13-stack.js"
     },
     "web": "web/visuals/c13-stack.js",
@@ -3319,7 +3319,7 @@
     "kind": "visual",
     "caption": "Four draft tokens at 80 percent conditional acceptance yield 3.36 emitted tokens on average. The target supplies one token even if the first proposal fails.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-draft-prefix.js"
     },
     "web": "web/visuals/c14-draft-prefix.js",
@@ -3334,7 +3334,7 @@
     "kind": "visual",
     "caption": "Four 12 ms transfers start as their gradients become available. They overlap 30 ms of backward compute, leaving an 18 ms tail and a total of 58 ms.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-fifo-tail.js"
     },
     "web": "web/visuals/c14-fifo-tail.js",
@@ -3349,7 +3349,7 @@
     "kind": "visual",
     "caption": "With eight KV heads and 8,192 tokens per request, an 80-layer model needs 2.5 GiB per BF16 cache. A 200 GiB budget fits 80 BF16 or 160 FP8 caches.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-kv-heads.js"
     },
     "web": "web/visuals/c14-kv-heads.js",
@@ -3364,7 +3364,7 @@
     "kind": "visual",
     "caption": "Both ranks must issue matching collectives in order on the communicator. If one skips the all-reduce, its next operation no longer matches the peer.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-order.js"
     },
     "web": "web/visuals/c14-order.js",
@@ -3379,7 +3379,7 @@
     "kind": "visual",
     "caption": "Chunk 0 accumulates 1 + 10 + 100 + 1000 at GPU 3 in three hops. The next three hops copy the completed sum without adding again.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-ring.js"
     },
     "web": "web/visuals/c14-ring.js",
@@ -3394,7 +3394,7 @@
     "kind": "visual",
     "caption": "At eight ranks, ZeRO-2 shards gradients and optimizer state while retaining full weights. Its persistent model state averages 3.75 bytes per parameter per rank.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-sharding.js"
     },
     "web": "web/visuals/c14-sharding.js",
@@ -3409,7 +3409,7 @@
     "kind": "visual",
     "caption": "Each rank applies its own column block of A and a local activation, then its matching row block of B. The two partial outputs must be added.",
     "source": {
-      "file": "chapters/ch14.tex",
+      "file": "chapters/ch14.md",
       "generator": "web/visuals/c14-tp.js"
     },
     "web": "web/visuals/c14-tp.js",
@@ -3424,7 +3424,7 @@
     "kind": "visual",
     "caption": "MMA2 reads 96 FP4 values from bytes 96 through 143. The first 32 bytes lie in buffer 0 and the remaining 16 bytes lie in buffer 1.",
     "source": {
-      "file": "chapters/ch15.tex",
+      "file": "chapters/ch15.md",
       "generator": "web/visuals/c15-fp4-window.js"
     },
     "web": "web/visuals/c15-fp4-window.js",
@@ -3439,7 +3439,7 @@
     "kind": "visual",
     "caption": "FC1 produces two I-wide vectors per row. SwiGLU applies SiLU to the gate and multiplies matching elements of the other half, leaving I values for FC2.",
     "source": {
-      "file": "chapters/ch15.tex",
+      "file": "chapters/ch15.md",
       "generator": "web/visuals/c15-gate.js"
     },
     "web": "web/visuals/c15-gate.js",
@@ -3454,7 +3454,7 @@
     "kind": "visual",
     "caption": "For one expert with 129 assignments, a tile height of 128 rounds up to 256 slots. Just one real assignment occupies the second tile.",
     "source": {
-      "file": "chapters/ch15.tex",
+      "file": "chapters/ch15.md",
       "generator": "web/visuals/c15-padding.js"
     },
     "web": "web/visuals/c15-padding.js",
@@ -3469,7 +3469,7 @@
     "kind": "visual",
     "caption": "Group 0 wins with a top-two score of 1.0586. Experts 2 and 3 split the weight of 2.5 according to their raw affinities, yielding 1.6486 and 0.8514.",
     "source": {
-      "file": "chapters/ch15.tex",
+      "file": "chapters/ch15.md",
       "generator": "web/visuals/c15-routing-bias.js"
     },
     "web": "web/visuals/c15-routing-bias.js",
@@ -3484,7 +3484,7 @@
     "kind": "visual",
     "caption": "After CTA 0 and 146 followers arrive, bit 31 still holds the initial phase. The last follower adds one, flipping the phase and clearing the low 31 bits.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "web/visuals/c16-barrier-word.js"
     },
     "web": "web/visuals/c16-barrier-word.js",
@@ -3499,7 +3499,7 @@
     "kind": "visual",
     "caption": "The 128 system threads at 64 registers and 512 consumer threads at 104 registers use 61,440 of the 65,536 registers on one B300 SM.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "web/visuals/c16-register-split.js"
     },
     "web": "web/visuals/c16-register-split.js",
@@ -3514,7 +3514,7 @@
     "kind": "visual",
     "caption": "For 160 whole tiles on 148 SMs at one tile per SM per wave, the second wave uses 12 slots and leaves 136 idle. The two-wave utilization bound is 54.05 percent.",
     "source": {
-      "file": "chapters/ch16.tex",
+      "file": "chapters/ch16.md",
       "generator": "web/visuals/c16-wave.js"
     },
     "web": "web/visuals/c16-wave.js",
@@ -3529,7 +3529,7 @@
     "kind": "visual",
     "caption": "Swapping the low register and lane bits moves element 1 from register 1 in lane 0 to register 0 in lane 1. The warp stays the same.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "web/visuals/c17-bit-ownership.js"
     },
     "web": "web/visuals/c17-bit-ownership.js",
@@ -3544,7 +3544,7 @@
     "kind": "visual",
     "caption": "In this toy schedule, A is live through step 3 and B starts at step 4. Matching 16 KiB regions can overlap in space because the tile lifetimes do not overlap in time.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "web/visuals/c17-lifetime.js"
     },
     "web": "web/visuals/c17-lifetime.js",
@@ -3559,7 +3559,7 @@
     "kind": "visual",
     "caption": "A store back to the shared scale changes every subsequent read. Moving the load outside the loop would incorrectly repeat the first result of 3.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "web/visuals/c17-loop-alias.js"
     },
     "web": "web/visuals/c17-loop-alias.js",
@@ -3574,7 +3574,7 @@
     "kind": "visual",
     "caption": "A producer tagged with scoreboard 2 is matched by bit 2 of a consumer wait mask. With just that dependency the six-bit mask is 000100.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "web/visuals/c17-scoreboard.js"
     },
     "web": "web/visuals/c17-scoreboard.js",
@@ -3589,7 +3589,7 @@
     "kind": "visual",
     "caption": "The load produces the four values 1, 2, 3 and 4. Multiplication creates a new value with doubled elements. Addition then yields 3, 5, 7 and 9.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "web/visuals/c17-ttir-values.js"
     },
     "web": "web/visuals/c17-ttir-values.js",
@@ -3604,7 +3604,7 @@
     "kind": "visual",
     "caption": "For the chapter’s contiguous BF16 model, divisibility by eight elements allows a 16-byte vector. Alignment alone does not guarantee the final instruction.",
     "source": {
-      "file": "chapters/ch17.tex",
+      "file": "chapters/ch17.md",
       "generator": "web/visuals/c17-width.js"
     },
     "web": "web/visuals/c17-width.js",

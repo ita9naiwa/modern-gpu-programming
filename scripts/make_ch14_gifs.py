@@ -113,10 +113,10 @@ def k2_fusion():
 
     # Frame 0: Unfused PyTorch eager round-trips
     p = Panel(T, ["Unfused PyTorch eager launches separate ops (x + r, pow(2).mean, rsqrt, h * rstd * w),",
-                  "writing and re-reading intermediates across HBM: 215.08 µs median on B300."])
+                  "so several kernels need to read the residual."])
     ops = [("x + r → h", 22), ("h² → mean", 174), ("rsqrt", 326), ("h · rstd · w", 464)]
     p.rect(18, 198, 604, 54, fill=CELL, outline=MUTED, width=1.2)
-    p.text(320, 225, "Global Memory (HBM3e) — repeated intermediate round-trips", 14, bold=True, anchor="mm")
+    p.text(320, 225, "Each step writes results for the next kernel to read.", 14, bold=True, anchor="mm")
     for name, x0 in ops:
         w = 132 if x0 < 450 else 154
         p.box(x0, 82, w, 46, name, fill=tint(ROSE, 0.16), outline=ROSE, bold=True)
@@ -127,8 +127,8 @@ def k2_fusion():
     fr.append((p, 2600))
 
     # Frame 1: Single-pass HBM fusion (8 B/element)
-    p = Panel(T, ["Fused kernel (Triton / CuTe Python / cuTile): read x, r once (4 B/elem), keep intermediates",
-                  "on chip (registers / SMEM), write h, y once (4 B/elem) = 8 B/element (128.02 MiB/call)."])
+    p = Panel(T, ["A fused kernel reads x and r once, then keeps the partial sums on chip.",
+                  "It writes h for the next residual and y for the next layer."])
     p.box(16, 86, 132, 48, "HBM read x (2 B)", fill=tint(BLUE, 0.18), outline=BLUE, bold=True)
     p.box(16, 166, 132, 48, "HBM read r (2 B)", fill=tint(BLUE, 0.18), outline=BLUE, bold=True)
     p.rect(186, 80, 268, 140, fill=tint(GREEN, 0.14), outline=GREEN, width=1.6)
@@ -142,21 +142,21 @@ def k2_fusion():
     p.arrow(148, 190, 184, 172, BLUE, 1.6)
     p.arrow(454, 128, 490, 110, GREEN, 1.6)
     p.arrow(454, 172, 490, 190, GREEN, 1.6)
-    p.text(320, 258, "Total HBM traffic: 8 B/element (134,242,304 B = 128.02 MiB per call)", 14, bold=True, anchor="mm")
+    p.text(320, 258, "Two BF16 reads and two writes per element give 128 MiB per call.", 14, bold=True, anchor="mm")
     fr.append((p, 2800))
 
     # Frame 2 & 3: Measured B300 K2 latency bars across tools (max 3 accent hues: ROSE, BLUE, GREEN)
     bars = [
         ("PyTorch eager (unfused)", 215.077, "215.08 µs (1.00×)", ROSE),
         ("cuTile (@ct.kernel, TMA)", 70.603, "70.60 µs (3.05×)", BLUE),
-        ("CuTe Python (@cute.kernel)", 51.164, "51.16 µs (4.20× · vec 27.44 µs)", BLUE),
+        ("CuTe Python (@cute.kernel)", 51.164, "51.16 µs (4.20× · vec 27.56 µs)", BLUE),
         ("Triton (@triton.jit)", 23.749, "23.75 µs (9.06× · 5,652 GB/s)", GREEN),
     ]
     for show_all, cap in (
-        (False, ["Flagship pair on B300: fusing Add + RMSNorm cuts latency from 215.08 µs (eager)",
+        (False, ["Fusing Add + RMSNorm cuts median time from 215.08 µs in eager PyTorch",
                  "to 23.75 µs in Triton (9.06×) and 70.60 µs in cuTile (3.05×)."]),
-        (True, ["Measured B300 medians at M = D = 4096 BF16 (logs: raw/k2_rmsnorm_*.log,",
-                "labs/ch14_cute_twins_b300.log). Every fused kernel beats unfused eager by 3×–9×."]),
+        (True, ["The bars show median time on B300 for 4,096 rows of 4,096 BF16 values.",
+                "The vectorized CuTe timing comes from the separate Chapter 10 run."]),
     ):
         p = Panel(T, cap)
         rows_to_draw = [bars[0], bars[1], bars[3]] if not show_all else bars

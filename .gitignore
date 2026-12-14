@@ -23,3 +23,6 @@ slurm-*.out
 *.nsys-rep
 *.ncu-rep
 !labs/**/*.log
+
+# optional local build tools
+.local/

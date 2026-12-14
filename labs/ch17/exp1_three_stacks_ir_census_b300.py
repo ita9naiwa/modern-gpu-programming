@@ -313,6 +313,8 @@ def run_gpu_experiments(ncu_only: str | None = None) -> None:
     # Run Triton RMSNorm & dump IR
     cc_tri = triton_add_rmsnorm[(M,)](x, r, w, y_tri, h_tri, s_tri, D, eps, BLOCK=4096, num_warps=4)
     torch.cuda.synchronize()
+    check(torch.equal(h_tri, h_ref), "tri: incorrect BF16 residual")
+    torch.testing.assert_close(s_tri, rstd_ref, rtol=2e-6, atol=1e-7)
     err_tri = (y_tri.float() - y_ref.float()).abs().max().item()
     check(err_tri < 7e-2, f"Triton RMSNorm max_abs_err={err_tri}")
     tri_dir = DUMP_ROOT / "triton_rmsnorm"
@@ -338,6 +340,8 @@ def run_gpu_experiments(ncu_only: str | None = None) -> None:
         cc_cute, xp, rp, wp, yp, hp, sp, y_c, h_c, s_c, st = make_cute_rmsnorm_runner(copy_bits, f"cute_rmsnorm_{copy_bits}b")
         cc_cute(xp, rp, wp, yp, hp, sp, Int32(M), Float32(eps), st)
         torch.cuda.synchronize()
+        check(torch.equal(h_c, h_ref), "c: incorrect BF16 residual")
+        torch.testing.assert_close(s_c, rstd_ref, rtol=2e-6, atol=1e-7)
         err_c = (y_c.float() - y_ref.float()).abs().max().item()
         check(err_c < 7e-2, f"CuTe {copy_bits}b RMSNorm max_abs_err={err_c}")
         med_c, mn_c, mx_c = bench_cuda_us(lambda: cc_cute(xp, rp, wp, yp, hp, sp, Int32(M), Float32(eps), st))
@@ -428,6 +432,8 @@ def run_gpu_experiments(ncu_only: str | None = None) -> None:
         s_ct = torch.empty((M,), device=device, dtype=torch.float32)
         ct.launch(torch.cuda.current_stream(), (M, 1, 1), kern_ct, (x, r, w, y_ct, h_ct, s_ct, D, eps, 4096))
         torch.cuda.synchronize()
+        check(torch.equal(h_ct, h_ref), "ct: incorrect BF16 residual")
+        torch.testing.assert_close(s_ct, rstd_ref, rtol=2e-6, atol=1e-7)
         err_ct = (y_ct.float() - y_ref.float()).abs().max().item()
         check(err_ct < 7e-2, f"cuTile occ={occ} max_err={err_ct}")
         med_ct, mn_ct, mx_ct = bench_cuda_us(
@@ -684,7 +690,6 @@ def main() -> None:
     print(f"python: {sys.executable}")
     if not torch.cuda.is_available():
         print("No GPU detected on host — skipping B300 hardware execution cleanly.")
-        print("ALL CHECKS PASSED")
         return
     run_gpu_experiments(ncu_only=args.ncu_only)
     print("ALL CHECKS PASSED")

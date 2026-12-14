@@ -243,12 +243,12 @@ FEATURE_TARGETS = {
     "basic_mma": ("sm_100a", "sm_100f", "sm_103a", "sm_103f"),
     "int8_mma": ("sm_100a",),
     "mxf4_k96": ("sm_103a",),
-    "ld_red": ("sm_103f",),
+    "ld_red": ("sm_103a", "sm_103f"),
 }
 GPU_CC = {"B200": (10, 0), "B300": (10, 3)}
 
 
-def plan_images(features: list, gpus=("B200", "B300"), order=("sm_100a", "sm_100f", "sm_103a", "sm_103f")) -> dict:
+def plan_images(features: list, gpus=("B200", "B300"), order=("sm_100a", "sm_100f", "sm_103f", "sm_103a")) -> dict:
     """For each (feature, GPU) pair, the first target that runs on that GPU and supports the feature. None if there is no such target."""
     plan = {}
     for f in features:

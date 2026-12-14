@@ -19,7 +19,7 @@ import triton
 import triton.language as tl
 from triton.tools.tensor_descriptor import TensorDescriptor
 
-CUTLASS_UPSTREAM = "/mnt/home/hyunsungl/.agents/skills/gpu-kernel-knowledge/upstream/cutlass"
+CUTLASS_UPSTREAM = os.environ.get("CUTLASS_DIR") or os.environ.get("CUTLASS", "")
 CUTE_DENSE_CLC_DIR = os.path.join(
     CUTLASS_UPSTREAM, "examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm"
 )

@@ -219,7 +219,6 @@ def main() -> None:
         paths = {}
     if not torch.cuda.is_available():
         print("No GPU detected on host — skipping B300 cubin execution cleanly.")
-        print("ALL CHECKS PASSED")
         return
     run_b300_cubin_launch(paths)
     print("ALL CHECKS PASSED")

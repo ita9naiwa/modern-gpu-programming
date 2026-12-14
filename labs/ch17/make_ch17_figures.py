@@ -4,7 +4,7 @@
 All numbers are verified against kept B300 logs in `labs/ch17/logs/`:
   - exp1_three_stacks.log  (ptxas 13.4.92, tileiras 13.4.92, CuTe DSL REG=39 / 1,190.5 TFLOP/s vs Triton REG=170 / 1,133.8 TFLOP/s)
   - exp2_convert_layout_tiers.log (Tiers 0..3: 234.22, 234.33, 423.66, 1021.07 us)
-  - exp5_spills_scoreboards.log   (.maxnreg {255,128,80,64,48,32,24} latency/occupancy/spills + 128-bit SM103 SASS word1[63:41])
+  - exp5_spills_scoreboards.log   (.maxnreg {255,128,80,64,48,32,24} latency/occupancy/spills + 128-bit SM103 SASS word1[61:41])
 """
 from __future__ import annotations
 
@@ -305,7 +305,7 @@ def make_fig03() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Figure 4: 128-Bit SM103 SASS Control Word (word1[63:41]) & Scoreboard Trace
+# Figure 4: SM103 SASS scheduling fields (word1[61:41]) & Scoreboard Trace
 # ---------------------------------------------------------------------------
 def make_fig04() -> None:
     fig, ax = plt.subplots(figsize=(10.8, 4.5))
@@ -313,11 +313,11 @@ def make_fig04() -> None:
     ax.set_ylim(0, 52)
     ax.axis("off")
 
-    ax.text(50, 49.5, "128-Bit SM103 SASS Control Word (word1[63:41]) & Measured Scoreboard Trace",
+    ax.text(50, 49.5, "SM103 SASS scheduling fields (word1[61:41]) & Dependency Barriers",
             ha="center", va="center", fontsize=11.0, fontweight="bold", color=INK)
 
     fields = [
-        (2.0,  7.0,  "63:62\nRsv", PALE, SLATE),
+        (2.0,  7.0,  "63:62\n—", PALE, SLATE),
         (9.0,  14.0, "61:58\nreuse[3:0]\n(src0..3)", BLUE_PALE, BLUE),
         (23.0, 17.5, "57:52\nwatdb[5:0]\n(wait SB0..5)", AMBER_PALE, AMBER),
         (40.5, 12.0, "51:49\nreadb[2:0]\n(rd SB)", GREEN_PALE, GREEN),
@@ -330,20 +330,20 @@ def make_fig04() -> None:
         ax.add_patch(Rectangle((x, 35.5), w, 10.5, facecolor=fc, edgecolor=INK, lw=1.1))
         ax.text(x + w / 2, 40.75, lbl, ha="center", va="center", fontsize=7.9, fontweight="bold", color=INK)
 
-    ax.text(50, 31.6, "Measured Producer → Consumer Scoreboard Trace (Exp 5: gemm_mr255.cubin)",
+    ax.text(50, 31.6, "Selected instructions (Exp 5: gemm_mr255.cubin)",
             ha="center", va="center", fontsize=9.6, fontweight="bold", color=INK)
 
     trace = [
         ("0x0010", "S2R R0, SR_TID.X",                        "0x000e6e0000002100", "stall=7  !yield=1 wrt=SB1 wait=-"),
-        ("0x0050", "ISETP.GE.U32.AND P1, PT, R0, 0x20, PT",   "0x002fda0003f26070", "stall=13 !yield=0 wrt=-   wait=SB1 (stalls on 0x0010)"),
+        ("0x0050", "ISETP.GE.U32.AND P1, PT, R0, 0x20, PT",   "0x002fda0003f26070", "stall=13 !yield=0 wrt=-   wait=SB1 (from 0x0010)"),
         ("0x0210", "S2R R11, SR_CTAID.X",                     "0x000ea20000002500", "stall=1  !yield=1 wrt=SB2 wait=-"),
-        ("0x0bf0", "LDGSTS.E.BYPASS.128 [R9+0x18000], ...",   "0x004fe20009981812", "stall=1  !yield=1 wrt=-   wait=SB2 (stalls on 0x0210)"),
+        ("0x0320", "IABS R8, R11",   "0x004fe20000000000", "stall=1  !yield=1 wrt=-   wait=SB2 (from 0x0210)"),
         ("0x1150", "UTCHMMA gdesc[UR6], gdesc[UR4], tmem[UR9]","0x0203e2000f800009", "stall=1  !yield=1 rd=SB1  wait=SB5"),
     ]
     for idx, (pc, inst, w1, dec) in enumerate(trace):
         y = 24.2 - idx * 5.6
-        fc = AMBER_PALE if "stalls on" in dec else PALE
-        ec = AMBER if "stalls on" in dec else MID
+        fc = AMBER_PALE if "from" in dec else PALE
+        ec = AMBER if "from" in dec else MID
         ax.add_patch(Rectangle((2.0, y), 96.0, 4.6, facecolor=fc, edgecolor=ec, lw=0.8))
         ax.text(2.8,  y + 2.3, pc,   va="center", fontsize=7.4, fontweight="bold", family="monospace", color=INK)
         ax.text(8.6,  y + 2.3, inst, va="center", fontsize=7.2, family="monospace", color=INK)

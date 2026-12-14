@@ -1,0 +1,48 @@
+One node, four B300 SXM6 PC devices (SM 10.3), one process per device.
+2026-12-14 UTC. PyTorch 2.13.0+cu130, CUDA 13.4, NCCL 2.29.7, NVSHMEM 3.4.5, CuTe DSL 4.9.0.
+NCCL_IB_DISABLE=1 NCCL_SOCKET_IFNAME=lo NVSHMEM_BOOTSTRAP=UID NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME=lo
+Selected final checks from stdout. Timing lines and runtime diagnostics omitted.
+
+ch12_ddp_fsdp_b300_ddp
+[rank 0/4] DDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 1.123e-06 -> PASS
+[rank 1/4] DDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 1.123e-06 -> PASS
+[rank 2/4] DDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 1.123e-06 -> PASS
+[rank 3/4] DDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 1.123e-06 -> PASS
+
+ch12_ddp_fsdp_b300_fsdp
+[rank 0/4] FSDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 2.445e-07 -> PASS
+[rank 1/4] FSDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 2.445e-07 -> PASS
+[rank 2/4] FSDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 2.445e-07 -> PASS
+[rank 3/4] FSDP 5 steps, global batch 64, H=1024, layers=4, fp32: max|param - single-GPU reference| = 2.445e-07 -> PASS
+
+ch12_ddp_fsdp_b300_allreduce
+result check (every element == N(N+1)/2): PASS
+
+ch12_desync_b300_fixed
+PASS: all ranks finished
+
+ch12_symm_mem_and_graph_cute_b300
+B=8, H=4096 (@cute.kernel RMSNorm + BF16 MM + dist.all_reduce): max|diff|=0.0e+00 -> PASS
+B=8, H=4096 (@cute.kernel RMSNorm + BF16 MM + dist.all_reduce): max|diff|=0.0e+00 -> PASS
+B=8, H=4096 (@cute.kernel RMSNorm + BF16 MM + dist.all_reduce): max|diff|=0.0e+00 -> PASS
+B=8, H=4096 (@cute.kernel RMSNorm + BF16 MM + dist.all_reduce): max|diff|=0.0e+00 -> PASS
+rank 0/4: all_reduce fp32 256 MiB max|err|=0.0e+00; coalesced group(2 collectives) max|err|=0.0e+00 -> PASS
+rank 0/4: received from rank 3, max|err|=0.000e+00 -> PASS
+rank 1/4: all_reduce fp32 256 MiB max|err|=0.0e+00; coalesced group(2 collectives) max|err|=0.0e+00 -> PASS
+rank 1/4: received from rank 0, max|err|=0.000e+00 -> PASS
+rank 2/4: all_reduce fp32 256 MiB max|err|=0.0e+00; coalesced group(2 collectives) max|err|=0.0e+00 -> PASS
+rank 2/4: received from rank 1, max|err|=0.000e+00 -> PASS
+rank 3/4: all_reduce fp32 256 MiB max|err|=0.0e+00; coalesced group(2 collectives) max|err|=0.0e+00 -> PASS
+rank 3/4: received from rank 2, max|err|=0.000e+00 -> PASS
+
+ch12_nccl_allreduce_b300
+rank 0/4 gpu 0: allreduce fp32 256 MiB max|err|=0.0e+00; group(2 collectives) max|err|=0.0e+00; graph-captured kernel+allreduce bf16 max|err|=0.0e+00 -> PASS
+rank 1/4 gpu 1: allreduce fp32 256 MiB max|err|=0.0e+00; group(2 collectives) max|err|=0.0e+00; graph-captured kernel+allreduce bf16 max|err|=0.0e+00 -> PASS
+rank 2/4 gpu 2: allreduce fp32 256 MiB max|err|=0.0e+00; group(2 collectives) max|err|=0.0e+00; graph-captured kernel+allreduce bf16 max|err|=0.0e+00 -> PASS
+rank 3/4 gpu 3: allreduce fp32 256 MiB max|err|=0.0e+00; group(2 collectives) max|err|=0.0e+00; graph-captured kernel+allreduce bf16 max|err|=0.0e+00 -> PASS
+
+ch12_nvshmem_ring_b300
+PE 0/4 gpu 0: received from PE 3, max|err| = 0.000e+00 -> PASS
+PE 1/4 gpu 1: received from PE 0, max|err| = 0.000e+00 -> PASS
+PE 2/4 gpu 2: received from PE 1, max|err| = 0.000e+00 -> PASS
+PE 3/4 gpu 3: received from PE 2, max|err| = 0.000e+00 -> PASS

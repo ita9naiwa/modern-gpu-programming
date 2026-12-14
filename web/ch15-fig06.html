@@ -493,7 +493,7 @@
 
     var fitsB300 = sel.stackGiB <= B300_HBM_GIB;
     $("c15-v-cap").textContent = sel.eAct.toFixed(1) + " / " + params.E + " · " + sel.stackGiB.toFixed(2) + " GiB";
-    $("c15-s-cap").textContent = sel.totalParamsB.toFixed(2) + "B MoE params (" + (fitsB300 ? ("free KV: " + (B300_HBM_GIB - sel.stackGiB).toFixed(2) + " GiB") : "EXCEEDS 1× B300 268.6 GiB!") + ")";
+    $("c15-s-cap").textContent = sel.totalParamsB.toFixed(2) + "B MoE params (" + (fitsB300 ? ("after expert weights: " + (B300_HBM_GIB - sel.stackGiB).toFixed(2) + " GiB") : "EXCEEDS 1× B300 268.6 GiB!") + ")";
 
     $("c15-v-tok").textContent = sel.R.toLocaleString("en-US") + " / " + sel.mPostPad.toLocaleString("en-US") + " / " + sel.mAlloc.toLocaleString("en-US");
     $("c15-s-tok").textContent = "Sentinel (R): +" + sel.padExtra.toLocaleString("en-US") + " (" + sel.padPct.toFixed(1) + "% pad)" + (sel.int32Overflow ? " · cutlass.Int64 req!" : " · Int32 ok");

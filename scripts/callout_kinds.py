@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
 """callout_kinds.py -- write html/callout-kinds.json: the colour kind (info, tip, warn, danger, deep) the native
 edition gives each callout, keyed by "chNN|normalised title" and by the bare normalised title (most common kind).
-The LaTeX \\begin{callout}{Title} has no kind argument; scripts/pandoc_filter.lua looks the kind up here
+Markdown callouts use a title. scripts/pandoc_filter.lua looks the kind up here
 and falls back to title keywords.  Usage: python3 scripts/callout_kinds.py [SRC_DIR]"""
 import collections, glob, json, re, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT.parent / "gpu-programming-bible-en"
 norm = lambda t: re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
-book_txt = re.sub(r"(?m)^\s*%.*$", "", (ROOT / "book.tex").read_text(encoding="utf-8"))
 sem_to_new = {}
-for idx, rel in enumerate(re.findall(r"^\s*\\input\{(chapters/[^}]+)\}", book_txt, re.M), 1):
-    p = ROOT / (rel if rel.endswith(".tex") else rel + ".tex")
-    if p.is_file():
-        m_sem = re.search(r"\\chapter(?:\[[^\]]*\])?\{.*?\}\s*\\label\{(ch\d\d)\}", p.read_text(encoding="utf-8")[:4096], re.S)
-        sem_to_new[m_sem.group(1) if m_sem else p.stem] = "ch%02d" % idx
+for p in sorted((ROOT / "chapters").glob("ch??.md")):
+    m = re.search(r"\{#(ch\d\d)\}", p.read_text(encoding="utf-8").splitlines()[0])
+    sem_to_new[m.group(1) if m else p.stem] = p.stem
 per, bare = {}, collections.defaultdict(collections.Counter)
 for f in sorted(glob.glob(str(SRC / "chapters" / "ch*.html"))) + [str(SRC / n) for n in ("cheatsheet.html", "exercises.html")]:
     raw_ch = Path(f).name[:4]

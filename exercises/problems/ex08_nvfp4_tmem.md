@@ -226,7 +226,7 @@ The inference service runs B200 (compute capability 10.0) and B300 (compute capa
 - Kernel A: a BF16 GEMM using only basic `tcgen05.mma`, which compiles for all four targets.
 - Kernel B: an INT8 GEMM using `.kind::i8`, which works only with `sm_100a`.
 - Kernel C: an NVFP4 GEMM with `K = 96`, which works only with `sm_103a`.
-- Kernel D: an epilogue that finds `amax` with `tcgen05.ld.red`, which works only with `sm_103f`.
+- Kernel D: an epilogue that finds `amax` with `tcgen05.ld.red`, supported on `sm_103a` and `sm_103f` among these targets.
 
 An `a` (architecture-specific) cubin (compiled GPU binary) runs only on the exact same compute capability (cc). An `f` (family) cubin runs on the same architecture family at the same cc or a higher one. Answer the questions below for the four build targets (`sm_100a`, `sm_100f`, `sm_103a`, and `sm_103f`).
 

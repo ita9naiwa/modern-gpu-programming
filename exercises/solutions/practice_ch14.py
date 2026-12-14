@@ -26,13 +26,16 @@ MAX_THREADS_PER_SM = 2048        # resident threads per SM (64 warps)
 
 
 def ctas_per_sm(regs_per_thread: int, threads_per_cta: int) -> int:
-    """Blocks per SM that the register file allows: floor(registers per SM / (registers per thread x threads))."""
-    return REG_FILE_PER_SM // (regs_per_thread * threads_per_cta)
+    """Estimate full-warp CTA residency from the register, thread and block budgets."""
+    warps = (threads_per_cta + 31) // 32
+    allocated = ((regs_per_thread * 32 + 255) // 256) * 256 * warps
+    return min(32, REG_FILE_PER_SM // allocated, MAX_THREADS_PER_SM // (warps * 32))
 
 
 def occupancy_percent(regs_per_thread: int, threads_per_cta: int) -> float:
-    """Theoretical occupancy in percent: resident threads divided by 2048 threads per SM."""
-    return 100.0 * ctas_per_sm(regs_per_thread, threads_per_cta) * threads_per_cta / MAX_THREADS_PER_SM
+    """Fraction of warp slots occupied, in percent."""
+    warps = (threads_per_cta + 31) // 32
+    return 100.0 * ctas_per_sm(regs_per_thread, threads_per_cta) * warps / 64
 
 
 # ---------------------------------------------------------------- Practice 1: bytes of one row

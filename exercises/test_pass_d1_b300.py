@@ -58,13 +58,13 @@ def _read(rel: str, base: Path = LABS) -> str:
 
 
 def _read_chapter(sem_id: str) -> str:
-    """Locate chapter .tex by semantic \\label{chXX} regardless of filename permutation."""
-    pat = re.compile(rf"\\chapter(?:\[[^\]]*\])?\{{.*?\}}\s*\\label\{{{re.escape(sem_id)}\}}", re.S)
-    for p in sorted(CHAPS.glob("ch*.tex")):
-        txt = p.read_text(encoding="utf-8")
-        if pat.search(txt[:4096]):
-            return txt
-    raise FileNotFoundError(f"no chapter with semantic \\label{{{sem_id}}} in {CHAPS}")
+    """Read a chapter by its stable Markdown anchor regardless of filename."""
+    for path in sorted(CHAPS.glob("ch??.md")):
+        text = path.read_text(encoding="utf-8")
+        if text.splitlines()[0].endswith("{#" + sem_id + "}"):
+            return text
+    raise FileNotFoundError(f"no Markdown chapter with ID {sem_id} in {CHAPS}")
+
 
 
 def test_all_d1_lab_sources_clean_and_compile():

@@ -4,18 +4,15 @@
 `.local` Spilling Cliff, `LDTM.x128` Contiguous-GPR Floor, and 128-Bit SM103 SASS Scoreboard Decoding.
 
 Covers:
-  1. Proof that `ptxas -maxrregcount=32` is silently ignored when PTX carries `.reqntid` (used by Triton
-     and CuTe DSL), whereas entry-level `.maxnreg` forces register allocation down to the target cap.
-  2. Proof that `tcgen05.ld.sync.aligned.32x32b.x128.b32` (`LDTM.x128`) creates an unsplittable 128-GPR
-     floor (`Used 170 registers` even when `.maxnreg 64` is patched into PTX), whereas Triton's
-     `CUDAOptions(maxnreg=64)` splits TMEM loads into `4x tcgen05.ld...x32.b32` (`LDTM.x32`) so `ptxas`
-     hits `64` registers (`240 B` stack).
+  1. Compare the CLI register limit with and without --override-directive-values.
+  2. Verify that the assembler rejects an impossible cap on the original x128 PTX.
+     Compare with Triton recompilation, which can split the load before assembly.
   3. Full `.maxnreg` sweep `{255, 128, 80, 64, 48, 32, 24}` (`20` warmups, `100` reps x `5` trials) on:
      - Workload A1: `_fused_add_rmsnorm_kernel` at `(M, D) = (4096, 4096)` BF16 (`128.02 MiB`, `.reqntid 128`)
      - Workload A2: `_fused_add_rmsnorm_kernel` at `(M, D) = (8192, 8192)` BF16 (`512.05 MiB`, `.reqntid 256`)
      - Workload B: `128 x 256 x 64` BF16 GEMM (`M = N = K = 4096`, `grid = 512`, `256` threads/CTA) across
        `maxnreg in {255, 168, 128, 80, 64, 48}`
-  4. Bit-level SM103 SASS control-word (`word1[63:41]`) decoding and `SB0..SB5` producer-consumer hazard
+  4. Bit-level SM103 SASS control-word (`word1[61:41]`) decoding and `SB0..SB5` producer-consumer hazard
      linting on the compiled B300 GEMM and RMSNorm cubins via `ch17_inspect_all.py`.
 """
 from __future__ import annotations
@@ -192,7 +189,7 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
     summary_json: Dict[str, object] = {"rmsnorm_sweeps": {}, "gemm_sweep": []}
 
     # =========================================================================
-    # 1. Prove `-maxrregcount` ignored under `.reqntid` and `LDTM.x128` 170-reg clamp
+    # 1. Check directive precedence and the register requirement of the x128 load
     # =========================================================================
     print("================================================================================")
     print("1. PTXAS DIRECTIVE PRECEDENCE & LDTM.x128 CONTIGUOUS-REGISTER FLOOR")
@@ -216,6 +213,15 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
     check(info_ign["regs"] > 32, f"Expected -maxrregcount=32 to be ignored under .reqntid, got {info_ign}")
     print(f"  [ptxas -maxrregcount=32 on .reqntid 128 PTX] -> Used {info_ign['regs']} registers (CLI cap silently ignored!)")
 
+    override = subprocess.run(
+        ["ptxas", "--gpu-name=sm_103a", "-maxrregcount=32", "--override-directive-values",
+         "-v", str(p_r4k_ptx), "-o", str(DUMP_ROOT / "r4k_override32.cubin")],
+        capture_output=True, text=True, check=True,
+    )
+    override_regs = parse_ptxas_verbose(override.stderr)["regs"]
+    check(0 < override_regs <= 32, f"Register override failed: {override.stderr}")
+    print(f"  [ptxas with --override-directive-values] Used {override_regs} registers")
+
     src_gemm = ASTSource(
         fn=matmul_ptr_epi,
         signature={"a_ptr": "*bf16", "b_ptr": "*bf16", "c_ptr": "*bf16", "M_v": "i32", "N_v": "i32", "K_v": "i32", "stride_am": "i32", "stride_bk": "i32", "stride_cm": "i32"},
@@ -223,20 +229,23 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
         attrs={(i,): [["tt.divisibility", 16]] for i in range(9)},
     )
     cc_g_def = triton_compile(src_gemm, target=target, options={"num_warps": 8, "num_stages": 3})
-    patched_x128_ptx = cc_g_def.asm["ptx"].replace(".reqntid 256, 1, 1", ".reqntid 256, 1, 1\n.maxnreg 64")
+    original = cc_g_def.asm["ptx"]
+    check("tcgen05.ld.sync.aligned.32x32b.x128" in original, "Expected a monolithic TMEM load")
+    # Triton emits either the one-dimensional form or the explicit y,z dimensions.
+    patched, edits = re.subn(
+        r"(?m)^[ \t]*\.reqntid[ \t]+256(?:[ \t]*,[ \t]*1[ \t]*,[ \t]*1)?[ \t]*$",
+        r"\g<0>\n.maxnreg 64", original,
+    )
+    check(edits == 1 and patched.count(".maxnreg") == 1, "Expected one PTX register cap")
     p_x128_ptx = DUMP_ROOT / "gemm_x128_patched_maxnreg64.ptx"
-    p_x128_ptx.write_text(patched_x128_ptx)
-    r_x128 = subprocess.run(
-        ["ptxas", "--gpu-name=sm_103a", "-v", str(p_x128_ptx), "-o", str(DUMP_ROOT / "gemm_x128_patched.cubin")],
-        capture_output=True,
-        text=True,
-        check=True,
+    p_x128_ptx.write_text(patched)
+    rejected = subprocess.run(
+        ["ptxas", "--gpu-name=sm_103a", "-v", str(p_x128_ptx), "-o", str(DUMP_ROOT / "gemm_x128_probe.cubin")],
+        capture_output=True, text=True,
     )
-    info_x128 = parse_ptxas_verbose(r_x128.stderr)
-    print(
-        f"  [Patched .maxnreg 64 on monolithic tcgen05.ld...x128 PTX] -> Used {info_x128['regs']} registers "
-        f"(clamped by 128-wide contiguous destination tuple!)"
-    )
+    check(rejected.returncode != 0 and "Insufficient registers" in rejected.stderr,
+          f"Expected an insufficient-register diagnostic, got {rejected.stderr}")
+    print("  [Expected rejection for x128 with .maxnreg 64]", rejected.stderr.splitlines()[0])
 
     # =========================================================================
     # 2. Sweep `.maxnreg` on Fused Add + RMSNorm (4096x4096 & 8192x8192)
@@ -262,6 +271,10 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
             h = torch.empty_like(x)
             s = torch.empty((M,), device="cuda", dtype=torch.float32)
 
+            h_ref = x + r
+            s_ref = torch.rsqrt(h_ref.double().square().mean(1) + 1e-6).float()
+            y_ref = (h_ref.float() * s_ref[:, None] * w.float()).bfloat16()
+
         rows_out = []
         for mr in maxnreg_list:
             cc = triton_compile(src_r, target=target, options={"num_warps": nw, "maxnreg": mr})
@@ -277,6 +290,13 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
 
             med_us = bw_gbs = 0.0
             if has_gpu:
+                y.fill_(float("nan"))
+                h.fill_(float("nan"))
+                s.fill_(float("nan"))
+                cc[(M, 1, 1)](x, r, w, y, h, s, D, 1e-6)
+                check(torch.equal(h, h_ref), f"D={D}, maxnreg={mr}: residual mismatch")
+                torch.testing.assert_close(s, s_ref, rtol=2e-6, atol=1e-7)
+                torch.testing.assert_close(y, y_ref, rtol=0.008, atol=0)
                 med_us, _, _ = bench_cuda_us(lambda: cc[(M, 1, 1)](x, r, w, y, h, s, D, 1e-6), warmup=20, reps=100, trials=5)
                 bw_gbs = traffic_b / (med_us * 1e-6) / 1e9
             row = {
@@ -317,6 +337,8 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
         C = torch.empty((Mg, Ng), device="cuda", dtype=torch.bfloat16)
         grid_g = ((Mg // 128) * (Ng // 256), 1, 1)
 
+        C_ref = A.float() @ B.float()
+
     gemm_rows = []
     for mr in [255, 168, 128, 80, 64, 48]:
         cc_g = triton_compile(src_gemm, target=target, options={"num_warps": 8, "num_stages": 3, "maxnreg": mr})
@@ -333,11 +355,15 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
         stl_cnt = sass_txt.count("STL")
         ldl_cnt = sass_txt.count("LDL")
         x128_cnt = cc_g.asm["ptx"].count("tcgen05.ld.sync.aligned.32x32b.x128")
+        x64_cnt = cc_g.asm["ptx"].count("tcgen05.ld.sync.aligned.32x32b.x64")
         x32_cnt = cc_g.asm["ptx"].count("tcgen05.ld.sync.aligned.32x32b.x32")
         x16_cnt = cc_g.asm["ptx"].count("tcgen05.ld.sync.aligned.32x32b.x16")
         occ_g = compute_b300_occupancy(pinfo["regs"], 256, cc_g.metadata.shared, cc_g.metadata.tmem_size)
         med_us = tflops = 0.0
         if has_gpu:
+            C.fill_(float("nan"))
+            cc_g[grid_g](A, B, C, Mg, Ng, Kg, A.stride(0), B.stride(0), C.stride(0))
+            torch.testing.assert_close(C.float(), C_ref, rtol=0.004, atol=0.002)
             med_us, _, _ = bench_cuda_us(
                 lambda: cc_g[grid_g](A, B, C, Mg, Ng, Kg, A.stride(0), B.stride(0), C.stride(0)),
                 warmup=20,
@@ -357,6 +383,7 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
             "stl_insts": stl_cnt,
             "ldl_insts": ldl_cnt,
             "ldtm_x128": x128_cnt,
+            "ldtm_x64": x64_cnt,
             "ldtm_x32": x32_cnt,
             "ldtm_x16": x16_cnt,
             "median_us": med_us,
@@ -366,7 +393,7 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
         print(
             f"  maxnreg={mr:3d} -> REG={pinfo['regs']:3d} | occ={occ_g['occupancy_pct']:4.1f}% ({occ_g['ctas_per_sm']} CTA/SM) | "
             f"STACK={pinfo['stack_bytes']:3d} B (STL={stl_cnt:3d} LDL={ldl_cnt:3d}) | "
-            f"tcgen05.ld(x128={x128_cnt},x32={x32_cnt},x16={x16_cnt}) | med={med_us:7.2f} us | {tflops:6.1f} TFLOP/s"
+            f"tcgen05.ld(x128={x128_cnt},x64={x64_cnt},x32={x32_cnt},x16={x16_cnt}) | med={med_us:7.2f} us | {tflops:6.1f} TFLOP/s"
         )
     summary_json["gemm_sweep"] = gemm_rows
     (DUMP_ROOT / "exp5_sweep_summary.json").write_text(json.dumps(summary_json, indent=2))
@@ -382,11 +409,11 @@ def run_offline_and_gpu(ncu_only: str | None = None) -> None:
     check(len(insts) > 50, f"Expected >50 SASS instructions, got {len(insts)}")
     lint_res = lint_sass_scoreboards(insts)
     print(f"Total decoded 128-bit SASS instructions: {len(insts)}")
-    print(f"Resolved producer->consumer scoreboard wait events: {len(lint_res['resolved_events'])}")
+    print(f"Candidate producer->consumer matches in disassembly order: {len(lint_res['resolved_events'])}")
     shown = 0
     for ins in insts:
         c = ins["ctrl"]
-        if any(k in ins["mnemonic"] for k in ("S2R", "LDG", "STS", "LDSM", "LDTM", "UTCHMMA", "LOP3", "ISETP")) and (
+        if any(k in ins["mnemonic"] for k in ("S2R", "IABS", "LDG", "STS", "LDSM", "LDTM", "UTCHMMA", "LOP3", "ISETP")) and (
             c.wrtdb < 6 or c.watdb != 0 or c.reuse != 0
         ):
             print(
@@ -405,11 +432,18 @@ def main() -> None:
     ap.add_argument("--ncu-only", default=None)
     args = ap.parse_args()
     print(f"python: {sys.executable}")
-    if shutil.which("ptxas") and shutil.which("cuobjdump"):
-        run_offline_and_gpu(ncu_only=args.ncu_only)
-    elif not torch.cuda.is_available():
-        print("ptxas/cuobjdump not on PATH and no GPU detected — skipping cleanly.")
-    print("ALL CHECKS PASSED")
+    if not (shutil.which("ptxas") and shutil.which("cuobjdump")):
+        if torch.cuda.is_available():
+            raise RuntimeError("GPU runs need ptxas and cuobjdump on PATH")
+        print("SKIP: missing ptxas or cuobjdump")
+        return
+    run_offline_and_gpu(ncu_only=args.ncu_only)
+    if not torch.cuda.is_available():
+        print("Offline checks passed. GPU checks skipped.")
+    elif args.ncu_only:
+        print("Profiling launch complete.")
+    else:
+        print("ALL CHECKS PASSED")
 
 
 if __name__ == "__main__":

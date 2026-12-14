@@ -61,7 +61,7 @@ Files named `*_b300.*` are GPU labs for the B300. A CPU host has no B300 to exec
 | ch10 | `ch10_compile_timing_b300.py` | none (Python, torch) | `python3 labs/ch10_compile_timing_b300.py` (from the book root) | `ALL CHECKS PASSED` |
 | ch05 | `ch05_cute_layout_b300.cu` | `nvcc -std=c++17 -arch=sm_103a --expt-relaxed-constexpr -I$CUTLASS/include ch05_cute_layout_b300.cu -o ch05_cute_b300` | `./ch05_cute_b300` | `ALL CHECKS PASSED`, exit 0 |
 | ch06 | `ch06_swizzle_b300.cu` | `nvcc -O3 -std=c++17 -arch=sm_103a --expt-relaxed-constexpr -I$CUTLASS/include ch06_swizzle_b300.cu -o ch06_b300` | `./ch06_b300` | table, last line `ALL CHECKS PASSED` |
-| ch07 | `ch07_tma_mbarrier_b300.cu` | `nvcc -O3 -std=c++17 -arch=sm_103a ch07_tma_mbarrier_b300.cu -o ch07_b300` | `./ch07_b300 8192` | `ALL CHECKS PASSED` |
+| ch07 | `ch07_tma_mbarrier_b300.cu` | `nvcc -O3 -std=c++17 -arch=sm_103a ch07_tma_mbarrier_b300.cu -o ch07_b300 -lcuda` | `./ch07_b300 8192` | `ALL CHECKS PASSED` |
 | ch07 | `ch07_cluster_barrier_b300.cu` | `nvcc -O2 -std=c++17 -gencode arch=compute_103a,code=sm_103a ch07_cluster_barrier_b300.cu -o ch07_cluster_barrier` | `./ch07_cluster_barrier` | prints `PASS`, exit 0 |
 | ch08 | `ch08_quant_gemm_b300.py` | none (Python) | `python ch08_quant_gemm_b300.py` | `ALL CHECKS PASSED` |
 | ch08 | `ch08_tcgen05_cute_dsl_b300.py` | none (Python, CUTLASS DSL) | `CUTLASS_DIR=/path/to/cutlass python ch08_tcgen05_cute_dsl_b300.py [M N K]` | exit 0, last line `PASS` |

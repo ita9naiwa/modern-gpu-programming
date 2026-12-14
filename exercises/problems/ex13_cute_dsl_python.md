@@ -44,7 +44,7 @@ The formula in the official dense_gemm.py example is `num_ab_stage = (cap − (o
 
 (b) How many CTAs fit on one SM with 233,472 B/SM (228 KiB/SM), given 1,024 B/CTA of driver reserve?
 
-(c) For K4 (no TMA store, 256 B barrier region), find the number of stages and the total SMEM per CTA.
+(c) For K4 (no TMA store, 256 B barrier region), use `persistent_stages`. With one CTA per SM, subtract the 1,024 B helper allowance once. Find the number of stages and the total SMEM per CTA.
 
 (d) Find the SMEM arithmetic intensity (FLOP/B) per K tile.
 

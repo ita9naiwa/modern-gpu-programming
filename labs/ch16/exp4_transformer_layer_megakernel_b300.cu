@@ -17,7 +17,7 @@
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
-#include <cuda_runtime.h>
+#include "launch_cooperative.cuh"
 #include <cuda_bf16.h>
 
 static constexpr int NUM_SMS = 148;
@@ -450,11 +450,12 @@ int launch_llama_1b_megakernel(
   size_t smem_bytes = 8 * 2048 * sizeof(float);  // 64 KiB
   static bool attr_set = false;
   if (!attr_set) {
-    cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem_bytes));
+    auto status = cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem_bytes));
+    if (status != cudaSuccess) return int(status);
     attr_set = true;
   }
   cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-  kfn<<<NUM_SMS, MK_THREADS, smem_bytes, stream>>>(
+  return int(launch_cooperative(NUM_SMS, MK_THREADS, smem_bytes, stream, kfn,
       static_cast<const __nv_bfloat16*>(x_in),
       static_cast<const __nv_bfloat16*>(rms1_w),
       static_cast<const __nv_bfloat16*>(w_qkv),
@@ -468,8 +469,7 @@ int launch_llama_1b_megakernel(
       ws_xnorm, ws_q, ws_m, ws_l, ws_o, ws_attn_out, ws_xmid, ws_mlp_act, ws_down_part,
       bar_words, chunk_counters,
       static_cast<__nv_bfloat16*>(x_out),
-      B, S_kv, S_max, d_epoch_ctr);
-  return int(cudaGetLastError());
+      B, S_kv, S_max, d_epoch_ctr));
 }
 
 int launch_llama_8b_megakernel(
@@ -484,11 +484,12 @@ int launch_llama_8b_megakernel(
   size_t smem_bytes = 8 * 4096 * sizeof(float);  // 128 KiB
   static bool attr_set = false;
   if (!attr_set) {
-    cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem_bytes));
+    auto status = cudaFuncSetAttribute(kfn, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem_bytes));
+    if (status != cudaSuccess) return int(status);
     attr_set = true;
   }
   cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-  kfn<<<NUM_SMS, MK_THREADS, smem_bytes, stream>>>(
+  return int(launch_cooperative(NUM_SMS, MK_THREADS, smem_bytes, stream, kfn,
       static_cast<const __nv_bfloat16*>(x_in),
       static_cast<const __nv_bfloat16*>(rms1_w),
       static_cast<const __nv_bfloat16*>(w_qkv),
@@ -502,8 +503,7 @@ int launch_llama_8b_megakernel(
       ws_xnorm, ws_q, ws_m, ws_l, ws_o, ws_attn_out, ws_xmid, ws_mlp_act, ws_down_part,
       bar_words, chunk_counters,
       static_cast<__nv_bfloat16*>(x_out),
-      B, S_kv, S_max, d_epoch_ctr);
-  return int(cudaGetLastError());
+      B, S_kv, S_max, d_epoch_ctr));
 }
 
 }  // extern "C"

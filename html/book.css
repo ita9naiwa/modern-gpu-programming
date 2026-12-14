@@ -29,7 +29,11 @@
   --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; overflow-x: hidden; }
+html { overflow-x: hidden; }
+/* Leave the destination visible below the navigation button on a small screen. */
+section[id], figure[id], .practice[id] { scroll-margin-top: 56px; }
+section:target > :is(h2, h3, h4):first-child { color: var(--accent); }
+.practice:target { background: var(--tint); }
 body { margin: 0; overflow-x: hidden; background: var(--paper); color: var(--text); font-family: var(--font-sans); font-size: 17px; line-height: 1.72; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -52,7 +56,6 @@ h2 { font-size: 25.5px; margin: 52px 0 var(--s4); padding-bottom: var(--s2); bor
 h3 { font-size: 20px; margin: 36px 0 var(--s3); }
 h4 { font-size: 17px; margin: 26px 0 var(--s2); }
 header.book-title { border-top: 1.5px solid var(--ink); padding: var(--s6) 0 var(--s5); margin-bottom: var(--s6); border-bottom: var(--line); }
-header.book-title .eyebrow { font-family: var(--font-sans); font-size: 12px; font-weight: 600; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted); margin: 0 0 var(--s2); }
 header.book-title h1 { border-top: 0; padding-top: 0; font-size: clamp(32px, 4vw, 46px); line-height: 1.14; margin: 0 0 var(--s3); }
 header.book-title .subtitle { margin: 0 0 var(--s4); color: var(--muted); font-family: var(--font-head); font-style: italic; font-size: 20px; line-height: 1.45; }
 header.book-title .hero-lead p { font-size: 16.5px; line-height: 1.68; color: var(--text); max-width: 960px; margin: 0 0 var(--s3); }

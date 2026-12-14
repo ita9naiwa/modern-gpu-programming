@@ -126,7 +126,7 @@ def run_we1() -> None:
     print(f"  Geometry: E={E}, K={K}, H={H}, I={I}, L={L}")
     print(f"  Params/expert = {params_per_expert:,} | Params/layer = {params_per_layer / 1e9:.3f}B | Total = {total_params / 1e9:.2f}B")
     print(f"  Capacity: BF16  = {gib_bf16:6.2f} GiB ({100.0 * gib_bf16 / B300_HBM_GIB:4.1f}% of {B300_HBM_GIB} GiB B300 HBM3e)")
-    print(f"            NVFP4 = {gib_nvfp4:6.2f} GiB ({gib_bf16 / gib_nvfp4:4.2f}x smaller, freeing {free_nvfp4:6.2f} GiB for KV cache)")
+    print(f"            NVFP4 = {gib_nvfp4:6.2f} GiB ({gib_bf16 / gib_nvfp4:4.2f}x smaller, saving {gib_bf16 - gib_nvfp4:6.2f} GiB, leaving {free_nvfp4:6.2f} GiB after expert weights)")
 
     # Decode: T=16, K=8 => R=128 assignments; uniform coupon collector vs 80 skewed active experts
     T_dec = 16

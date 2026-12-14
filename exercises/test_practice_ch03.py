@@ -28,9 +28,14 @@ def test_practice_ch03_fatbin_multi_gencode():
 
 def test_practice_ch03_arch_flag_images():
     assert p.arch_flag_images("sm_90") == ([(9, 0, False)], [(9, 0, False)])
-    assert p.arch_flag_images("sm_90a") == ([(9, 0, True)], [(9, 0, True)])
-    # sm_90a runs only on H100. sm_90 runs on H100, and on newer GPUs (B200, B300) through JIT.
-    assert _run(p.arch_flag_images("sm_90a")) == {"T4": "error", "A100": "error", "RTX4090": "error", "H100": "cubin", "B200": "error", "B300": "error"}
+    images = p.arch_flag_images("sm_90a")
+    assert images == ([(9, 0, True)], [(9, 0, False), (9, 0, True)])
+    assert _run(images) == {"T4": "error", "A100": "error", "RTX4090": "error", "H100": "cubin", "B200": "jit", "B300": "jit"}
+    assert p.resolve_kernel_image((10, 3), *images) == ("jit", (9, 0, False))
+    # Restrict the fatbin to architecture-specific images with explicit -gencode.
+    restricted = ([(9, 0, True)], [(9, 0, True)])
+    assert p.resolve_kernel_image((10, 3), *restricted) == ("error", None)
+    assert p.resolve_kernel_image((9, 0), *restricted) == ("cubin", (9, 0, True))
     assert _run(p.arch_flag_images("sm_90")) == {"T4": "error", "A100": "error", "RTX4090": "error", "H100": "cubin", "B200": "jit", "B300": "jit"}
 
 

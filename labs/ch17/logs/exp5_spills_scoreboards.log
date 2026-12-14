@@ -25,7 +25,8 @@ python: /mnt/home/hyunsungl/.local/envs/carbon-b300/bin/python
 1. PTXAS DIRECTIVE PRECEDENCE & LDTM.x128 CONTIGUOUS-REGISTER FLOOR
 ================================================================================
   [ptxas -maxrregcount=32 on .reqntid 128 PTX] -> Used 77 registers (CLI cap silently ignored!)
-  [Patched .maxnreg 64 on monolithic tcgen05.ld...x128 PTX] -> Used 170 registers (clamped by 128-wide contiguous destination tuple!)
+[Erratum] The substitution missed .reqntid 256 in this run. The 170-register assembly was uncapped.
+[Erratum] See exp5_directives.log for the checked PTX and the assembler rejection. The timed Triton sweeps below used the compiler option.
 
 ================================================================================
 2. MAXNREG SWEEP — Fused Add + RMSNorm (4096x4096 BF16, 128.02 MiB, .reqntid 128)

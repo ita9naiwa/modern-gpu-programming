@@ -21,7 +21,7 @@ epub:  ## EPUB -> dist/gpu-engineering-bible.epub (pandoc)
 all:  ## PDF + EPUB + HTML
 	$(B) all
 
-check:  ## lints, macro parity, preservation self-test, HTML link check (SRC=dir adds the preservation check vs the original HTML book)
+check:  ## validate manuscript, exercises, figures and built web pages (SRC=dir adds historical HTML comparison)
 	$(B) check $(if $(SRC),--src $(SRC))
 
 chapter:  ## one chapter standalone: make chapter CH=01 -> dist/standalone/

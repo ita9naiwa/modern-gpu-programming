@@ -1,11 +1,10 @@
-// ch07_tma_mbarrier_b300.cu -- the TMA + mbarrier producer/consumer pipeline of chapter 7 as a real kernel.
+// ch07_tma_mbarrier_b300.cu -- the TMA + mbarrier producer/consumer pipeline of Chapter 8.
 // Origin: written for this book from the PTX ISA (cp.async.bulk.tensor, mbarrier.expect_tx / try_wait.parity) and the
 //         CUTLASS sm90 pipeline pattern (https://github.com/NVIDIA/cutlass tag v4.6.1, include/cutlass/pipeline/sm90_pipeline.hpp,
 //         commit e05f953a5b3d38adc240df2ff928e0421c2abba3).  No CUTLASS header is needed: raw PTX only.
-// Verified on B300 (sm_103a, CUDA 13.4 nvcc): see the B300 environment box of chapter 5.
+// Verified on B300 (sm_103a, CUDA 13.4 nvcc): see the environment notes for Chapter 8.
 //
-// Build: nvcc -O3 -std=c++17 -arch=sm_103a ch07_tma_mbarrier_b300.cu -o ch07_b300     (no -lcuda: the driver entry point
-//        cuTensorMapEncodeTiled is fetched with cudaGetDriverEntryPoint)
+// Build: nvcc -O3 -std=c++17 -arch=sm_103a ch07_tma_mbarrier_b300.cu -o ch07_b300 -lcuda
 // Run:   ./ch07_b300 [N=8192]    -> last line ALL CHECKS PASSED
 //
 // What it does: a persistent grid (1 CTA per SM) streams an N x N bf16 matrix through shared memory with TMA
@@ -16,6 +15,7 @@
 //   The copy is bit-exact only if the TMA swizzle, the byte count of expect_tx and the phase parities are all right,
 //   so the output matrix is compared with the input bit for bit.  Pipeline depth (STAGES) is swept to show what the ring buys.
 #include <cstdio>
+#include <climits>
 #include <cstdlib>
 #include <cstdint>
 #include <vector>
@@ -95,10 +95,6 @@ tma_copy(const __grid_constant__ CUtensorMap map, __nv_bfloat16* __restrict__ ou
   }
 }
 
-typedef CUresult (*EncodeFn)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
-                             const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
-                             CUtensorMapL2promotion, CUtensorMapFloatOOBfill);
-
 template <int S> static float run(const CUtensorMap& map, __nv_bfloat16* dout, int N, int sms, bool& ok) {
   size_t smem = S * TILE_BYTES + 2 * S * 8 + 1024;
   CK(cudaFuncSetAttribute(tma_copy<S>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
@@ -116,6 +112,10 @@ template <int S> static float run(const CUtensorMap& map, __nv_bfloat16* dout, i
 
 int main(int argc, char** argv) {
   int N = argc > 1 ? atoi(argv[1]) : 8192;
+  if (N <= 0 || N % TM || N % TK || 1LL * (N / TM) * (N / TK) > INT_MAX - 1024) {
+    fprintf(stderr, "Expected a positive multiple of 64 with room for the grid stride in the tile index.\n");
+    return 2;
+  }
   int dev; cudaDeviceProp p; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&p, dev));
   printf("device: %s cc %d.%d, %d SMs;  matrix %d x %d bf16 (%.1f MiB), tile %dx%d (%d B), persistent grid = %d CTAs\n",
          p.name, p.major, p.minor, p.multiProcessorCount, N, N, (double)N * N * 2 / 1048576, TM, TK, TILE_BYTES, p.multiProcessorCount);
@@ -125,12 +125,10 @@ int main(int argc, char** argv) {
   __nv_bfloat16 *din, *dout; CK(cudaMalloc(&din, n * 2)); CK(cudaMalloc(&dout, n * 2));
   CK(cudaMemcpy(din, h.data(), n * 2, cudaMemcpyHostToDevice));
 
-  void* fn = nullptr; cudaDriverEntryPointQueryResult q;
-  CK(cudaGetDriverEntryPoint("cuTensorMapEncodeTiled", &fn, cudaEnableDefault, &q));
-  CUtensorMap map;
+  alignas(64) CUtensorMap map;
   cuuint64_t gdim[2] = {(cuuint64_t)N, (cuuint64_t)N}, gstride[1] = {(cuuint64_t)N * 2};
   cuuint32_t box[2] = {TK, TM}, es[2] = {1, 1};
-  CUresult rc = ((EncodeFn)fn)(&map, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, din, gdim, gstride, box, es, CU_TENSOR_MAP_INTERLEAVE_NONE,
+  CUresult rc = cuTensorMapEncodeTiled(&map, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, din, gdim, gstride, box, es, CU_TENSOR_MAP_INTERLEAVE_NONE,
                                CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_128B, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
   if (rc != CUDA_SUCCESS) { printf("cuTensorMapEncodeTiled failed: %d\n", (int)rc); return 2; }
 

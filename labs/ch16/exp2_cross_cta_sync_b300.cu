@@ -13,7 +13,7 @@
 //       (56.0 KiB live activation payload) vs full-grid barrier
 //
 // Plus GPU Memory-Ordering Litmus Test (100,000 cross-SM producer-consumer iterations):
-//   - Negative control: plain relaxed `atom.global.add.u32` + `ld.global.cv` / `volatile` (stale L1 / out-of-order L2)
+//   - Negative control: plain relaxed `atom.global.add.u32` + `ld.global.cg` flag and `ld.global.ca` payload` (stale L1 / out-of-order L2)
 //   - Positive control: `red.release.gpu.global.add.u32` (`MEMBAR.ALL.GPU` + `REDG.E.ADD.STRONG.GPU`) paired
 //     with `ld.global.acquire.gpu.u32` (`LDG.E.STRONG.GPU` + `CCTL.IVALL`).
 //
@@ -25,7 +25,7 @@
 #include <cstdint>
 #include <vector>
 #include <algorithm>
-#include <cuda_runtime.h>
+#include "launch_cooperative.cuh"
 #include <cuda_bf16.h>
 #include <cooperative_groups.h>
 
@@ -208,7 +208,7 @@ void persistent_chunked_handoff_kernel(__nv_bfloat16* __restrict__ act_a,
         float v = __bfloat162float(act_a[base_dep + idx]) + 0.0005f;
         act_b[base_a + idx] = __float2bfloat16(v);
       }
-      // Lightweight step-tail sync via next-epoch counter target `(s + 1) * 2 * CTAS_PER_CHUNK`
+      // Lightweight step-tail sync via next-epoch counter target `(s + 1) * CTAS_PER_CHUNK`
       __syncthreads();
       if (threadIdx.x == 0) {
         asm volatile("red.release.gpu.global.add.u32 [%0], 1;"
@@ -402,15 +402,18 @@ int main(int argc, char** argv) {
   if (ncu_mode >= 0) {
     CUDA_CHECK(cudaMemset(d_bar, 0, 16 * sizeof(uint32_t)));
     if (ncu_mode == 0) {
-      persistent_sense_barrier_kernel<false><<<NUM_SMS, THREADS>>>(d_buf0, d_buf1, d_bar, 200, d_cycles);
+      CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, nullptr,
+          persistent_sense_barrier_kernel<false>, d_buf0, d_buf1, d_bar, 200, d_cycles));
     } else if (ncu_mode == 1) {
-      persistent_sense_barrier_kernel<true><<<NUM_SMS, THREADS>>>(d_buf0, d_buf1, d_bar, 200, d_cycles);
+      CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, nullptr,
+          persistent_sense_barrier_kernel<true>, d_buf0, d_buf1, d_bar, 200, d_cycles));
     } else if (ncu_mode == 2) {
       __nv_bfloat16 *d_act_a = nullptr, *d_act_b = nullptr;
       CUDA_CHECK(cudaMalloc(&d_act_a, INTER_DIM * sizeof(__nv_bfloat16)));
       CUDA_CHECK(cudaMalloc(&d_act_b, INTER_DIM * sizeof(__nv_bfloat16)));
       CUDA_CHECK(cudaMemset(d_chunk_ctrs, 0, 32 * sizeof(uint32_t)));
-      persistent_chunked_handoff_kernel<<<NUM_SMS, THREADS>>>(d_act_a, d_act_b, d_chunk_ctrs, d_bar, 200, true, d_cycles);
+      CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, nullptr,
+          persistent_chunked_handoff_kernel, d_act_a, d_act_b, d_chunk_ctrs, d_bar, 200, true, d_cycles));
       CUDA_CHECK(cudaDeviceSynchronize());
       CUDA_CHECK(cudaFree(d_act_b));
       CUDA_CHECK(cudaFree(d_act_a));
@@ -427,7 +430,7 @@ int main(int argc, char** argv) {
   int bps_sense = 0, bps_coop = 0;
   CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps_sense, persistent_sense_barrier_kernel<true>, THREADS, 0));
   CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps_coop, persistent_coop_grid_sync_kernel, THREADS, 0));
-  printf("  [Co-Residency Check] maxActiveBlocksPerSM = %d (sense), %d (coop); grid = %d <= %d (SAFE)\n",
+  printf("  [Co-Residency Check] maxActiveBlocksPerSM = %d (sense), %d (coop); grid = %d <= %d (capacity check)\n",
          bps_sense, bps_coop, NUM_SMS, bps_sense * prop.multiProcessorCount);
 
   // 1. Eager Stream Kernel Launches (1,000 back-to-back launches)
@@ -508,14 +511,16 @@ int main(int argc, char** argv) {
   // 5. Sense-reversing `0x80000000u` L2 barrier WITHOUT `nanosleep` (also verify zero host reset across 25 trials!)
   CUDA_CHECK(cudaMemsetAsync(d_bar, 0, sizeof(uint32_t), stream));
   double ns_sense_hot = bench_step_ns([&]() {
-    persistent_sense_barrier_kernel<false><<<NUM_SMS, THREADS, 0, stream>>>(d_buf0, d_buf1, d_bar, STEPS, d_cycles);
+    CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+        persistent_sense_barrier_kernel<false>, d_buf0, d_buf1, d_bar, STEPS, d_cycles));
   }, STEPS, stream);
   uint64_t h_cyc_hot = 0;
   CUDA_CHECK(cudaMemcpy(&h_cyc_hot, d_cycles, sizeof(uint64_t), cudaMemcpyDeviceToHost));
 
   // 6. Sense-reversing `0x80000000u` L2 barrier WITH `nanosleep.u32 20` (zero host reset across 25 trials!)
   double ns_sense_sleep = bench_step_ns([&]() {
-    persistent_sense_barrier_kernel<true><<<NUM_SMS, THREADS, 0, stream>>>(d_buf0, d_buf1, d_bar, STEPS, d_cycles);
+    CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+        persistent_sense_barrier_kernel<true>, d_buf0, d_buf1, d_bar, STEPS, d_cycles));
   }, STEPS, stream);
   uint64_t h_cyc_sleep = 0;
   CUDA_CHECK(cudaMemcpy(&h_cyc_sleep, d_cycles, sizeof(uint64_t), cudaMemcpyDeviceToHost));
@@ -530,16 +535,18 @@ int main(int argc, char** argv) {
   CUDA_CHECK(cudaMemset(d_act_b, 0, INTER_DIM * sizeof(__nv_bfloat16)));
 
   double ns_full_grid_56k = bench_step_ns([&]() {
-    persistent_chunked_handoff_kernel<<<NUM_SMS, THREADS, 0, stream>>>(
-        d_act_a, d_act_b, d_chunk_ctrs, d_bar, STEPS, false, d_cycles);
+    CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+        persistent_chunked_handoff_kernel,
+        d_act_a, d_act_b, d_chunk_ctrs, d_bar, STEPS, false, d_cycles));
   }, STEPS, stream);
   uint64_t h_cyc_fg56 = 0;
   CUDA_CHECK(cudaMemcpy(&h_cyc_fg56, d_cycles, sizeof(uint64_t), cudaMemcpyDeviceToHost));
 
   double ns_chunk_56k = bench_step_ns([&]() {
     CUDA_CHECK(cudaMemsetAsync(d_chunk_ctrs, 0, 32 * sizeof(uint32_t), stream));
-    persistent_chunked_handoff_kernel<<<NUM_SMS, THREADS, 0, stream>>>(
-        d_act_a, d_act_b, d_chunk_ctrs, d_bar, STEPS, true, d_cycles);
+    CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+        persistent_chunked_handoff_kernel,
+        d_act_a, d_act_b, d_chunk_ctrs, d_bar, STEPS, true, d_cycles));
   }, STEPS, stream);
   uint64_t h_cyc_ch56 = 0;
   CUDA_CHECK(cudaMemcpy(&h_cyc_ch56, d_cycles, sizeof(uint64_t), cudaMemcpyDeviceToHost));
@@ -575,8 +582,9 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemset(d_lflag, 0, LITMUS_PAIRS * 64 * sizeof(uint32_t)));
     CUDA_CHECK(cudaMemset(d_lready, 0, LITMUS_PAIRS * 64 * sizeof(uint32_t)));
     CUDA_CHECK(cudaMemset(d_lerr, 0, sizeof(uint32_t)));
-    memory_ordering_litmus_kernel<false><<<NUM_SMS, 128, 0, stream>>>(
-        d_ldata, d_lflag, d_lready, d_lerr, LITMUS_ITERS);
+    CUDA_CHECK(launch_cooperative(NUM_SMS, 128, 0, stream,
+        memory_ordering_litmus_kernel<false>,
+        d_ldata, d_lflag, d_lready, d_lerr, LITMUS_ITERS));
     CUDA_CHECK(cudaStreamSynchronize(stream));
     uint32_t err_relaxed = 0;
     CUDA_CHECK(cudaMemcpy(&err_relaxed, d_lerr, sizeof(uint32_t), cudaMemcpyDeviceToHost));
@@ -586,8 +594,9 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaMemset(d_lflag, 0, LITMUS_PAIRS * 64 * sizeof(uint32_t)));
     CUDA_CHECK(cudaMemset(d_lready, 0, LITMUS_PAIRS * 64 * sizeof(uint32_t)));
     CUDA_CHECK(cudaMemset(d_lerr, 0, sizeof(uint32_t)));
-    memory_ordering_litmus_kernel<true><<<NUM_SMS, 128, 0, stream>>>(
-        d_ldata, d_lflag, d_lready, d_lerr, LITMUS_ITERS);
+    CUDA_CHECK(launch_cooperative(NUM_SMS, 128, 0, stream,
+        memory_ordering_litmus_kernel<true>,
+        d_ldata, d_lflag, d_lready, d_lerr, LITMUS_ITERS));
     CUDA_CHECK(cudaStreamSynchronize(stream));
     uint32_t err_strong = 0;
     CUDA_CHECK(cudaMemcpy(&err_strong, d_lerr, sizeof(uint32_t), cudaMemcpyDeviceToHost));

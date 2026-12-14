@@ -13,7 +13,9 @@ Environment (same settings as the chapter values): NVIDIA B300 SXM6 PC (compute 
 nvcc/ptxas 13.4.92, Python 3.13, PyTorch 2.13.0+cu130, Triton 3.7.1, cuda.core 1.2.2 / cuda.bindings 13.5.0,
 cuda-tile 1.7.0 + nvidia-cuda-tileiras 13.4.92, Helion 1.6.1, TileLang 0.1.12, nvidia-cutlass-dsl 4.9.0.
 Run on one B300 with these packages: all six translations pass (CuTe DSL, Triton, cuTile, Helion, TileLang, cuda.core), ALL CHECKS PASSED.
-The cuTile compile needs cuda-bindings 13.5.0 and tileiras in the same environment. With cuda-bindings 13.4.x, tileiras returns code 5.
+The passing cuTile job used cuda-bindings 13.5.0. Other packages also changed after the initial exit code 5.
+In a separate B300 rerun, TileLang 0.1.12 aborted on duplicate __ffi_repr__ registration with apache-tvm-ffi 0.1.16.
+All six translations passed with apache-tvm-ffi 0.1.11 isolated on the import path.
 The B300 measured values (µs, TFLOP/s, ncu values) are in chapter sections 2, 3, 4, 6, 7 and 8. This file does not measure those numbers again.
 """
 import importlib.util
@@ -164,13 +166,14 @@ B300_PEAK_GBS = 6720.7      # measured B300 HBM peak of this book (chapter 1)
 
 def k2p_calc(D, M, regs, threads, us):
     """Panel C arithmetic for one tool. Bytes per call = 8*D*M + 2*D + 4*M (8 B per element, weight 2 B per column, rstd 4 B per row, section 6.7).
-    CTAs per SM = min(32, 65536 // (regs * threads), 64 // warps). Occupancy = CTAs * warps / 64."""
+    Round each warp up to 256-register units before applying the SM limits. Occupancy = CTAs * warps / 64."""
     tile = 1
     while tile < D:
         tile *= 2                                   # next power of two at or above D
     bytes_per_call = 8 * D * M + 2 * D + 4 * M
     warps = threads // 32
-    ctas = min(32, 65536 // (regs * threads), 64 // warps)
+    allocated = ((regs * 32 + 255) // 256) * 256 * warps
+    ctas = min(32, 65536 // allocated, 64 // warps)
     gbs = bytes_per_call / (us * 1000)              # bytes per microsecond, then GB/s
     return {"tile": tile, "padded": (tile - D) / tile, "bytes": bytes_per_call, "gbs": gbs,
             "share": gbs / B300_PEAK_GBS, "ctas": ctas, "occ": ctas * warps / 64}

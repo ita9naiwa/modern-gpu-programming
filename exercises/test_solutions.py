@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Aggregator and cross-checks for the whole ex01 to ex14 set.
+"""Aggregator and cross-checks for the whole ex01 to ex17 set.
 
     cd <BOOK> && python -m pytest -q exercises/test_solutions.py     # this one file runs everything (basic, practice, cross-checks)
     cd <BOOK> && python -m pytest -q exercises                       # the whole folder (the same set of tests)
@@ -11,8 +11,8 @@ ex14 basic problems), the extra sets of ch05, ch06 and ch13, and test_b300_const
 If you run the whole folder, the same function could be collected twice, once in its own file and once here.
 The conftest.py in this folder drops the copy that belongs to this file, so both commands run the same number of tests.
 
-Cross-checks: the files exist and import, the number of tests per set, how the part files split the sets, 14 practice modules
-and tests (at least 8 tests per chapter), an id="practice" section with at least 6 "Show solution" boxes in every chapter,
+Cross-checks: the files exist and import, the number of tests per set, how the part files split the sets, practice modules
+and tests (at least 8 tests per chapter), a practice section and at least 6 solutions per chapter,
 no internal test names in solution text, and that the links in exercises.html resolve.
 The exit code is 0 only when all tests pass.
 """
@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-BOOK = HERE.parent
+BOOK = HERE.parent / "dist" / "html"
 for p in (HERE, HERE / "solutions"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -39,8 +39,8 @@ SLUGS = [
 N_CHAPTERS = 17
 CIDS = [f"ch{i:02d}" for i in range(1, N_CHAPTERS + 1)]
 MIN_PRACTICE_TESTS = 8      # lower bound of practice tests per chapter
-MIN_PRACTICE_SOLUTIONS = 6  # lower bound of "Show solution" boxes per chapter
-SUMMARY = "<summary>Show solution</summary>"
+MIN_PRACTICE_SOLUTIONS = 6  # minimum across Quick Drills and end problems
+SUMMARY = "<summary>Solution</summary>"
 
 # ------------------------------------------------------------------ re-export
 import test_b300_constants  # noqa: E402
@@ -98,17 +98,17 @@ del _mod, _name, _fn, _export
 
 # ------------------------------------------------------------- helpers
 def _chapter_file(cid):
-    found = sorted((BOOK / "chapters").glob(f"{cid}_*.html"))
-    assert len(found) == 1, f"{cid}: {found}"
-    return found[0]
+    page = BOOK / "chapters" / f"{cid}.html"
+    assert page.is_file(), f"{cid}: missing {page}"
+    return page
 
 
 def _practice_section(html):
-    """From the h2 with id="practice" up to the next h2."""
-    m = re.search(r'<h2\b[^>]*\bid="practice"', html)
+    """Select the chapter-end set using its stable anchor, independent of file order."""
+    m = re.search(r'<section id="ch\d+:practice" class="level2">', html)
     if not m:
         return None
-    nxt = re.search(r"<h2\b", html[m.end():])
+    nxt = re.search(r'<section [^>]*class="level2">', html[m.end():])
     return html[m.start(): m.end() + nxt.start() if nxt else len(html)]
 
 
@@ -183,20 +183,23 @@ def test_each_chapter_has_at_least_eight_practice_tests():
 
 def test_every_chapter_has_practice_section_with_solutions():
     if not any((BOOK / 'chapters').glob('ch*.html')):
-        pytest.skip('reads the HTML edition; not part of the LaTeX repo')
+        pytest.skip('run make html to check the rendered chapters')
     for cid in CIDS:
         html = _chapter_file(cid).read_text(encoding="utf-8")
         sec = _practice_section(html)
-        assert sec is not None, f"{cid}: no <h2 id=\"practice\">"
-        assert "Practice problems" in sec[:300], f"{cid}: practice heading is not 'Practice problems'"
-        n = sec.count(SUMMARY)
-        assert n >= MIN_PRACTICE_SOLUTIONS, f"{cid}: {n} 'Show solution' boxes in id=practice"
+        assert sec and "practice problems" in sec[:300].lower(), f"{cid}: missing practice heading"
+        assert SUMMARY in sec, f"{cid}: no solutions in the chapter-end set"
+        # Some exercises moved next to their worked examples as Quick Drills.
+        problems = re.split(r'<div [^>]*class="practice(?: quickdrill)?">', html)[1:]
+        assert len(problems) >= MIN_PRACTICE_SOLUTIONS, f"{cid}: only {len(problems)} problems"
+        for i, problem in enumerate(problems, 1):
+            assert SUMMARY in problem, f"{cid}: problem {i} missing a solution"
         assert html.count("<details") == html.count("</details>"), f"{cid}: unbalanced <details>"
 
 
 def test_no_internal_test_names_in_solution_prose():
     if not any((BOOK / 'chapters').glob('ch*.html')):
-        pytest.skip('reads the HTML edition; not part of the LaTeX repo')
+        pytest.skip('run make html to check the rendered chapters')
     pages = [_chapter_file(cid) for cid in CIDS] + [BOOK / "exercises.html"]
     for page in pages:
         if page.exists():

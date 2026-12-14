@@ -66,7 +66,7 @@ def test_practice_ch17_p6_divisibility():
 
 def test_practice_ch17_p7_addrspacecast():
     res = p.p7_addrspacecast_damage()
-    assert res["speedup"] == pytest.approx(12.98)
+    assert res["speedup"] == pytest.approx(4.74)
     assert res["generic_lds"] == 32 and res["disjoint_lds"] == 1
 
 
@@ -104,7 +104,7 @@ def test_practice_ch17_p11_scoreboard_linter():
     assert res["resolved_events"][0]["consumer_pc"] == 0x0050
     assert res["resolved_events"][1]["sb"] == "SB2"
     assert res["resolved_events"][1]["producer_pc"] == 0x0210
-    assert res["resolved_events"][1]["consumer_pc"] == 0x0BF0
+    assert res["resolved_events"][1]["consumer_pc"] == 0x0320
 
 
 def test_practice_ch17_p12_ttgir_override():

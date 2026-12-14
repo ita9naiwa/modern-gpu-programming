@@ -5,12 +5,10 @@
 Part A — Generic Pointer (`addrspacecast` to `addrspace(0)`) vs Disjoint `addrspace(1)` + `addrspace(3)`:
   - Compiles two LLVM IR kernels via standalone `opt -O3` + `llc -march=nvptx64 -mcpu=sm_103a` (and verifies
     Triton's embedded `triton._C.libtriton.llvm` `translate_to_asm` after `llvm.init_targets()`):
-    1. `kern_disjoint`: static `addrspace(1)` (`.global`) and `addrspace(3)` (`.shared`, `16.0 KiB` tile/CTA)
-       pointers stay separate -> `opt -O3` LICM hoists invariant `ld.shared.b32` out of the `64`-step inner loop,
-       emitting `0` `cvta` instructions and typed `STG.E` / `STS`.
-    2. `kern_generic`: merges `.global` scratch and `.shared` scratch across `select` via `addrspacecast` to
-       `ptr` (`addrspace(0)`) -> forces `cvta.shared.u64` + `cvta.global.u64`, emits runtime-tagged `ST.E`, and
-       blocks LICM from hoisting `ld.shared.b32` out of the loop because `store float ..., ptr %dst_gen` may alias!
+    Both kernels use disjoint global buffers and one scratch word per global thread.
+    kern_generic selects between two address spaces at run time. kern_disjoint uses
+    a global destination. Inspect the shared load and scratch stores in the 32-step
+    inner loop. Pass sink_off=0 for global scratch or 256 for a separate shared tile.
 
 Part B — Alignment Proofs & Load/Store Vectorization on a 256.0 MiB (`67,108,864` FP32 = `512.0 MiB` traffic) Buffer:
   - LLVM IR `<4 x float>` load/store with `align 16` (`LDG.E.128` + `STG.E.128`) vs `align 4` (scalarized `4x LDG.E` + `4x STG.E`)
@@ -43,9 +41,9 @@ target triple = "nvptx64-nvidia-cuda"
 @smem_tile = internal addrspace(3) global [4096 x float] undef, align 16
 
 define ptx_kernel void @kern_generic(
-    ptr addrspace(1) %g_in,
-    ptr addrspace(1) %g_scratch,
-    ptr addrspace(1) %g_out,
+    ptr addrspace(1) noalias %g_in,
+    ptr addrspace(1) noalias %g_scratch,
+    ptr addrspace(1) noalias %g_out,
     i32 %sink_off,
     i32 %n_vec4) #0 {
 entry:
@@ -61,13 +59,11 @@ entry:
 
   %cond = icmp sgt i32 %sink_off, 0
   %s_gen = addrspacecast ptr addrspace(3) %s_sink_ptr to ptr
-  %gid0 = add i32 %tid, 0
-  %g_scr_ptr = getelementptr inbounds float, ptr addrspace(1) %g_scratch, i32 %gid0
-  %g_gen = addrspacecast ptr addrspace(1) %g_scr_ptr to ptr
-  %dst_gen = select i1 %cond, ptr %s_gen, ptr %g_gen
-
   %boff = mul i32 %bid, %bdim
   %gtid = add i32 %boff, %tid
+  %g_scr_ptr = getelementptr inbounds float, ptr addrspace(1) %g_scratch, i32 %gtid
+  %g_gen = addrspacecast ptr addrspace(1) %g_scr_ptr to ptr
+  %dst_gen = select i1 %cond, ptr %s_gen, ptr %g_gen
   %step = mul i32 %gdim, %bdim
   %cmp0 = icmp slt i32 %gtid, %n_vec4
   br i1 %cmp0, label %loop, label %exit
@@ -117,9 +113,9 @@ entry:
   store float 1.250000e+00, ptr addrspace(3) %s_coeff_ptr, align 4
   call void @llvm.nvvm.barrier0()
 
-  %g_scr_ptr = getelementptr inbounds float, ptr addrspace(1) %g_scratch, i32 %tid
   %boff = mul i32 %bid, %bdim
   %gtid = add i32 %boff, %tid
+  %g_scr_ptr = getelementptr inbounds float, ptr addrspace(1) %g_scratch, i32 %gtid
   %step = mul i32 %gdim, %bdim
   %cmp0 = icmp slt i32 %gtid, %n_vec4
   br i1 %cmp0, label %loop, label %exit
@@ -299,8 +295,9 @@ def run_b300_benchmarks(paths: Dict[str, Path], ncu_only: str | None = None) -> 
     traffic_bytes = 2 * n_elems * 4  # 536,870,912 B (512.0 MiB)
     x = torch.randn((n_elems,), device="cuda", dtype=torch.float32)
     y = torch.empty_like(x)
-    scratch = torch.zeros((4096,), device="cuda", dtype=torch.float32)
-    cfg = LaunchConfig(grid=148 * 8, block=256)
+    grid, threads = 148 * 8, 256
+    scratch = torch.zeros((grid * threads,), device="cuda", dtype=torch.float32)
+    cfg = LaunchConfig(grid=grid, block=threads)
 
     obj_as = ObjectCode.from_cubin(paths["addrspace_cubin"].read_bytes())
     obj_a16 = ObjectCode.from_cubin(paths["align16_cubin"].read_bytes())
@@ -347,11 +344,27 @@ def run_b300_benchmarks(paths: Dict[str, Path], ncu_only: str | None = None) -> 
     y_dis = torch.empty_like(x)
     k_gen = obj_as.get_kernel("kern_generic")
     k_dis = obj_as.get_kernel("kern_disjoint")
-    launch(stream, cfg, k_gen, x.data_ptr(), scratch.data_ptr(), y_gen.data_ptr(), np.int32(0), np.int32(n_vec4))
-    launch(stream, cfg, k_dis, x.data_ptr(), scratch.data_ptr(), y_dis.data_ptr(), np.int32(0), np.int32(n_vec4))
-    stream.sync()
-    err_as = (y_gen - y_dis).abs().max().item()
-    check(err_as == 0.0, f"Generic vs disjoint parity mismatch: {err_as}")
+    # Only the first component of each float4 is transformed. Round once per FMA.
+    expected = x.clone()
+    acc = expected[::4]
+    for _ in range(32):
+        acc.copy_((acc.double() * 1.25 + 0.125).float())
+    # Each thread's last grid-stride iteration determines its scratch word.
+    tid = torch.arange(scratch.numel(), device=x.device)
+    last_idx = tid + ((n_vec4 - 1 - tid) // scratch.numel()) * scratch.numel()
+    last = acc[last_idx]
+    for kernel, dst, offset in ((k_gen, y_gen, 256), (k_gen, y_gen, 0), (k_dis, y_dis, 0)):
+        scratch.fill_(float("nan"))
+        dst.fill_(float("nan"))
+        launch(stream, cfg, kernel, x.data_ptr(), scratch.data_ptr(), dst.data_ptr(),
+               np.int32(offset), np.int32(n_vec4))
+        stream.sync()
+        check(torch.equal(dst, expected), f"Incorrect float4 output, sink_off={offset}")
+        if offset == 0:
+            check(torch.equal(scratch, last), "Incorrect final global scratch values")
+        else:
+            check(torch.isnan(scratch).all().item(), "Shared sink modified global scratch")
+    print("PASS: all float4 outputs and scratch checks for global and shared sinks")
 
     med_g, mn_g, mx_g = bench_cubin(k_gen, x.data_ptr(), scratch.data_ptr(), y_gen.data_ptr(), np.int32(0), np.int32(n_vec4))
     med_d, mn_d, mx_d = bench_cubin(k_dis, x.data_ptr(), scratch.data_ptr(), y_dis.data_ptr(), np.int32(0), np.int32(n_vec4))
@@ -399,6 +412,9 @@ def run_b300_benchmarks(paths: Dict[str, Path], ncu_only: str | None = None) -> 
         cub_p = DUMP_ROOT / f"triton_div{div}.cubin"
         cub_p.write_bytes(cc.asm["cubin"])
         sass_t = subprocess.check_output(["cuobjdump", "-sass", str(cub_p)], text=True)
+        yb.fill_(float("nan"))
+        cc[grid_tri](xb, yb, n_bf16)
+        check(torch.equal(yb, (xb.float() * 1.125).bfloat16()), f"BF16 scale failed for div={div}")
         for _ in range(15):
             cc[grid_tri](xb, yb, n_bf16)
         torch.cuda.synchronize()
@@ -434,8 +450,9 @@ def main() -> None:
         paths = {}
     if not torch.cuda.is_available():
         print("No GPU detected on host — skipping B300 execution cleanly.")
-        print("ALL CHECKS PASSED")
         return
+    if not paths:
+        raise RuntimeError("GPU runs need opt, llc and ptxas on PATH")
     run_b300_benchmarks(paths, ncu_only=args.ncu_only)
     print("ALL CHECKS PASSED")
 

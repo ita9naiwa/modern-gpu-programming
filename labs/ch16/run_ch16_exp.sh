@@ -33,7 +33,6 @@ export PYTHONDONTWRITEBYTECODE=1
 export PYTHONWARNINGS="ignore"
 export CUDA_DEVICE_MAX_CONNECTIONS=32
 
-CUTLASS_DIR="/mnt/home/hyunsungl/.agents/skills/gpu-kernel-knowledge/upstream/cutlass"
 BUILD_DIR="${TMPDIR:-/tmp}/gbe-ch16-build-${SLURM_JOB_ID:-local}-exp${EXP_ID}"
 LOG_DIR="$ROOT/labs/ch16/logs"
 mkdir -p "$BUILD_DIR" "$LOG_DIR"
@@ -66,6 +65,11 @@ print("llvm/nvvm: NVVM 23.0.0 (nvidia-nvvm " + nvvm_v + ", Triton embedded LLVM 
 
 case "$EXP_ID" in
   1)
+    export CUTLASS_DIR="${CUTLASS_DIR:-${CUTLASS:-}}"
+    if [[ ! -f "$CUTLASS_DIR/include/cutlass/cutlass.h" || ! -f "$CUTLASS_DIR/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm_persistent_dynamic.py" ]]; then
+      echo "Set CUTLASS_DIR to a full CUTLASS checkout including the CuTe DSL dynamic persistent GEMM example." >&2
+      exit 2
+    fi
     cp -f "$ENV_FILE" "$LOG_DIR/env_ch16.log"
     echo "[Exp 1] Compiling & Running Five Tile Schedulers + CLC + CuTe DSL + Triton..."
     {

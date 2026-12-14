@@ -1,8 +1,8 @@
-// ch12_nccl_allreduce_b300.cu -- chapter 12 NCCL blocks as a complete multi-GPU program (one process per rank):
+// ch12_nccl_allreduce_b300.cu -- Chapter 14 NCCL blocks as a complete multi-GPU program (one process per rank):
 //   (1) ncclAllReduce on a stream + ncclGroupStart/End with two collectives   (ch12 section "NCCL")
 //   (2) the same collective captured with a kernel into a CUDA graph and replayed (ch12 section "CUDA Graph + NCCL")
 // The code in those two blocks is reproduced in the sections marked BLOCK; the rest (bootstrap, init, checks, timing) is written for this book.
-// verified on NVIDIA B300 (cc 10.3), NCCL 2.29.7 (pip nvidia-nccl-cu13), ONE GPU only (1 rank; NCCL refuses 2 ranks on one device: "Duplicate GPU detected"), 2+ ranks need 2+ GPUs.
+// Verified on four B300 GPUs with NCCL 2.29.7. Use one process per visible GPU and a fresh UID file.
 // build  nvcc -O2 -arch=sm_103a -I$NCCL/include ch12_nccl_allreduce_b300.cu -o ch12_nccl_allreduce -L$NCCL/lib -l:libnccl.so.2
 // run    for r in 0 1 2 3; do ./ch12_nccl_allreduce $r 4 /tmp/nccl_uid.bin & done; wait      # rank nranks uidfile
 #include <cstdio>
@@ -25,13 +25,23 @@ __global__ void decode_layer_kernel(__nv_bfloat16* p, size_t n) { size_t i = blo
 
 static double maxdiff(const float* d, size_t n, float expect) {
     std::vector<float> h(n); CK(cudaMemcpy(h.data(), d, n * 4, cudaMemcpyDeviceToHost)); double m = 0;
-    for (size_t i = 0; i < n; ++i) m = std::max(m, (double)fabs(h[i] - expect)); return m;
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(h[i])) return INFINITY;
+        m = std::max(m, (double)fabs(h[i] - expect));
+    }
+    return m;
 }
 
 int main(int argc, char** argv) {
     if (argc < 4) { printf("usage: %s rank nranks uidfile\n", argv[0]); return 2; }
     int rank = atoi(argv[1]), nranks = atoi(argv[2]); const char* uidfile = argv[3];
-    int ndev = 1; CK(cudaGetDeviceCount(&ndev)); CK(cudaSetDevice(rank % ndev));   // N ranks may share fewer GPUs (1-GPU check of the code path)
+    int ndev = 0;
+    CK(cudaGetDeviceCount(&ndev));
+    if (rank < 0 || rank >= nranks || nranks > ndev) {
+        fprintf(stderr, "Use one rank per visible GPU on a single node.\n");
+        return 2;
+    }
+    CK(cudaSetDevice(rank));
     ncclUniqueId id;
     if (rank == 0) { NK(ncclGetUniqueId(&id)); std::string tmp = std::string(uidfile) + ".tmp"; FILE* f = fopen(tmp.c_str(), "wb"); fwrite(&id, sizeof id, 1, f); fclose(f); rename(tmp.c_str(), uidfile); }
     else { for (int t = 0; t < 600 && access(uidfile, R_OK); ++t) usleep(100000); FILE* f = fopen(uidfile, "rb"); if (!f || fread(&id, sizeof id, 1, f) != 1) return 3; fclose(f); }
@@ -52,12 +62,14 @@ int main(int argc, char** argv) {
     // ===== BLOCK (1b): two collectives started together with ncclGroupStart/End (in place)
     size_t n0 = 1 << 20, n1 = 1 << 22; float *g0 = sendbuf, *g1 = recvbuf;
     fillv<<<(n0 + 255) / 256, 256, 0, stream>>>(g0, n0, (float)(rank + 1)); fillv<<<(n1 + 255) / 256, 256, 0, stream>>>(g1, n1, 2.f * (rank + 1));
-    ncclGroupStart();
-    ncclAllReduce(g0, g0, n0, ncclFloat, ncclSum, comm, stream);
-    ncclAllReduce(g1, g1, n1, ncclFloat, ncclSum, comm, stream);
-    ncclGroupEnd();
+    NK(ncclGroupStart());
+    NK(ncclAllReduce(g0, g0, n0, ncclFloat, ncclSum, comm, stream));
+    NK(ncclAllReduce(g1, g1, n1, ncclFloat, ncclSum, comm, stream));
+    NK(ncclGroupEnd());
     CK(cudaStreamSynchronize(stream));
     double e2 = std::max(maxdiff(g0, n0, expect), maxdiff(g1, n1, 2.f * expect));
+    // Restore the original payload after the in-place grouped operation.
+    fillv<<<(count + 255) / 256, 256, 0, stream>>>(sendbuf, count, (float)(rank + 1));
     // timing + bus bandwidth of block (1): 5 warm-up, 20 timed, busbw = 2(N-1)/N * bytes / t (nccl-tests definition)
     std::vector<float> t; cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b);
     for (int w = 0; w < 5; ++w) NK(ncclAllReduce(sendbuf, recvbuf, count, ncclFloat, ncclSum, comm, stream));
@@ -69,16 +81,20 @@ int main(int argc, char** argv) {
     size_t gn = 1 << 24; __nv_bfloat16* buf; CK(cudaMalloc(&buf, gn * 2));
     fillb<<<(gn + 255) / 256, 256, 0, stream>>>(buf, gn, (float)(rank + 1)); CK(cudaStreamSynchronize(stream));
     cudaGraph_t graph; cudaGraphExec_t exec;
-    cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
+    CK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
       decode_layer_kernel<<<(gn + 255) / 256, 256, 0, stream>>>(buf, gn);         // stands for the hundreds of small decode kernels
-      ncclAllReduce(buf, buf, gn, ncclBfloat16, ncclSum, comm, stream);          // NCCL 2.9+ can be captured
-    cudaStreamEndCapture(stream, &graph);
-    cudaGraphInstantiate(&exec, graph, 0);
+      NK(ncclAllReduce(buf, buf, gn, ncclBfloat16, ncclSum, comm, stream));          // NCCL 2.9+ can be captured
+    CK(cudaStreamEndCapture(stream, &graph));
+    CK(cudaGraphInstantiate(&exec, graph, 0));
     // after one replay every element = sum_r (r+1+1) = sum(rank+2) over ranks
-    cudaGraphLaunch(exec, stream); CK(cudaStreamSynchronize(stream));
+    CK(cudaGraphLaunch(exec, stream)); CK(cudaStreamSynchronize(stream));
     std::vector<__nv_bfloat16> hb(gn); CK(cudaMemcpy(hb.data(), buf, gn * 2, cudaMemcpyDeviceToHost));
     double gexp = 0; for (int r = 0; r < nranks; ++r) gexp += r + 2; double e3 = 0;
-    for (size_t i = 0; i < gn; ++i) e3 = std::max(e3, (double)fabs(__bfloat162float(hb[i]) - gexp));
+    for (size_t i = 0; i < gn; ++i) {
+        const float result = __bfloat162float(hb[i]);
+        if (!std::isfinite(result)) { e3 = INFINITY; break; }
+        e3 = std::max(e3, std::abs(result - gexp));
+    }
     std::vector<float> tg;
     for (int k = 0; k < 20; ++k) { fillb<<<(gn + 255) / 256, 256, 0, stream>>>(buf, gn, 1.f); cudaEventRecord(a, stream); cudaGraphLaunch(exec, stream); cudaEventRecord(b, stream); cudaEventSynchronize(b); float ms; cudaEventElapsedTime(&ms, a, b); tg.push_back(ms * 1000); }
     std::sort(tg.begin(), tg.end());
@@ -87,6 +103,8 @@ int main(int argc, char** argv) {
     if (rank == 0)
         printf("rank 0 timing: allreduce fp32 %.0f MiB/rank x%d ranks: median %.3f ms [min %.3f, max %.3f] -> algbw %.1f GB/s, busbw %.1f GB/s (busbw = 2(N-1)/N*S/t) | CUDA-graph replay (kernel + allreduce bf16 %zu MiB) median %.1f us [min %.1f, max %.1f]\n",
                bytes / 1048576.0, nranks, t[10], t[0], t[19], bytes / (t[10] * 1e-3) / 1e9, busf * bytes / (t[10] * 1e-3) / 1e9, gn * 2 / 1048576, tg[10], tg[0], tg[19]);
-    ncclCommDestroy(comm);
+    CK(cudaGraphExecDestroy(exec));
+    CK(cudaGraphDestroy(graph));
+    NK(ncclCommDestroy(comm));
     return ok ? 0 : 1;
 }

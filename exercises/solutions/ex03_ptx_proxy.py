@@ -39,7 +39,7 @@ def state_space(instr: str) -> str:
 def bytes_per_thread(instr: str) -> int:
     """Bytes that one PTX instruction moves per thread: vector width (.v2 or .v4) × element size (.f32, .b16, .u64, and so on).
 
-    `ld.global.nc.v4.f32` = 4 × 4 = 16 B per thread. One warp of 32 threads moves 512 B, which is four 128 B lines.
+    `ld.global.nc.v4.f32` = 4 × 4 = 16 B per thread. One warp of 32 threads moves 512 B, spanning four 128 B lines if contiguous and line-aligned.
     `st.shared.b16` = 2 B. `ld.global.u64` = 8 B.
     """
     vec, elem = 1, None
@@ -168,7 +168,9 @@ def insert_missing_syncs(seq: list) -> list:
         if SYNC in missing:
             out[j:j] = pre + [SYNC]
         else:
-            first_sync = out.index(SYNC, i + 1, j)
+            # A TMA load can require only MBAR_TX. In that case there
+            # may be no thread barrier in the window at all.
+            first_sync = next((k for k in range(i + 1, j) if out[k] == SYNC), j)
             out[first_sync:first_sync] = pre
     return out
 

@@ -135,7 +135,7 @@
       var badge = grp.querySelector('.ref-group-count');
       if (badge) badge.textContent = String(gshown);
     }
-    if (cnt) cnt.textContent = 'Showing ' + shown + ' of ' + allCards.length + ' verified sources';
+    if (cnt) cnt.textContent = 'Showing ' + shown + ' of ' + allCards.length + ' sources';
   }
   if (inp) inp.addEventListener('input', apply);
   for (var c = 0; c < chips.length; c++) {

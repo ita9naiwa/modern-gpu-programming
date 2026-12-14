@@ -204,7 +204,7 @@ def launch_exp2_handoff(
 ):
     exp2_gpu_release_acquire_handoff_kernel(
         g_x, g_mid, g_y, g_chunk_ctr, num_chunks, ctas_per_chunk
-    ).launch(grid=(num_sms, 1, 1), block=(128, 1, 1))
+    ).launch(grid=(num_sms, 1, 1), block=(128, 1, 1), cooperative=True)
 
 
 # ==============================================================================
@@ -374,7 +374,7 @@ def launch_exp4_megakernel(
 ):
     exp4_persistent_rmsnorm_proj_megakernel(
         g_x, g_gamma, g_w1, g_norm_buf, g_bar, g_out, d_model, n_out
-    ).launch(grid=(num_sms, 1, 1), block=(256, 1, 1))
+    ).launch(grid=(num_sms, 1, 1), block=(256, 1, 1), cooperative=True)
 
 
 # ==============================================================================

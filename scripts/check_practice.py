@@ -3,7 +3,7 @@
 inline (right under the section that teaches the concept, rendered as a "Quick Drill"), and the total.
 Fails only when a practice block has no solution (a `solution` environment between this block's \\begin and the next
 practice block, section heading, or end of file). The split itself never fails.
-Run: python3 -I scripts/check_practice.py [files...]   (default: chapters/ch*.tex)
+Run: python3 -I scripts/check_practice.py [files...]   (default: generated chapters and workbook in dist/print/)
 """
 import glob
 import os
@@ -54,7 +54,7 @@ def scan(tex, appendix=False):
 
 
 def main(argv):
-    files = argv or sorted(glob.glob(os.path.join(ROOT, "chapters", "ch*.tex"))) + [os.path.join(ROOT, "appendices", "exercises.tex")]
+    files = argv or sorted(glob.glob(os.path.join(ROOT, "dist", "print", "chapters", "ch*.tex"))) + [os.path.join(ROOT, "dist", "print", "appendices", "exercises.tex")]
     bad = 0
     print("%-8s %6s %6s %6s" % ("chapter", "end", "inline", "total"))
     tot = [0, 0]

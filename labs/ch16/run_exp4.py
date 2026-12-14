@@ -246,11 +246,11 @@ def run_model_sweep(
     ref_bf16 = ref_fp32.to(torch.bfloat16)
     max_err = (out_mk.float() - ref_fp32).abs().max().item()
     mean_err = (out_mk.float() - ref_fp32).abs().mean().item()
-    max_bf16_ulp_diff = (out_mk.float() - ref_bf16.float()).abs().max().item()
+    max_bf16_abs_diff = (out_mk.float() - ref_bf16.float()).abs().max().item()
     rel_err = max_err / max(1.0, ref_fp32.abs().max().item())
-    ok = (rel_err < 1e-2) and (max_err <= max_bf16_ulp_diff + 5e-3)
-    print(f"  [Verify {model_name} B=4, S_kv=512 vs FP32 Oracle] max_abs_err = {max_err:.6f}, mean_abs_err = {mean_err:.6f}, rel_err = {rel_err:.6f} (vs BF16-rounded = {max_bf16_ulp_diff:.6f}) ({'PASS' if ok else 'FAIL'})")
-    assert ok, f"Max/rel error {max_err}/{rel_err} exceeded BF16 1-ULP tolerance!"
+    ok = (rel_err < 1e-2) and (max_err <= max_bf16_abs_diff + 5e-3)
+    print(f"  [Verify {model_name} B=4, S_kv=512 vs FP32 Oracle] max_abs_err = {max_err:.6f}, mean_abs_err = {mean_err:.6f}, rel_err = {rel_err:.6f} (vs BF16-rounded = {max_bf16_abs_diff:.6f}) ({'PASS' if ok else 'FAIL'})")
+    assert ok, f"Max/rel error {max_err}/{rel_err} exceeded the reference error limits"
 
     torch._dynamo.config.recompile_limit = 32
     compiled_fn = torch.compile(layer.forward_step, dynamic=False)
@@ -298,10 +298,10 @@ def run_model_sweep(
             bar_words.zero_()
             chunk_ctrs.zero_()
             d_epoch.zero_()
-            s_ptr = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
 
             def launch_mk():
-                c_fn(
+                s_ptr = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
+                status = c_fn(
                     x_b.data_ptr(), layer.rms1_w.data_ptr(), layer.w_qkv.data_ptr(), layer.w_o.data_ptr(),
                     layer.rms2_w.data_ptr(), layer.w_gate.data_ptr(), layer.w_up.data_ptr(), layer.w_down.data_ptr(),
                     k_cache.data_ptr(), v_cache.data_ptr(),
@@ -310,22 +310,15 @@ def run_model_sweep(
                     bar_words.data_ptr(), chunk_ctrs.data_ptr(), out_b.data_ptr(),
                     B, S_kv, S_max, d_epoch.data_ptr(), s_ptr,
                 )
+                if status:
+                    raise RuntimeError(f"Cooperative megakernel launch failed (CUDA status {status})")
 
             for _ in range(5):
                 launch_mk()
             torch.cuda.synchronize()
             g_mk = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g_mk):
-                s_cap = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
-                c_fn(
-                    x_b.data_ptr(), layer.rms1_w.data_ptr(), layer.w_qkv.data_ptr(), layer.w_o.data_ptr(),
-                    layer.rms2_w.data_ptr(), layer.w_gate.data_ptr(), layer.w_up.data_ptr(), layer.w_down.data_ptr(),
-                    k_cache.data_ptr(), v_cache.data_ptr(),
-                    ws_xnorm.data_ptr(), ws_q.data_ptr(), ws_m.data_ptr(), ws_l.data_ptr(), ws_o.data_ptr(),
-                    ws_attn_out.data_ptr(), ws_xmid.data_ptr(), ws_mlp_act.data_ptr(), ws_down_part.data_ptr(),
-                    bar_words.data_ptr(), chunk_ctrs.data_ptr(), out_b.data_ptr(),
-                    B, S_kv, S_max, d_epoch.data_ptr(), s_cap,
-                )
+                launch_mk()
             mk_med, _ = bench_us(lambda: g_mk.replay(), warmup=15, iters=50, flush_l2_buf=flush_buf)
             best_cg = min(ind_med, cg_med)
             mk_bw_gbs = (total_hbm_bytes / (mk_med * 1e-6)) / 1e9

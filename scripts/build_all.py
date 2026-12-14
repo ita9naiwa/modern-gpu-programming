@@ -15,7 +15,8 @@ import argparse, glob, hashlib, html as htmlmod, json, os, re, shutil, subproces
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist")
-os.environ["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + os.environ.get("PATH", "")
+os.environ["PATH"] = os.pathsep.join((os.path.join(ROOT, ".local", "bin"),
+                                     os.path.expanduser("~/.local/bin"), os.environ.get("PATH", "")))
 PDF = os.path.join(DIST, "gpu-engineering-bible.pdf")
 EPUB = os.path.join(DIST, "gpu-engineering-bible.epub")
 HTMLDIR = os.path.join(DIST, "html")
@@ -32,28 +33,28 @@ def warn(m):
     print("warning:", m, file=sys.stderr)
 
 
+# All editions read the same Markdown files. The numeric filename is the
+# reading order, not the permanent anchor (e.g. ch02.md starts with #ch05).
+READER = "markdown-smart-auto_identifiers-implicit_header_references-raw_tex-raw_html"
+PRINT = os.path.join(DIST, "print")
+
+
+def sources():
+    return sorted(glob.glob(os.path.join(ROOT, "chapters", "ch[0-9][0-9].md"))) + [
+        os.path.join(ROOT, "appendices", name + ".md")
+        for name in ("cheatsheet", "references", "exercises")]
+
+
 def tex_files():
-    book_path = os.path.join(ROOT, "book.tex")
-    with open(book_path, encoding="utf-8") as fh:
-        book_txt = re.sub(r"(?m)^\s*%.*$", "", fh.read())
-    rels = re.findall(r"^\s*\\input\{((?:chapters|appendices)/[^}]+)\}", book_txt, re.M)
-    if rels:
-        return [os.path.join(ROOT, r if r.endswith(".tex") else r + ".tex") for r in rels]
-    return sorted(glob.glob(os.path.join(ROOT, "chapters", "ch*.tex"))) + \
-        [os.path.join(ROOT, "appendices", f + ".tex") for f in ("cheatsheet", "references", "exercises")]
+    return [os.path.join(PRINT, os.path.relpath(p, ROOT)[:-3] + ".tex") for p in sources()]
 
 
 def chapter_semantic_id(path):
-    """Return semantic chapter label 'chXX' from \\chapter{...}\\label{chXX}, falling back to filename stem."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            txt = fh.read(4096)
-        m = re.search(r"\\chapter(?:\[[^\]]*\])?\{.*?\}\s*\\label\{(ch\d\d)\}", txt, re.S)
-        if m:
-            return m.group(1)
-    except OSError:
-        pass
-    return os.path.splitext(os.path.basename(path))[0]
+    with open(path, encoding="utf-8") as f:
+        m = re.search(r"^# .+?\{#(ch\d\d)\}\s*$", f.readline())
+    if not m:
+        raise ValueError("Chapter needs a stable ID in its first heading: " + path)
+    return m.group(1)
 
 
 def is_stub(path):
@@ -67,10 +68,10 @@ def is_stub(path):
 def stub_prefixes():
     """label prefixes ('ch10', 'app:references') that belong to files that are still stubs"""
     out = set()
-    for p in tex_files():
+    for p in sources():
         if is_stub(p):
             fn = os.path.basename(p)
-            out.add(chapter_semantic_id(p) if re.match(r"ch\d\d\.tex$", fn) else "app:" + fn[:-4])
+            out.add(chapter_semantic_id(p) if re.match(r"ch\d\d\.md$", fn) else "app:" + fn[:-3])
     return out
 
 
@@ -86,9 +87,9 @@ def run(cmd, **kw):
 
 def figure_ids():
     ids = []
-    for p in tex_files():
+    for p in sources():
         with open(p, encoding="utf-8") as f:
-            for m in re.finditer(r"^[^%\n]*\\(?:dualfigure|dualfigureunnumbered|duallab)\{([^}]*)\}", f.read(), re.M):
+            for m in re.finditer(r"\]\(figures/([\w.-]+)\.png\)", f.read()):
                 ids.append((m.group(1), os.path.relpath(p, ROOT)))
     return ids
 
@@ -167,37 +168,23 @@ def build_pdf(strict):
     return pages
 
 
-def pandoc_inputs():
-    return [os.path.join("html", "pandoc-macros.tex")] + \
-        [os.path.relpath(p, ROOT) for p in tex_files()]
-
-
 def pandoc_common(fmt):
     # Keep the legacy flag on the older pandoc packaged by some CI runners.
     help_text = subprocess.check_output(["pandoc", "--help"], text=True)
     style = "--syntax-highlighting" if "--syntax-highlighting" in help_text else "--highlight-style"
     mathml = "--math-method=mathml" if "--math-method" in help_text else "--mathml"
-    return ["pandoc", "-f", "latex-smart", "--lua-filter", "scripts/pandoc_filter.lua",
+    return ["pandoc", "-f", READER, "--lua-filter", "scripts/pandoc_filter.lua",
             "--metadata-file", "epub/metadata.yaml", "--toc", "--toc-depth=2", mathml,
             style + "=monochrome", "--resource-path=.", "-t", fmt]
-
-
-def concat_inputs(dest):
-    """pandoc reads one stream: macros first, then every chapter followed by a blank line"""
-    with open(dest, "w", encoding="utf-8") as out:
-        for p in pandoc_inputs():
-            out.write(open(os.path.join(ROOT, p), encoding="utf-8").read().rstrip() + "\n\n")
 
 
 def build_epub(strict):
     check_figures(True)
     os.makedirs(DIST, exist_ok=True)
-    src = os.path.join(DIST, "pandoc-input.tex")
-    concat_inputs(src)
     cmd = pandoc_common("epub3") + ["--css", "epub/epub.css", "--split-level=1",
                                     "--epub-embed-font=web/fonts/lmroman10-regular.woff2",
                                     "--epub-embed-font=web/fonts/lmroman10-bold.woff2",
-                                    "-o", EPUB, src]
+                                    "-o", EPUB] + sources()
     r = run(cmd)
     (open(os.path.join(DIST, "pandoc-epub.log"), "w")).write(r.stdout + r.stderr)
     if r.returncode != 0:
@@ -267,18 +254,17 @@ def build_html(strict):
     index.html, chapters/chNN.html, cheatsheet.html, exercises.html, references.html (build_pages)."""
     check_figures(True)
     os.makedirs(DIST, exist_ok=True)
-    src = os.path.join(DIST, "pandoc-input.tex")
-    concat_inputs(src)
     if os.path.isdir(HTMLDIR):
         shutil.rmtree(HTMLDIR)
     os.makedirs(HTMLDIR)
     whole = os.path.join(DIST, "pandoc-html-whole.html")
     cmd = pandoc_common("html5") + ["--standalone", "--section-divs", "--template", "html/template.html",
-                                    "--metadata", "pagetitle=Modern GPU Programming", "-o", whole, src]
+                                    "--metadata", "pagetitle=Modern GPU Programming", "-o", whole] + sources()
     r = run(cmd)
     (open(os.path.join(DIST, "pandoc-html.log"), "w")).write(r.stdout + r.stderr)
     if r.returncode != 0:
         err("pandoc (html) failed: " + r.stderr[-1500:])
+        return
     for l in r.stderr.splitlines():
         if "Could not fetch resource" in l or "[ERROR]" in l:
             err("pandoc html: " + l)
@@ -501,6 +487,7 @@ def enhance_references_and_citations(pages, rel):
     used_ids = set()
     cu_to_id = {}
     grouped = {cat: [] for cat, _ in REF_CATEGORIES}
+    counts_by_chapter = {}
     for cu in cu_order:
         raw_u, inner = cards_by_cu[cu]
         rid = make_ref_slug(cu, used_ids)
@@ -509,6 +496,8 @@ def enhance_references_and_citations(pages, rel):
         cat = classify_ref_card(raw_u, plain_txt)
         cites = cited_by.get(cu, [])
         if cites:
+            for badge, _ in cites:
+                counts_by_chapter[badge] = counts_by_chapter.get(badge, 0) + 1
             links = ", ".join('<a href="%s">Ch %s</a>' % (rel("references.html", cf), cb) for cb, cf in cites)
             cite_html = '<span class="ref-cited-in"><span class="ref-sep">&middot;</span>Cited in %s</span>' % links
             inner = re.sub(r"</p>", cite_html + "</p>", inner, count=1)
@@ -522,8 +511,8 @@ def enhance_references_and_citations(pages, rel):
     toolbar_html = (
         '<div class="ref-toolbar" id="ref-toolbar">'
         '<div class="ref-search-row">'
-        '<input type="search" class="ref-search-input" placeholder="Filter by title, author, topic, arXiv ID, or Ch NN…" aria-label="Filter verified sources">'
-        '<span class="ref-count">Showing %d of %d verified sources</span>'
+        '<input type="search" class="ref-search-input" placeholder="Filter by title, author, topic, arXiv ID, or Ch NN…" aria-label="Filter sources">'
+        '<span class="ref-count">Showing %d of %d sources</span>'
         '</div>'
         '<div class="ref-chips">%s</div>'
         '</div>'
@@ -550,7 +539,7 @@ def enhance_references_and_citations(pages, rel):
     rhtml = re.sub(r"(<td[^>]*>)\s*Week\s+(\d+)\s*(</td>)", r"\g<1>Step \2\g<3>", rhtml)
     rhtml = re.sub(
         r"<p>Click a source title to open the original in a new tab\.\s*Press the[^<]*</p>",
-        "<p>Click any chapter title below to jump to that chapter, or click its source count to filter the verified library above.</p>",
+        "<p>Click any chapter title below to jump to that chapter, or click its source count to filter the library above.</p>",
         rhtml,
     )
     # Replace the static source-library section body in references.html with the interactive grouped library
@@ -568,7 +557,7 @@ def enhance_references_and_citations(pages, rel):
     rhtml = re.sub(
         r"(?:CH(\d\d)\s*(?:&middot;|·)\s*([^<]+))(</td>\s*<td[^>]*>)\s*(\d+)\s*(</td>)",
         lambda m: '<a href="chapters/ch%s.html"><strong>Ch %s · %s</strong></a>%s<a href="#ref-toolbar" data-ref-filter="Ch %s" title="Filter sources cited in Ch %s">%s</a>%s' % (
-            m.group(1), m.group(1), m.group(2).strip(), m.group(3), m.group(1), m.group(1), m.group(4), m.group(5)
+            m.group(1), m.group(1), m.group(2).strip(), m.group(3), m.group(1), m.group(1), counts_by_chapter.get(m.group(1), 0), m.group(5)
         ),
         rhtml,
     )
@@ -699,7 +688,7 @@ def build_pages(whole):
     def sidebar_chrome(cur_file, cur_page=None, cur_part_id=None):
         up = "../" if "/" in cur_file else ""
         items = [
-            '<li class="overview-item%s"><a href="%sindex.html"><span class="num">&bull;</span><span class="t">Overview &amp; Curriculum Map</span></a></li>'
+            '<li class="overview-item%s"><a href="%sindex.html"><span class="num">&bull;</span><span class="t">Book overview</span></a></li>'
             % (" current-page" if cur_file == "index.html" else "", up)
         ]
         items.append(
@@ -805,7 +794,7 @@ def build_pages(whole):
 
     # 1. Write chapter & appendix pages
     for i, p in enumerate(pages):
-        prev_pair = (pages[i - 1]["file"], pages[i - 1]["short"]) if i > 0 else ("index.html", "Overview & Curriculum Map")
+        prev_pair = (pages[i - 1]["file"], pages[i - 1]["short"]) if i > 0 else ("index.html", "Book overview")
         next_pair = (pages[i + 1]["file"], pages[i + 1]["short"]) if i + 1 < len(pages) else None
         pn = pager_html(p["file"], prev_pair, next_pair, parts_by_id.get(p["part_id"]))
         inner = pn + fix(p["html"], p["file"]) + pn
@@ -820,7 +809,7 @@ def build_pages(whole):
         pid, pfile = pm["id"], pm["file"]
         plist = seen_pids.get(pid, [])
         first_idx = pages.index(plist[0]) if plist else 0
-        prev_pair = (pages[first_idx - 1]["file"], pages[first_idx - 1]["short"]) if first_idx > 0 else ("index.html", "Overview & Curriculum Map")
+        prev_pair = (pages[first_idx - 1]["file"], pages[first_idx - 1]["short"]) if first_idx > 0 else ("index.html", "Book overview")
         next_pair = (plist[0]["file"], "Ch %s · %s" % (plist[0]["badge"], plist[0]["short"])) if plist else None
         pn = pager_html(pfile, prev_pair, next_pair)
         cards = []
@@ -861,7 +850,7 @@ def build_pages(whole):
             page(pfile, "%s | Modern GPU Programming" % pm["label"], part_body, sidebar_chrome(pfile, cur_part_id=pid))
         )
 
-    # 3. Build flagship Landing Page (index.html)
+    # 3. Build the home page (index.html)
     what_ps = "".join("<p>%s</p>" % htmlmod.escape(par) for par in landing_meta.get("what", []))
     who_lis = "".join("<li>%s</li>" % htmlmod.escape(item) for item in landing_meta.get("who", []))
     tracks_html = "".join(
@@ -870,17 +859,16 @@ def build_pages(whole):
     )
     hero_html = (
         '<header class="book-title">'
-        '<p class="eyebrow">CuTe Python First &middot; NVIDIA Blackwell B300 (SM103) Reference Edition</p>'
         '<h1 class="title">Modern GPU Programming</h1>'
         '<p class="subtitle">%s</p>'
         '<div class="hero-lead">%s</div>'
         '<div class="hero-actions">'
-        '<a class="btn-primary" href="chapters/ch01.html">Start Reading: Chapter 1 &rarr;</a>'
+        '<a class="btn-primary" href="chapters/ch01.html">Start with Chapter 1 &rarr;</a>'
         '<a class="btn-quiet" href="visuals.html">Visual Index</a><span class="sep">&middot;</span>'
-        '<a class="btn-quiet" href="#curriculum-map">Part I&ndash;VIII Map</a><span class="sep">&middot;</span>'
+        '<a class="btn-quiet" href="#curriculum-map">Contents</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="cheatsheet.html">Cheat Sheet</a><span class="sep">&middot;</span>'
-        '<a class="btn-quiet" href="references.html">Verified References</a><span class="sep">&middot;</span>'
-        '<a class="btn-quiet" href="exercises.html">Exercises &amp; Practice</a>'
+        '<a class="btn-quiet" href="references.html">References</a><span class="sep">&middot;</span>'
+        '<a class="btn-quiet" href="exercises.html">Exercises</a>'
         '</div>'
         '</header>' % (htmlmod.escape(landing_meta.get("subtitle", "")), what_ps)
     )
@@ -891,7 +879,7 @@ def build_pages(whole):
         '<ul>%s</ul>'
         '</div>'
         '<div class="landing-card">'
-        '<h2>How to Read It &mdash; CuTe Python First</h2>'
+        '<h2>How to Read This Book</h2>'
         '<p>%s</p>'
         '<div class="track-list">%s</div>'
         '</div>'
@@ -909,7 +897,7 @@ def build_pages(whole):
         else:
             head_left = '<span class="part-block-title"><span class="part-roman">Backmatter</span>Appendices &amp; Workbook</span>'
             head_right = '<span class="part-badge">Appendices A&ndash;C</span>'
-            lead_p = '<p class="part-block-lead">Single-page hardware &amp; formula recall cards, the verified source library &amp; 17-chapter reading order, and full-book practice sets.</p>'
+            lead_p = '<p class="part-block-lead">Look up a formula, find its source or work through a problem by hand.</p>'
         ch_rows = []
         for p in plist:
             sec_lis = "".join('<li><a href="%s#%s">%s</a></li>' % (p["file"], sid2, htmlmod.escape(tt)) for sid2, tt in p["subs"])
@@ -946,7 +934,7 @@ def build_pages(whole):
         hero_html +
         orient_html +
         '<section class="curriculum-map" id="curriculum-map">'
-        '<h2>Part I&ndash;VIII Curriculum Map</h2>' +
+        '<h2>Contents</h2>' +
         "".join(map_blocks) +
         '</section>' +
         index_pager
@@ -969,7 +957,7 @@ def write_legacy_chapter_redirects():
     chapter_dir = os.path.join(HTMLDIR, "chapters")
     pages = {
         chapter_semantic_id(tex): os.path.splitext(os.path.basename(tex))[0] + ".html"
-        for tex in tex_files() if os.path.basename(tex).startswith("ch")
+        for tex in sources() if re.fullmatch(r"ch\d\d\.md", os.path.basename(tex))
     }
     for old_name, semantic_id, anchor, title in LEGACY_CHAPTERS:
         new_name = pages.get(semantic_id)
@@ -1001,7 +989,7 @@ def write_legacy_chapter_redirects():
 
 def check_html(htmldir):
     """every page exists; no page over 1 MB; every link and asset resolves (file and #anchor); lab scripts parse"""
-    ch_pages = ["chapters/" + os.path.basename(p)[:-4] + ".html" for p in tex_files() if re.match(r"ch\d\d\.tex$", os.path.basename(p))]
+    ch_pages = ["chapters/" + os.path.basename(p)[:-3] + ".html" for p in sources() if re.match(r"ch\d\d\.md$", os.path.basename(p))]
     short = json.load(open(os.path.join(ROOT, "html", "short-titles.json"), encoding="utf-8"))
     part_pages = [pm["file"] for pm in short.get("_parts", [])]
     expected = ["index.html", "visuals.html"] + part_pages + ch_pages + sorted(APP_FILES.values())
@@ -1091,12 +1079,12 @@ def check_labs():
 
 def build_chapter(num, strict):
     num = "%02d" % int(num)
-    chap = os.path.join("chapters", "ch%s.tex" % num)
+    chap = os.path.join("dist", "print", "chapters", "ch%s.tex" % num)
     chap_abs = os.path.join(ROOT, chap)
     if not os.path.exists(chap_abs):
         err("no such chapter file " + chap)
         return
-    sem = chapter_semantic_id(chap_abs)
+    sem = chapter_semantic_id(os.path.join(ROOT, "chapters", "ch%s.md" % num))
     ext = other_chapter_labels(chap_abs)
     wrapper = os.path.join(ROOT, "standalone-ch%s.tex" % num)
     with open(wrapper, "w") as f:
@@ -1113,9 +1101,9 @@ CHAPTERMETA_HTML_RE = re.compile(r"Week \d+ ·|About \d+ hours|Lab \+ Quiz")
 
 
 def check_no_chaptermeta():
-    """no \\begin{chaptermeta} in chapters/*.tex; no Week/hours/lab-quiz line in the first 40 lines of a built chapter page"""
+    """no \\begin{chaptermeta} in generated chapters; no Week/hours/lab-quiz line in the first 40 lines of a built chapter page"""
     bad = []
-    for p in sorted(glob.glob(os.path.join(ROOT, "chapters", "ch*.tex"))):
+    for p in sorted(glob.glob(os.path.join(PRINT, "chapters", "ch*.tex"))):
         with open(p, encoding="utf-8") as fh:
             if "\\begin{chaptermeta}" in fh.read():
                 bad.append(os.path.relpath(p, ROOT) + ": \\begin{chaptermeta}")
@@ -1129,7 +1117,7 @@ def check_no_chaptermeta():
     for b in bad:
         err("chaptermeta: " + b)
     if not bad:
-        print("chaptermeta check: none in chapters/*.tex or dist/html/chapters")
+        print("chaptermeta check: none in generated chapters or dist/html/chapters")
 
 
 def check_practice():
@@ -1182,15 +1170,17 @@ def build_check(src):
         err("SRC not found (%s): the preservation check cannot run; pass --src or SRC=" % src)
         return
     jobs = []
-    for p in [f for f in tex_files() if re.match(r"ch\d\d\.tex$", os.path.basename(f))]:
-        sem = chapter_semantic_id(p)
+    for source, p in zip(sources(), tex_files()):
+        if not re.fullmatch(r"ch\d\d\.md", os.path.basename(source)):
+            continue
+        sem = chapter_semantic_id(source)
         if sem in LATEX_NATIVE_CHAPTERS:
             continue
         num = sem[2:4]
         cands = glob.glob(os.path.join(src, "chapters", "ch%s_*.html" % num))
         jobs.append((p, cands[0] if cands else os.path.join(src, "chapters", "ch%s_*.html" % num)))
     for name in ("cheatsheet", "references", "exercises"):
-        jobs.append((os.path.join(ROOT, "appendices", name + ".tex"), os.path.join(src, name + ".html")))
+        jobs.append((os.path.join(PRINT, "appendices", name + ".tex"), os.path.join(src, name + ".html")))
     for tex, html in jobs:
         if not os.path.exists(html):
             err("source HTML missing: %s (preservation not checked for %s)" % (html, os.path.basename(tex)))
@@ -1218,11 +1208,14 @@ def main():
     ap.add_argument("--src", default=os.environ.get("SRC") or None)
     a = ap.parse_args()
     for tool, targets in (("tectonic", ("pdf", "chapter", "all")),
-                          ("pandoc", ("html", "epub", "all"))):
+                          ("pandoc", ("html", "epub", "pdf", "chapter", "all", "check"))):
         if a.target in targets and not shutil.which(tool):
             sys.exit("%s not found on PATH or in ~/.local/bin (see README.md)" % tool)
+    if a.target in ("all", "pdf", "chapter", "check"):
+        from print_book import generate
+        generate(sources(), tex_files(), READER)
     if a.strict:
-        stubs = [os.path.relpath(p, ROOT) for p in tex_files() if is_stub(p)]
+        stubs = [os.path.relpath(p, ROOT) for p in sources() if is_stub(p)]
         if stubs:
             err("stubs remain: " + ", ".join(stubs))
     if a.target in ("pdf", "all"):

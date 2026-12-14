@@ -230,7 +230,7 @@ class SassControlInfo:
 
 
 def decode_sm103_word1(word1: int) -> SassControlInfo:
-    """Decode the upper 23-bit scheduling control word `word1[63:41]` of a 128-bit SM90/SM100/SM103 SASS instruction."""
+    """Decode the 21 scheduling bits in `word1[61:41]` of a 128-bit SM90/SM100/SM103 SASS instruction."""
     w1 = int(word1) & ((1 << 64) - 1)
     stall = (w1 >> 41) & 0xF
     no_yield = (w1 >> 45) & 0x1

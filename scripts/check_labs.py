@@ -60,9 +60,13 @@ def browser_check():
     except ImportError:
         print("playwright is not installed: browser check not run")
         return 2
-    pages = sorted(glob.glob(os.path.join(D, "chapters", "*.html")))
+    # Legacy chapter URLs immediately redirect, destroying the page context.
+    pages = sorted(glob.glob(os.path.join(D, "chapters", "ch[0-9][0-9].html")))
+    if not pages:
+        raise RuntimeError("No chapter pages in " + D)
     with sync_playwright() as p:
-        b = p.chromium.launch(args=["--allow-file-access-from-files", "--no-sandbox"])
+        b = p.chromium.launch(executable_path=os.environ.get("LABCHECK_CHROMIUM"),
+                              args=["--allow-file-access-from-files", "--no-sandbox"])
         for f in pages:
             for w in widths:
                 pg = b.new_page(viewport={"width": w, "height": 900})

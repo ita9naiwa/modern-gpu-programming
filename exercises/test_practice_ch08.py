@@ -128,6 +128,8 @@ def test_practice_ch08_plan_images():
     assert plan[("basic_mma", "B200")] == "sm_100a" and plan[("basic_mma", "B300")] == "sm_100f"
     assert plan[("int8_mma", "B200")] == "sm_100a" and plan[("int8_mma", "B300")] is None
     assert plan[("mxf4_k96", "B200")] is None and plan[("mxf4_k96", "B300")] == "sm_103a"
+    restricted = p.plan_images(["ld_red"], order=("sm_103a",))
+    assert restricted == {("ld_red", "B200"): None, ("ld_red", "B300"): "sm_103a"}
     assert plan[("ld_red", "B200")] is None and plan[("ld_red", "B300")] == "sm_103f"
     need = p.images_needed(plan)
     assert need["int8_mma"] == {"sm_100a"} and need["mxf4_k96"] == {"sm_103a"} and need["ld_red"] == {"sm_103f"}

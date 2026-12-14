@@ -1,28 +1,27 @@
 {
  "_landing": {
-  "subtitle": "First-Principles GPU Systems & Kernel Engineering in CuTe Python — Measured on NVIDIA Blackwell B300 (SM103)",
+  "subtitle": "Writing and measuring GPU kernels in CuTe Python on NVIDIA Blackwell B300",
   "what": [
-   "A single-source engineering textbook that builds GPU performance from transistor budgets, SIMT warps, and Roofline bounds up to Blackwell tcgen05 Tensor Cores, 256 KiB/SM Tensor Memory (TMEM), NVFP4 Mixture-of-Experts, persistent megakernels, and MLIR/NVPTX compiler internals.",
-   "Every kernel concept is taught first in CuTe Python (nvidia-cutlass-dsl, cutlass.cute) on zero-copy PyTorch tensors, backed by interactive browser labs, state-transition diagrams, worked hand calculations, and reproducible measurements on an NVIDIA B300 SXM6 GPU (sm_103a, 148 SMs, 268.6 GiB HBM3e)."
+   "Two matrix multiplies do the same arithmetic. On our B300, one takes about twelve times as long as the other. To see why, pick a warp and write down the addresses its 32 threads read.",
+   "We start with a few lines of CuTe Python. By Chapter 7 you can account for the gap between the two kernels. Later we follow the same data through an attention layer and across GPUs."
   ],
   "who": [
-   "ML systems, training, and inference engineers moving beyond black-box PyTorch operators to design, profile, and debug custom GPU kernels.",
-   "Kernel and compiler engineers adopting Python-native cutlass.cute, Triton, cuTile, Helion, and TileLang across Hopper and Blackwell GPUs.",
-   "Researchers and graduate students seeking exact hardware accounting—bytes, cycles, SMEM bank indices, mbarrier phases, and SM103 SASS scoreboards."
+   "If you use PyTorch and can follow a matrix multiply, you have enough background to start.",
+   "If you already write kernels, bring a slow one. Chapter 5 shows how to time it and choose a profiler counter that can test your explanation."
   ],
-  "how_intro": "Core CuTe Python constructs (C01–C25) are introduced strictly in dependency order with zero forward references. Raw PTX, SASS, or CUDA C++ inline assembly appears only where the hardware ISA itself is the lesson (Chapters 4 and 17), with an explicit note stating why.",
+  "how_intro": "Try a calculation before running the code. Where your estimate and the measurement disagree, check what you counted. Did the bytes cross the HBM interface, or did the next warp find them in cache?",
   "tracks": [
    {
-    "name": "Track 1 · Foundations to GEMM (Parts I–III, Chapters 1–7)",
-    "desc": "Start at Chapter 1 to launch @cute.kernel functions on Day 1, master Shape:Stride layout algebra and 128-bit TiledCopy, inspect MLIR/PTX/SASS and Nsight Compute stall counters, eliminate SMEM bank conflicts with make_swizzle, and climb the 10-rung GEMM ladder."
+    "name": "Chapters 1–7 · Your first matrix multiply",
+    "desc": "Map threads to elements, inspect the generated instructions and change one memory access at a time."
    },
    {
-    "name": "Track 2 · Blackwell Pipelines, Fusion & Attention (Parts IV–VI, Chapters 8–13)",
-    "desc": "Build 3D TMA + mbarrier warp-specialized rings, program Blackwell tcgen05, TMEM, 2-CTA multicast, and NVFP4, fuse operators with Triton and torch.compile, trace FlashAttention 1–4, ship zero-overhead TVM-FFI kernels, and compare cuTile, Helion, TileLang, and cuda.core."
+    "name": "Chapters 8–13 · Pipelines and attention",
+    "desc": "Work out when a tile is safe to reuse. Then build up the running sums that let attention fit in a small buffer."
    },
    {
-    "name": "Track 3 · Fleet Serving, MoE & Compiler Internals (Parts VII–VIII, Chapters 14–17)",
-    "desc": "Scale multi-GPU collectives over NVLink 5 and PagedAttention serving, implement dual-level NVFP4 grouped MoE, collapse launch boundaries into CLC and Stream-K persistent megakernels, and trace Python ASTs through MLIR and LLVM NVPTX to SM103 SASS scoreboards."
+    "name": "Chapters 14–17 · Serving and scheduling",
+    "desc": "Follow a batch of tokens through several GPUs. Find which worker finishes last and what the compiler emitted for its inner loop."
    }
   ]
  },
@@ -34,7 +33,7 @@
    "label": "Part I · Foundations & CuTe Layouts",
    "file": "parts/part-1.html",
    "constructs": "C01–C10",
-   "lead": "Establish the SIMT execution model, occupancy limits, and Roofline bounds while launching your first @cute.kernel programs in Python. Build CuTe's algebraic Shape:Stride and TV-Layout machinery upfront so 128-bit TiledCopy, warp shuffles, scans, and atomics follow with zero forward references."
+   "lead": "Pick one element of a PyTorch tensor. Which thread reads it, and do the next 31 threads read neighboring addresses?"
   },
   {
    "id": "part-2",
@@ -43,7 +42,7 @@
    "label": "Part II · Compile Pipeline, ISA & Profiling",
    "file": "parts/part-2.html",
    "constructs": "C11–C12",
-   "lead": "Open the black box beneath @cute.kernel before optimizing complex pipelines: inspect the 5-stage Python → MLIR → NVVM → PTX → SM103 SASS lowering, async memory proxies, and mbarrier parity, then establish L2-flushed CUDA Event timing, Nsight Compute stall triage, compute-sanitizer checks, and bitwise determinism."
+   "lead": "When a kernel runs slowly, the first question is what you timed. Follow a launch from Python to machine code and check the result against a trace."
   },
   {
    "id": "part-3",
@@ -52,7 +51,7 @@
    "label": "Part III · Shared Memory & the GEMM Ladder",
    "file": "parts/part-3.html",
    "constructs": "C13–C15",
-   "lead": "Eliminate shared-memory bank conflicts algebraically by composing cute.make_swizzle(B, M, S) onto tile layouts for ldmatrix and TMA atoms, then combine Parts I–II to climb the 10-rung CuTe Python GEMM optimization ladder from naive SIMT loops to Tensor Core make_tiled_mma + cute.gemm."
+   "lead": "A tile that loads efficiently from global memory can still serialize in shared memory. We follow its addresses through both and measure each change to a matrix multiply."
   },
   {
    "id": "part-4",
@@ -61,7 +60,7 @@
    "label": "Part IV · Async Pipelines & Blackwell tcgen05",
    "file": "parts/part-4.html",
    "constructs": "C16–C20",
-   "lead": "Decouple data movement from Tensor Core execution on Hopper and Blackwell: orchestrate 3D TMA bulk transfers, PipelineTmaAsync mbarrier phase rings, and setmaxnreg warp specialization, then unlock Blackwell's 5th-generation tcgen05 UMMA, 256 KiB/SM Tensor Memory (TMEM), 2-CTA multicast clusters, and NVFP4 microscaling."
+   "lead": "The next tile can arrive while the Tensor Cores work on this one. The tricky part is knowing when the last reader has finished with the buffer."
   },
   {
    "id": "part-5",
@@ -70,7 +69,7 @@
    "label": "Part V · Fusion, Triton & FlashAttention",
    "file": "parts/part-5.html",
    "constructs": "C21",
-   "lead": "Move from single GEMMs to memory-wall operator chains: fuse elementwise and reduction passes in CuTe Python and Triton, integrate custom autograd ops and CUDA Graphs with torch.compile, and trace the hardware-driven evolution of FlashAttention from FA1 and FA2 to Hopper FA3 and Blackwell TMEM/SFU-aware FA4."
+   "lead": "Writing an intermediate result to memory can cost more than computing it. See which intermediates can disappear, first in a chain of pointwise operations and then in attention."
   },
   {
    "id": "part-6",
@@ -79,7 +78,7 @@
    "label": "Part VI · Python-Native GPU Compilers & DSLs",
    "file": "parts/part-6.html",
    "constructs": "C22",
-   "lead": "Synthesize Chapters 1–11 into production Python kernel engineering—packing @cute.struct SMEM storage, guarding dynamic shapes, and exporting sub-microsecond C-ABI entrypoints via --enable-tvm-ffi—then benchmark identical B300 workloads head-to-head across CuTe Python, Triton, cuTile, Helion, TileLang, and cuda.core."
+   "lead": "Real inputs arrive with different sizes and strides. Work out which changes require a new kernel, then compare how several Python libraries express the same computation."
   },
   {
    "id": "part-7",
@@ -88,7 +87,7 @@
    "label": "Part VII · Multi-GPU Serving & Mixture-of-Experts",
    "file": "parts/part-7.html",
    "constructs": "C23–C24",
-   "lead": "Extend the Roofline across NVLink 5 interconnects and frontier LLM serving: overlap TP/PP/CP/FSDP/EP collectives with compute, serve prefill and decode with PagedAttention and CUDA Graphs, and engineer SM103 Ultra K=96 dual-level NVFP4 grouped GEMMs and Swap-AB decode kernels for Mixture-of-Experts."
+   "lead": "A batch takes as long as its slowest worker. Trace how communication, the KV cache and uneven routing to experts affect the time to serve a token."
   },
   {
    "id": "part-8",
@@ -97,7 +96,7 @@
    "label": "Part VIII · Megakernels, Compilers & Capstones",
    "file": "parts/part-8.html",
    "constructs": "C25",
-   "lead": "Collapse multi-kernel launch boundaries into persistent GPU-wide execution with Blackwell Cluster Launch Control (CLC) work-stealing and Stream-K, then trace CuTe-MLIR, Triton TTGIR, and cuTile IR through GF(2) layout passes, LLVM NVPTX address spaces, and 128-bit SM103 SASS scoreboards before tackling three full-book capstones."
+   "lead": "When one worker finishes early, can it take another tile? After scheduling the tiles, follow the code through the compiler to see what each worker actually runs."
   }
  ],
  "ch01": {
@@ -106,7 +105,7 @@
   "part_id": "part-1",
   "badge": "01",
   "constructs": "C01–C04",
-  "summary": "SM/warp SIMT execution, register/SMEM occupancy math, Little's Law, the B300 Roofline model, and your first @cute.kernel launches on PyTorch tensors."
+  "summary": "Launch a kernel and estimate its runtime from the bytes it moves and the arithmetic it does."
  },
  "ch02": {
   "title": "CuTe Layouts and Tensor Views",
@@ -114,7 +113,7 @@
   "part_id": "part-1",
   "badge": "02",
   "constructs": "C05–C07",
-  "summary": "IntTuple, colexicographic coordinates, Shape:Stride mappings, coalesce, composition A ∘ B, complement, zipped_divide, and thread-value (TV) layouts."
+  "summary": "Translate a tensor coordinate into an address. Split the tensor into tiles without copying it."
  },
  "ch03": {
   "title": "Memory Coalescing and Warp Collectives",
@@ -122,7 +121,7 @@
   "part_id": "part-1",
   "badge": "03",
   "constructs": "C08–C10",
-  "summary": "32-byte sector coalescing, AoS vs SoA strides, 128-bit vectorized make_tiled_copy_tv with tail predication, warp shuffles, parallel scans, and ballot-aggregated atomics."
+  "summary": "Count the memory sectors a warp touches, then exchange values between its lanes."
  },
  "ch04": {
   "title": "From CuTe Python to Machine Code",
@@ -130,7 +129,7 @@
   "part_id": "part-2",
   "badge": "04",
   "constructs": "C11",
-  "summary": "5-stage Python → MLIR → NVVM → PTX → SM103 SASS lowering, GPU state spaces, inline PTX constraints, cp.async commit groups, mbarrier parity, and proxy fences."
+  "summary": "Follow a CuTe Python expression through MLIR and PTX to the instructions the GPU executes."
  },
  "ch05": {
   "title": "Profiling and Debugging Kernels",
@@ -138,7 +137,7 @@
   "part_id": "part-2",
   "badge": "05",
   "constructs": "C12",
-  "summary": "L2-flushed CUDA Event timing, Nsight Systems timeline overlap, Nsight Compute Speed-of-Light and warp-stall triage, compute-sanitizer error hunting, and bitwise reproducibility."
+  "summary": "Separate launch time from GPU time and use a profiler trace to test a suspected bottleneck."
  },
  "ch06": {
   "title": "Shared Memory Banks and Swizzles",
@@ -146,7 +145,7 @@
   "part_id": "part-3",
   "badge": "06",
   "constructs": "C13",
-  "summary": "32-bank conflict mechanics, matrix transpose padding vs zero-overhead XOR permutations, ldmatrix phase layouts, and composing cute.make_swizzle(B, M, S) onto SMEM tiles."
+  "summary": "Find which lanes compete for a shared memory bank and predict what a swizzle changes."
  },
  "ch07": {
   "title": "Optimizing GEMM",
@@ -154,7 +153,7 @@
   "part_id": "part-3",
   "badge": "07",
   "constructs": "C14–C15",
-  "summary": "Ten measured rungs on B300 from naive global loops through SMEM tiling, 2D register outer products, 128-bit TiledCopy, cp.async double buffering, and Tensor Core make_tiled_mma + cute.gemm."
+  "summary": "Compare ten matrix multiply kernels, starting with two that differ in how threads read the inputs."
  },
  "ch08": {
   "title": "Building Asynchronous Pipelines",
@@ -162,7 +161,7 @@
   "part_id": "part-4",
   "badge": "08",
   "constructs": "C16–C18",
-  "summary": "Multi-dimensional TMA descriptors (make_tiled_tma_atom), mbarrier byte-accounting and phase-flip rings (PipelineTmaAsync), persistent tile loops, setmaxnreg warp specialization, and CTA clusters."
+  "summary": "Track one buffer through a pipeline and decide when the producer can fill it again."
  },
  "ch09": {
   "title": "Programming Blackwell Tensor Cores",
@@ -170,7 +169,7 @@
   "part_id": "part-4",
   "badge": "09",
   "constructs": "C19–C20",
-  "summary": "Single-thread 5th-gen Tensor Core UMMA (tcgen05.mma), 256 KiB/SM Tensor Memory lifecycle (TmemAllocator, PipelineTmaUmma), 2-CTA cluster multicast, and FP8/MXFP8/NVFP4 block scaling."
+  "summary": "Follow a matrix tile into a Blackwell Tensor Core and find out when its accumulator in TMEM can be reused."
  },
  "ch10": {
   "title": "Kernel Fusion with PyTorch and Triton",
@@ -178,7 +177,7 @@
   "part_id": "part-5",
   "badge": "10",
   "constructs": "C21",
-  "summary": "Single-pass HBM-elision fusion in CuTe Python and @triton.jit, TorchDynamo/AOTAutograd/TorchInductor lowering, torch.library.custom_op autograd integration, and CUDA Graph capture."
+  "summary": "Count the reads and writes that disappear when PyTorch or Triton combines operations."
  },
  "ch11": {
   "title": "FlashAttention and Block Sparsity",
@@ -186,7 +185,7 @@
   "part_id": "part-5",
   "badge": "11",
   "constructs": "Synthesis",
-  "summary": "Online softmax tiling (FA1), Q-outer work partitioning (FA2), Hopper WGMMA/softmax ping-pong (FA3), Blackwell TMEM + polynomial exp2 emulation in CuTe Python (FA4), and NSA/VSA block sparsity."
+  "summary": "Update a softmax by hand when the largest score arrives in the second tile."
  },
  "ch12": {
   "title": "Integrating CuTe Kernels with PyTorch",
@@ -194,7 +193,7 @@
   "part_id": "part-6",
   "badge": "12",
   "constructs": "C22",
-  "summary": "End-to-end CuTe DSL architecture: AST-to-MLIR lowering, @cute.struct aligned SharedStorage, dynamic-shape recompilation guards, zero-overhead --enable-tvm-ffi dispatch, and full Blackwell GEMM & FA4 synthesis."
+  "summary": "Pass PyTorch tensors to a compiled kernel and test what happens when the shape or stride changes."
  },
  "ch13": {
   "title": "GPU Programming Models in Python",
@@ -202,7 +201,7 @@
   "part_id": "part-6",
   "badge": "13",
   "constructs": "Ecosystem",
-  "summary": "Head-to-head B300 benchmarks, PTX/SASS censuses, and line-by-line translations across thread-level CuTe Python, Triton, NVIDIA cuTile (TileIR), PyTorch Helion, TileLang, and cuda.core."
+  "summary": "Compare the code and timings for the same workload across Python GPU programming models."
  },
  "ch14": {
   "title": "Multi-GPU Scaling and LLM Serving",
@@ -210,7 +209,7 @@
   "part_id": "part-7",
   "badge": "14",
   "constructs": "C23",
-  "summary": "Inter-GPU Roofline over NVLink 5, NCCL vs symmetric-memory @cute.kernel collectives, TP/PP/CP/FSDP/EP overlap, SM contention instrumentation, PagedAttention KV caching, continuous batching, and decode CUDA Graphs."
+  "summary": "Estimate when communication between GPUs will delay the next token."
  },
  "ch15": {
   "title": "Grouped GEMM for Mixture-of-Experts",
@@ -218,7 +217,7 @@
   "part_id": "part-7",
   "badge": "15",
   "constructs": "C24",
-  "summary": "Token-choice routing, ragged expert padding, SM103 Ultra K=96 dual-level NVFP4 quantization, 512 B SWIZZLE_32_4_4 TMEM scale broadcasts, circular SMEM TMA descriptors, and Swap-AB decode."
+  "summary": "Turn a routing histogram into a count of matrix tiles for each expert."
  },
  "ch16": {
   "title": "Scheduling Persistent Megakernels",
@@ -226,7 +225,7 @@
   "part_id": "part-8",
   "badge": "16",
   "constructs": "C25",
-  "summary": "Wave-quantization elimination via Stream-K, hardware Cluster Launch Control (CLC) work-stealing in CuTe Python, Programmatic Dependent Launch, GPU-scope release/acquire barriers, and persistent LLM megakernels."
+  "summary": "Schedule uneven tiles on persistent workers and measure the wait for the last one."
  },
  "ch17": {
   "title": "Inside GPU Compilers",
@@ -234,15 +233,15 @@
   "part_id": "part-8",
   "badge": "17",
   "constructs": "Capstones",
-  "summary": "CuTe-MLIR, Triton TTGIR, and cuTile TileIR dialect pipelines, GF(2) linear-layout bank-conflict analysis, LLVM NVPTX address-space lowering, ptxas register cliffs, 128-bit SM103 SASS scoreboards, and three capstones."
+  "summary": "Trace a change in the generated instructions back to the compiler pass that made it."
  },
  "cheatsheet": {
-  "title": "Must-Remember Cheat Sheet",
+  "title": "GPU programming cheat sheet",
   "part": "Appendices",
   "part_id": "appendices",
   "badge": "A",
   "constructs": "Quick Ref",
-  "summary": "One-page B300 hardware constants, Roofline and occupancy formulas, CuTe Python layout/swizzle/pipeline idioms, and triage rules across all 17 chapters—with interactive recall mode."
+  "summary": "Look up the formulas, units and hardware limits used in the examples."
  },
  "references": {
   "title": "References & Reading Order",
@@ -250,7 +249,7 @@
   "part_id": "appendices",
   "badge": "B",
   "constructs": "Sources",
-  "summary": "Every verified external specification, paper, CUTLASS Python example, and technical post cited in the book—grouped by topic with instant offline search and a 17-chapter reading order."
+  "summary": "Find the specifications, papers and code examples behind each chapter."
  },
  "exercises": {
   "title": "Exercises & Practice Sets",
@@ -258,6 +257,6 @@
   "part_id": "appendices",
   "badge": "C",
   "constructs": "ex01–ex17",
-  "summary": "Progressive paper calculations, kernel bug hunts, and CuTe Python coding problems with step-by-step worked solutions across all 17 chapters."
+  "summary": "Work through calculations, debugging problems and coding exercises, then check your reasoning against the solutions."
  }
 }

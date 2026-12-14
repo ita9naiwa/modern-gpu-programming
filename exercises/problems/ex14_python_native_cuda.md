@@ -92,7 +92,7 @@ The fused add + RMSNorm kernel reads x and r. It writes h and y. Each of the fou
 
 ### Practice 2 (★★): Two ncu reports of the same kernel: which version moves bytes faster, and what limits the slower one?
 
-Two Nsight Compute (`ncu`) reports profile the fused add + RMSNorm kernel at D = 4096 (ncu reports decimal MB, where 1 MB = 10^6 B). Each SM has 65,536 registers/SM and 2,048 resident threads/SM.
+Two Nsight Compute (`ncu`) reports profile the fused add + RMSNorm kernel at D = 4096 (ncu reports decimal MB, where 1 MB = 10^6 B). Each SM has 65,536 registers/SM and 2,048 resident threads/SM. For this problem and Practice 4, round each warp’s allocation up to a multiple of 256 registers.
 
 The Triton report shows 67.13 MB (64.02 MiB) read and 20.94 MB (19.97 MiB) written at DRAM, with a duration of 28.67 µs. It uses 77 registers/thread and 128 threads/block.
 

@@ -1,8 +1,4 @@
--- pandoc_filter.lua -- gives the book's environments and macros their HTML / EPUB form.
--- Used by scripts/build_all.py for both targets (FORMAT = html5 or epub3).
--- Environments arrive as Div(class = environment name) because pandoc does not know them
--- (see html/pandoc-macros.tex for the commands). Do not hack chapters: extend this file.
-
+-- Pandoc Markdown blocks shared by the web book and EPUB.
 local chapter, section, sub, practice_n, fig_n = 0, 0, 0, 0, 0
 local appendix_n = 0
 local in_app = false
@@ -78,16 +74,11 @@ local function number_pass(doc)
       pandoc.Pandoc({ b }):walk({ Figure = function(fg)
         if fg.identifier ~= '' then f = f + 1; labels[fg.identifier] = tostring(f) end
       end,
-      -- \label inside a practice block: \ref prints the block's number (same count as F.Div below, document order per chapter)
       Div = function(dv)
         local k = dv.classes[1]
-        if k == 'practice' or k == 'practicelabel' then pn = pn + 1 end
-        if k == 'practice' or k == 'practicelabel' or k == 'practiceletter' then
-          local num = tostring(pn)
-          if k == 'practiceletter' then num = nil end
-          dv:walk({ Span = function(sp)
-            if sp.identifier ~= '' and num then labels[sp.identifier] = num end
-          end })
+        if k == 'practice' then pn = pn + 1 end
+        if dv.identifier ~= '' and k:match('^practice') then
+          labels[dv.identifier] = dv.attributes.letter or dv.attributes.number or tostring(pn)
         end
       end })
     end
@@ -127,13 +118,18 @@ F.Math = function(m)
   end
 end
 
--- \ref{x} arrives as Link with reference-type=ref: replace "[x]" by the number computed in number_pass
+-- [](#id) prints the target number. Named links keep their prose.
 F.Link = function(l)
-  if l.attributes['reference-type'] == 'ref' then
-    local id = l.attributes['reference'] or (l.target:gsub('^#', ''))
-    if labels[id] then l.content = { pandoc.Str(labels[id]) } end
+  if #l.content == 0 and l.target:sub(1, 1) == '#' then
+    local id = l.target:sub(2)
+    assert(labels[id], 'No number for ' .. id)
+    l.content = { pandoc.Str(labels[id]) }
     return l
   end
+end
+
+F.Span = function(sp)
+  if sp.classes:includes('br') then return pandoc.LineBreak() end
 end
 
 F.CodeBlock = function(cb)
@@ -148,24 +144,13 @@ F.CodeBlock = function(cb)
   end
 end
 
-local function take_spans(div)
-  -- leading Span arguments of an environment: \begin{env}{a}{b}
-  local first = div.content[1]
-  local spans = {}
-  if first and first.t == 'Para' then
-    local rest = pandoc.List()
-    local i = 1
-    while first.content[i] and first.content[i].t == 'Span' and #first.content[i].classes == 0 and first.content[i].identifier == '' do
-      spans[#spans + 1] = first.content[i].content
-      i = i + 1
-    end
-    if first.content[i] and first.content[i].t == 'SoftBreak' then i = i + 1 end
-    for j = i, #first.content do rest:insert(first.content[j]) end
-    local blocks = pandoc.List(div.content)
-    if #rest == 0 then blocks:remove(1) else blocks[1] = pandoc.Para(rest) end
-    return spans, blocks
-  end
-  return spans, pandoc.List(div.content)
+-- The first paragraph of a titled block is its heading. It can include
+-- inline math, code, and links without escaping them inside an attribute.
+local function take_title(div)
+  local blocks = pandoc.List(div.content)
+  local title = blocks:remove(1)
+  assert(title and title.t == 'Para', 'Missing title for ' .. div.classes[1])
+  return title.content, blocks
 end
 
 local function div_with(class, blocks) return pandoc.Div(blocks, pandoc.Attr('', { class })) end
@@ -174,30 +159,41 @@ local quiz_letters = 'abcdefghij'
 
 F.Div = function(d)
   local cls = d.classes[1]
+  if cls == 'tablewrap' and d.attributes.widths then
+    local tbl = d.content[1]
+    local specs = tbl.colspecs
+    local i = 0
+    for w in d.attributes.widths:gmatch('%d+') do
+      i = i + 1
+      if tonumber(w) > 0 then specs[i][2] = tonumber(w) / 100 end
+    end
+    assert(#specs == i, 'Column width count differs from table')
+    tbl.colspecs = specs
+    d.content[1] = tbl
+    return d
+  end
   if cls == 'callout' or cls == 'workedexample' then
-    local spans, blocks = take_spans(d)
-    local title = spans[1] or {}
+    local title, blocks = take_title(d)
+    local kind = (cls == 'workedexample') and 'tip' or callout_kind(plain(title))
     if cls == 'workedexample' then
       title = pandoc.List({ pandoc.Str('Worked example: ') }) .. pandoc.List(title)
     end
     blocks:insert(1, div_with('callout-title', { pandoc.Para({ pandoc.Strong(title) }) }))
-    local kind = (cls == 'workedexample') and 'tip' or callout_kind(plain(spans[1] or {}))
     return pandoc.Div(blocks, pandoc.Attr('', { cls, 'callout-' .. kind }))
   elseif cls == 'practicelabel' then
-    local spans, blocks = take_spans(d)
-    practice_n = practice_n + 1  -- HTML/EPUB keep their running count (this edition's numbering of the real problems is unchanged); only the print is dropped
-    blocks:insert(1, div_with('practice-title', { pandoc.Para({ pandoc.Strong(spans[1] or {}) }) }))
+    local title, blocks = take_title(d)
+    blocks:insert(1, div_with('practice-title', { pandoc.Para({ pandoc.Strong(title) }) }))
     return pandoc.Div(blocks, pandoc.Attr('', { 'practice' }))
   elseif cls == 'practice' or cls == 'practiceletter' then
-    local spans, blocks = take_spans(d)
+    local title, blocks = take_title(d)
     local letter = nil
-    if cls == 'practiceletter' then letter = plain(table.remove(spans, 1) or {}) else practice_n = practice_n + 1 end
-    local nstar = tonumber(plain(spans[1] or {})) or 1
+    if cls == 'practiceletter' then letter = d.attributes.letter else practice_n = practice_n + 1 end
+    local nstar = tonumber(d.attributes.stars) or 1
     local inline = (cls == 'practice') and not end_sec
-    local head = pandoc.List({ pandoc.Strong({ pandoc.Str((inline and 'Quick Drill ' or 'Practice ') .. (letter or practice_n) .. ' · ' .. string.rep('★', nstar)) }),
-                               pandoc.Space() }) .. pandoc.List(spans[2] or {})
+    local head = pandoc.List({ pandoc.Strong({ pandoc.Str((inline and 'Quick Drill ' or 'Practice ') .. (letter or d.attributes.number or practice_n) .. ' · ' .. string.rep('★', nstar)) }),
+                               pandoc.Space() }) .. pandoc.List(title)
     blocks:insert(1, div_with('practice-title', { pandoc.Para(head) }))
-    return pandoc.Div(blocks, pandoc.Attr('', inline and { 'practice', 'quickdrill' } or { 'practice' }))
+    return pandoc.Div(blocks, pandoc.Attr(d.identifier, inline and { 'practice', 'quickdrill' } or { 'practice' }))
   elseif cls == 'solution' then
     -- collapsed by default, no JS: <details><summary>Solution</summary>...</details> (HTML and EPUB)
     local b = pandoc.List(d.content)
@@ -205,7 +201,7 @@ F.Div = function(d)
     b:insert(pandoc.RawBlock('html', '</details>'))
     return b
   elseif cls == 'quiz' then
-    local spans, blocks = take_spans(d)
+    local title, blocks = take_title(d)
     local n = 0
     for i, b in ipairs(blocks) do
       if b.t == 'Div' and (b.classes[1] == 'quizcorrect' or b.classes[1] == 'quizwrong') then
@@ -230,7 +226,7 @@ F.Div = function(d)
         blocks[i] = pandoc.Div(b.content, pandoc.Attr('', { 'quiz-option', ok and 'correct' or 'wrong' }))
       end
     end
-    blocks:insert(1, div_with('quiz-q', { pandoc.Para({ pandoc.Strong(spans[1] or {}) }) }))
+    blocks:insert(1, div_with('quiz-q', { pandoc.Para({ pandoc.Strong(title) }) }))
     return pandoc.Div(blocks, pandoc.Attr('', { 'quiz' }))
   elseif cls == 'tablewrap' then
     return d

@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ex13_cute_dsl_python import (  # noqa: E402
-    MAX_WARPS_PER_SM, NUM_SMS, REGS_PER_SM, auto_stages, smem_total, stage_bytes, stage_cap_range,
+    MAX_WARPS_PER_SM, NUM_SMS, REGS_PER_SM, auto_stages, persistent_stages, smem_total, stage_bytes, stage_cap_range,
     swizzle, tmem_alloc_columns,
 )
 
@@ -116,8 +116,8 @@ def p6_k4() -> dict:
         "stall_share": r["l1tex_stall"] / r["cycles_per_issue"],          # 44.1 / 54.78 = 0.805 (80.5 percent)
         "suspect_ptx": "st.global.L1::no_allocate.b16",
         "suspect_count": 128,
-        "stages_with_tma_store": auto_stages(32768, 16384),              # 6 stages (down from 7)
-        "stages_without": auto_stages(32768, 0),                          # 7 stages
+        "stages_with_tma_store": persistent_stages(32768, 16384),              # 6 stages (down from 7)
+        "stages_without": persistent_stages(32768, 0),                          # 7 stages
     }
 
 

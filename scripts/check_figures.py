@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check figures/ and web/ against figures/manifest.json and the \\dualfigure calls in chapters/ and appendices/.
+"""Check figures/ and web/ against figures/manifest.json and the Markdown figures in chapters/ and appendices/.
 
 Usage: python3 scripts/check_figures.py [REPO_DIR]
 
@@ -27,17 +27,16 @@ for fid, e in sorted(manifest.items()):
             missing.append("%s: missing %s" % (fid, rel))
 
 calls = {}
-for tex in sorted((REPO / "chapters").glob("*.tex")) + sorted((REPO / "appendices").glob("*.tex")):
-    txt = re.sub(r"(?m)^\s*%.*$", "", tex.read_text(encoding="utf-8"))
-    for m in re.finditer(r"\\(?:dualfigure|dualfigureunnumbered|duallab)\{([^}]+)\}", txt):
-        calls.setdefault(m.group(1), []).append(tex.relative_to(REPO).as_posix())
+for source in sorted((REPO / "chapters").glob("*.md")) + sorted((REPO / "appendices").glob("*.md")):
+    for m in re.finditer(r"\]\(figures/([\w.-]+)\.png\)", source.read_text(encoding="utf-8")):
+        calls.setdefault(m.group(1), []).append(source.relative_to(REPO).as_posix())
 
 no_entry = sorted(i for i in calls if i not in manifest)
 hangul = sorted(fid for fid, e in manifest.items() if re.search(r"[\uac00-\ud7a3]", e["caption"]))
 
 print("manifest ids: %d" % len(manifest))
 print("ids with every listed file present: %d" % (len(manifest) - len({m.split(":")[0] for m in missing})))
-print("macro calls in chapters/ and appendices/: %d distinct ids" % len(calls))
+print("Markdown figures in chapters/ and appendices/: %d distinct ids" % len(calls))
 print("calls with no manifest entry (report only): %s" % (", ".join(no_entry) if no_entry else "none"))
 print("captions containing Hangul: %s" % (", ".join(hangul) if hangul else "none"))
 if missing:

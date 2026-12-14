@@ -205,7 +205,7 @@ SF_TMEM_COLS = 16 + 16      # TMEM columns of the E8M0 scale factors (one per 16
 PRESETS_GEMM = {
     "K2a": dict(M=128, N=128, K=64, eb=2, cg=1, stages="auto", epi="tma", acc=1),
     "K2b": dict(M=256, N=128, K=64, eb=2, cg=2, stages="auto", epi="tma", acc=1),
-    "K4": dict(M=128, N=128, K=64, eb=2, cg=1, stages="auto", epi="none", acc=2),
+    "K4": dict(M=128, N=128, K=64, eb=2, cg=1, stages="auto", epi="none", acc=2, persistent=True),
     "K5b": dict(M=128, N=128, K=256, eb=0.5, cg=1, stages="auto", epi="none", acc=2),
     "Trap": dict(M=128, N=256, K=128, eb=2, cg=1, stages=4, epi="tma", acc=2),
 }
@@ -223,7 +223,7 @@ def next_pow2(x: int) -> int:
 
 
 def gemm_budget(M: int, N: int, K: int, eb: float = 2, cg: int = 1, stages="auto",
-                epi: str = "tma", acc: int = 1) -> dict:
+                epi: str = "tma", acc: int = 1, persistent: bool = False) -> dict:
     """SMEM/TMEM budget of one CTA. The return keys are the same as in the JS lab."""
     m_cta, n_cta = M // cg, N // cg
     a = int(m_cta * K * eb)
@@ -231,8 +231,13 @@ def gemm_budget(M: int, N: int, K: int, eb: float = 2, cg: int = 1, stages="auto
     sf = (m_cta + n_cta) * K // 16 if eb == 0.5 else 0
     ab = a + b + sf
     c_bytes = 2 * m_cta * 32 * 2 if epi == "tma" else 0
-    auto_st = (SMEM_BLOCK_MAX - 2 * (MBAR_HELPERS + c_bytes)) // ab
+    # K4 _compute_stages, lines 191-203, at one CTA per SM.
+    available = SMEM_BLOCK_MAX - (1 if persistent else 2) * (MBAR_HELPERS + c_bytes)
+    auto_st = available // ab
     st = auto_st if stages == "auto" else int(stages)
+    if persistent and c_bytes and stages == "auto":
+        c_stage = c_bytes // 2
+        c_bytes += (available - ab * st) // c_stage * c_stage
     barrier = -(-(16 * st + 16 * acc + 16) // 128) * 128      # Approximation: K2a fits 128 B, and K2b and K4 fit 256 B
     total = barrier + c_bytes + st * ab
     sf_cols = (K // 16) * (1 + -(-n_cta // 128)) if eb == 0.5 else 0   # block-scale mode: SFA K/16 columns, SFB K/16 per 128 of N (ch08 section 3.2)
@@ -259,11 +264,11 @@ def part_c_budget() -> None:
     check(k2b["ab"] == 24_576 and k2b["expect_tx"] == 49_152, "K2b per-CTA stage 24,576 B, expect_tx 49,152 (PTX line 257)")
     check(k2b["st"] == 8 and k2b["total"] == 213_248, "K2b stage 8 (PTX line 261), SMEM 213,248 B = ncu 213.25 Kbyte")
     check(round(k2b["flop_per_b"], 1) == 85.3, "K2b SMEM FLOP/B = 2,097,152 / 24,576 = 85.3")
-    k4 = gemm_budget(128, 128, 64, epi="none", acc=2)
+    k4 = gemm_budget(128, 128, 64, epi="none", acc=2, persistent=True)
     check(k4["st"] == 7 and k4["total"] == 229_632, "K4 stage 7 (PTX line 261), SMEM 229,632 B = ncu 229.63 Kbyte")
     check(k4["cols_alloc"] == 256, "K4 accumulator with 2 stages → TMEM 256 columns (PTX line 987)")
-    k4_tma = gemm_budget(128, 128, 64, epi="tma", acc=2)
-    check(k4_tma["st"] == 6, "With the TMA store on K4, stage 7 → 6 (Q5)")
+    k4_tma = gemm_budget(128, 128, 64, epi="tma", acc=2, persistent=True)
+    check(k4_tma["st"] == 6 and k4_tma["c_bytes"] == 4 * 8192, "With the TMA store on K4, stage 7 → 6 (Q5)")
     big = gemm_budget(128, 256, 128, stages=4, acc=2)
     check(not big["fits"] and big["total"] == 409_728 and big["cols_alloc"] == 512,
           "128×256×128 fp16 with 4 stages: 409,728 B, over the limit, TMEM 512 columns")

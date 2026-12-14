@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 4 (`ch03` semantic ID) practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 4 (`chapters/ch04.tex`) and `exercises/problems/ex03_ptx_proxy.md`; GPU execution counterparts live in `labs/ch03_vec_add_cute_b300.py` and `labs/ch03_ptx_inline_fence.cu`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 4 (`chapters/ch04.md`) and `exercises/problems/ex03_ptx_proxy.md`; GPU execution counterparts live in `labs/ch03_vec_add_cute_b300.py` and `labs/ch03_ptx_inline_fence.cu`.
 """
 from __future__ import annotations
 
@@ -56,7 +56,12 @@ def arch_flag_images(flag: str) -> tuple:
     cc = int(m.group(1))
     a = bool(m.group(2))
     major, minor = cc // 10, cc % 10
-    return [(major, minor, a)], [(major, minor, a)]
+    # nvcc -arch=sm_90a includes ordinary compute_90 PTX as well.
+    # https://docs.nvidia.com/cuda/archive/13.0.0/cuda-compiler-driver-nvcc/index.html#gpu-architecture-arch
+    ptxs = [(major, minor, False)]
+    if a:
+        ptxs.append((major, minor, True))
+    return [(major, minor, a)], ptxs
 
 
 # ------------------------------------------------------------------ Practice 2: automate reading PTX

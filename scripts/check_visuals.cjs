@@ -24,11 +24,15 @@ for (const [id, entry] of Object.entries(manifest)) {
   assert.equal(entry.title, spec.title, 'Stale index title: '+id);
   assert.equal(print[id].caption, spec.printCaption, 'Stale caption: '+id);
   const source = fs.readFileSync(path.join(root, print[id].source.file), 'utf8');
-  const call = '\\dualfigureunnumbered{'+id+'}';
-  assert.equal(source.split(call).length, 2, 'Expected a single insertion: '+id);
+  const images = Array.from(source.matchAll(/\]\(figures\/([\w.-]+)\.png\)(?:\{#([\w.-]+)\})?/g));
+  const at = images.findIndex(m => m[1] === id);
+  assert.equal(images.filter(m => m[1] === id).length, 1, 'Expected a single insertion: '+id);
+  assert(!images[at][2], 'Interactive example must be unnumbered: '+id);
   if (spec.full) {
-    const next = source.split(call)[1].split('\n').slice(1).join('\n').trimStart();
-    assert(next.startsWith('\\dualfigure{'+spec.full+'}'), 'Reference diagram moved: '+id);
+    const next = images[at+1];
+    assert(next && next[1] === spec.full && next[2] === spec.full, 'Reference diagram moved: '+id);
+    const gap = source.slice(images[at].index + images[at][0].length, next.index);
+    assert(/^\s*!\[(?:(?!\n\n)[\s\S])*$/.test(gap), 'Text before reference diagram: '+id);
   }
   for (const ext of ['png','pdf']) {
     assert(fs.statSync(path.join(root,print[id].static[ext])).size>0, 'Missing snapshot: '+id);

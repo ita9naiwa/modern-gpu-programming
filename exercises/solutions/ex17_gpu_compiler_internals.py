@@ -5,7 +5,7 @@ Pure Python + NumPy (no GPU required). All hardware constants follow NVIDIA B300
   - 65,536 32-bit registers per SM, 256-register warp allocation granularity (8 regs/thread/warp step)
   - 64 warps/SM max, 32 CTAs/SM max, 256 KiB unified L1/SMEM (227 KiB = 232,448 B max dynamic SMEM/CTA)
   - 512 TMEM columns x 128 lanes per SM (256 KiB TMEM)
-  - 128-bit SM103 SASS instructions with 23-bit control word in word1[63:41]
+  - 128-bit SM103 SASS instructions with 21 decoded bits in word1[61:41]
 """
 from __future__ import annotations
 
@@ -198,7 +198,7 @@ class SassControlWord:
 
 
 def decode_sm103_word1(word1: int) -> SassControlWord:
-    """Decode the 23-bit SM103 SASS hardware control word in word1[63:41]."""
+    """Decode the SM103 scheduling fields in word1[61:41]."""
     stall = (word1 >> 41) & 0xF
     not_yield = (word1 >> 45) & 0x1
     wrtdb = (word1 >> 46) & 0x7

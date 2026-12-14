@@ -111,9 +111,9 @@ The teammate then raises N from 2 to 3 to get more overlap. After this change, t
 
 ### Practice 2 (★★★): A tensor map that fails at K = 4100: check the stride, the box, and expect_tx
 
-A CuTe Python launcher builds a 3D TMA atom with `cpasync.make_tiled_tma_atom(cpasync.CopyBulkTensorTileG2SOp(), mX, smem_layout, (1, 128, 64))` over an activation tensor `X` of shape `(batch = 8, M = 4096, K = 4100)` (BF16, row-major). Under the hood, the CUDA driver (`cuTensorMapEncodeTiled`) encodes a 64-byte hardware TMA descriptor in fastest-first order (`globalDim = [4100, 4096, 8]`, `boxDim = [64, 128, 1]`) and rejects the descriptor with an alignment error.
+A CuTe Python launcher builds a 3D TMA atom with `cpasync.make_tiled_tma_atom(cpasync.CopyBulkTensorTileG2SOp(), mX, smem_layout, (1, 128, 64))` over an activation tensor `X` of shape `(batch = 8, M = 4096, K = 4100)` (BF16, row-major). Under the hood, the CUDA driver (`cuTensorMapEncodeTiled`) encodes a 128-byte tensor map in fastest-first order (`globalDim = [4100, 4096, 8]`, `boxDim = [64, 128, 1]`) and rejects the descriptor with an alignment error.
 
-The tile tiler is `(1, 128, 64)` in outer-first CuTe order (64 elements along the contiguous `K` axis, 128 along `M`, and 1 along `batch`), using a 128 B swizzle (`make_swizzle(3, 4, 3)`, swizzle span 128 B).
+The tiler is `(1, 128, 64)` in outer-first CuTe order (64 elements along the contiguous `K` axis, 128 along `M`, and 1 along `batch`), using a 128 B swizzle (`make_swizzle(3, 4, 3)`, swizzle span 128 B).
 
 Answer these five parts.
 
@@ -145,7 +145,7 @@ Answer these five parts.
 
 (a) For version 1, list the pending arrival count, the tx-count, the phase bit, and the value of `try_wait.parity(0)` after each event.
 
-(b) For version 2, how many bytes has the consumer read when it passes phase 0? What happens with the late B arrival and with the next iteration (the same barrier, parity 1)?
+(b) For version 2, how many bytes have arrived when phase 0 first completes, assuming A arrives first? What happens with the late B arrival and with the next iteration (the same barrier, parity 1)?
 
 (c) What symptom does version 3 show?
 

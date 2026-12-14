@@ -65,6 +65,7 @@ def test_practice_ch14_p2_two_ncu_reports():
     assert p.p2_duration_ratio(112.67, 28.67) == pytest.approx(3.93, abs=0.005)
     assert p.p2_duration_ratio(112.67, 28.67) < 4.0
     assert 24.84 - 20.94 == pytest.approx(3.90)
+    assert p.ctas_per_sm(33, 128) == 12  # 1,056 rounds to 1,280 registers per warp.
     assert p.occupancy_percent(77, 128) == pytest.approx(37.50)
     assert p.occupancy_percent(255, 256) == pytest.approx(12.50)
 

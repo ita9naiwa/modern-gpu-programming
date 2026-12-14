@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""check_macros.py -- every command that html/pandoc-macros.tex defines must also exist in preamble.tex,
-and every command/environment used in chapters/ and appendices/ must be defined in preamble.tex
-or be standard LaTeX from the allowed list below; plus source lints (wrong-chapter \\ref, raw HTML tags,
-row break inside a table cell). Exit 1 with a list otherwise."""
+"""Validate generated print commands, environments, references and tables.
+Run through make check so the print files match the Markdown sources."""
 import glob, os, re, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 rd = lambda p: open(p, encoding="utf-8").read()
 pre = rd(os.path.join(ROOT, "preamble.tex"))
-pan = rd(os.path.join(ROOT, "html", "pandoc-macros.tex"))
 defcmd = lambda t: set(re.findall(r"\\(?:re)?newcommand\{\\(\w+)\}", t))
 defenv = lambda t: {a or b for a, b in re.findall(r"\\(?:re)?newenvironment\{(\w+)\}|\\NewEnviron\{(\w+)\}", t)}
 bad = []
-for c in defcmd(pan) - defcmd(pre):
-    bad.append("pandoc-macros.tex defines \\%s which preamble.tex does not" % c)
-ALLOWED_CMDS = set("""chapter section subsection subsubsection label ref hyperref href textbf textit emph texttt textsf
+ALLOWED_CMDS = set("""begingroup endgroup renewcommand thepractice chapter section subsection subsubsection label ref pageref hyperref href textbf textit emph texttt textsf
 textsuperscript textsubscript item par ensuremath begin end toprule midrule bottomrule cmidrule multicolumn
 dualfigure dualfigureunnumbered xref stars correct incorrect refcard textbackslash raggedright arraybackslash linewidth
 times div cdot le ge approx leq geq lfloor rfloor lceil rceil sqrt frac text mathrm mathsf mathbf operatorname
@@ -41,8 +36,8 @@ cline noalign phantom hphantom vphantom makebox mbox parbox raisebox rule colorb
 nonumber notag tag intertext shortintertext lbrace rbrace backslash""".split())
 ALLOWED_CMDS |= STANDARD
 ALLOWED_ENVS = set("""document itemize enumerate description tabular lstlisting equation equation* align align* gather gather*
-cases matrix pmatrix bmatrix array""".split()) | defenv(pre) | defenv(pan)
-for p in sorted(glob.glob(os.path.join(ROOT, "chapters", "*.tex")) + glob.glob(os.path.join(ROOT, "appendices", "*.tex"))):
+cases matrix pmatrix bmatrix array""".split()) | defenv(pre)
+for p in sorted(glob.glob(os.path.join(ROOT, "dist", "print", "chapters", "*.tex")) + glob.glob(os.path.join(ROOT, "dist", "print", "appendices", "*.tex"))):
     t = re.sub(r"(?m)^\s*%.*$", "", rd(p))
     t = re.sub(r"\\begin\{lstlisting\}.*?\\end\{lstlisting\}", "", t, flags=re.S)
     for c in sorted(set(re.findall(r"\\([A-Za-z]+)", t))):
@@ -57,7 +52,7 @@ for p in sorted(glob.glob(os.path.join(ROOT, "chapters", "*.tex")) + glob.glob(o
 #  * raw HTML tags left in the text (they print literally).
 #  * "\\" inside a table row followed by more text: it ends the row; a line break inside a cell is \newline.
 book_txt = re.sub(r"(?m)^\s*%.*$", "", rd(os.path.join(ROOT, "book.tex")))
-book_chaps = re.findall(r"^\s*\\input\{(chapters/[^}]+)\}", book_txt, re.M)
+book_chaps = re.findall(r"^\s*\\input\{(dist/print/chapters/[^}]+)\}", book_txt, re.M)
 sem_to_ch, label_to_ch = {}, {}
 for idx, rel_ch in enumerate(book_chaps, 1):
     ch_path = os.path.join(ROOT, rel_ch if rel_ch.endswith(".tex") else rel_ch + ".tex")
@@ -78,7 +73,7 @@ XREF_EXT_A = re.compile(r"(?i)(?<![{\[/\w])(?:chapter\s*0?(\d+)|ch\s+0?(\d+)|ch0
 XREF_EXT_B = re.compile(r"(?i)\\xref\{(ch\d\d(?::[^}]*)?)\}\{(?:[^{}]|\{[^{}]*\})*\}[^.;&]{0,20}?\b(?:of|in)\s+(?:chapter\s*0?(\d+)|ch\s*0?(\d+)(?![:\-_]))\b")
 XREF_MACRO = re.compile(r"\\xref\{(ch\d\d(?::[^}]*)?)\}\{((?:[^{}]|\{[^{}]*\})*)\}")
 HTML_TAG = re.compile(r"</?(?:sup|sub|br|code|em|strong|span|div|p|b|i|a)(?:\s[^>]*)?/?>")
-for p in sorted(glob.glob(os.path.join(ROOT, "chapters", "*.tex")) + glob.glob(os.path.join(ROOT, "appendices", "*.tex"))):
+for p in sorted(glob.glob(os.path.join(ROOT, "dist", "print", "chapters", "*.tex")) + glob.glob(os.path.join(ROOT, "dist", "print", "appendices", "*.tex"))):
     rel = os.path.relpath(p, ROOT); inlst = False
     for i, line in enumerate(rd(p).split("\n"), 1):
         if line.startswith("\\begin{lstlisting"): inlst = True

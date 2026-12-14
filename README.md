@@ -1,8 +1,10 @@
-# Modern GPU Programming (LaTeX edition)
+# Modern GPU Programming
 
-A book on GPU programming for NVIDIA Blackwell (B300 / SM103): CUDA, PTX, CuTe layouts, TMA and mbarrier pipelines, tcgen05 GEMM,
-FlashAttention, Triton, profiling, parallelism, MoE and scheduling. 17 chapters and 3 appendices, written once in LaTeX and built
-into three outputs: HTML (multi-page, with a searchable visual index, interactive examples, animated figures and labs), PDF and EPUB.
+Two kernels multiply the same matrices. Why does one take twelve times as long on a B300? We start with the addresses read by a single warp, then work through matrix multiplication, attention, inference and the compiler in CuTe Python.
+
+The 17 chapters and three appendices are written in [Pandoc Markdown](https://pandoc.org/MANUAL.html#pandocs-markdown).
+[Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.
+One manuscript builds the offline web book, EPUB and print PDF.
 
 ## Build
 
@@ -11,7 +13,7 @@ make help     # list targets
 make html     # default and fastest: dist/html/index.html (open it from file://, no server needed)
 make pdf      # dist/gpu-engineering-bible.pdf
 make epub     # dist/gpu-engineering-bible.epub
-make all      # all three (about one minute)
+make all      # all three editions
 make chapter CH=05   # one chapter alone: dist/standalone/standalone-ch05.pdf
 make clean    # remove dist/
 ```
@@ -20,21 +22,19 @@ Every build ends with `N error(s), M warning(s)`; the exit code is non-zero if N
 
 ### Tools
 
-* Linux x86_64, Python 3.8+ (the build and checks use only the standard library), `node` (optional: parses the lab scripts).
-* **tectonic 0.17.0** and **pandoc 3.14**, on `PATH` or in `~/.local/bin`, no root needed. Download the release binaries
-  (tectonic: the `x86_64-unknown-linux-musl` build) from <https://github.com/tectonic-typesetting/tectonic/releases> and
-  <https://github.com/jgm/pandoc/releases>. The first tectonic run fetches its TeX bundle (~50 MB) into `~/.cache/tectonic`.
-* DejaVu Sans Mono (`/usr/share/fonts/truetype/dejavu/`) for a few glyphs in the PDF.
-* `pip install -r requirements.txt` only for regenerating figures (Pillow, reportlab, cairosvg) and for running `exercises/` and CPU labs
-  (numpy, pytest); versions are the ones the book was built with.
+* Use Python 3.9 or later and Pandoc 3.x with Lua support. We tested Pandoc 3.9. On macOS, `brew install pandoc` provides the web and EPUB renderer.
+* PDF and standalone chapters also need Tectonic and DejaVu Sans Mono. Tectonic downloads its TeX bundle on first use.
+* The build looks in `.local/bin/` in this checkout, `~/.local/bin/` and `PATH`. Only the print build runs a TeX engine.
+* For the full web checks, install Node.js, Python Playwright and Chromium. Set `LABCHECK_PY` to your Playwright Python and, if needed, `LABCHECK_CHROMIUM` to your Chromium executable.
+* `requirements.txt` lists the extra Python packages used by figure generators, CPU labs and exercise tests.
 
 ## Check
 
 ```
-make check                        # fast, no outside files: source lints, macro parity, practice/solution check,
+make check                        # parse Markdown, check print macros, exercises and solutions,
                                   # ch05 widget vs oracle, preservation self-test, and (if dist/html exists) the HTML link/asset/lab check
 make html && make check           # the full set above, including the HTML checks
-make check SRC=/path/to/gpu-programming-bible-en   # preservation vs the original HTML book (historical: the deepened chapters now differ, 16 known failures)
+make check SRC=/path/to/gpu-programming-bible-en   # optional comparison with the historical HTML manuscript
 make visuals                      # regenerate interactive snapshots with Node and Playwright (see below)
 make figures                      # regenerate the animated figures (GIF/PNG are byte-identical; PDFs differ by timestamp) and run scripts/check_figures.py
 python3 -m pytest -q exercises    # exercise solutions (CPU)
@@ -51,19 +51,20 @@ python3 -m pytest -q exercises    # exercise solutions (CPU)
 
 | path | content |
 |---|---|
-| `book.tex`, `preamble.tex` | master file; every macro and environment (defined once) |
-| `chapters/` | `ch01.tex` to `ch17.tex` |
-| `appendices/` | cheatsheet, references, exercises |
+| `preface.md` | opening page for print |
+| `book.tex`, `preamble.tex` | PDF template, typography and print environments |
+| `chapters/` | `ch01.md` to `ch17.md` |
+| `appendices/` | `cheatsheet.md`, `references.md`, `exercises.md` |
 | `figures/` | static figures (PNG/PDF/SVG) for PDF and EPUB, `manifest.json` |
 | `web/` | HTML-only extras: animated GIFs, interactive labs, fonts, coloured SVGs |
-| `html/`, `epub/` | pandoc template, CSS, macros and metadata for the HTML and EPUB builds |
+| `html/`, `epub/` | Pandoc template, CSS, navigation and metadata for the HTML and EPUB builds |
 | `labs/` | runnable CPU and B300 code and evidence |
 | `exercises/` | problems, solutions and pytest tests |
 | `colab/` | Colab notebooks |
-| `scripts/` | `build_all.py` (the single build/check entry point; the Makefile calls it), `check_*.py`, `make_*.py` (figure generators), `pandoc_filter.lua`; `scripts/tools/` one-off helpers (HTML-to-TeX draft, blog bundle, diet check, manifest registration) |
+| `scripts/` | `build_all.py` (the single build/check entry point; the Makefile calls it), `check_*.py`, `make_*.py` (figure generators), `pandoc_filter.lua` for HTML and EPUB, `print_book.py` for print, `scripts/tools/` one-off helpers (HTML-to-TeX draft, blog bundle, diet check, manifest registration) |
 | `docs/` | `AUTHORING.md` (practice blocks, figures, editing rules), `CONVERTING.md`, `BUILD_REPORT.md` (historical), `PHASE2-PLAN.md` |
 
-Editing rules and how to add a figure: `docs/AUTHORING.md`. Use only the macros defined in `preamble.tex`; do not add a package in a chapter.
+`dist/print/` contains generated TeX files. Each print build replaces them with a fresh copy from the Markdown manuscript.
 
 ### Interactive examples
 

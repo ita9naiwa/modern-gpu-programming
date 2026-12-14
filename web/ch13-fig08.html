@@ -120,8 +120,12 @@
               <select class="lab-select" id="c13-gst"><option value="auto" selected>auto (formula from the example)</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>10</option><option>12</option></select>
             </div>
             <div class="control-group">
+              <label for="c13-grule">Stage rule (one CTA per SM)</label>
+              <select class="lab-select" id="c13-grule"><option value="k2">K2</option><option value="k4">K4 persistent</option></select>
+            </div>
+            <div class="control-group">
               <label for="c13-gepi">Epilogue</label>
-              <select class="lab-select" id="c13-gepi"><option value="tma" selected>TMA store (C 2 stages × M×32 FP16)</option><option value="none">st.global (no SMEM)</option></select>
+              <select class="lab-select" id="c13-gepi"><option value="tma" selected>TMA store (2 initial C stages, M×32 FP16)</option><option value="none">st.global (no SMEM)</option></select>
             </div>
             <div class="control-group">
               <label for="c13-gacc">Accumulator stages</label>
@@ -138,7 +142,7 @@
           <div class="c13-readout" id="c13-g-out">–</div>
           <p class="c13-small">The SMEM limit per block is 232,448 B (227 KiB/CTA). One SM has 233,472 B of SMEM (228 KiB/SM, ncu "Shared Memory Configuration Size 233.47 Kbyte"). The driver reserves 1,024 B (1 KiB) per CTA (ncu "Driver Shared Memory Per Block 1.02 Kbyte").</p>
           <p class="c13-small">One SM has 512 TMEM columns (256 KiB/SM). Each allocation is a power of 2 from 32 to 512 columns (PTX ISA tcgen05.alloc).</p>
-          <p class="c13-small">The stage formula and the 1,024 B for mbar_helpers come from the official dense_gemm.py example. The barrier region is an estimate fitted to the measured offsets: 128 B for K2a and 256 B for K2b and K4.</p>
+          <p class="c13-small">K2 reserves the initial C buffer and 1,024 B helper allowance twice. K4 reserves them once and can add output stages after placing the inputs. The barrier region is an estimate fitted to the measured offsets: 128 B for K2a and 256 B for K2b and K4.</p>
         </div>
       </div></div>
 <script src="book.js"></script>
@@ -369,7 +373,13 @@
     var ab = a + b + sf;
     var cStage = mCta * 32 * 2;
     var cBytes = p.epi === "tma" ? 2 * cStage : 0;
-    var autoSt = Math.floor((SMEM_BLOCK_MAX - 2 * (MBAR_HELPERS + cBytes)) / ab);
+    var initialC = cBytes;
+    var copies = p.rule === "k4" ? 1 : 2;
+    var available = SMEM_BLOCK_MAX - copies * (MBAR_HELPERS + initialC);
+    var autoSt = Math.floor(available / ab);
+    if (p.rule === "k4" && initialC && p.stages === "auto") {
+      cBytes += Math.floor((available - ab * autoSt) / cStage) * cStage;
+    }
     var st = p.stages === "auto" ? autoSt : p.stages;
     var barrier = ceilTo(16 * st + 16 * p.acc + 16, 128);
     var total = barrier + cBytes + st * ab;
@@ -378,7 +388,7 @@
     var ctaSmem = Math.floor(SMEM_SM / (total + DRIVER_RESERVE));
     var ctaTmem = colsAlloc <= TMEM_COLS ? Math.floor(TMEM_COLS / colsAlloc) : 0;
     return {
-      mCta: mCta, nCta: nCta, a: a, b: b, sf: sf, ab: ab, cBytes: cBytes, autoSt: autoSt, st: st,
+      mCta: mCta, nCta: nCta, a: a, b: b, sf: sf, ab: ab, initialC: initialC, copies: copies, available: available, cBytes: cBytes, autoSt: autoSt, st: st,
       barrier: barrier, total: total, fits: total <= SMEM_BLOCK_MAX && st >= 1,
       colsNeed: colsNeed, colsAlloc: colsAlloc, tmemFits: colsAlloc <= TMEM_COLS,
       ctaSmem: ctaSmem, ctaTmem: ctaTmem, ctaPerSm: Math.min(ctaSmem, ctaTmem),
@@ -419,7 +429,7 @@
       M: +$("c13-gm").value, N: +$("c13-gn").value, K: +$("c13-gk").value,
       eb: parseFloat($("c13-gdt").value), cg: +$("c13-gcg").value,
       stages: $("c13-gst").value === "auto" ? "auto" : +$("c13-gst").value,
-      epi: $("c13-gepi").value, acc: +$("c13-gacc").value
+      rule: $("c13-grule").value, epi: $("c13-gepi").value, acc: +$("c13-gacc").value
     };
     var lines = [];
     if (p.cg === 2 && p.M < 128) {
@@ -457,8 +467,9 @@
     lines.push("M per CTA = " + r.mCta + ", B rows per CTA = " + r.nCta + " (cta_group " + p.cg + ")");
     lines.push("one stage = A " + fmt(r.a) + " B + B " + fmt(r.b) + " B" + (r.sf ? " + scale " + fmt(r.sf) + " B" : "") + " = " + fmt(r.ab) + " B");
     lines.push("expect_tx (bytes that one barrier waits for) = " + fmt(r.ab) + " × " + p.cg + " = " + fmt(r.expectTx) + " B");
-    lines.push("C epilogue buffer = " + (p.epi === "tma" ? "2 × " + r.mCta + " × 32 × 2 B = " : "") + fmt(r.cBytes) + " B");
-    lines.push("auto stage = (" + fmt(SMEM_BLOCK_MAX) + " − 2 × (" + fmt(MBAR_HELPERS) + " + " + fmt(r.cBytes) + ")) // " + fmt(r.ab) + " = " + fmt(SMEM_BLOCK_MAX - 2 * (MBAR_HELPERS + r.cBytes)) + " // " + fmt(r.ab) + " = " + r.autoSt);
+    lines.push("Initial C buffer = " + (p.epi === "tma" ? "2 × " + r.mCta + " × 32 × 2 B = " : "") + fmt(r.initialC) + " B");
+    lines.push("auto stage = (" + fmt(SMEM_BLOCK_MAX) + " − " + r.copies + " × (" + fmt(MBAR_HELPERS) + " + " + fmt(r.initialC) + ")) // " + fmt(r.ab) + " = " + fmt(r.available) + " // " + fmt(r.ab) + " = " + r.autoSt);
+    if (r.initialC !== r.cBytes) lines.push("K4 expands C to " + fmt(r.cBytes) + " B using the space left after A and B.");
     lines.push("SMEM total = barrier " + r.barrier + " + C " + fmt(r.cBytes) + " + " + r.st + " × " + fmt(r.ab) + " = " + fmt(r.total) + " B");
     lines.push("CTA per SM (SMEM) = " + fmt(SMEM_SM) + " // (" + fmt(r.total) + " + " + fmt(DRIVER_RESERVE) + ") = " + r.ctaSmem);
     lines.push("TMEM: " + p.N + " × " + p.acc + " stage" + (r.sfCols ? " + " + r.sfCols + " scale-factor" : "") + " = " + r.colsNeed + " columns → allocate " + r.colsAlloc + " (a power of 2 from 32 to 512), CTA per SM " + r.ctaTmem);
@@ -481,7 +492,7 @@
       setVal("c13-lay", v[0]); setVal("c13-idx", v[1]); setVal("c13-swz", v[2]); setVal("c13-tile", v[3]); setVal("c13-tcrd", v[4]);
       renderLayout();
     });
-    ["c13-gm", "c13-gn", "c13-gk", "c13-gdt", "c13-gcg", "c13-gst", "c13-gepi", "c13-gacc"].forEach(function (id) {
+    ["c13-gm", "c13-gn", "c13-gk", "c13-gdt", "c13-gcg", "c13-gst", "c13-grule", "c13-gepi", "c13-gacc"].forEach(function (id) {
       $(id).addEventListener("change", function () { $("c13-gpreset").value = ""; presetNow = ""; renderGemm(); });
     });
     $("c13-gpreset").addEventListener("change", function () {
@@ -489,7 +500,7 @@
       var g = PRESETS_G[this.value];
       if (!g) { renderGemm(); return; }
       setVal("c13-gm", g.M); setVal("c13-gn", g.N); setVal("c13-gk", g.K); setVal("c13-gdt", g.eb);
-      setVal("c13-gcg", g.cg); setVal("c13-gst", g.stages); setVal("c13-gepi", g.epi); setVal("c13-gacc", g.acc);
+      setVal("c13-grule", presetNow === "k4" ? "k4" : "k2"); setVal("c13-gcg", g.cg); setVal("c13-gst", g.stages); setVal("c13-gepi", g.epi); setVal("c13-gacc", g.acc);
       renderGemm();
     });
     renderLayout();

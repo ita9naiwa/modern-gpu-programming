@@ -15,8 +15,8 @@ Verifies on NVIDIA B300 (SM103, sm_103a) with nvidia-cutlass-dsl 4.9.0 and PyTor
      @cute.kernel + torch.matmul + dist.all_reduce on a non-default stream, replacing
      standalone C++ graph_decode.cu.
 
-Run (1 rank via torchrun or standalone python3):
-  torchrun --standalone --nproc_per_node=1 labs/ch12_symm_mem_and_graph_cute_b300.py
+Run with one process per GPU, or use a single GPU for a local check:
+  torchrun --standalone --nproc_per_node=4 labs/ch12_symm_mem_and_graph_cute_b300.py
   python3 labs/ch12_symm_mem_and_graph_cute_b300.py
 """
 from __future__ import annotations
@@ -223,6 +223,8 @@ def run_part2_symmetric_memory_cute(rank: int, world: int, dev: torch.device) ->
         peer_buf = hdl.get_buffer(peer, (2, n), torch.float32)
         peer_rx = peer_buf[1]
     except Exception as exc:
+        if world > 1:
+            raise
         symm_mode = f"local-loopback fallback ({type(exc).__name__}: {exc})"
         symm_buf = torch.empty((2, n), dtype=torch.float32, device=dev)
         local_tx = symm_buf[0]
@@ -341,6 +343,7 @@ def run_part3_cuda_graph_decode_cute(rank: int, world: int, dev: torch.device) -
 
     new_tokens = torch.randn_like(static_x)
     static_x.copy_(new_tokens)
+    capture_stream.wait_stream(torch.cuda.current_stream(dev))
     with torch.cuda.stream(capture_stream):
         decode_step()
     torch.cuda.synchronize(dev)

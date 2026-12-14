@@ -201,7 +201,8 @@
 \renewcommand{\cftsecpagefont}{\small}
 
 % ---------------------------------------------------------------- hyperref (last)
-\usepackage[hidelinks,bookmarksnumbered=true,pdfusetitle=false,unicode=true]{hyperref}
+\definecolor{booklink}{HTML}{1D4E89}
+\usepackage[colorlinks=true,linkcolor=booklink,urlcolor=booklink,citecolor=booklink,bookmarksnumbered=true,pdfusetitle=false,unicode=true]{hyperref}
 \hypersetup{pdftitle={Modern GPU Programming},pdfauthor={},pdfcreator={tectonic}}
 
 % ---------------------------------------------------------------- code blocks (the only code environment)

@@ -11,9 +11,9 @@
 //     activations and cross-CTA KV/scratch lines repeatedly!
 //   Policy 1 (`EVICT_HINTS`):
 //     Streaming weights loaded with `ld.global.cs.v4.u32` (`L2::evict_first` streaming hint) while hot
-//     activation/KV/barrier buffers use `ld.global.ca` / `st.global.wb` (`L2::evict_last` PTX cache policy)!
+//     hot activation loads and stores use an explicit L2::evict_last policy.
 //   Policy 2 (`PERSISTING_L2_WINDOW`):
-//     Sets a `16 MiB` hardware L2 persisting cache window (`cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, 16 MiB)`
+//     Sets an 8 MiB access window with a 16 MiB persisting cache set-aside (`cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, 16 MiB)`
 //     + `cudaStreamSetAttribute` `cudaAccessPropertyPersisting` on the hot activation + KV tail + barrier arena)
 //     combined with `L2::evict_first` streaming weight loads!
 //
@@ -27,7 +27,7 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
-#include <cuda_runtime.h>
+#include "launch_cooperative.cuh"
 #include <cuda_bf16.h>
 
 #define CUDA_CHECK(expr)                                                                 \
@@ -319,17 +319,20 @@ int main(int argc, char** argv) {
     // Warm up 1 call so 1B weights populate L2 before NCU profiles the 32-step loop!
     if (ncu_mode == 0) {
       // 1B (`116.00 MiB` < `126 MiB` L2!), Default LRU, B=1, S_kv=512
-      persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, false, false><<<NUM_SMS, THREADS, 0, stream>>>(
-          d_w, d_kv, d_hot, d_bar, 1, 512, 8);
+      CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+          persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, false, false>,
+          d_w, d_kv, d_hot, d_bar, 1, 512, 8));
     } else if (ncu_mode == 1) {
       // 8B (`416.00 MiB` > `126 MiB` L2!), Default LRU, B=4, S_kv=512
-      persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, false, false><<<NUM_SMS, THREADS, 0, stream>>>(
-          d_w, d_kv, d_hot, d_bar, 4, 512, 8);
+      CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+          persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, false, false>,
+          d_w, d_kv, d_hot, d_bar, 4, 512, 8));
     } else if (ncu_mode == 2) {
       // 8B (`416.00 MiB` > `126 MiB` L2!), EVICT_FIRST weights + EVICT_LAST + 16 MiB Persisting L2, B=4, S_kv=512
       set_persisting_window(stream, d_hot, hot_arena_bytes, true);
-      persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, true, true><<<NUM_SMS, THREADS, 0, stream>>>(
-          d_w, d_kv, d_hot, d_bar, 4, 512, 8);
+      CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+          persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, true, true>,
+          d_w, d_kv, d_hot, d_bar, 4, 512, 8));
     }
     CUDA_CHECK(cudaStreamSynchronize(stream));
     return 0;
@@ -344,19 +347,22 @@ int main(int argc, char** argv) {
       set_persisting_window(stream, d_hot, hot_arena_bytes, false);
       CUDA_CHECK(cudaCtxResetPersistingL2Cache());
       double u0 = bench_per_step_us([&]() {
-        persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, false, false><<<NUM_SMS, THREADS, 0, stream>>>(
-            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS);
+        CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+            persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, false, false>,
+            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS));
       }, STEPS, stream);
 
       double u1 = bench_per_step_us([&]() {
-        persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, true, true><<<NUM_SMS, THREADS, 0, stream>>>(
-            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS);
+        CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+            persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, true, true>,
+            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS));
       }, STEPS, stream);
 
       set_persisting_window(stream, d_hot, hot_arena_bytes, true);
       double u2 = bench_per_step_us([&]() {
-        persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, true, true><<<NUM_SMS, THREADS, 0, stream>>>(
-            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS);
+        CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+            persistent_32step_l2_megakernel<2048, 32, 8, 64, 8192, true, true>,
+            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS));
       }, STEPS, stream);
 
       // Note: When 1B weights (116 MiB) stay resident in B300's 126 MiB L2 under Default LRU (`ca`),
@@ -376,19 +382,22 @@ int main(int argc, char** argv) {
       set_persisting_window(stream, d_hot, hot_arena_bytes, false);
       CUDA_CHECK(cudaCtxResetPersistingL2Cache());
       double u0 = bench_per_step_us([&]() {
-        persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, false, false><<<NUM_SMS, THREADS, 0, stream>>>(
-            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS);
+        CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+            persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, false, false>,
+            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS));
       }, STEPS, stream);
 
       double u1 = bench_per_step_us([&]() {
-        persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, true, true><<<NUM_SMS, THREADS, 0, stream>>>(
-            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS);
+        CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+            persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, true, true>,
+            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS));
       }, STEPS, stream);
 
       set_persisting_window(stream, d_hot, hot_arena_bytes, true);
       double u2 = bench_per_step_us([&]() {
-        persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, true, true><<<NUM_SMS, THREADS, 0, stream>>>(
-            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS);
+        CUDA_CHECK(launch_cooperative(NUM_SMS, THREADS, 0, stream,
+            persistent_32step_l2_megakernel<4096, 32, 8, 128, 14336, true, true>,
+            d_w, d_kv, d_hot, d_bar, B, S_kv, STEPS));
       }, STEPS, stream);
 
       double best = std::min(u1, u2);

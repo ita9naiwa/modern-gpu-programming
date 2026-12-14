@@ -43,7 +43,10 @@ def test_ex13_smem_budget():
     assert ex.auto_stages(32768, 16384) == 6
     assert ex.smem_total(128, 16384, 6, 32768) == 213120
     assert ex.ctas_per_sm_smem(213120) == 1
-    assert ex.auto_stages(32768, 0) == 7 and ex.smem_total(256, 0, 7, 32768) == 229632
+    # A smaller cap exposes the different K2 and K4 reserve policies.
+    assert ex.persistent_stages(32768, 0, cap=230400) == 7
+    assert ex.auto_stages(32768, 0, cap=230400) == 6
+    assert ex.persistent_stages(32768, 0) == 7 and ex.smem_total(256, 0, 7, 32768) == 229632
     assert ex.smem_flop_per_byte(128, 128, 64, 32768) == 64
 
 

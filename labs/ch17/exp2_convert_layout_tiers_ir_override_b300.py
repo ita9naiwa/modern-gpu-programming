@@ -376,7 +376,6 @@ def main() -> None:
     print("15-bit GF(2) Tier 0..3 generator matrix verification: OK")
     if not torch.cuda.is_available():
         print("No GPU detected on host — skipping B300 hardware execution cleanly.")
-        print("ALL CHECKS PASSED")
         return
     run_gpu_experiments(ncu_only=args.ncu_only)
     print("ALL CHECKS PASSED")
