@@ -1,6 +1,6 @@
 # ex10: HBM traffic of fusion, expected speedup, and when fusion does not help
 
-> Worked solution to read first: [Chapter 10, Practice 1](../../chapters/ch10.html#ch10:p01). Then solve the problems below.
+> [Chapter 10 · Counting the traffic from a single cast in RMSNorm](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p01)
 
 Related chapter: ch10. Solution module: `exercises/solutions/ex10_fusion_traffic.py`. This exercise covers fusion, which combines several operations into one kernel so intermediate results skip round trips to HBM (high-bandwidth memory, the GPU's main memory).
 
@@ -62,7 +62,7 @@ This is a decode step with `M = 1` and `D = 4096` for RMSNorm with a residual co
 
 ## Problem 6 (hard): Find the bug: when a row does not fit in registers
 
-Find a counterexample to the claim that a fused version always moves 4MD elements (8MD B in BF16). One CTA holds one row in registers in FP32 (4 B per element), and the register budget is 64 KiB/CTA (65,536 B/CTA).
+Find a counterexample to the claim that a fused version always moves 4MD + D elements (including the weights). One CTA holds one row in registers in FP32 (4 B per element), and the register budget is 64 KiB/CTA (65,536 B/CTA).
 
 (a) Find the largest row length D (in elements) that fits this budget. (b) When D = 32768 (M = 8192), the second pass must read `h` again. Find how the element count and the speedup of the fused version change.
 

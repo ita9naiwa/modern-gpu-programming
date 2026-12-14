@@ -78,11 +78,10 @@
   });
 })();
 
-// An inline formula that is wider than its line (a long worked computation on a phone) gets class "wide"
-// (book.css: it scrolls inside its own box), so the page body never scrolls sideways.  Display math is left alone.
+// Give long inline formulas a local scroll area when they become visible.
 (function () {
-  function mark() {
-    var ms = document.querySelectorAll('main math:not([display=block])');
+  function mark(scope) {
+    var ms = (scope instanceof Element ? scope : document).querySelectorAll('main math:not([display=block])');
     for (var i = 0; i < ms.length; i++) {
       var m = ms[i];
       if (m.parentElement && m.parentElement.classList.contains('math-scroll')) {
@@ -102,6 +101,9 @@
     }
   }
   var t = null;
+  document.addEventListener('toggle', function (e) {
+    if (e.target.matches('main details[open]')) mark(e.target);
+  }, true);
   window.addEventListener('load', mark);
   window.addEventListener('resize', function () { clearTimeout(t); t = setTimeout(mark, 150); });
   if (document.readyState !== 'loading') mark(); else document.addEventListener('DOMContentLoaded', mark);

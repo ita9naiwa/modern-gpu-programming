@@ -22,7 +22,7 @@
   --radius: 4px;
   --line: 1px solid var(--rule);
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
-  --content-max: 1160px;
+  --content-max: 1344px;
   --sidebar-w: 18.75rem;
   --font-head: "Latin Modern Roman", "Latin Modern", "Iowan Old Style", "Palatino Linotype", Georgia, "Times New Roman", serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Helvetica, Arial, sans-serif;
@@ -191,10 +191,10 @@ math { font-size: 1.04em; font-family: "Latin Modern Math", "STIX Two Math", "Ca
 .math.display, math[display=block] { display: block; display: block math; text-align: center; padding: 10px 0; max-width: 100%; overflow-x: auto; overflow-y: visible; }
 /* an inline formula wider than its line (html/nav.js wraps/marks it) scrolls horizontally without vertical clipping */
 span.math-scroll { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; padding: 3px 0; }
-math.wide { display: inline; }
+
 
 /* ---- multi-page layout: chapter list on the left, one wide text column centred in the area right of it ---- */
-body > main.book, .main-content { margin: 0; max-width: none; padding: 28px 0 120px; display: grid; grid-template-columns: minmax(28px, 1fr) minmax(0, var(--content-max)) minmax(28px, 1fr); }
+body > main.book, .main-content { margin: 0; max-width: none; padding: 28px 0 120px; display: grid; grid-template-columns: minmax(20px, 1fr) minmax(0, var(--content-max)) minmax(20px, 1fr); }
 aside.sidebar ~ main.book { margin-left: var(--sidebar-w); }
 main.book > * { grid-column: 2; min-width: 0; }
 main.book { overflow-wrap: break-word; }  /* long file paths in prose wrap instead of widening the page */
@@ -310,7 +310,7 @@ nav.toc a:hover { color: var(--accent); }
 
 /* ---- narrow screens ---- */
 @media (max-width: 1000px) {
-  body > main.book { margin-left: 0; padding-top: 56px; grid-template-columns: minmax(16px, 1fr) minmax(0, var(--content-max)) minmax(16px, 1fr); }
+  body > main.book { margin-left: 0; padding-top: 56px; grid-template-columns: minmax(14px, 1fr) minmax(0, var(--content-max)) minmax(14px, 1fr); }
   aside.sidebar ~ main.book { margin-left: 0; }
   aside.sidebar { display: none; width: min(var(--sidebar-w), 86vw); z-index: 5; box-shadow: 6px 0 28px rgba(17, 24, 39, .16); }
   body.sidebar-open aside.sidebar { display: block; }

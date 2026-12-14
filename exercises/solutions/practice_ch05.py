@@ -1,6 +1,6 @@
 """Answer module for the Chapter 2 (`ch05` semantic ID: CuTe layout algebra) practice problems (standard library only).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 2 (`chapters/ch02.tex`) and `exercises/problems/ex05_cute_layout.md`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 2 (`chapters/ch02.md`) and `exercises/problems/ex05_cute_layout.md`.
 
 The layout operations (coalesce, composition, complement, logical_divide) come from the layout module
 in the same folder. A layout is a (shape, stride) pair. Each shape and stride is an integer or a nested tuple.

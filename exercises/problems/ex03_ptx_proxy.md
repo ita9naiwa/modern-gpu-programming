@@ -1,6 +1,6 @@
 # ex03 (Chapter 4): CuTe compile pipeline, PTX state spaces, SASS, and proxy fences
 
-> Worked solution to read first: `chapters/ch04.html#ch03:p02` (Chapter 4, Quick Drill 2). Then solve the problems below.
+> [Chapter 4 · Reading vectorized SAXPY in PTX](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p02)
 
 > Related chapter: Chapter 4 (`ch03` semantic ID: the CuTe compile pipeline, PTX, SASS, and the proxy memory model). Solution module: `exercises/solutions/ex03_ptx_proxy.py`.
 > The proxy rule table in this exercise (`REQUIRED`) summarizes the fences and synchronization you need when an ordinary thread and an asynchronous engine share one shared memory (SMEM) buffer. The asynchronous engine here is the TMA (Tensor Memory Accelerator, a copy engine for tiles).

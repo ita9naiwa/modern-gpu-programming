@@ -330,5 +330,16 @@ function Pandoc(doc)
       st.practice = practice_n
     end
   end
-  return pandoc.Pandoc(out, doc.meta)
+  local result = pandoc.Pandoc(out, doc.meta)
+  if is_html then
+    -- Keep wide pipe tables scrollable even when the author omitted column widths.
+    result = result:walk {
+      traverse = 'topdown',
+      Div = function(d)
+        if d.classes:includes('tablewrap') then return d, false end
+      end,
+      Table = function(t) return div_with('tablewrap', { t }), false end,
+    }
+  end
+  return result
 end

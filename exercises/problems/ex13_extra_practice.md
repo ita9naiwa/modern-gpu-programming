@@ -1,6 +1,6 @@
 # Chapter 12 extra practice problems: CuTe DSL in Python (`ch13` semantic ID)
 
-These sixteen problems accompany Chapter 12 (`chapters/ch12.tex`, `ch13` semantic ID). They progress from small drills on a 2x4 tile to repair and design problems for B300 kernels.
+These sixteen problems accompany Chapter 12 (`chapters/ch12.md`, `ch13` semantic ID). They progress from small drills on a 2x4 tile to repair and design problems for B300 kernels.
 
 Work each problem on paper first. The step-by-step solutions are in `solutions/ex13_extra_solutions.md`. Run the checks from the book root with `python3 -m pytest -q exercises/test_practice_ch13_extra.py`.
 

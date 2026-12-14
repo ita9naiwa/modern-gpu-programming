@@ -81,6 +81,25 @@ def test_ex08_e2m1_grid_and_rounding():
     assert e8.quantize_e2m1(-0.2) == 0 and e8.quantize_e2m1(-5.0) == -4.0
 
 
+def test_ex08_exact_midpoints_and_neighbors():
+    grid = [0, 0.5, 1, 1.5, 2, 3, 4, 6]
+    for i, (a, b) in enumerate(zip(grid, grid[1:])):
+        mid = (a + b) / 2
+        assert e8.quantize_e2m1(np.nextafter(mid, a)) == a
+        assert e8.quantize_e2m1(mid) == (b if i % 2 else a)
+        assert e8.quantize_e2m1(np.nextafter(mid, b)) == b
+    assert np.signbit(e8.quantize_e2m1(-0.2))
+
+
+def test_ex08_scale_boundaries():
+    for amax in [6 * 2**-6, 1344]:
+        x = np.linspace(-amax, amax, 16)
+        np.testing.assert_array_equal(e8.quantize_nvfp4_tensor(2*x), 2*e8.quantize_nvfp4_tensor(x))
+    for amax in [0.008, 2688]:
+        x = np.full(16, amax)
+        assert not np.array_equal(e8.quantize_nvfp4_tensor(2*x), 2*e8.quantize_nvfp4_tensor(x))
+
+
 def test_ex08_mxfp4_scale_amax10():
     assert e8.mx_scale_exponent(10) == 1
     e, deq = e8.mxfp4_quantize_block([10.0, 1.0])
@@ -177,6 +196,7 @@ def test_ex09_bug_variants():
 
 def test_ex09_causal_tiles():
     assert e9.causal_tiles(1024, 128, 128) == 36
+    assert e9.causal_tiles(1024, 64, 32) == 272
     for t in (1, 2, 5, 8):
         assert e9.causal_tiles(t * 64, 64, 64) == t * (t + 1) // 2
     assert e9.causal_tiles(256, 64, 32) == 20

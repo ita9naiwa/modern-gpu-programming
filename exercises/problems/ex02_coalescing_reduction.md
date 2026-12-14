@@ -1,6 +1,6 @@
 # ex02 (Chapter 3): Coalescing, 128-bit TiledCopy, warp shuffle reduction, and scan
 
-> Worked solution to read first: `chapters/ch03.html#ch02:p01` (Chapter 3, Practice 1). Then solve the problems below.
+> [Chapter 3 · Reading one channel of an NHWC tensor](https://ita9naiwa.github.io/gpu-bible/chapters/ch03.html#ch02:p01)
 
 > Related chapters: Chapter 3 (`ch02` semantic ID: memory coalescing, 128-bit `TiledCopy`, warp collectives, scan, and atomics) and Chapter 5 (`ch11`: `ncu` sector triage). Solution module: `exercises/solutions/ex02_coalescing_reduction.py`.
 > Model: Each lane of a warp reads 4 B once. A lane is one of the 32 threads of a warp, numbered 0 to 31. Count the **32 B sectors** (the smallest transfer unit for global memory) and the **128 B cache lines** that the warp fetches from DRAM. This assumes aligned DRAM access.

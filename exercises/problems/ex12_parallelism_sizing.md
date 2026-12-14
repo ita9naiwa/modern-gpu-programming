@@ -1,6 +1,6 @@
 # ex12: Parallelism memory and communication sizing, ring all-reduce, and overlap (Chapter 14)
 
-> Worked solution to read first: Chapter 14 (`\label{ch12:p02}` in `chapters/ch14.tex`; HTML `chapters/ch14.html`). Then solve the problems below.
+> [Chapter 14 · Choosing a ZeRO stage for a 60B model](https://ita9naiwa.github.io/gpu-bible/chapters/ch14.html#ch12:p02)
 
 Related chapter: Chapter 14 (`\label{ch12}`). Solution module: `exercises/solutions/ex12_parallelism_sizing.py`.
 

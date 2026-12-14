@@ -1,6 +1,6 @@
 # Chapter 6 extra practice problems
 
-These four problems match Chapter 6 Practice problems 1, 2, 3, and 11 (`chapters/ch06.tex`). The other seven problems (4 to 10) live in `problems/ex06_swizzle_banks.md`.
+These four problems match Chapter 6 Practice problems 1, 2, 3, and 11 (`chapters/ch06.md`). The other seven problems (4 to 10) live in `problems/ex06_swizzle_banks.md`.
 
 Run the tests from the book root with `python -m pytest -q exercises/test_practice_ch06_extra.py`. Find the step-by-step solutions in `solutions/ex06_extra_solutions.md`.
 

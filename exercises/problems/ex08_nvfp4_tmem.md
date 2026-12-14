@@ -1,6 +1,6 @@
 # ex08: MXFP4, MXFP8, and NVFP4 quantization, TMEM size, and WGMMA versus tcgen05
 
-> Worked solution to read first: [Chapter 9, Practice 1](../../chapters/ch09.html#ch08:p01). Then solve the problems below.
+> [Chapter 9 · Fitting NVFP4 scales and accumulators into TMEM](https://ita9naiwa.github.io/gpu-bible/chapters/ch09.html#ch08:p01)
 
 Related chapter: Chapter 9 (`ch08` semantic ID: Blackwell tcgen05, TMEM, 2-CTA clusters, and block-scaled low precision). Solution module: `exercises/solutions/ex08_nvfp4_tmem.py`.
 This is a CPU exercise. It covers only the numeric rules: formats, rounding, and size calculations.
@@ -55,9 +55,9 @@ Find the average number of bits per element, including the scale, for each of th
 
 ## Problem 5 (hard): Size the TMEM
 
-TMEM (Tensor Memory) is a memory that Blackwell SMs use only for matrix accumulators. Each SM has 128 lanes, 512 columns, and 4 B per cell.
+Reserve all TMEM for accumulators in this problem. Other kernels may also store scales or operands there. Each SM has 128 lanes, 512 columns, and 4 B per cell.
 
-(a) What is the total TMEM capacity per SM, in B/SM and in KiB/SM? (b) For a 128 × 192 FP32 accumulator, how many columns/CTA must you allocate with `tcgen05.alloc`? The count must be a power of 2, with a minimum of 32 columns/CTA. (c) How many accumulator buffers fit in TMEM at the same time for N = 128 and for N = 256? (d) Explain why two buffers matter for overlapping the epilogue (the final step that writes outputs out).
+(a) What is the total TMEM capacity per SM, in B/SM and in KiB/SM? (b) For a 128 × 192 FP32 accumulator, how many columns/CTA must you allocate with non-exclusive `tcgen05.alloc`? The count must be a power of 2, with a minimum of 32 columns/CTA. (c) How many accumulator buffers fit in TMEM at the same time for N = 128 and for N = 256? (d) Explain why two buffers matter for overlapping the epilogue (the final step that writes outputs out).
 
 - Hint: An M × N FP32 accumulator uses M TMEM lanes and N TMEM columns. Here M = 128.
 - Implementation: `tmem_total_bytes()`, `tmem_alloc_columns(n)`, and `max_acc_stages(n_tile)`.
@@ -79,9 +79,8 @@ Use `quantize_nvfp4_tensor(x)` to quantize and restore a 1-D tensor whose length
 
 (a) The output has the same length as the input, and every block lies on the grid `scale × E2M1 grid`. (b) A block of zeros restores to zeros. (c) When you double the whole input, the restored values double exactly. This is scale proportionality.
 
-Scale proportionality holds only when the maximum value of x is at most 2688, and you exclude the subnormal range. If amax is above 2688, the block scale saturates at 448, the maximum E4M3 value, and proportionality breaks. For (c), choose an input whose maximum is at most 1344.
+For (c), choose each nonzero block so that 0.09375 ≤ amax ≤ 1,344. The original and doubled scales then stay in the normal range. Show why doubling the scale leaves the E2M1 codes unchanged. Give a counterexample at each end of the range, using a subnormal scale and a saturated scale.
 
-- Hint: (c) holds because the UE4M3 scale factor also doubles (its exponent goes up by 1). This holds when you exclude the subnormal range and the maximum is at most 2688.
 - Implementation: `quantize_nvfp4_tensor(x, block=16)`.
 - Self-check format: Three boolean values.
 

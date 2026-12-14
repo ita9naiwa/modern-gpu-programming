@@ -2,7 +2,7 @@
 """Tests for Chapter 13 (`ch14` semantic ID): core problems and practice problems.
 Run from the book root: `python -m pytest -q exercises/test_practice_ch14.py`
 
-The expected values are the hand-worked values from Chapter 13 (`chapters/ch13.tex`) and
+The expected values are the hand-worked values from Chapter 13 (`chapters/ch13.md`) and
 `exercises/problems/ex14_python_native_cuda.md`, entered as literals.
 """
 import os

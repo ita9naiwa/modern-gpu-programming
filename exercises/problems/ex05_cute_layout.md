@@ -1,6 +1,6 @@
 # ex05 (Chapter 2): CuTe layout algebra
 
-> Worked solution to read first: `chapters/ch02.html#ch05:p05` (Chapter 2, Practice 5: coalesce, composition, complement, and divide on a 4x2 tile). Then solve the problems below.
+> [Chapter 2 · Four layout operations on a 4×2 tile](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:p03)
 
 > Related chapter: Chapter 2 (`ch05` semantic ID: CuTe layout algebra and tensor views). Solution module: `exercises/solutions/ex05_cute_layout.py` (pure Python with the standard library only).
 >

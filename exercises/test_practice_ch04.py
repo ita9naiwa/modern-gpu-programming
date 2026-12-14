@@ -1,4 +1,4 @@
-"""Tests for the Chapter 7 (`chapters/ch07.tex`, formerly ch04) GEMM optimization ladder practice problems. Run from the book root with `python -m pytest -q exercises/test_practice_ch04.py`.
+"""Tests for the Chapter 7 (`chapters/ch07.md`, formerly ch04) GEMM optimization ladder practice problems. Run from the book root with `python -m pytest -q exercises/test_practice_ch04.py`.
 
 The expected values are the hand-worked values written in the practice solutions, entered as *literals*
 (the values are not copied from the output of the answer module).

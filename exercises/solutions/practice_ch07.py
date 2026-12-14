@@ -1,6 +1,6 @@
 """Analytical verification core for the Chapter 8 (`ch07` semantic ID) practice problems (plain Python).
 
-Every number that the Chapter 8 (`chapters/ch08.tex`) practice solutions print comes from a function in this file.
+Every number that the Chapter 8 (`chapters/ch08.md`) practice solutions print comes from a function in this file.
 The mbarrier rules follow the PTX ISA. A phase ends when pending == 0 and tx == 0. The barrier then re-arms itself.
 try_wait.parity(P) is true when the current phase bit differs from P.
 Hardware values (B300: 148 SMs, register file of 65536 registers of 32 bits, which is 256 KiB per SM,

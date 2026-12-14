@@ -1,4 +1,4 @@
-"""Answer module for the Chapter 7 (`chapters/ch07.tex`, formerly ch04) GEMM optimization ladder practice problems (standard library only, no GPU run needed).
+"""Answer module for the Chapter 7 (`chapters/ch07.md`, formerly ch04) GEMM optimization ladder practice problems (standard library only, no GPU run needed).
 
 The problem text is in the GEMM tiling exercise file, in the practice section.
 The Chapter 7 practice section has the same problems.

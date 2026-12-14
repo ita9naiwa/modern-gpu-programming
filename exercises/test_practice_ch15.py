@@ -218,3 +218,10 @@ def test_practice_ch15_p12_cudagraph_stream_overlap_design():
     assert r["dual_us_above_threshold"] > r["seq_us_above_threshold"]
     assert 1 <= r["num_graphs"] <= 8 and r["buckets"][-1] == 4096
     assert r["fits_budget"] is True
+
+
+def test_e2m1_exact_tie_and_sign():
+    assert ex.quantize_e2m1_with_code(2.5) == (4, 2.0)
+    assert ex.quantize_e2m1_with_code(np.nextafter(2.5, 3.0)) == (5, 3.0)
+    code, value = ex.quantize_e2m1_with_code(-0.2)
+    assert code == 8 and value == 0 and np.signbit(value)

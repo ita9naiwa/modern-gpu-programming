@@ -1,5 +1,7 @@
 # Chapter 17 Exercises — GPU Compiler Internals (MLIR, Triton, CuTe DSL, cuTile & NVPTX/SASS)
 
+> [Chapter 17 · NVPTX address spaces](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac1)
+
 All exercises run on CPU in pure Python + NumPy using `exercises/solutions/ex17_gpu_compiler_internals.py` and `exercises/solutions/practice_ch17.py`. Verify with:
 
 ```bash

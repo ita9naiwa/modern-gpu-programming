@@ -1,6 +1,6 @@
 # ex13: CuTe DSL in Python: layout by hand, swizzle banks, SMEM and TMEM budgets, roofline, and ncu triage
 
-> Worked solution to read first: Chapter 12, Quick Drill 4 (Count the TMEM columns for an allocation). Then solve the problems below.
+> [Chapter 12 · Counting TMEM columns](https://ita9naiwa.github.io/gpu-bible/chapters/ch12.html#ch13:p08)
 
 Related chapter: Chapter 12 (`ch13` semantic ID: CuTe DSL in Python). Solution module: `exercises/solutions/ex13_cute_dsl_python.py`. The practice problems use `exercises/solutions/practice_ch13.py`.
 This is a CPU exercise that covers only the numeric rules. The PTX lines, ncu values, and timings in these problems come from the B300 measurement files of this chapter.

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 13 (`ch14` semantic ID) practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 13 (`chapters/ch13.tex`) and `exercises/problems/ex14_python_native_cuda.md`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 13 (`chapters/ch13.md`) and `exercises/problems/ex14_python_native_cuda.md`.
 The timings, rates, and ncu values come from the B300 measurements in `labs/ch14_evidence/` and `labs/ch14_cute_twins_b300.log`.
 This module recalculates each answer from those numbers. The numbering follows the chapter.
 """

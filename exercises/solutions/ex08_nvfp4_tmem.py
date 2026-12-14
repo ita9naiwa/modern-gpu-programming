@@ -29,12 +29,12 @@ def quantize_e2m1(x):
     5.0 is the midpoint of 4.0 and 6.0. Code 110 is even, so the result is 4.0.
     7.3 saturates to 6.0. -0.2 is below 0.25, the midpoint of 0.0 and 0.5, so the result is -0.0 (value 0).
     """
-    sign = -1.0 if x < 0 else 1.0
+    sign = math.copysign(1.0, x)
     a = min(abs(x), 6.0)
     best = None
     for code, v in enumerate(E2M1_POS):
         d = abs(a - v)
-        if best is None or d < best[0] - 1e-15 or (abs(d - best[0]) <= 1e-15 and code % 2 == 0 and best[1] % 2 == 1):
+        if best is None or d < best[0] or (d == best[0] and code % 2 == 0 and best[1] % 2 == 1):
             best = (d, code, v)
     return sign * best[2]
 
@@ -93,7 +93,7 @@ def nvfp4_quantize_block(block):
     block = np.asarray(block, dtype=np.float64)
     amax = float(np.abs(block).max())
     scale = nvfp4_block_scale(amax)
-    if scale == 0.0:  # all-zero block: do not divide by 0 (this avoids NaN)
+    if scale == 0.0:  # zero block or scale rounded to zero
         return 0.0, np.zeros_like(block)
     deq = np.array([quantize_e2m1(v / scale) * scale for v in block])
     return scale, deq
@@ -156,7 +156,7 @@ def tmem_total_bytes():
 
 
 def tmem_alloc_columns(n):
-    """tcgen05.alloc requires the column count to be a power of 2 (minimum 32, maximum 512).
+    """Non-exclusive tcgen05.alloc requires the column count to be a power of 2 (minimum 32, maximum 512).
 
     Solution: a 128 × 192 fp32 accumulator needs 192 columns, which rounds up to 256.
     Two buffers use 512 columns, which is all of TMEM.

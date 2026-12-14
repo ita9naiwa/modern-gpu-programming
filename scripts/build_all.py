@@ -1037,8 +1037,8 @@ def check_html(htmldir):
     css = open(os.path.join(htmldir, "book.css"), encoding="utf-8").read()
     if not re.search(r"main\.book[^{]*\{[^}]*grid-template-columns:\s*minmax\(\d+px,\s*1fr\)\s+minmax\(0,\s*var\(--content-max\)\)\s+minmax\(\d+px,\s*1fr\)", css):
         err("html: main.book must be centred (grid-template-columns minmax(..,1fr) minmax(0,var(--content-max)) minmax(..,1fr)) in book.css")
-    if "--content-max: 1160px" not in css:
-        err("html: --content-max: 1160px missing in book.css (LATEX-CONVENTIONS item 21)")
+    if "--content-max: 1344px" not in css:
+        err("html: --content-max: 1344px missing in book.css (LATEX-CONVENTIONS item 21)")
     if not re.search(r"div\.objectives\s+ul[^{]*\{[^}]*grid-template-columns:\s*1fr", css):
         err("html: div.objectives ul must be single-column (grid-template-columns: 1fr) in book.css (LATEX-CONVENTIONS item 20)")
     if not re.search(r"div\.refcards[^{]*\{[^}]*grid-template-columns:\s*1fr", css):

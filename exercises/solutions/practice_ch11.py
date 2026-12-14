@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 5 (`ch11` semantic ID) practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 5 (`chapters/ch05.tex`) and `exercises/problems/ex11_ncu_triage.md` using B300 architectural constants (148 SMs, 65,536 regs/SM, 228 KiB SMEM/SM, 2,048 threads/SM, 6,720.7 GB/s STREAM HBM peak, 2.032 GHz max SM clock); live B300 GPU profiling/sanitizer counterparts live in `labs/ch11_cute_python_b300.py`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 5 (`chapters/ch05.md`) and `exercises/problems/ex11_ncu_triage.md` using B300 architectural constants (148 SMs, 65,536 regs/SM, 228 KiB SMEM/SM, 2,048 threads/SM, 6,720.7 GB/s STREAM HBM peak, 2.032 GHz max SM clock); live B300 GPU profiling/sanitizer counterparts live in `labs/ch11_cute_python_b300.py`.
 """
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 
 Problem file: ../problems/ex04_gemm_tiling.md   (uses NumPy only; it runs on the CPU)
 The SMEM limit per block is 227 KiB (the whole SM has 228 KiB). The bandwidth and the compute roof are the B300
-values of the Chapter 7 (`chapters/ch07.tex`) constants table: 8 TB/s HBM (vendor), 2,250 TFLOP/s dense BF16, 148 SMs.
+values of the Chapter 7 (`chapters/ch07.md`) constants table: 8 TB/s HBM (vendor), 2,250 TFLOP/s dense BF16, 148 SMs.
 """
 from __future__ import annotations
 

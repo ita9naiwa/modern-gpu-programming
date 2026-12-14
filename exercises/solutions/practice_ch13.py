@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 12 (`ch13` semantic ID) practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 12 (`chapters/ch12.tex`) and `exercises/problems/ex13_cute_dsl_python.md`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 12 (`chapters/ch12.md`) and `exercises/problems/ex13_cute_dsl_python.md`.
 
 The PTX lines, ncu numbers and times in the problems come from the B300 measurement files of this book's lab evidence.
 This module recalculates the intermediate values and the answers of the solutions from those numbers.

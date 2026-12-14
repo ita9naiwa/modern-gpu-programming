@@ -1,6 +1,6 @@
 # ex07: mbarrier pipelines, stage arithmetic, phase tracking, and finding deadlocks
 
-> Worked solution to read first: [Chapter 8, Quick Drill 2](../../chapters/ch08.html#ch07:p03). Then solve the problems below.
+> [Chapter 8 · Tracing missing bytes in an mbarrier wait](https://ita9naiwa.github.io/gpu-bible/chapters/ch08.html#ch07:p03)
 
 Related chapter: Chapter 8 (`ch07` semantic ID: Asynchronous TMA, mbarrier, and warp-specialized pipelines). Solution module: `exercises/solutions/ex07_mbarrier_pipeline.py`.
 Solve each problem on paper first. Then check yourself against the values that the functions return. Every simulation here is a simple CPU model of the hardware rules.

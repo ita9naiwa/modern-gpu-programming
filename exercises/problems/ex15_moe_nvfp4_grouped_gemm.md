@@ -1,6 +1,6 @@
 # ex15: Mixture-of-Experts (MoE), Dual-Level NVFP4, and SM103 Grouped GEMM on B300
 
-> Worked solution to read first: Chapter 15 (`\label{ch15:p01}` in `chapters/ch15.tex`; HTML `chapters/ch15.html`). Then solve the problems below.
+> [Chapter 15 · Routed weights](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p01)
 
 Related chapter: ch15 (Mixture-of-Experts, NVFP4, and Grouped GEMM on Blackwell B300). Solution module: `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py`. The practice problems use `exercises/solutions/practice_ch15.py`.
 

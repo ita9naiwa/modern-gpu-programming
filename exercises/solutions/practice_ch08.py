@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 9 (`ch08` semantic ID) practice problems (plain Python and NumPy).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 9 (`chapters/ch09.tex`) and `exercises/problems/ex08_nvfp4_tmem.md`; live B300 GPU counterparts run in `labs/ch08_tmem_lifecycle_cute_b300.py`, `labs/ch08_cluster_mcast_cute_b300.py`, and `labs/ch08_quant_gemm_b300.py`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 9 (`chapters/ch09.md`) and `exercises/problems/ex08_nvfp4_tmem.md`; live B300 GPU counterparts run in `labs/ch08_tmem_lifecycle_cute_b300.py`, `labs/ch08_cluster_mcast_cute_b300.py`, and `labs/ch08_quant_gemm_b300.py`.
 """
 from __future__ import annotations
 

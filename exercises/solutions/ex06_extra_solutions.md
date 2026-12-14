@@ -1,6 +1,6 @@
 # Chapter 6 extra practice solutions
 
-Worked solutions for the four extra practice problems in Chapter 6 (`chapters/ch06.tex`: Practice 1, 2, 3, and 11). Run `python -m pytest -q exercises/test_practice_ch06_extra.py` from the book root to check every answer.
+Worked solutions for the four extra practice problems in Chapter 6 (`chapters/ch06.md`: Practice 1, 2, 3, and 11). Run `python -m pytest -q exercises/test_practice_ch06_extra.py` from the book root to check every answer.
 
 ## Worked example: one swizzled offset by hand
 

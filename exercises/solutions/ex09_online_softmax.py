@@ -143,7 +143,7 @@ def attention_flops(n, d, causal=False, kind="fwd"):
 
     Forward: QKᵀ and PV, two matmuls → 2 · (2n²d) = 4n²d.
     Flash backward: recompute QKᵀ, then dV, dP, dQ, and dK. That is 5 matmuls → 10n²d, which is 2.5 times the forward.
-    Causal attention halves the count.
+    Use half the dense count as a large-n estimate. Diagonal tiles can cost more.
     """
     base = {"fwd": 4, "bwd": 10}[kind] * n * n * d
     return base / 2 if causal else base

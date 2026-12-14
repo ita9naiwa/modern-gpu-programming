@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """ex14: Python-native CUDA tools — Chapter 13 (`ch14` semantic ID) solution module (pure Python).
 
-Matches `exercises/problems/ex14_python_native_cuda.md` and Chapter 13 (`chapters/ch13.tex`).
+Matches `exercises/problems/ex14_python_native_cuda.md` and Chapter 13 (`chapters/ch13.md`).
 GPU execution counterparts live in `labs/ch14_python_native_cuda.py` and `labs/ch14_cute_twins_b300.py`.
 """
 import math

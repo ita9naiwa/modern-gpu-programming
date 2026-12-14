@@ -1,6 +1,6 @@
 # ex14: Python-native CUDA tools: hand calculation, debugging, and coding
 
-> Worked solution to read first: Chapter 13 (`chapters/ch13.html`), Practice 1. Then solve the problems below.
+> [Chapter 13 · Counting bytes per row of a fused kernel](https://ita9naiwa.github.io/gpu-bible/chapters/ch13.html#ch14:p01)
 
 Related chapter: Chapter 13 (`ch14` semantic ID: Python-native CUDA: cuTile, cuda.core, Helion, TileLang, Triton, and CuTe DSL). Solution module: `exercises/solutions/ex14_python_native_cuda.py` (core problems). The practice problems use `exercises/solutions/practice_ch14.py`.
 
@@ -34,13 +34,13 @@ A BF16 GEMM tile has bm = 128, bn = 256, and bk = 64. The kernel uses 3 stages. 
 
 ## Problem 3 (medium): A load without a mask (debugging)
 
-A Triton kernel loads one row with `tl.load(X + row * D + cols, other=0.0)`. The mask argument is missing. The row length is D = 4000, BLOCK = 4096, there are M = 4096 rows, and the data type is BF16.
+A Triton kernel loads one row of a contiguous matrix with `tl.load(X + row * D + cols)`. The mask argument is missing. The row length is D = 4000, BLOCK = 4096, there are M = 4096 rows, and the data type is BF16.
 
-(a) Find the number of elements per row that the load reads outside D. (b) Find the number of elements and the bytes that one call reads outside D. (c) Does this bug stop the kernel with an error, or does it give wrong values with no message? Answer with one word: error or silent.
+(a) Find the number of elements per row that the load reads outside D. (b) Find the number of elements and the bytes that one call reads outside D. (c) Which reads land in the next row and which go past the allocation? Why can the reduction be wrong even without a runtime error?
 
 - Hint: One row reads BLOCK columns. Only D columns are real.
 - Implementation: `b3_out_of_range()`.
-- Self-check format: (a) an integer, (b) two integers, (c) one word.
+- Self-check format: (a) an integer, (b) two integers, (c) distinguish the last row from earlier rows.
 
 ## Problem 4 (medium): Coding: the number of blocks
 

@@ -1,4 +1,4 @@
-"""Calculation module for the Chapter 6 (`chapters/ch06.tex`) practice problems (plain Python, standard library only, no GPU needed).
+"""Calculation module for the Chapter 6 (`chapters/ch06.md`) practice problems (plain Python, standard library only, no GPU needed).
 
 Every number that the practice solutions of Chapter 6 print comes from a function in this file.
 Practice numbers follow the chapter. All 11 practices of the chapter use this module.

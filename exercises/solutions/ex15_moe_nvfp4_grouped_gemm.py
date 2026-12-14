@@ -223,21 +223,21 @@ def moe_padding_bounds(expert_counts, T: int, K: int, tile_m: int = 128) -> dict
 # ---------------------------------------------------------------------------------------
 def quantize_e2m1_with_code(x: float) -> tuple[int, float]:
     """Round scalar x to signed 4-bit E2M1 (round-to-nearest-even); return (4-bit code, value)."""
-    neg = x < 0.0
+    neg = math.copysign(1.0, x) < 0.0
     a = min(abs(float(x)), 6.0)
     best: tuple[float, int, float] | None = None
     for mag_code, val in enumerate(E2M1_POS):
         diff = abs(a - val)
         if (
             best is None
-            or diff < best[0] - 1e-15
-            or (abs(diff - best[0]) <= 1e-15 and mag_code % 2 == 0 and best[1] % 2 == 1)
+            or diff < best[0]
+            or (diff == best[0] and mag_code % 2 == 0 and best[1] % 2 == 1)
         ):
             best = (diff, mag_code, val)
     assert best is not None
     mag_code, mag_val = best[1], best[2]
-    code = (0x8 | mag_code) if (neg and mag_val > 0.0) else mag_code
-    return code, (-mag_val if (neg and mag_val > 0.0) else mag_val)
+    code = (0x8 | mag_code) if neg else mag_code
+    return code, (-mag_val if neg else mag_val)
 
 
 def round_ue4m3(v: float) -> float:

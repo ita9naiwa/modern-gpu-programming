@@ -2,7 +2,7 @@
 """ex13: CuTe DSL (Python): hand-calculated layouts, swizzle banks, SMEM and TMEM budgets, Roofline, and ncu triage (solution module, pure Python).
 
 Problem file: `exercises/problems/ex13_cute_dsl_python.md`. It covers only the numeric rules, on the CPU (no GPU is used).
-The expected values come from Chapter 12 (`chapters/ch12.tex`, `ch13` semantic ID) and its B300 measurement logs (`labs/ch13_evidence/`).
+The expected values come from Chapter 12 (`chapters/ch12.md`, `ch13` semantic ID) and its B300 measurement logs (`labs/ch13_evidence/`).
 """
 from __future__ import annotations
 

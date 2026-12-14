@@ -1,6 +1,6 @@
 # ex01 (Chapter 1): Roofline, arithmetic intensity, and occupancy
 
-> Worked solution to read first: `chapters/ch01.html#ch01:p03` (Chapter 1, Practice 3). Then solve the problems below.
+> [Chapter 1 · Overlapping loads at 25% occupancy](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p03)
 
 > Related chapter: Chapter 1 (`ch01`: GPU hardware, SIMT, Roofline, and first CuTe Python kernels). Solution module: `exercises/solutions/ex01_roofline_occupancy.py`.
 > Tests: `exercises/test_part1.py` (`python -m pytest -q exercises/test_part1.py`).

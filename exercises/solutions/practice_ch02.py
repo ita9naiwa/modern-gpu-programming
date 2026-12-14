@@ -1,6 +1,6 @@
 """Analytical verification core for the Chapter 3 (`ch02` semantic ID) practice problems (plain Python and NumPy).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 3 (`chapters/ch03.tex`) and `exercises/problems/ex02_coalescing_reduction.md`; live B300 CuTe Python kernel benchmarks live in `labs/ch02_cute_dsl_b300.py`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 3 (`chapters/ch03.md`) and `exercises/problems/ex02_coalescing_reduction.md`; live B300 CuTe Python kernel benchmarks live in `labs/ch02_cute_dsl_b300.py`.
 """
 from __future__ import annotations
 

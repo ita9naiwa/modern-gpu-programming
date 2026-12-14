@@ -1,6 +1,6 @@
 # ex11 (Chapter 5): ncu metric triage and a determinism audit
 
-> Worked solution to read first: `chapters/ch05.html#ch11:p03` (Chapter 5, Practice 5). Then solve the problems below.
+> [Chapter 5 · What 83% DRAM throughput can hide](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:p03)
 
 Related chapter: Chapter 5 (`ch11` semantic ID: profiling, debugging, and determinism). Solution module: `exercises/solutions/ex11_ncu_triage.py`.
 

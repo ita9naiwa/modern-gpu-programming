@@ -1,6 +1,6 @@
 # ex16: Megakernels, Cluster Launch Control (CLC), Stream-K, and Persistent Scheduling on B300
 
-> Worked solution to read first: Chapter 16, Practice 1 (`chapters/ch16.tex`, `\label{ch16:practice}`; HTML `chapters/ch16.html`). Then solve the problems below.
+> [Chapter 16 · Wave scheduling](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-1)
 
 Related chapter: ch16 (Megakernels & Persistent Scheduling on Blackwell). Solution module: `exercises/solutions/ex16_megakernels_persistent_scheduling.py`. The practice problems use `exercises/solutions/practice_ch16.py`.
 

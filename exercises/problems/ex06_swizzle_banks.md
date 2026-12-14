@@ -1,8 +1,8 @@
 # ex06: Shared memory banks, conflict degree, and padding versus swizzle
 
-> Worked solution to read first: Chapter 6, Practice 1 (Read the bank of each address from its bits). Then solve the problems below.
+> [Chapter 6 · Finding the bank index in an address](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p01)
 
-> Related chapter: Chapter 6 (`chapters/ch06.tex`, shared memory banks and swizzling in CuTe Python). Solution module: `exercises/solutions/ex06_swizzle_banks.py`.
+> Related chapter: Chapter 6 (`chapters/ch06.md`, shared memory banks and swizzling in CuTe Python). Solution module: `exercises/solutions/ex06_swizzle_banks.py`.
 >
 > Bank model: Shared memory has **32 banks × 4 B/bank**. When multiple lanes (threads in a 32-thread warp) read the same 4 B word, the hardware sends it to all of them in one wavefront (a **broadcast**, not a conflict).
 >
@@ -81,7 +81,7 @@ Answer format: `answer = (2, "…")`. Fix hint: keep `M` at 3 (a 16 B chunk), an
 
 ## Practice problems
 
-> Chapter 6 (`chapters/ch06.tex`) has 11 practice problems, each with step-by-step solutions ("Show solution"). This file has the same 11 problems, in the same order, with the same numbers. The extra file `problems/ex06_extra_practice.md` also covers Practice 1 to 3 and 11.
+> Chapter 6 (`chapters/ch06.md`) has 11 practice problems, each with step-by-step solutions ("Show solution"). This file has the same 11 problems, in the same order, with the same numbers. The extra file `problems/ex06_extra_practice.md` also covers Practice 1 to 3 and 11.
 > The calculation functions are pure Python in `exercises/solutions/practice_ch06.py`. Tests: `python -m pytest -q exercises/test_practice_ch06.py` from the book root (the consistency test checks the key numbers of all 11 practices).
 
 ```bash

@@ -1,8 +1,8 @@
 # ex04: GEMM tiling, SMEM, registers, and arithmetic intensity
 
-> Worked solution to read first: Chapter 7, Quick Drill 2 (What one log line shows: pipeline stage count and the SMEM limit). Then solve the problems below.
+> [Chapter 7 · How many pipeline stages fit in SMEM?](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:p01)
 
-> Related chapter: Chapter 7 (`chapters/ch07.tex`, the GEMM optimization ladder in CuTe Python). Solution module: `exercises/solutions/ex04_gemm_tiling.py` (NumPy only).
+> Related chapter: Chapter 7 (`chapters/ch07.md`, the GEMM optimization ladder in CuTe Python). Solution module: `exercises/solutions/ex04_gemm_tiling.py` (NumPy only).
 > Hardware for these problems is the B300 (SM103), the reference GPU of this book. It has 148 SMs/GPU, 228 KiB/SM of SMEM (`1 KiB = 1,024 B`), and 65,536 registers/SM. Each block (CTA, Cooperative Thread Array) can opt in to 227 KiB/CTA (232,448 B/CTA) of SMEM.
 >
 > The vendor peaks are 8 TB/s per GPU of HBM bandwidth (`1 TB/s = 10^12 B/s`), 75 TFLOP/s per GPU of FP32 CUDA-core compute, and 2,250 TFLOP/s per GPU of dense BF16 Tensor Core compute.
@@ -94,7 +94,7 @@ Answer format: `answer = (compute_us, memory_us, limiter)` for the vendor values
 
 ## Practice problems
 
-> These seven problems match the practice problems in Chapter 7 (`chapters/ch07.tex`). The step-by-step solutions ("Show solution") are in Chapter 7.
+> These seven problems match the practice problems in Chapter 7 (`chapters/ch07.md`). The step-by-step solutions ("Show solution") are in Chapter 7.
 > Calculation functions: `exercises/solutions/practice_ch04.py` (standard library only). Tests: from the book root, `python -m pytest -q exercises/test_practice_ch04.py`.
 > The hardware constants are the B300 values: 148 SMs/GPU, 8 TB/s per GPU of HBM bandwidth (vendor), 2,250 TFLOP/s per GPU of dense BF16 compute, and 75 TFLOP/s per GPU of FP32 compute. Each SM has 228 KiB/SM (233,472 B/SM) of SMEM, 227 KiB/CTA (232,448 B/CTA) of opt-in SMEM, and 65,536 registers/SM. The logs and tables are teaching data unless a row says it is measured.
 

@@ -1,6 +1,6 @@
 # ex09: Online softmax and FlashAttention
 
-> Worked solution to read first: [Chapter 11, Practice 4](../../chapters/ch11.html#ch09:p04). Then solve the problems below.
+> [Chapter 11 · Finding a log-base error in split-KV attention](https://ita9naiwa.github.io/gpu-bible/chapters/ch11.html#ch09:p04)
 
 Related chapter: Chapter 11 (`ch09` exercise IDs). Solution module: `exercises/solutions/ex09_online_softmax.py` (NumPy, CPU).
 
@@ -56,7 +56,7 @@ Also count the tiles for a non-square case, with `Br = 64` (rows per Q tile) and
 
 - Hint: If the first column of a K tile comes after the last row of the Q tile, the whole K tile is masked.
 - Implementation: `causal_tiles(n, br, bc) -> int`.
-- Self-check format: An integer (36 for the square case, and 64 for the non-square case).
+- Self-check format: An integer (36 for the square case, and 272 for the non-square case, from 2 + 4 + … + 32).
 
 ## Problem 6 (hard): Memory and FLOP that the backward pass saves
 

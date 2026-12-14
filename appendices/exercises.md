@@ -165,7 +165,7 @@ Implementation: `ridge_point` and `classify`.
 
 ### Problem 3 · Attainable performance (★★) {#problem-3-hand-calculation-of-attainable-performance .unnumbered}
 
-Use $P=\min(P_{\rm peak},\mathrm{AI}\times\mathrm{BW})$ for the vector addition in Problem 1. Give the result in TFLOP/s and as a percentage of the FP32 peak.
+Use $P=\min(P_{\mathrm{peak}},\mathrm{AI}\times\mathrm{BW})$ for the vector addition in Problem 1. Give the result in TFLOP/s and as a percentage of the FP32 peak.
 
 Answer format: `answer = (tflop_per_s, percent_of_fp32_peak)`.
 Implementation: `attainable_tflops`.
@@ -1591,114 +1591,65 @@ For six tiles, calculate the end time with two stages and with eight. For 100 ti
 7.  [Size a persistent grid and its clusters](#ch07:p07){.withpage} ★★★★★
 8.  [Convert copy throughput to bytes per SM](#ch07:p08){.withpage} ★★★
 
-## ex08 · MXFP8 and NVFP4 quantization, TMEM size, WGMMA vs tcgen05 {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
+## ex08 · Block scales, rounding and TMEM {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
 
 ::: mininote
 [Chapter 9](#ch08) · `exercises/problems/ex08_nvfp4_tmem.md` · `exercises/solutions/ex08_nvfp4_tmem.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · E2M1 rounding to nearest even
+Worked example 1 · E2M1 ties
 
-E2M1 is a 4-bit float with 1 sign bit, 2 exponent bits, and 1 mantissa bit.
-List the positive grid of E2M1 values.
-Then quantize 2.4, 2.5, 5.0, 7.3, −0.2, and 0.75.
-On an exact tie, round to the neighbor whose code ends in 0 (the even code).
+E2M1 has one sign bit, two exponent bits and one fraction bit. List its nonnegative values and round 2.4, 2.5, 5.0, 7.3, −0.2 and 0.75 to the nearest value. Break ties toward the code ending in zero.
 
 ::: solution
-**Why are there only 8 grid values?** The positive codes use 3 bits.
-Exponent 00 gives the subnormal values 0 and 0.5.
-Exponents 01, 10, and 11 give the normal values 1, 1.5, 2, 3, 4, and 6.
-So the positive grid is 0, 0.5, 1, 1.5, 2, 3, 4, and 6.
+With the sign bit clear, the three remaining bits give eight codes. Exponent 00 gives zero and the subnormal 0.5. The other three exponents give the pairs (1, 1.5), (2, 3) and (4, 6).
 
-A tie happens when the input sits exactly at the midpoint between two grid values.
-Then the even code wins.
-The results are:
+| Input | Result | Reason |
+|--:|--:|:--|
+| 2.4 | 2 | Below the midpoint 2.5 |
+| 2.5 | 2 | Code 100 wins the tie with 101 |
+| 5.0 | 4 | Code 110 wins the tie with 111 |
+| 7.3 | 6 | Saturation |
+| −0.2 | −0 | Magnitude below 0.25, sign preserved |
+| 0.75 | 1 | Code 010 wins the tie with 001 |
 
-- 2.4 gives 2, because 2.4 is below the midpoint 2.5.
-
-- 2.5 gives 2, because the tie picks code 100 (even) over code 101 (odd).
-
-- 5.0 gives 4, because the tie picks code 110 (even) over code 111.
-
-- 7.3 gives 6, because values above 6 saturate to the maximum, 6.
-
-- −0.2 gives −0, because \|−0.2\| = 0.2 is below the midpoint 0.25 between 0 and 0.5.
-
-- 0.75 gives 1, because the tie picks code 010 (even) over code 001.
-
-Check: 2.5 is the midpoint of 2 and 3, and the even code 100 is the value 2.
+The last row is a tie that rounds **up**. Rounding toward zero would give 0.5.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · MXFP4 and NVFP4 block scales
+Worked example 2 · Two ways to store the block scale
 
-A block has amax = 10, where amax is the largest absolute value in the block.
-MXFP4 uses blocks of 32 elements and an E8M0 scale.
-E8M0 is an 8-bit scale that holds only a power of 2.
-NVFP4 uses blocks of 16 elements and an E4M3 scale, which is an 8-bit float with 3 mantissa bits and a maximum of 448.
-Find the restored value of 10 and its error for each format.
-Then find the average bits per element for MXFP8, MXFP4, and NVFP4.
+Both blocks have maximum magnitude 10. Compare how closely MXFP4 and NVFP4 reproduce that value. Set the NVFP4 tensor scale to one. How many bits per element do MXFP8, MXFP4 and NVFP4 need, counting block scales?
 
 ::: solution
-**MXFP4.** The scale is a power of 2.
-The largest power of 2 in E2M1 is 4 = 2², so the exponent is reduced by 2: scale = $2^{\mathrm{floor}(\log_{2} 10) - 2} = 2^{3 - 2} = 2$. Then 10 ÷ 2 = 5, which sits exactly between 4 and 6.
-The even code wins, so 5 rounds to 4.
-The restored value is 4 × 2 = **8**, and the error is **2 (20%)**.
+**MXFP4.** The exponent of the largest E2M1 value, $6=1.5\times2^2$, is 2. The E8M0 scale is $2^{\lfloor\log_2 10\rfloor-2}=2$. Dividing 10 by 2 gives the tie at 5 from the first example. Restoring the result gives $4\times2=$ **8**, an error of 2 (20%).
 
-**NVFP4.** The ideal scale is amax ÷ 6 = 10 ÷ 6 = 1.6667, because 6 is the largest E2M1 value.
-In E4M3, numbers from 1 to 2 are spaced 1/8 = 0.125 apart.
-The nearest value to 1.6667 is **1.625**.
-Then 10 ÷ 1.625 ≈ 6.15 saturates to 6, so the restored value is 6 × 1.625 = **9.75**, and the error is **0.25 (2.5%)**.
+**NVFP4.** The ideal scale $10/6$ falls between 1 and 2, where E4M3 values are spaced $1/8$ apart. The nearest is 1.625. Now $10/1.625$ exceeds 6, so the element saturates. The restored value is $6\times1.625=$ **9.75**, an error of 0.25 (2.5%).
 
-**Bits per element.** Add the element bits and the scale bits per block divided by the block size.
-MXFP8 gives 8 + 8/32 = **8.25 bit/element**.
-MXFP4 gives 4 + 8/32 = **4.25 bit/element**.
-NVFP4 gives 4 + 8/16 = **4.5 bit/element**.
-
-Check: 8 is 2 away from 10, and 9.75 is 0.25 away from 10.
-So NVFP4 has the smaller error.
+Each block stores one byte of scale. Sharing it among 32 elements adds 0.25 bits per element, giving **8.25** for MXFP8 and **4.25** for MXFP4. Sharing it among 16 gives **4.5** for NVFP4. These counts omit padding and the tensor scale.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · TMEM size
+Worked example 3 · Allocating TMEM
 
-TMEM (Tensor Memory) is the on-chip memory of one SM. It holds matrix accumulators, and it can also hold some MMA operands and scales.
-This exercise counts only the accumulators.
-Each SM has 128 lanes, 512 columns, and 4 B per cell.
-Find the total capacity in B/SM and KiB/SM. Then find the number of columns that tcgen05.alloc reserves for a 128 × 192 FP32 accumulator.
-Then find how many accumulators fit at once for N = 128 and for N = 256.
+A Blackwell SM has 128 TMEM lanes and 512 columns of four-byte cells. Find its capacity and the allocation for a $128\times192$ FP32 accumulator. How many buffers fit at widths 128 and 256 if the accumulators have all of TMEM?
 
 ::: solution
-**Total size.** The capacity is 128 lanes × 512 columns × 4 B/(lane·column) = 262,144 B/SM. That is **256 KiB/SM**.
+A column holds 128 FP32 values, or 512 bytes. The 512 columns give **262,144 bytes (256 KiB)** per SM.
 
-**Allocated columns.** The accumulator needs 192 columns, one for each of its N values.
-By default, tcgen05.alloc takes a power of 2 from 32 to 512 columns.
-The smallest power of 2 that holds 192 is 256.
-So the allocation is **256 columns**.
-With the `.exclusive` qualifier, any multiple of 32 is allowed, so 192 columns fit exactly.
+The accumulator fills 192 columns. A non-exclusive `tcgen05.alloc` takes a power of two from 32 through 512, so it reserves **256 columns**. With `.exclusive`, multiples of 32 are legal and 192 fits exactly.
 
-**Accumulators at once.** Each FP32 value takes one column.
-For N = 128, one accumulator takes 128 columns, so 512 ÷ 128 = **4 accumulators per SM**.
-For N = 256, one accumulator takes 256 columns, so 512 ÷ 256 = **2 accumulators per SM**.
-
-Two accumulator buffers let the epilogue (the final step that writes results out) overlap with the MMA of the next tile.
-
-Check: 4 × 128 = 512 and 2 × 256 = 512, so both cases use all 512 columns.
+At width 128, **four** buffers fit. At width 256, **two** fit. The epilogue can drain one while the next MMA writes the other. If the kernel also keeps scales in TMEM, [budget for them first](#ch08:p01).
 :::
 ::::
 
 ::: callout
 Coding lab · E2M1, E4M3, and NVFP4 quantization
 
-Implement E2M1 rounding to nearest even, the E4M3 block scale, and NVFP4 block quantization with blocks of 16.
-Then check the scale rule.
-If amax is at most 1,344, doubling every input doubles every restored value.
-If amax is above 2,688, the scale stops at the E4M3 maximum of 448.
-Then amax 2,688 and amax 5,376 both restore to 2,688.
-If amax is below about 0.094, the scale falls into the subnormal range of E4M3, so the doubling rule can fail.
+Implement nearest-even rounding and block quantization for groups of 16. Test doubling a block when the scale is normal and stays in range. Then try a block with maximum magnitude 2,688. Doubling the input leaves both the scale (448) and the restored maximum (2,688) unchanged.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -1709,110 +1660,47 @@ python -m pytest -q exercises/test_part2.py -k ex08
 Worked example · [Fitting NVFP4 scales and accumulators into TMEM](#ch08:p01){.withpage}
 :::
 
-This is a CPU exercise.
-It covers only the numeric rules: formats, rounding, and size calculations.
+Use the CPU for all seven problems. Set the NVFP4 tensor scale to one throughout.
 
 ### Problem 1 (easy) · The E2M1 value grid and rounding {#problem-1-easy-the-e2m1-value-grid-and-rounding .unnumbered}
 
-E2M1 is a 4-bit floating-point format.
-It has 1 sign bit, 2 exponent bits, and 1 mantissa bit.
-The exponent bias is 1.
+Implement `e2m1_grid()` and `quantize_e2m1(x)`. Generate the eight nonnegative values from exponent $e$ and fraction bit $m$. Use $m/2$ for $e=0$ and $(1+m/2)2^{e-1}$ otherwise.
 
-\(a\) List the 8 non-negative values that E2M1 can represent. (b) Quantize the values 2.4, 2.5, 5.0, 7.3, $-0.2$, and 0.75 with round-to-nearest-even.
-This rule rounds to the nearest representable value, and on an exact midpoint tie it picks the neighbor whose code is even.
-
-Hint: For a positive 3-bit code `(e, m)`, where the exponent $e$ is in $\{0, 1, 2, 3\}$ and the mantissa bit $m$ is in $\{0, 1\}$, the rule is as follows.
-If $e = 0$, the value is a subnormal number (a very small number near 0) equal to $m \times 0.5$. If $e \ge 1$, the value is $(1 + m/2) \times 2^{e-1}$. A tie happens at the midpoint between two neighboring values.
-A value above 6 saturates to the maximum value, 6.
-Implementation: `e2m1_grid()` and `quantize_e2m1(x)`.
-Self-check format: (a) a list of 8 values. (b) 6 numbers.
+Check the six inputs from the first example. Try the floating-point neighbors on either side of 2.5 too. Only the exact midpoint needs the tie rule.
 
 ### Problem 2 (easy) · The MXFP4 block scale factor (UE8M0) {#problem-2-easy-the-mxfp4-block-scale-factor-ue8m0 .unnumbered}
 
-The OCP MX format (the open microscaling standard) groups 32 elements into one block.
-It uses a **UE8M0** scale factor (8 unsigned exponent bits and 0 mantissa bits), so the scale factor is always a power of 2.
+An MXFP4 block has 32 elements and one unsigned exponent byte (UE8M0). For a nonzero block the exponent is $\lfloor\log_2\mathrm{amax}\rfloor-2$, where `amax` is the largest magnitude. Use exponent zero for an all-zero block.
 
-Let `amax` be the largest absolute value in the block.
-Then $\mathrm{scale} = 2^{\lfloor \log_2 \mathrm{amax} \rfloor - 2}$, where $2$ is $\lfloor \log_2 6 \rfloor$, the exponent of the largest E2M1 value ($6$).
-
-When the block’s `amax` is 10, find (a) the scale exponent and the scale.
-Then find (b) the value that you get when you quantize 10 and then restore it, and the absolute error, $|\mathrm{restored\ value} - 10|$.
-
-Hint: Divide 10 by the scale, round the result to E2M1, and then multiply by the scale again.
-Implementation: `mx_scale_exponent(amax)` and `mxfp4_quantize_block(block)`.
-Self-check format: (exponent, restored value, error).
+Implement `mx_scale_exponent(amax)` and `mxfp4_quantize_block(block)`. For a block with `amax = 10`, report the exponent, scale, restored maximum and absolute error.
 
 ### Problem 3 (medium) · NVFP4 with a UE4M3 scale factor and blocks of 16 {#problem-3-medium-nvfp4-with-a-ue4m3-scale-factor-and-blocks-of-16 .unnumbered}
 
-NVFP4 uses blocks of 16 elements with a **UE4M3** scale factor (unsigned FP8 E4M3, bias 7, 3 mantissa bits, maximum value 448).
-The block scale factor is $\mathrm{scale} = \mathrm{UE4M3}(\mathrm{amax}/6)$.
+For a block of 16 elements, round `amax / 6` to [UE4M3](#ch08:rules-for-choosing-a-scale) (bias 7, three fraction bits, maximum 448). What happens if the rounded scale is zero? Handle this case before dividing.
 
-The real NVFP4 format also applies one FP32 tensor scale across the whole tensor (section 7.2 of chapter 9).
-This problem uses only the block scale factor, with the tensor scale set to 1.
-
-\(a\) Find the scale when amax = 10. (b) Compare the restored value of 10 and its absolute error with the results of Problem 2. (c) How do you handle a block of all zeros so that it does not produce NaN (not a number)?
-
-Hint: $10/6 = 1.6667$ lies in the exponent-0 range, where the mantissa spacing is $1/8$. Then $1.6667 / 0.125 = 13.33$, which rounds to 13, so the UE4M3 scale factor is $13 \times 0.125 = 1.625$.
-Implementation: `round_e4m3(v)`, `nvfp4_block_scale(amax)`, `nvfp4_quantize_block(block)`, and `compare_mx_nvfp4(block)`.
-Self-check format: (scale, restored value, error), and the two `amax_err` values from `compare_mx_nvfp4`.
+Implement `round_e4m3`, `nvfp4_block_scale`, `nvfp4_quantize_block` and `compare_mx_nvfp4`. Use the same values with maximum magnitude 10 for both quantizers to isolate the effect of the scale. Report the NVFP4 scale and restored maximum, then compare the two `amax_err` values.
 
 ### Problem 4 (medium) · Bits per element {#problem-4-medium-bits-per-element .unnumbered}
 
-Find the average number of bits per element, including the scale, for each of the following formats.
+Implement `bits_per_element(elem_bits, block, scale_bits=8)`. Compare MXFP8 and MXFP4 (32 elements per scale) with NVFP4 (16). How much of the difference between the two FP4 formats comes from the element representation?
 
-- MXFP8: E4M3 with 8 bits per element, blocks of 32 elements, and an 8-bit scale per block.
+### Problem 5 (hard) · TMEM capacity {#problem-5-hard-size-the-tmem .unnumbered}
 
-- MXFP4: E2M1 with 4 bits per element, blocks of 32 elements, and an 8-bit scale per block.
+Implement `tmem_total_bytes()`, `tmem_alloc_columns(n)` and `max_acc_stages(n_tile)`. Use the non-exclusive allocation rule from the third example. Give the capacity per SM, the allocation for a $128\times192$ FP32 tile and the buffer counts for widths 128 and 256.
 
-- NVFP4: E2M1 with 4 bits per element, blocks of 16 elements, and an 8-bit scale per block.
+Why can the epilogue overlap with the next MMA when two buffers fit? Identify the dependency that would remain with a single buffer.
 
-Hint: Calculate `element bits (bit/element)` $+$ `scale bits (bit/block)` $\div$ `block size (elements/block)`.
-Implementation: `bits_per_element(elem_bits, block, scale_bits=8)`.
-Self-check format: Three averages of bits per element (bit/element).
+### Problem 6 (hard) · Accumulator registers {#problem-6-hard-wgmma-versus-tcgen05-concepts-and-register-pressure .unnumbered}
 
-### Problem 5 (hard) · Size the TMEM {#problem-5-hard-size-the-tmem .unnumbered}
+A Hopper warpgroup splits a $64\times256$ FP32 accumulator across 128 threads. Each element occupies one register. How many accumulator registers does each thread hold during the reduction? Where does a Blackwell `tcgen05` MMA keep that state? Exclude the registers used later by the epilogue.
 
-TMEM (Tensor Memory) is a memory that Blackwell SMs use only for matrix accumulators.
-Each SM has 128 lanes, 512 columns, and 4 B per cell.
+Implement `accumulator_regs_per_thread_wgmma(m, n)`. In `wgmma_vs_tcgen05_facts()`, compare issuer, accumulator location, completion signal, A operand location, support for paired CTAs and maximum M per instruction.
 
-\(a\) What is the total TMEM capacity per SM, in B/SM and in KiB/SM? (b) For a 128 × 192 FP32 accumulator, how many columns/CTA must you allocate with `tcgen05.alloc`?
-The count must be a power of 2, with a minimum of 32 columns/CTA. (c) How many accumulator buffers fit in TMEM at the same time for N = 128 and for N = 256? (d) Explain why two buffers matter for overlapping the epilogue (the final step that writes outputs out).
+### Problem 7 (hard) · When does doubling commute with quantization? {#problem-7-hard-coding-tensor-wide-nvfp4-quantization-and-error-properties .unnumbered}
 
-Hint: An M × N FP32 accumulator uses M TMEM lanes and N TMEM columns.
-Here $M = 128$.
-Implementation: `tmem_total_bytes()`, `tmem_alloc_columns(n)`, and `max_acc_stages(n_tile)`.
-Self-check format: (a) an integer, (b) an integer, (c) two integers.
+Implement `quantize_nvfp4_tensor(x, block=16)` for a vector of complete blocks. Check that the length stays fixed, each restored value lies on its block’s scaled E2M1 grid and all-zero blocks stay zero.
 
-### Problem 6 (hard) · WGMMA versus tcgen05: concepts and register pressure {#problem-6-hard-wgmma-versus-tcgen05-concepts-and-register-pressure .unnumbered}
-
-\(a\) WGMMA is the Hopper matrix multiply instruction that works on a warpgroup (4 consecutive warps, or 128 threads).
-Each element of a 64 × 256 FP32 accumulator (4 B per element) takes one 32-bit register.
-How many registers/thread does this accumulator use with WGMMA, and how many registers/thread does it use with `tcgen05`, the Blackwell matrix instruction that one thread issues?
-
-\(b\) Fill in a comparison table of the two instructions.
-Compare where the accumulator lives, who issues the instruction, how completion is signaled, where the A operand lives, and the width of M.
-
-Hint: With WGMMA, the 128 threads of the warpgroup share the accumulator in their registers.
-With tcgen05, one thread issues the instruction, and the result goes to TMEM.
-Implementation: `accumulator_regs_per_thread_wgmma(m, n)` and `wgmma_vs_tcgen05_facts()`.
-Self-check format: (a) an integer, (b) a nested dictionary.
-
-### Problem 7 (hard) · Coding tensor-wide NVFP4 quantization and error properties {#problem-7-hard-coding-tensor-wide-nvfp4-quantization-and-error-properties .unnumbered}
-
-Use `quantize_nvfp4_tensor(x)` to quantize and restore a 1-D tensor whose length is a multiple of 16.
-Check the following.
-
-\(a\) The output has the same length as the input, and every block lies on the grid `scale × E2M1 grid`. (b) A block of zeros restores to zeros. (c) When you double the whole input, the restored values double exactly.
-This is scale proportionality.
-
-Scale proportionality holds only when the maximum value of x is at most 2688, and you exclude the subnormal range.
-If amax is above 2688, the block scale saturates at 448, the maximum E4M3 value, and proportionality breaks.
-For (c), choose an input whose maximum is at most 1344.
-
-Hint: (c) holds because the UE4M3 scale factor also doubles (its exponent goes up by 1).
-This holds when you exclude the subnormal range and the maximum is at most 2688.
-Implementation: `quantize_nvfp4_tensor(x, block=16)`.
-Self-check format: Three boolean values.
+For each nonzero block choose $6\times2^{-6}\le\mathrm{amax}\le1{,}344$. Verify that doubling the input doubles every restored value. Explain why the rounded scale doubles and the E2M1 codes stay fixed. Then find two counterexamples, one with a subnormal scale and one where the doubled scale saturates.
 
 ### Practice problems {#practice-problems-8 .unnumbered}
 
@@ -1824,118 +1712,63 @@ Self-check format: Three boolean values.
 6.  [Choose compilation targets for B200 and B300](#ch08:p06){.withpage} ★★★★
 7.  [Compare shared memory and barrier counts for one and two CTAs](#ch08:p07){.withpage} ★★★★★
 
-## ex10 · HBM traffic of kernel fusion {#ex10-hbm-traffic-of-kernel-fusion}
+## ex10 · How much traffic does fusion save? {#ex10-hbm-traffic-of-kernel-fusion}
 
 ::: mininote
 [Chapter 10](#ch10) · `exercises/problems/ex10_fusion_traffic.md` · `exercises/solutions/ex10_fusion_traffic.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · HBM bytes of RMSNorm with a residual
+Worked example 1 · Keeping the residual
 
-RMSNorm (a layer that divides each row by its root mean square) runs after a residual add.
-Run the four steps (add, mean square, normalize, scale) as four separate kernels (unfused), and then as one fused kernel.
-For M = D = 8,192 in BF16, what are the HBM bytes moved and the expected run time at the measured B300 copy bandwidth of 6.22 TB/s per GPU (chapter 1)?
+Add the residual, compute the mean square of each row, normalize and scale. Keep both the sum $h$ and the final output $y$. Compare four kernels with one fused kernel for $M=D=8{,}192$ in BF16. Estimate the time at the [B300 copy rate](#ch01:b300-measured) of 6.22 TB/s.
 
 ::: solution
-The unfused version writes each intermediate tensor to HBM and reads it back.
-We count the elements that each kernel moves, and then multiply by 2 B per element.
-M is the number of rows, and D is the row length.
+Count each tensor once per read or write, including the $M$ row statistics and $D$ weights. Treat all transfers as BF16 and ignore cache hits between kernels.
 
-1.  Residual add: read x and r (2MD), write h (MD).
-    Total **3MD** elements.
+| Kernel | Reads | Writes | Elements |
+|:--|:--|:--|--:|
+| Add | $x,r$ | $h$ | $3MD$ |
+| Mean square | $h$ | $ms$ | $MD+M$ |
+| Normalize | $h,ms$ | $n$ | $2MD+M$ |
+| Scale | $n,w$ | $y$ | $2MD+D$ |
 
-2.  Mean square: read h (MD), write one value per row (M).
-    Total **MD + M** elements.
+At two bytes per element, $8MD+2M+D$ elements cost **1,073,790,976 bytes**. Fusion keeps the row statistics and normalized values on chip. The kernel still writes $h$ for the next residual connection. Reading $x,r,w$ and writing $y,h$ costs **536,887,296 bytes** ($4MD+D$ elements).
 
-3.  Normalize: read h and the row values (MD + M), write the normalized result (MD).
-    Total **2MD + M** elements.
-
-4.  Scale: read the normalized result and w (MD + D), write y (MD).
-    Total **2MD + D** elements.
-
-- Unfused: 8MD + 2M + D = 536,895,488 elements.
-  At 2 B/element, the traffic is 536,895,488 elements × 2 B/element = **1,073,790,976 B**.
-
-- Fused: read x and r (2MD), read w (D), and write y and h (2MD).
-  That totals 4MD + D = 268,443,648 elements, so the traffic is 268,443,648 elements × 2 B/element = **536,887,296 B**.
-
-- Time = bytes ÷ 6.22 TB/s per GPU. Unfused: **172.6 µs**.
-  Fused: **86.3 µs**.
-  The speedup is **2.00×**.
-
-Measured on B300: a large copy kernel reaches 6.22 TB/s (chapter 1).
-The times above are a model of this kernel built on that measured rate.
-
-The gain comes from the removed writes and reads of the intermediate tensors.
-It does not come from fewer arithmetic operations.
-
-Check: 536,895,488 elements × 2 B/element = 1,073,790,976 B.
+Dividing by the copy rate gives **172.6 µs** and **86.3 µs**. The predicted **2.00×** assumes both kernels sustain that rate. For a version that materializes FP32 casts, [count those separately](#ch10:p01).
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · When fusion does not help: a compute-bound GEMM
+Worked example 2 · Fusing a bias into GEMM
 
-A GEMM (general matrix-matrix multiply) with M = N = K = 8192 in BF16 is followed by a bias add.
-Fusion puts the bias add into the epilogue, which is the last stage of the GEMM kernel.
-How much does the total time drop?
-Use the vendor BF16 peak of 2,250 TFLOP/s per GPU and the measured HBM copy bandwidth of 6.22 TB/s per GPU.
+An $8192^3$ BF16 GEMM writes its output, then a second kernel adds a bias. Estimate the time saved by folding the addition into the GEMM epilogue. Assume 2,250 TFLOP/s, a copy rate of 6.22 TB/s and negligible bias-vector traffic.
 
 ::: solution
-1.  Arithmetic intensity (AI) is FLOP per byte of HBM traffic.
-    AI = 2 · 8192³ FLOP ÷ (3 · 8192² · 2 B) = 8192 / 3 ≈ **2,731 FLOP/B**.
-    The ridge point of BF16 is 2,250 TFLOP/s ÷ 8 TB/s = 281.3 FLOP/B, from the vendor peaks.
-    The GEMM is far above the ridge point, so it is compute-bound.
+The GEMM does $2\times8192^3$ FLOP and moves three BF16 matrices. Its intensity is $8192/3\approx2{,}731$ FLOP/B, well above the vendor ridge of $2{,}250/8=281.25$ FLOP/B. At peak compute it takes **488.7 µs**.
 
-2.  GEMM time = 2 · 8192³ FLOP ÷ 2,250 TFLOP/s = **488.7 µs**.
-    The bias add reads and writes M · N elements, which is 2 × 8192² × 2 B = 268,435,456 B. At 6.22 TB/s, that takes **43.2 µs**.
+The separate kernel reads and rewrites one matrix, moving $2\times8192^2\times2$ bytes in **43.2 µs**. If the GEMM takes the same time after fusion, the fraction saved is $43.2/(488.7+43.2)=$ **8.1%**.
 
-3.  The saving is 43.2 µs ÷ (488.7 µs + 43.2 µs) = **8.1%**, not 2 times.
-    Fusion removes only the HBM round trip of the separate elementwise kernel.
-
-With the vendor peak of 8 TB/s instead, the bias add takes 33.6 µs, and the saving is 6.4%.
-The GEMM is still compute-bound.
-
-Measured on B300: a BF16 GEMM with M = N = K = 8,192 reaches 1,770.6 TFLOP/s per GPU at its best run, which is 79% of the vendor peak (chapter 1).
-At that rate the GEMM takes 2 · 8192³ FLOP ÷ 1,770.6 TFLOP/s = 621.0 µs, and the saving falls to 43.2 µs ÷ 664.2 µs = 6.5%.
-
-Check: 43.2 µs ÷ 531.9 µs gives the 8.1% saving.
+The same byte saving matters less for a slower GEMM. At the measured 1,770.6 TFLOP/s the multiply takes 621.0 µs and fusion saves **6.5%**. Keeping peak compute but assuming 8 TB/s instead gives 33.6 µs for the add and a **6.4%** saving.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · Fusion removes launch overhead at decode
+Worked example 3 · One token at a time
 
-A decode step (the step that makes one new token) has M = 1 and D = 4096.
-Assume that each kernel launch costs 5 µs.
-A kernel launch is the fixed time to start one kernel on the GPU. What are the times of the unfused version with 4 kernels and of the fused version with 1 kernel?
+Repeat the residual RMSNorm estimate with $M=1$, $D=4{,}096$ and 5 µs of exposed overhead per launch.
 
 ::: solution
-**Why does launch time dominate here?** The data is tiny.
-With M = 1 and D = 4,096, the unfused kernels move 8MD + 2M + D = 36,866 elements (73,732 B/step), which takes 0.0119 µs/step at 6.22 TB/s per GPU.
+The four kernels move 73,732 bytes and the fused kernel moves 40,960. At 6.22 TB/s the difference accounts for just **0.005 µs**. Skipping three launches saves **15 µs**.
 
-The fused kernel moves 4MD + D = 20,480 elements (40,960 B/step), which takes 0.0066 µs/step.
-Fusion saves only about 0.005 µs/step of memory time, so launch overhead dominates.
-
-- Unfused: 4 kernels/step × 5 µs/kernel = **20 µs/step**.
-
-- Fused: 1 kernel/step × 5 µs/kernel = **5 µs/step**.
-
-The speedup is 4 times.
-It comes from fewer kernel launches.
-The byte saving is only about 0.005 µs, so it does not matter at this size.
-A CUDA graph (a recorded set of kernel launches that replays with one call) removes most of this launch time for small kernels.
-
-Check: 20 µs ÷ 5 µs = 4, which is the number of kernels in the unfused version.
+The estimate drops from about **20 µs** to **5 µs**. A single row is unlikely to saturate HBM. Time the two versions again under CUDA Graph replay to see how much of the gap survives when host submission costs fall.
 :::
 ::::
 
 ::: callout
-Coding lab · `rmsnorm_residual_eager(x, r, w), rmsnorm_residual_fused(x, r, w)`
+Coding lab · Instrumenting RMSNorm
 
-Use the HBM traffic counter to confirm that both versions give the same result.
-The counted bytes must match the hand formula exactly.
+Compare both outputs of `rmsnorm_residual_eager` and `rmsnorm_residual_fused`. Independently check the byte counts with the `Hbm` counter.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -1946,112 +1779,53 @@ python -m pytest -q exercises/test_part2.py -k ex10
 Worked example · [Counting the traffic from a single cast in RMSNorm](#ch10:p01){.withpage}
 :::
 
-This exercise covers fusion, which combines several operations into one kernel so intermediate results skip round trips to HBM (high-bandwidth memory, the GPU’s main memory).
-
-Default assumptions: BF16 data (2 B per element) on the reference B300 (SM103).
-Its vendor HBM bandwidth is 8 TB/s per GPU (SI decimal: 1 TB/s = $10^{12}$ B/s, 1 GB/s = $10^{9}$ B/s).
-
-The measured copy rate of this B300 is 6.2217 TB/s per GPU (6221.7 GB/s per GPU), which Problems 2 and 4 use for hand calculations.
-Problem 5 uses an achieved efficiency of 0.8, giving 6.4 TB/s per GPU (**achieved efficiency is an adjustable assumption**).
+Count logical tensor transfers. Use BF16 (2 bytes) unless specified. The B300 copy benchmark reached 6.2217 TB/s. The vendor peak is 8 TB/s, so 80% efficiency in the decode model gives 6.4 TB/s. Use decimal TB/s throughout.
 
 ### Problem 1 (easy) · Bytes moved by RMSNorm with a residual {#problem-1-easy-bytes-moved-by-rmsnorm-with-a-residual .unnumbered}
 
-Run `h = x + r; ms = mean(h)`$^{2}$`; n = h·rsqrt(ms+eps); y = n·w` as four separate operations, keeping `y` and `h` (for the next residual connection) as outputs.
-When $M = D = 8192$, find (a) the elements and bytes (B) that the unfused version reads and writes in HBM, (b) the same for the fused version, and (c) the ratio of the two byte totals (as a multiplier, such as 2.0×).
+Compute `h = x + r`, `ms = mean(h * h, axis=1, keepdims=True)`, `n = h * rsqrt(ms + eps)` and `y = n * w`. Return both `y` and `h`. Treat the square and mean as one operation.
 
-Hint: For each operation, count both the input reads and the output writes.
-The fused version reads the external inputs (x, r, w) and writes only the final outputs (y, h). `ms` is a vector of M elements, and `w` is a vector of D elements.
-Implementation: `chain_elems("rmsnorm", m, d)` and `chain_bytes(chain, m, d, bpe=2)`.
-Self-check format: `(unfused_bytes, fused_bytes)`, which is about 1.00 GiB (1.074 × $10^{9}$ B) and 0.50 GiB (0.537 × $10^{9}$ B).
+Implement `chain_elems` and `chain_bytes` for `"rmsnorm"`. At $M=D=8192$, give the elements transferred, bytes and byte ratio for the four-kernel and fused versions. Count the weight vector once per invocation.
 
 ### Problem 2 (easy) · Expected time and speedup {#problem-2-easy-expected-time-and-speedup .unnumbered}
 
-Use the two byte totals from Problem 1 to find the expected memory-bound time (µs) and the speedup (×) on the B300 at the measured copy rate of 6.2217 TB/s per GPU (achieved efficiency 1.0).
-Then find the same values at the vendor bandwidth of 8 TB/s per GPU with an achieved efficiency of 0.8.
-
-Hint: $\text{time} = \text{bytes} / (\text{eff} \cdot \text{BW})$. When the bandwidth and efficiency are the same, the speedup equals the ratio of the bytes.
-Implementation: `predicted_time_us(nbytes, bw_tbps, eff=0.8)` and `predicted_speedup(chain, m, d)`.
-Self-check format: On B300 at 6.2217 TB/s per GPU, unfused ≈ 172.6 µs and speedup ≈ 2.0×.
+Use `predicted_time_us` and `predicted_speedup` to compare the two versions at 6.2217 TB/s with efficiency 1 and at 8 TB/s with efficiency 0.8. Which results depend on the rate?
 
 ### Problem 3 (medium) · Three other chains {#problem-3-medium-three-other-chains .unnumbered}
 
-Write the element counts of the unfused and fused versions as formulas, and find the speedup (×) for these three chains:
+Extend `chain_elems` to the three chains below. Derive the unfused and fused counts, then compute the large-tensor speedups at equal bandwidth.
 
-- RoPE (rotary position embedding).
-  It uses the Hugging Face `rotate_half` style.
-  The cos and sin tables are expanded to $M \times D$.
+- **RoPE.** Compute `xr = rotate_half(x)`, `a = x * cos`, `b = xr * sin` and `a + b` in separate kernels. Both coefficient tables have shape $M\times D$.
+- **SwiGLU.** Compute `sigmoid(g)`, multiply by `g`, then multiply by `u`. Both inputs have shape $M\times D$.
+- **AdaLN.** Compute two LayerNorm statistics per row, normalize, then apply `n * (1 + scale) + shift` in one more kernel. Each conditioning vector has length $D$.
 
-- SwiGLU, a gated activation.
-  It has three operations, because silu is written as a sigmoid and a multiply.
+For RoPE, trace both reads of `x` and the write and read of each intermediate. The count should fall from $11MD$ to $4MD$.
 
-- AdaLN (adaptive LayerNorm).
-  It applies a conditional scale and shift.
-  The steps are LayerNorm statistics, then normalization, then `·(1+scale)+shift`.
+### Problem 4 (medium) · A compute-bound GEMM {#problem-4-medium-when-fusion-does-not-help-a-compute-bound-gemm .unnumbered}
 
-Hint: RoPE reads `x` twice.
-It writes and then reads the intermediate `xr`, `a`, and `b`.
-Each intermediate tensor costs one write and one read.
-Implementation: `chain_elems("rope"|"swiglu"|"adaln", m, d)`.
-Self-check format: Ratios of about 2.75, 2.67, and 2.5.
+For $M=N=K=8192$, count $2MNK$ FLOP and $2(MK+KN+MN)$ bytes. Use `roofline_bound`, `kernel_time` and `epilogue_fusion_gain`.
 
-### Problem 4 (medium) · When fusion does not help: a compute-bound GEMM {#problem-4-medium-when-fusion-does-not-help-a-compute-bound-gemm .unnumbered}
+(a) Find the intensity and ridge using 2,250 TFLOP/s and 8 TB/s. Which resource limits the GEMM?
 
-A BF16 (2 B per element) GEMM with $M = N = K = 8{,}192$ does $2MNK$ FLOP and moves $(MK + KN + MN) \times 2$ B of data.
-The B300 dense BF16 peak is 2250 TFLOP/s per GPU (vendor value).
+(b) A separate bias add reads and writes $MN$ BF16 elements at 6.2217 TB/s. Estimate the percentage of total time saved if the fused epilogue leaves GEMM time unchanged.
 
-\(a\) Find the arithmetic intensity (FLOP/B) and the ridge point (FLOP/B).
-Decide whether the GEMM is compute-bound or memory-bound.
+(c) Repeat the roofline calculation with 1,770.6 TFLOP/s and 6.2217 TB/s. Explain why the ridge changes even though the intensity stays fixed.
 
-\(b\) After the GEMM, a separate bias-add kernel reads and writes $MN$ elements.
-Use the measured copy rate of 6.2217 TB/s per GPU for the bias add.
-If you fuse this bias-add into the epilogue (the final stage of the GEMM), find the percent by which the total time drops.
+### Problem 5 (hard) · Launch costs in decode {#problem-5-hard-launch-bound-a-small-tensor .unnumbered}
 
-\(c\) (measured roof) Repeat part (a) using the measured compute roof of chapter 1, 1,770.6 TFLOP/s per GPU, and the measured copy rate of 6,221.7 GB/s per GPU as the bandwidth.
-Using the same copy rate keeps the bandwidth basis consistent across parts (b) and (c).
-Find the new ridge point (in FLOP/B) and say whether the GEMM is still compute-bound.
+Use `chain_time_us` for residual RMSNorm on one row of 4,096 elements. Add 5 µs per launch to the transfer time at 6.4 TB/s. Compare four launches with one. Why is the predicted speedup close to four when the large-tensor estimate is two?
 
-Hint: Fusion removes only the time of the separate pointwise kernel.
-The GEMM itself is compute-bound, so its time stays the same.
-Implementation: `roofline_bound(flops, nbytes, peak_flops, bw)`, `kernel_time(...)`, and `epilogue_fusion_gain(m, n, k)`.
-Self-check format: (“compute”, arithmetic intensity ≈ 2731 FLOP/B, ridge ≈ 281 FLOP/B), and a saving of ≈ 8.1%.
-For part (c), the measured ridge is ≈ 284.6 FLOP/B, and the GEMM is still compute-bound.
+### Problem 6 (hard) · A row that spills out of the register budget {#problem-6-hard-find-the-bug-when-a-row-does-not-fit-in-registers .unnumbered}
 
-### Problem 5 (hard) · Launch-bound: a small tensor {#problem-5-hard-launch-bound-a-small-tensor .unnumbered}
+Reserve 64 KiB per CTA exclusively for one FP32 row. Use `row_fits_in_regs(d)` to find the largest $D$ that fits.
 
-This is a decode step with $M = 1$ and $D = 4096$ for RMSNorm with a residual connection.
-Assume a launch overhead of 5 µs per kernel (**an assumption**).
-Find the expected time (µs) and the speedup (×) for the unfused version (4 kernels) and the fused version (1 kernel), and explain why this speedup differs from the 2× in Problem 2.
-
-Hint: The bytes are so few that `bytes/BW` is only about 0.01 µs (0.0115 µs unfused and 0.0064 µs fused at 6.4 TB/s per GPU).
-The total time depends on `number of kernels × launch overhead`.
-This is also why CUDA Graph, which records a sequence of kernel launches and replays it in one call, has a big effect in the decode step.
-Implementation: `chain_time_us(nbytes, n_kernels, bw_tbps=8.0, launch_us=5.0, eff=0.8)`.
-Self-check format: (unfused µs, fused µs, ratio) ≈ (20.01, 5.01, 4.0).
-
-### Problem 6 (hard) · Find the bug: when a row does not fit in registers {#problem-6-hard-find-the-bug-when-a-row-does-not-fit-in-registers .unnumbered}
-
-Find a counterexample to the claim that a fused version always moves $4MD$ elements ($8MD$ B in BF16).
-One CTA holds one row in registers in FP32 (4 B per element), and the register budget is 64 KiB/CTA (65,536 B/CTA).
-
-\(a\) Find the largest row length D (in elements) that fits this budget. (b) When $D = 32768$ ($M = 8192$), the second pass must read `h` again.
-Find how the element count and the speedup of the fused version change.
-
-Hint: The normalization cannot start until the sum reduction finishes.
-So if the row does not fit, you must read it one more time.
-Implementation: `row_fits_in_regs(d)` and `rmsnorm_fused_elems(m, d, row_fits)`.
-Self-check format: (the largest D = 16384), the element count `5MD + D`, and a speedup of about 1.6.
+For $M=8192$ and $D=32768$, suppose the kernel writes the residual sum $h$ in BF16 and rereads it after the reduction. Implement `rmsnorm_fused_elems(m, d, row_fits)`. Which term changes in $4MD+D$? Compare the revised transfer count with the four-kernel baseline.
 
 ### Problem 7 (hard) · Instrument the kernel to count bytes {#problem-7-hard-coding-count-the-traffic-with-a-counter .unnumbered}
 
-Use only the HBM traffic counters that the solution module defines (`Hbm.load` and `Hbm.store`).
-Build an eager implementation, which runs one operation at a time, and a fused implementation, which combines them all.
-Check that (a) the numeric results match, and (b) the recorded bytes match the formulas in Problem 1 exactly.
-Use 4 B per element for float32.
+Implement `rmsnorm_residual_eager(x, r, w)` and `rmsnorm_residual_fused(x, r, w)` with `Hbm.load` and `Hbm.store`. Return `(y, h, bytes)`. Count only transfers through these calls.
 
-Hint: The fused implementation reads three inputs and stores two outputs.
-The intermediate values are local variables.
-Implementation: `rmsnorm_residual_eager(x, r, w)` and `rmsnorm_residual_fused(x, r, w)`, which both return `(y, h, bytes)`.
-Self-check format: Check that the two byte values equal `4·(8MD+2M+D)` and `4·(4MD+D)`.
+Use FP32 and compare both arrays against a NumPy reference. Verify the counts $4(8MD+2M+D)$ and $4(4MD+D)$ in bytes.
 
 ### Practice problems {#practice-problems-9 .unnumbered}
 
@@ -2072,84 +1846,51 @@ Use the stated launch overhead and efficiency for these estimates. The profiler 
 :::
 
 :::: practicelabel
-Hand calc 1 · Online softmax: (m, l) for each tile
+Worked example 1 · Updating the softmax denominator
 
-Online softmax is a softmax that reads the scores one tile at a time.
-A tile is a group of consecutive values.
-It keeps a running maximum m and a running sum l.
-For the scores \[2, 5, 3, 7, 1, 4\] and a tile size of 3, what are (m, l) after tile 1 and after tile 2?
+Read `[2, 5, 3, 7, 1, 4]` three scores at a time. After each tile, give the maximum $m$ so far and the sum $\ell=\sum e^{x-m}$ over all scores seen.
 
 ::: solution
-**Why do we subtract the maximum?** The exponential (exp) of a large score overflows.
-So the sum uses exp(x − m), where m is the largest score seen so far.
-When a new tile has a larger maximum, the old sum used the old maximum.
-We multiply it by e$^{\mathrm{m\_old - m\_new}}$ to move it to the new maximum, and then we add the new tile.
+The first tile gives $m=5$ and $\ell=e^{-3}+1+e^{-2}\approx$ **1.18512**. Subtracting the maximum keeps every exponential at or below one.
 
-1.  Tile 1, \[2, 5, 3\]: the maximum is m = 5.
-    The sum is l = e$^{-3}$ + e$^{0}$ + e$^{-2}$ = 0.04979 + 1 + 0.13534 = **1.18512**.
+The next score raises the maximum to 7. Every old exponent now needs to be smaller by two, so multiply the whole old sum by $e^{-2}$ before adding the new tile.
 
-2.  Tile 2, \[7, 1, 4\]: the new maximum is m = 7.
-    The factor for the old sum is e$^{5-7}$ = e$^{-2}$ = 0.13534, so the old sum becomes 1.18512 × 0.13534 = 0.16039.
-    The new tile adds 1 + e$^{-6}$ + e$^{-3}$ = 1 + 0.00248 + 0.04979 = 1.05227.
-    The new sum is l = 0.16039 + 1.05227 = 1.21266 with these rounded terms, and 1.21265 with the unrounded terms.
-    So l = **1.21265**.
+$$\ell=e^{-2}(e^{-3}+1+e^{-2})+1+e^{-6}+e^{-3}\approx1.21265.$$
 
-Check: with the global maximum m = 7, the one-pass sum of exp(x − 7) over all six scores is also 1.21265.
+Expand the parentheses to recover the six terms you would get by subtracting 7 from every score at the outset.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · Two tiles by hand with a scalar V
+Worked example 2 · Updating the weighted sum
 
-Take scores = \[0, 2 \| 4, 4\] and V = \[1, 2 \| 3, 4\], with head dimension 1 and tile size 2.
-The bar marks the tile boundary.
-The output O is the running weighted sum of V before the division by l.
-After tiles 1 and 2, what are (m, l, O), and what is the final output O / l?
+Take scores `[0, 2 | 4, 4]` and scalar values `[1, 2 | 3, 4]`. The bar separates tiles. Track $(m,\ell,O)$ with $O$ the unnormalized weighted sum. What is the final output?
 
 ::: solution
-**Why do we divide only once, at the end?** While the tiles run, the full sum l is not known yet.
-So we add up the numerator O only.
-When a new maximum appears, l and O both get the same factor $\alpha$ = e$^{\mathrm{m\_old - m\_new}}$. After the last tile, we divide O by l one time.
+After the first tile, $m=2$, $\ell=e^{-2}+1$ and $O=e^{-2}+2$. The second tile raises $m$ to 4. Each old weight appears in both sums, so multiply both by $\alpha=e^{-2}$.
 
-1.  Tile 1: m = 2, l = e$^{-2}$ + 1, and O = e$^{-2}$ · 1 + 1 · 2 = e$^{-2}$ + 2.
+$$\ell=\alpha(e^{-2}+1)+2,\qquad O=\alpha(e^{-2}+2)+3+4.$$
 
-2.  Tile 2: the new maximum is m = 4, so $\alpha$ = e$^{2-4}$ = e$^{-2}$. Then l = $\alpha$(e$^{-2}$ + 1) + 2 = e$^{-4}$ + e$^{-2}$ + 2, and O = $\alpha$(e$^{-2}$ + 2) + 1 · 3 + 1 · 4 = e$^{-4}$ + 2e$^{-2}$ + 7.
-
-3.  Output: O / l = (0.018316 + 0.270671 + 7) / (0.018316 + 0.135335 + 2) = 7.288987 / 2.153651 = **3.3845**.
-
-The direct softmax of \[0, 2, 4, 4\], multiplied by V = \[1, 2, 3, 4\], gives the same value.
-The division happens once, after the loop.
+The two new scores tie at the maximum, so each contributes unit weight. Divide once at the end to get $O/\ell=7.288987/2.153651\approx$ **3.3845**.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · Tiles that a causal mask skips
+Worked example 3 · Skipping entire tiles
 
-A causal mask (a rule that hides every key after the current token) sets those scores to negative infinity.
-For n = 1024 and square tiles of B = 128, how many tiles must the kernel compute, and what share of all tiles is that?
+With 1,024 tokens and $128\times128$ tiles, what fraction of the score grid must a causal kernel visit?
 
 ::: solution
-**Why can the upper tiles be skipped?** The softmax gives each hidden score a probability of 0.
-A tile above the diagonal holds only hidden scores, so the kernel does not need to load or compute it.
+There are eight tiles per axis. The first query tile sees only the first key tile. Each subsequent query tile sees one more, giving $1+2+\cdots+8=$ **36 of 64 tiles (56.25%)**.
 
-The sequence has n = 1,024 tokens.
-Dividing by B = 128 gives t = 1,024 ÷ 128 = **8 tiles** along each axis.
-The full grid has 8 × 8 = 64 tiles.
-The tiles on and below the diagonal number 1 + 2 + … + 8 = t(t + 1) / 2 = **36 tiles**.
-
-So the kernel computes 36 ÷ 64 = **56.25%** of the tiles.
-For large t, the share (t + 1) / (2t) goes to 50%.
-
-Check: 36 ÷ 64 = 0.5625, which is 56.25%.
+The 28 tiles strictly above the diagonal can be skipped. The eight diagonal tiles still need a mask within the tile. With $t$ tiles per axis the fraction visited is $(t+1)/(2t)$, which approaches one half.
 :::
 ::::
 
 ::: callout
 Coding lab · `streaming_attention(Q, K, V, block, causal)`
 
-Implement attention that streams K and V in tiles and updates (m, l, O) at each tile.
-It must match the naive result within 1e-9.
-Then read three buggy variants and sort each symptom by its cause.
+Stream K and V in tiles. Compare the result with dense attention in FP64, then diagnose three versions with incorrect updates.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -2160,91 +1901,43 @@ python -m pytest -q exercises/test_part2.py -k ex09
 Worked example · [Finding a log-base error in split-KV attention](#ch09:p04){.withpage}
 :::
 
-The solution runs on the CPU with NumPy.
-
-Online softmax computes a softmax in a single pass over the data, one tile at a time.
-It keeps a running maximum `m` and a running sum `l`, and it fixes the old sum each time the maximum grows.
-FlashAttention uses this idea to compute attention without storing the full N × N matrix.
+Use NumPy on the CPU. The dense reference materializes the score and probability matrices. Your streaming version should keep only the current tile and the running state for each query.
 
 ### Problem 1 (easy) · Running maximum and sum for each tile {#problem-1-easy-hand-calculation-of-m-l-for-each-tile .unnumbered}
 
-Stream the score vector `[2, 5, 3, 7, 1, 4]` in tiles of size 3.
-After each tile, write the running max `m` and the running sum `l` (the sum of $\exp(x - m)$ scaled to the current `m`), both as formulas and as numbers.
-
-Check that the final $(m, l)$ matches computing the maximum and $\Sigma\exp(x - \max)$ over the full vector at once.
-
-Hint: When a new tile raises the maximum, multiply the old `l` by $\exp(m_{\text{old}} - m_{\text{new}})$.
-Implementation: `online_stats(scores, tile) -> [(m, l), ...]`.
-Self-check format: A list of two $(m, l)$ pairs.
-The first `m` is 5.0.
+Implement `online_stats(scores, tile)`. Return one $(m,\ell)$ pair per tile. Use the first example to check both pairs, then recompute the final pair from the entire vector. Does changing the tile size change the final pair beyond rounding error?
 
 ### Problem 2 (medium) · Implement streaming attention {#problem-2-medium-implement-streaming-attention .unnumbered}
 
-Stream the K and V matrices in blocks of `block` rows, updating `m`, `l`, and `O` as you go.
-Check that the maximum absolute error against standard attention (which stores the full intermediate matrices S and P) is below `1e-9` in float64.
+Implement `streaming_attention(Q, K, V, block=16, causal=False)`. Support a causal mask and a short final tile. Compare with `naive_attention` in FP64 and require maximum absolute error below `1e-9`.
 
-Also support a causal mask option, which hides keys that come after the current query position.
+An empty prefix has $m=-\infty$. Avoid subtracting two negative infinities. Keep masked weights at zero and divide only after processing the last tile.
 
-Hint: If a row has not seen any valid value yet, $m = -\infty$. Then $(-\infty) - (-\infty)$ gives NaN. Use a safe value, `m_safe`, to avoid this.
-Do the final division only once, after the loop.
-Implementation: `streaming_attention(Q, K, V, block=16, causal=False)`.
-Reference: `naive_attention(Q, K, V, causal)`.
-Self-check format: The maximum absolute error (a real number).
+### Problem 3 (medium) · Two tiles with scalar values {#problem-3-medium-hand-calculation-over-two-tiles-with-scalar-v .unnumbered}
 
-### Problem 3 (medium) · Hand calculation over two tiles with scalar V {#problem-3-medium-hand-calculation-over-two-tiles-with-scalar-v .unnumbered}
+Implement `hand_two_tile_output()` for the second example. Write both triples in powers of $e$, then compare $O/\ell$ with a dot product of the four softmax probabilities and `[1, 2, 3, 4]`.
 
-Take head dimension $d = 1$ and tile size 2.
-The inputs are `scores = [0, 2 | 4, 4]` and `V = [1, 2 | 3, 4]`, where `|` marks the tile boundary.
+### Problem 4 (hard) · Three ways to break the update {#problem-4-hard-find-the-bug-three-wrong-versions .unnumbered}
 
-Here `O` is the running output sum that you have not yet divided by `l`.
-After tile 1 and after tile 2, write $(m, l, O)$ using powers of $e$. Then find the final output $O/l$ and compare it with the standard calculation.
+Run `streaming_attention` with `bug` set to `"no_rescale_O"`, `"no_rescale_l"` and `"no_max"`. Identify the missing operation in each. Record whether all outputs are finite and whether the maximum absolute error exceeds `1e-3`.
 
-Hint: At tile 2, the factor $\alpha = e^{2-4} = e^{-2}$ multiplies both `l` and `O`.
-Implementation: `hand_two_tile_output() -> float`.
-Self-check format: One real number ($\approx 3.384$).
-
-### Problem 4 (hard) · Find the bug: three wrong versions {#problem-4-hard-find-the-bug-three-wrong-versions .unnumbered}
-
-Read the three variants of `streaming_attention(..., bug=...)`: “no_rescale_O”, “no_rescale_l”, and “no_max”. For each one, explain (a) which line of code is missing, (b) under which conditions the error appears, and (c) the symptom in the output (wrong values, row sums not equal to 1, or inf or NaN).
-
-Use inputs with large scores (`Q*30, K*20`).
-Confirm that only the `no_max` variant blows up into infinity (inf) or NaN, and that the correct implementation keeps finite values.
-
-Hint: If there is only one tile, the two rescale bugs do not show up.
-Implementation: The bug variants use the `bug` argument of `streaming_attention`.
-Write your own code that compares the error of each variant.
-Self-check format: A table with, for each variant, whether the error is greater than `1e-3` and whether the output is finite.
+Start with one tile. Then put a larger maximum in a later tile. Finally scale Q by 30 and K by 20 and choose a positive score large enough to overflow the unshifted exponential. Explain why the correct implementation stays finite.
 
 ### Problem 5 (medium) · Tiles that a causal mask skips {#problem-5-medium-tiles-that-a-causal-mask-skips .unnumbered}
 
-For a sequence of length $n = 1024$ and square tiles of size $B = 128$, find the number of tiles that the causal mask (which hides keys after the current position) requires you to compute.
-Give the result as a percent of all tiles.
-Also write the closed form for $n/B = t$.
+Implement `causal_tiles(n, br, bc)`. A key tile contributes if its first column is at or before the query tile’s last row. Derive the count for a $t\times t$ grid.
 
-Also count the tiles for a non-square case, with $B_r = 64$ (rows per Q tile) and $B_c = 32$ (columns per K/V tile).
+Check the third example, then keep $n=1024$ and use 64 rows by 32 columns. Now the first query tile reaches two key tiles and the last reaches 32. The sum $2+4+\cdots+32$ gives **272 tiles**.
 
-Hint: If the first column of a K tile comes after the last row of the Q tile, the whole K tile is masked.
-Implementation: `causal_tiles(n, br, bc) -> int`.
-Self-check format: An integer (36 for the square case, and 64 for the non-square case).
+### Problem 6 (hard) · Storage and recomputation in backward {#problem-6-hard-memory-and-flop-that-the-backward-pass-saves .unnumbered}
 
-### Problem 6 (hard) · Memory and FLOP that the backward pass saves {#problem-6-hard-memory-and-flop-that-the-backward-pass-saves .unnumbered}
+Use one batch of 32 heads, $n=16{,}384$ and $d=128$. Both methods save Q, K, V and O in BF16. Dense attention also saves the BF16 probability matrix. FlashAttention instead saves one FP32 logsumexp per row.
 
-Take $n = 16384$, $\mathrm{heads} = 32$, $\mathrm{batch} = 1$, and $d = 128$, with BF16 data (2 B per element).
-
-\(a\) Find the memory that standard attention saves for the backward pass (Q, K, V, O, and the attention probability matrix P), in B and in GiB ($2^{30}$ B). (b) Find the memory that FlashAttention saves (Q, K, V, O, and one FP32 4-B logsumexp value $L = m + \log l$ per row), in B and in GiB. (c) For one head, find the ratio of backward to forward matmul FLOP, and describe the effect of a causal mask.
-
-Hint: FlashAttention does not store `P`.
-Instead, the backward pass recomputes $QK^{\mathsf{T}}$. This trades memory for FLOP. As a result, the backward pass runs the matmul 5 times.
-Implementation: `backward_saved_bytes(n, d, heads, batch, bytes_per=2, flash=True)` and `attention_flops(n, d, causal, kind)`.
-Self-check format: (a) and (b) are integer byte counts (B) and their GiB ($2^{30}$ B) values. (c) is the backward/forward FLOP ratio, 2.5×.
+Use `backward_saved_bytes` to compare totals in bytes and GiB. Then use `attention_flops` to count matmul work per head. Backward recomputes $QK^\mathsf{T}$ before evaluating four gradient products. What is the backward/forward ratio? For causal attention use half the dense FLOPs as a large-$n$ estimate. Why can a tiled kernel do more work?
 
 ### Problem 7 (hard) · Recompute P from the logsumexp {#problem-7-hard-recompute-p-from-the-logsumexp .unnumbered}
 
-Show with code that if the forward pass saves only one value per row, $L = m + \log l$, the backward pass can recompute a tile of `S` and then restore the exact softmax probabilities with $P = \exp(S - L)$.
-
-Hint: $L = \log \sum \exp(S)$, so $\exp(S - L)$ is the softmax by definition.
-Implementation: `row_logsumexp(S)` and `recompute_P(S_tile, L)`.
-Self-check format: The maximum absolute error against standard softmax (below `1e-12`).
+Save $L=m+\log\ell$ for each row with `row_logsumexp(S)`. Recompute one score tile and use `recompute_P(S_tile, L)` to recover $\exp(S-L)$. Check against the corresponding slice of dense softmax in FP64 to within `1e-12`. Why would using the logsumexp of just that tile give a different answer?
 
 ### Practice problems {#practice-problems-10 .unnumbered}
 
@@ -2258,93 +1951,58 @@ These profiles and bug reports are teaching examples. You can work through them 
 6.  [Handle empty rows in a causal mask](#ch09:p06){.withpage} ★★★★
 7.  [Budget one training layer at 32k context](#ch09:p07){.withpage} ★★★★★
 
-## ex13 · CuTe DSL in Python: layouts, swizzle banks and SMEM budget {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
+## ex13 · CuTe layouts, banks and shared memory {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
 
 ::: mininote
 [Chapter 12](#ch13) · `exercises/problems/ex13_cute_dsl_python.md` · `exercises/solutions/ex13_cute_dsl_python.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · Index to offset in a layout
+Worked example 1 · From a linear index to an offset
 
-A CuTe layout (a rule that maps coordinates to offsets) splits a 1-D index into coordinates in colex order, where the first coordinate changes fastest.
-Then it takes the inner product of the coordinates with the strides.
-A stride is the step that one coordinate adds to the offset. (a) For (4,8):(8,1), what are the coordinate and the offset of index 13? (b) For ((2,2),8):((1,16),2), what is the offset of index 5? (c) With no strides given, what are the strides of make_layout((4, 8))? (d) For (32,32):(32,1), what is the offset of index 229?
+Find the offset of index 13 in `(4,8):(8,1)`, index 5 in `((2,2),8):((1,16),2)` and index 229 in `(32,32):(32,1)`. What strides does `make_layout((4, 8))` supply by default?
 
 ::: solution
-**How do we find the coordinate?** Take the remainder of the index after division by the size of the first mode.
-That remainder is the first coordinate.
-Divide the index by that size, and repeat for the next mode.
-For a nested mode, apply the same rule inside it.
+In [colex order](#ch05) the first coordinate changes fastest. Divide by the size of each mode, keep the remainder as its coordinate and pass the quotient to the next mode. Then apply the strides.
 
-**(a)** Index 13 in shape (4, 8): 13 mod 4 = 1 and integer quotient 13 // 4 = 3, so the coordinate is **(1, 3)**.
-The offset is 1 × 8 + 3 × 1 = **11**.
+- $13=1+4\times3$ gives $(1,3)$ and offset $1\times8+3=$ **11**.
+- The first mode of `((2,2),8)` has size four. Splitting 5 gives remainder 1 and quotient 1. Split the remainder again to get `((1,0),1)` and offset $1+0\times16+1\times2=$ **3**.
+- $229=5+32\times7$ gives $(5,7)$ and offset $5\times32+7=$ **167**.
 
-**(b)** Index 5 in shape ((2, 2), 3): the outer first mode has size 4, so 5 mod 4 = 1 and 5 // 4 = 1.
-Splitting 1 inside (2, 2) gives (1 mod 2, 1 // 2) = (1, 0), with inner offset 1 × 1 + 0 × 16 = 1.
-Adding the second mode offset 1 × 2 = 2 gives **3**.
-
-**(c)** With no strides given, the first mode gets stride 1.
-The second mode gets the size of the first mode, 4, so the strides are **(1, 4)**.
-
-**(d)** Index 229 in shape (32, 32): 229 mod 32 = 5 and 229 // 32 = 7, so the coordinate is (5, 7).
-The offset is 5 × 32 + 7 × 1 = **167**.
-
-Check: index 13 gives offset 11, and index 229 gives offset 167.
+The default compact strides are **(1, 4)**. With these strides, index 13 would map to offset 13.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · Swizzle and bank counts
+Worked example 2 · Swizzling a column read
 
-A swizzle make_swizzle(B,M,S) maps a word address x to x XOR ((x AND mask) shifted right by S).
-Here mask = ((1 \<\< B) − 1) \<\< (M + S), and XOR means bitwise exclusive or.
-A bank is the word address mod 32. (a) Apply S\<5,0,5\> to word 167, which is the element at coordinate (5, 7) of a 32 × 32 FP32 tile. (b) Thread r of 32 threads reads row r of column 0 in that tile.
-What is the largest number of words that land in one bank with no swizzle, with S\<5,0,5\>, and with S\<5,0,6\>?
+Apply `S<5,0,5>` to FP32 word 167. Then let lane $r$ read word $32r$ in column zero. Compare the largest number of distinct words per bank with no swizzle, `S<5,0,5>` and `S<5,0,6>`.
 
 ::: solution
-**(a)** In binary, word 167 is `1010 0111` (128 + 32 + 4 + 2 + 1), which sets bits 0, 1, 2, 5, and 7.
-For S\<5,0,5\>, the mask covers bits 5 to 9, which hold `00101` = 5.
-Shifting right by 5 gives 5, so 167 XOR 5 = **162**.
+Word 167 has 5 in bits 5–9. XOR that field into bits 0–4 to get `167 ^ 5 = 162`.
 
-**(b)** Without a swizzle, thread r reads word 32r, which always lands in bank 0.
-All 32 threads hit bank 0, so the largest count is **32 words/bank**.
-
-With S\<5,0,5\>, bits 5 to 9 of 32r equal r and XOR into bank bits 0 to 4, so each thread lands in its own bank (**1 word/bank**).
-With S\<5,0,6\>, bits 6 to 10 of 32r equal r // 2, so two threads share each bank (**2 words/bank**).
-
-Check: the three counts 32, 1, and 2 follow from the bank rule.
-Without a swizzle, all 32 threads share one bank.
+Bank selection uses the low five word bits. For $32r$ they start at zero, so all **32** distinct words land in bank zero. With `S<5,0,5>`, those bits become $r$ and each bank gets **one** word. Shifting the source field up one bit gives `r >> 1`, so adjacent lanes share a bank and the largest count is **two**.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · GEMM SMEM budget and stage count
+Worked example 3 · Why K4 fits one more stage
 
-The official dense GEMM example sets the number of stages as (cap − (occupancy + 1) · (1,024 + c_bytes)) ÷ ab_bytes.
-Here cap = 232,448 B per block, and occupancy = 1.
-Kernel K2a uses a 128 × 128 × 64 FP16 tile with a C buffer of 2 × 8,192 B and a 128 B barrier region. (a) What are the bytes per stage, the number of stages, and the total SMEM? (b) How many CTAs fit on one SM with 233,472 B, when each CTA reserves 1,024 B? (c) For K4, with no C buffer and a 256 B barrier region, how many stages fit, and what is the total SMEM? (d) What is the SMEM FLOP/B per K tile?
+Compare K2a and K4 with a $128\times128\times64$ FP16 tile. Both target one CTA per SM. K2a stages 16 KiB of output and uses 128 barrier bytes. K4 has no TMA store and uses 256 barrier bytes. Find the input stages, actual shared memory and input FLOP/B.
 
 ::: solution
-**(a)** Tile A uses 128 × 64 elements × 2 B/element = 16,384 B, and tile B uses the same, so one stage takes **32,768 B/stage**.
-The stage count is (232,448 B/CTA − 2 × (1,024 B + 16,384 B)) ÷ 32,768 B/stage = 197,632 B/CTA ÷ 32,768 B/stage = 6.03, which rounds down to **6 stages**.
-Total SMEM is 128 B + 16,384 B + 6 stages × 32,768 B/stage = **213,120 B/CTA** (208.1 KiB/CTA).
+One stage holds two $128\times64$ FP16 tiles, or **32,768 bytes**. The two kernels use different [stage rules](#ch13:gemm-stages) under the same 232,448-byte limit.
 
-**(b)** Adding the 1,024 B/CTA reservation gives 213,120 B/CTA + 1,024 B/CTA = 214,144 B/CTA. Dividing the SM total gives 233,472 B/SM ÷ 214,144 B/CTA = 1.09, so **1 CTA/SM** fits.
+**K2a** sets aside $2(1{,}024+16{,}384)$ bytes when choosing the depth. The remaining 197,632 bytes fit **six stages**. The actual allocation is $128+16{,}384+6\times32{,}768=$ **213,120 bytes**. Include the driver’s 1,024 bytes per CTA when comparing against 233,472 bytes per SM. Only one CTA fits.
 
-**(c)** Kernel K4 has no C buffer, so the stage count is (232,448 B/CTA − 2 × 1,024 B) ÷ 32,768 B/stage = 230,400 B/CTA ÷ 32,768 B/stage = 7.03, which gives **7 stages**.
-Total SMEM is 256 B + 7 stages × 32,768 B/stage = **229,632 B/CTA** (224.25 KiB/CTA).
-
-**(d)** One K tile performs 2 × 128 × 128 × 64 = 2,097,152 FLOP and loads 32,768 B. The SMEM arithmetic intensity is 2,097,152 FLOP ÷ 32,768 B = **64 FLOP/B**.
-
-Check: 213,120 B/CTA is less than the limit of 232,448 B/CTA.
+**K4** sets aside 1,024 helper bytes once. The remaining 231,424 bytes fit **seven stages**. The actual allocation is $256+7\times32{,}768=$ **229,632 bytes**. Both kernels do 2,097,152 FLOP per 32,768 bytes of input, or **64 FLOP/B**.
 :::
 ::::
 
 ::: callout
-Coding lab · the CPU checks of this set
+Coding lab · Reproducing the layout and stage counts
 
-Implement the numeric rules of this set in plain Python, with no GPU. Each rule must give the same integers as the hand calculations above.
+Check the integer results in Python, including the stage count just below each capacity threshold.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -2352,119 +2010,69 @@ python -m pytest -q exercises/test_practice_ch13.py
 ```
 
 ::: mininote
-**Extra practice set:** problem file `exercises/problems/ex13_extra_practice.md`, worked solutions `exercises/solutions/ex13_extra_solutions.md`, and tests `python -m pytest -q exercises/test_practice_ch13_extra.py`.
+For more problems, see `exercises/problems/ex13_extra_practice.md` and `exercises/solutions/ex13_extra_solutions.md`. Run `python -m pytest -q exercises/test_practice_ch13_extra.py`.
 :::
 
 ::: mininote
 Worked example · [Counting TMEM columns](#ch13:p08){.withpage}
 :::
 
-The practice problems use `exercises/solutions/practice_ch13.py`.
-
-This is a CPU exercise that covers only the numeric rules.
-The PTX lines, ncu values, and timings in these problems come from the B300 measurement files of this chapter.
+The calculations run on the CPU. The PTX excerpts and measurements come from the chapter’s B300 logs. The linked practice problems use `exercises/solutions/practice_ch13.py`.
 
 ### Problem 1 (easy) · Index to offset in a layout {#problem-1-easy-index-to-offset-in-a-layout .unnumbered}
 
-A CuTe layout splits a 1-D index into coordinates in colex order, where the first coordinate changes fastest.
-Then it takes the inner product of the coordinates with the strides.
-
-\(a\) For `(4,8):(8,1)`, find the coordinate and the offset of index 13. (b) For `((2,2),8):((1,16),2)`, find the offset of index 5. (c) If you leave out the strides, what are the strides of `cute.make_layout((4, 8))`? (d) For K7’s `(32,32):(32,1)`, find the offset of index 229.
-
-Hint: The remainder after dividing by a mode’s size is that mode’s coordinate.
-The quotient moves on to the next mode.
-For a nested mode, apply the same rule again inside it.
-Implementation: `idx2off(idx, shape, stride)` and `compact_colex_stride(shape)`.
-Self-check format: (a) an integer, (b) an integer, (c) a tuple, (d) an integer.
+Implement `idx2off(idx, shape, stride)` and `compact_colex_stride(shape)`. Reproduce the three offsets and the default strides from the first example. Verify that the two layouts of shape `(4,8)` assign different offsets to the same coordinate.
 
 ### Problem 2 (easy) · make_swizzle(B,M,S) and banks {#problem-2-easy-make_swizzlebms-and-banks .unnumbered}
 
-`make_swizzle(B,M,S)(x) = x XOR ((x & mask) >> S)`, where `mask = ((1<<B)−1) << (M+S)`. A bank is the word address modulo 32.
-
-\(a\) Apply `S<5,0,5>` to the coordinate (5, 7) of K7, which is word 167.
-What is the resulting word? (b) 32 threads read column 0 of a 32 × 32 FP32 tile, with thread r reading row r.
-What is the largest number of words that land in one bank, with no swizzle, with `S<5,0,5>`, and with `S<5,0,6>`?
-
-Hint: `S<5,0,6>` XORs bits 6 to 10 of the word into bits 0 to 4.
-For row r, the word is $32r$. Its bits 6 to 10 equal $r \gg 1$.
-Implementation: `swizzle(b, m, s, x)` and `column_read_ways(b, m, s)`.
-Self-check format: (a) an integer, (b) three integers.
+For $S\ge0$, form `mask = ((1 << B) - 1) << (M + S)` and return `x ^ ((x & mask) >> S)`. Implement `swizzle(b, m, s, x)` and `column_read_ways(b, m, s)`. Reproduce the result for word 167 and all three bank counts from the second example.
 
 ### Problem 3 (medium) · local_tile, zipped_divide, and composition {#problem-3-medium-local_tile-zipped_divide-and-composition .unnumbered}
 
-The K7 log printed `local_tile(mIn, (16,16), (1,0))` → `(16,16):(32,1)`, and `composition(base, (8,4):(4,1))` → `(8,4):(128,32)`.
+Start with `(32,32):(32,1)`. For `local_tile(mIn, (16,16), (1,0))`, find the starting offset, tile layout and corresponding `zipped_divide` layout. Use `local_tile_2d`.
 
-\(a\) Find the start offset of this `local_tile` and the layout of the `zipped_divide` result. (b) Compute the composition result directly as $R(c) = A(B(c))$, and check it at all 32 coordinates.
-
-Implementation: `local_tile_2d(shape, stride, tile, coord)`, `compose_offsets(...)`, and `layout_offsets(...)`.
-Self-check format: (a) a tuple with the tile layout, an integer, and the zipped layout, (b) a boolean.
+K7 also reports `(8,4):(128,32)` for the composition of the base layout with `(8,4):(4,1)`. Verify $A(B(c))$ at all 32 coordinates with `compose_offsets` and `layout_offsets`.
 
 ### Problem 4 (medium) · GEMM SMEM budget and stage count {#problem-4-medium-gemm-smem-budget-and-stage-count .unnumbered}
 
-The formula in the official dense_gemm.py example is `num_ab_stage = (cap − (occupancy+1)·(1,024 + c_bytes)) // ab_bytes`.
-Here `cap = 232,448 B/CTA` (227 KiB/CTA), and `occupancy = 1`.
+Use the tile and buffers from the third example. Implement both stage counts under a 232,448-byte per-CTA limit.
 
-\(a\) For K2a (a 128 × 128 × 64 FP16 tile with a C buffer of 2 × 8,192 B and a 128 B barrier region), find the bytes per stage, the number of stages, and the total SMEM per CTA.
+- For K2a, subtract twice the sum of 1,024 helper bytes and the output storage.
+- For K4, divide capacity by target occupancy first. At one CTA per SM with no TMA store, subtract 1,024 helper bytes once.
 
-\(b\) How many CTAs fit on one SM with 233,472 B/SM (228 KiB/SM), given 1,024 B/CTA of driver reserve?
+Report actual storage including barriers, the residency limit from 233,472 bytes per SM with 1,024 driver bytes per CTA, and FLOP/B per K tile.
 
-\(c\) For K4 (no TMA store, 256 B barrier region), find the number of stages and the total SMEM per CTA.
-
-\(d\) Find the SMEM arithmetic intensity (FLOP/B) per K tile.
-
-Implementation: `stage_bytes`, `auto_stages`, `smem_total`, `ctas_per_sm_smem`, and `smem_flop_per_byte`.
-Self-check format: integers, and FLOP/B as a real number.
+Use `stage_bytes`, `auto_stages`, `persistent_stages`, `smem_total`, `ctas_per_sm_smem` and `smem_flop_per_byte`.
 
 ### Problem 5 (medium) · TMEM allocated columns {#problem-5-medium-tmem-allocated-columns .unnumbered}
 
-Tensor Memory (TMEM) is Blackwell’s on-chip accumulator memory.
-The number of TMEM columns for `tcgen05.alloc` must be a power of 2, from 32 to 512.
-
-\(a\) Find the allocated value for each required column count: 1, 32, 33, 128, 192, 256, and 512. (b) What must happen if you request 513 columns?
-
-Implementation: `tmem_alloc_columns(cols)`.
-It raises `ValueError` for 513 or more columns.
-Self-check format: seven integers and an exception.
+Implement `tmem_alloc_columns(cols)` for non-exclusive allocations. Round up to a power of two from 32 through 512. Test 1, 32, 33, 128, 192, 256 and 512. Reject 513 with `ValueError`.
 
 ### Problem 6 (hard) · B300 measured points on the roofline {#problem-6-hard-b300-measured-points-on-the-roofline .unnumbered}
 
-The measured B300 (SM103) roof is 6,720.7 GB/s per GPU of bandwidth and 1,770.6 TFLOP/s per GPU of BF16 compute (chapter 1).
-The official NVIDIA HGX specification lists 2,250 TFLOP/s per GPU for dense FP16/BF16 and 13,500 TFLOP/s per GPU for dense FP4 Tensor Core compute (also reported: 15,000 TFLOP/s per GPU in the Blackwell Ultra blog).
+Build `kernel_table()`. Give the arithmetic intensity and throughput for each row, using `pct(x, roof)` for percentages.
 
-\(a\) For K1 (FP32 add on $4096^{2}$, 37.20 µs), find the arithmetic intensity (AI, in FLOP/B), the achieved bandwidth (GB/s per GPU), the percent of the measured roof, and the time lower bound.
+- **K1.** Add two $4096^2$ FP32 arrays in 37.20 µs. Count both inputs and one output. What fraction of 6,720.7 GB/s does this reach? What time would that rate predict?
+- **K2a and K2b.** The same $4096^3$ FP16 GEMM takes 115.36 and 94.25 µs. Count both inputs and one output. Compare with the dense peak of 2,250 TFLOP/s and with the [measured BF16 reference](#ch01:b300-measured) of 1,770.6 TFLOP/s.
+- **K5b.** The same dimensions take 32.80 µs with FP4 inputs and E8M0 scales. Count $8+8+32+2$ MiB. Compare with 13,500 TFLOP/s.
+- **K6.** For attention with $(B,H,S,D)=(4,8,1024,64)$, use $4BHS^2D$ FLOP, 16 MiB and 67.38 µs.
 
-\(b\) For K2a (a 4096 × 4096 × 4096 FP16 GEMM, 115.36 µs) and K2b (the same shape, 94.25 µs), find the AI (FLOP/B), the achieved rate (TFLOP/s per GPU), and the percent of both the measured and official roofs.
+### Problem 7 (hard) · Reusing a static layout {#problem-7-hard-coding-a-static-layout-bug-model-and-the-cost-of-conversion .unnumbered}
 
-\(c\) For K5b (block-scaled FP4 with E8M0 scales, 32.80 µs, 8 + 8 + 32 + 2 MiB of traffic) and K6 (FMHA, fused multi-head attention, 67.38 µs, FLOP = $4 \cdot B \cdot H \cdot S^{2} \cdot D$, 16 MiB of traffic), find the AI (FLOP/B) and the achieved rate (TFLOP/s per GPU).
+Run `compile_static_add_one(3)` and `compile_dynamic_add_one` on `[10, 11, 12, 13, 14]`. In the static model only the first three elements change. Which assumption made at compile time no longer holds?
 
-Implementation: `kernel_table()` and `pct(x, roof)`.
-Self-check format: one table.
+If `from_dlpack` takes 2–3 µs per tensor, use `dlpack_overhead_pct` to express three conversions as a percentage of K1’s 37.20 µs. Under what conditions can you reuse the converted views?
 
-### Problem 7 (hard) · Coding: a static layout bug model and the cost of conversion {#problem-7-hard-coding-a-static-layout-bug-model-and-the-cost-of-conversion .unnumbered}
+### Problem 8 (hard) · Classifying profiler reports {#problem-8-hard-an-ncu-classification-function .unnumbered}
 
-\(a\) Build the model `compile_static_add_one(3)`.
-It is a function that is compiled for length 3, and it processes only the first 3 items of a length-5 input.
-Compare its result on `[10, 11, 12, 13, 14]` with the dynamic version. (b) Using the cost of `from_dlpack` from the documentation (2 to 3 µs per call), find what share of the K1 kernel time of 37.20 µs the conversion of three tensors costs (%).
+Implement `triage(report)`. Apply the first rule that matches.
 
-Implementation: `compile_static_add_one`, `compile_dynamic_add_one`, and `dlpack_overhead_pct`.
-Self-check format: two lists, and two real numbers.
+1. Below 5 µs, return `"launch"`.
+2. For fewer than 148 CTAs with both SM and memory throughput below 40% of peak, return `"underfilled"`.
+3. If memory exceeds SM throughput by more than five percentage points, return `"dram"` when DRAM is at least as busy as L1, otherwise `"l1tex"`.
+4. Return `"compute"` for the remaining cases.
 
-### Problem 8 (hard) · An ncu classification function {#problem-8-hard-an-ncu-classification-function .unnumbered}
-
-Implement `triage(report)`, a simplified version of the four steps from chapter 5.
-
-1.  If the duration is under 5 µs, classify the kernel as `"launch"`.
-
-2.  If the grid has fewer than 148 CTAs (the SM count of a B300 GPU) and both SM and memory SOL (Speed of Light: the share of theoretical peak reached) are under 40%, classify it as `"underfilled"`.
-
-3.  If memory SOL minus SM SOL exceeds 5 percentage points, classify it as `"dram"` or `"l1tex"`, whichever is higher.
-
-4.  Otherwise, classify it as `"compute"`.
-
-Apply it to the real ncu values of K2a, K4, and K6.
-
-Implementation: `triage(r)`, and the constants `NCU_K2A`, `NCU_K4`, and `NCU_K6`.
-Self-check format: three strings.
+Classify `NCU_K2A`, `NCU_K4` and `NCU_K6`. Treat each label as a hypothesis. Which additional measurement would you use to test it?
 
 ### Practice problems {#practice-problems-11 .unnumbered}
 
@@ -2481,201 +2089,78 @@ Self-check format: three strings.
 
 **Sixteen more layout and pipeline problems**
 
-Begin with a 2 × 4 tile. Convert a linear index to a coordinate in colex order (first coordinate fastest), then take its dot product with the stride. Later problems apply the same calculation to entire thread blocks.
+The [solutions](#solution-extra-1) follow Extra 16. Run `python -m pytest -q exercises/test_practice_ch13_extra.py` to check your calculations.
 
-The solutions follow the problems and are also in `exercises/problems/ex13_extra_solutions.md`. Check them with `python -m pytest -q exercises/test_practice_ch13_extra.py`.
+### Extra 1 · ★ Size and cosize {#extra-1-drill-make_layout-size-and-cosize-on-a-2x4-tile .unnumbered}
 
-### Extra 1 · ★ Drill: make_layout, size, and cosize on a 2x4 tile {#extra-1-drill-make_layout-size-and-cosize-on-a-2x4-tile .unnumbered}
+For `A = cute.make_layout((2, 4), stride=(4, 1))`, find `size(A)` and `cosize(A)`. Are any offsets unused? Find the offset of coordinate (1, 2), then the colex coordinate and offset of linear index 3.
 
-Take the layout `A = cute.make_layout((2, 4), stride=(4, 1))`.
-It is a row-major 2x4 tile.
-Each row has 4 contiguous elements, and the next row starts 4 elements later.
-Here `size` is the number of logical elements, and `cosize` is one past the largest offset.
+### Extra 2 · ★ Coalescing a layout with gaps {#extra-2-drill-coalesce-a-2x4-layout-with-a-gap .unnumbered}
 
-\(a\) Find `size(A)` and `cosize(A)`.
-Does A have holes?
-(b) Find the offset of the coordinate (1, 2).
-(c) Turn the index 3 into a coordinate in colex order, then find its offset.
+Coalesce `B = cute.make_layout((2, 4), stride=(2, 4))`. Compare the original and coalesced offsets for all eight indices. Give the new `size` and `cosize`. Do the gaps disappear? Show both calculations for index 6.
 
-### Extra 2 · ★ Drill: coalesce a 2x4 layout with a gap {#extra-2-drill-coalesce-a-2x4-layout-with-a-gap .unnumbered}
+### Extra 3 · ★ Composing with a tiler {#extra-3-drill-composition-with-a-tiler .unnumbered}
 
-Take `B = cute.make_layout((2, 4), stride=(2, 4))`.
-Mode 0 has shape 2 and stride 2.
-Its span is 4, which equals the stride of mode 1.
-Coalesce means: write the same function with fewer modes.
+Let `A = (2,4):(1,2)` and `T = 4:2`. For $c=0,1,2,3$, list $T(c)$ and $R(c)=A(T(c))$. Give R’s shape, stride and size. Which coordinate of A does the last index of R select?
 
-\(a\) Write `cute.coalesce(B)`.
-Is it the same function as B? Check all 8 indices.
-(b) Find `size` and `cosize` of the coalesced layout.
-Does it still have holes?
-(c) Find the offset of the index 6.
+### Extra 4 · ★ Selecting a local tile {#extra-4-drill-local_tile-on-a-4x8-row-major-tensor .unnumbered}
 
-### Extra 3 · ★ Drill: composition with a tiler {#extra-3-drill-composition-with-a-tiler .unnumbered}
+An FP16 tensor G has layout `(4,8):(8,1)`. Call `cute.local_tile(G, (2, 4), (1, 1))`. Give its starting offset, layout and eight offsets relative to G in colex order. How many tiles fit? Find the strides of the tile-count modes in `cute.zipped_divide(G, (2, 4))`.
 
-Take the column-major 2x4 tile `A = cute.make_layout((2, 4), stride=(1, 2))`.
-Take the tiler `T = cute.make_layout(4, stride=2)`, which has shape 4 and stride 2.
-The composition `R = cute.composition(A, T)` gives $R(c) = A(T(c))$ for each index c.
+### Extra 5 · ★ Swizzling eight offsets {#extra-5-drill-make_swizzle-on-eight-offsets .unnumbered}
 
-\(a\) Compute $T(c)$ and $A(T(c))$ for c = 0, 1, 2, 3.
-List the four offsets of R.
-(b) Write R as `shape:stride`.
-What is `size(R)`?
-(c) Index 3 of R gives an offset.
-Which coordinate of A does the index 6 have in colex order?
+Apply `cute.make_swizzle(1, 0, 2)` to offsets 0 through 7. The rule `x ^ ((x & 4) >> 2)` flips bit 0 when bit 2 is set. List the results. Which offsets stay fixed? Apply the same swizzle again and explain what happens.
 
-### Extra 4 · ★ Drill: local_tile on a 4x8 row-major tensor {#extra-4-drill-local_tile-on-a-4x8-row-major-tensor .unnumbered}
+### Extra 6 · ★★ Swizzling an FP32 column {#extra-6-mixed-layout-plus-swizzle-on-an-8x8-fp32-tile .unnumbered}
 
-A global tensor `G = cute.make_layout((4, 8), stride=(8, 1))` holds FP16 values in row-major order.
-Call `cute.local_tile(G, (2, 4), (1, 1))`.
-The tile coordinate (1, 1) picks the tile in row block 1 and column block 1.
+Eight threads read column zero of `L = (8,8):(8,1)`, one row per thread. Compare L with `cute.make_composed_layout(S, 0, L)` for `S = cute.make_swizzle(3, 0, 3)`.
 
-\(a\) Find the start offset of the tile in G.
-(b) Write the tile layout as `shape:stride`.
-List its 8 offsets, in index order, relative to G.
-(c) How many tiles does G hold with this tile shape?
-Write the strides of the tile-count modes in `cute.zipped_divide(G, (2, 4))`.
+For each layout list the word offsets. Estimate wavefronts by counting the most distinct words in any one bank (`word % 32`). Show how the composed layout maps (3, 0).
 
-### Extra 5 · ★ Drill: make_swizzle on eight offsets {#extra-5-drill-make_swizzle-on-eight-offsets .unnumbered}
+### Extra 7 · ★★ Which thread owns an element? {#extra-7-tv-layout-which-thread-holds-a-tile-element .unnumbered}
 
-Take `S = cute.make_swizzle(1, 0, 2)` (MLIR `S<1,0,2>`).
-The mask is `((1 << 1) - 1) << (0 + 2) = 4`.
-The rule is `x XOR ((x AND 4) >> 2)`.
-In words, bit 2 of x flips bit 0.
+A column-major $4\times4$ tile has index $r+4c$. Its thread-value layout is `((2,2),(2,2)):((1,8),(4,2))`. Split both thread and value indices into two coordinates using remainder and quotient by two.
 
-Apply S to the eight offsets 0 through 7 of a 2x4 tile.
+Which thread and value own (1, 2)? List thread 0’s four coordinates in value order. Do the 16 pairs cover every tile element exactly once?
 
-\(a\) Write the eight swizzled offsets in index order.
-(b) Which offsets move, and which stay?
-(c) Apply S a second time to the same eight offsets.
-What do you get, and why?
+### Extra 8 · ★★ Shared memory for a BF16 GEMM {#extra-8-budget-stages-and-smem-for-a-128x256x64-bf16-tile .unnumbered}
 
-### Extra 6 · ★★ Mixed: layout plus swizzle on an 8x8 FP32 tile {#extra-6-mixed-layout-plus-swizzle-on-an-8x8-fp32-tile .unnumbered}
+A CTA computes a $128\times256\times64$ BF16 tile. Each stage holds A and B. The epilogue uses two $128\times32$ FP16 buffers for TMA stores. One FP32 accumulator occupies 256 TMEM columns.
 
-Take the row-major layout `L = cute.make_layout((8, 8), stride=(8, 1))`.
-It describes an 8x8 FP32 tile using word offsets (one word is 4 B).
-Compose it with `S = cute.make_swizzle(3, 0, 3)` through `cute.make_composed_layout(S, 0, L)`.
+Use the K2a stage rule from the third example. For the actual allocation, count 16 bytes per stage, 16 per accumulator buffer and 16 for the TMEM handle, then round that combined region up to 128 bytes.
 
-A composed layout first computes $L(c)$, then applies S to that offset.
-A bank is the word offset modulo 32.
-Eight threads read column 0 together, with thread r reading row r.
+Find the A and B bytes per stage, stage count and total shared memory. How many CTAs fit under each of the SM’s two limits, 233,472 shared bytes including 1,024 driver bytes per CTA and 512 TMEM columns?
 
-\(a\) List the 8 word offsets of the column read without the swizzle.
-How many wavefronts does the read need?
-A wavefront count is the largest number of different words that land in one bank.
-(b) List the 8 word offsets of the column read with the swizzle.
-How many wavefronts does the read need now?
-(c) Find the composed offset of the coordinate (3, 0).
+### Extra 9 · ★★ Double-buffered accumulators {#extra-9-budget-tmem-columns-for-a-double-buffered-accumulator .unnumbered}
 
-### Extra 7 · ★★ TV layout: which thread holds a tile element {#extra-7-tv-layout-which-thread-holds-a-tile-element .unnumbered}
+Allocate both $128\times N$ FP32 buffers in one non-exclusive TMEM request. For $N=64,96,160,224,320$, give the columns required, columns allocated and CTAs per SM from TMEM alone. Which request exceeds the 512-column limit?
 
-A 4x4 FP32 tile is stored in column-major order, so the tile index of (row r, column c) is $r + 4c$. Four threads each hold four values.
+### Extra 10 · ★★★ Which counts belong at compile time? {#extra-10-compile-time-vs-runtime-which-numbers-are-constexpr .unnumbered}
 
-Their TV layout (thread-value layout) is `((2, 2), (2, 2)):((1, 8), (4, 2))`, where mode 0 is the thread and mode 1 is the value.
-Thread t has coordinate `(t mod 2, t div 2)`, and value v has coordinate `(v mod 2, v div 2)`.
-The TV layout maps each (thread, value) pair to a tile index.
+Each stage holds two $128\times64$ FP16 inputs. Use the Extra 8 stage rule with no C buffer. The kernel uses the stage count as a `cutlass.Constexpr` to size a shared array.
 
-\(a\) Which thread and which value hold the tile element (row 1, column 2)?
-(b) Which four tile elements, as (row, column) pairs, does thread 0 hold?
-List them in value order 0 to 3.
-(c) Do the 16 (thread, value) pairs cover every tile element exactly once?
+Find the stage count. Why must the kernel know it when compiling? The host now calls the kernel with K equal to 4,096, 1,000, 4,096 and 64 in that order. Give `ceil_div(K, 64)` for each call. Compare the number of compiled variants with a compile-time loop count and a runtime count, keeping all other specialization keys fixed.
 
-### Extra 8 · ★★ Budget: stages and SMEM for a 128x256x64 BF16 tile {#extra-8-budget-stages-and-smem-for-a-128x256x64-bf16-tile .unnumbered}
+### Extra 11 · ★★★ A wrong row stride {#extra-11-repair-a-wrong-stride-in-a-64x8-tile .unnumbered}
 
-A B300 (SM103) CTA computes a tile with 128 rows, 256 columns, and K = 64 from BF16 inputs (2 B/element).
-Each pipeline stage loads a 128x64 A tile and a 256x64 B tile.
-The epilogue stages C in two 128x32 FP16 buffers (2 B/element) for a TMA (Tensor Memory Accelerator) store.
-
-Use these B300 limits: 232,448 B/CTA (227 KiB/CTA), 233,472 B/SM (228 KiB/SM), 1,024 B/CTA (1 KiB/CTA) of driver reserve, and 512 TMEM (Tensor Memory) columns/SM. Use one accumulator buffer of 256 FP32 columns.
-
-The stage count is `(232,448 - 2 x (1,024 + C bytes)) // bytes per stage`.
-The barrier region holds 16 B per stage, 16 B per accumulator buffer, and 16 B for the TMEM handle, rounded up to a multiple of 128 B.
-
-\(a\) Find the bytes per stage for A, for B, and in total.
-
-\(b\) Find the number of stages and the total SMEM of the CTA.
-
-\(c\) How many CTAs fit on one SM by SMEM? How many fit by TMEM? What is the limit on one SM?
-
-### Extra 9 · ★★ Budget: TMEM columns for a double-buffered accumulator {#extra-9-budget-tmem-columns-for-a-double-buffered-accumulator .unnumbered}
-
-Each accumulator buffer holds one FP32 value per row and per column of N. With 128 rows, one buffer needs N TMEM columns.
-Use two accumulator buffers, so a CTA needs 2 x N columns.
-
-The allocation rule is a power of 2 from 32 to 512.
-The SM has 512 columns in total.
-Take M = 128, K = 64, and N = 64, 96, 160, 224, and 320.
-
-\(a\) For N = 64 and N = 96, find the columns needed, the columns allocated, and how many CTAs fit on one SM by TMEM alone.
-(b) Do the same for N = 160 and N = 224.
-(c) Explain what happens for N = 320.
-
-### Extra 10 · ★★★ Compile-time vs runtime: which numbers are Constexpr {#extra-10-compile-time-vs-runtime-which-numbers-are-constexpr .unnumbered}
-
-A kernel uses FP16 tiles of 128x64 for A and 128x64 for B in each stage.
-The epilogue has no C staging.
-
-The stage count sets the size of the SMEM array, so the code needs it at compile time, as a `cutlass.Constexpr` value.
-The K extent is a runtime value.
-Use the same budget formula as Extra 8, with C bytes equal to 0.
-
-\(a\) Find the stage count.
-Why must this value be `Constexpr`?
-(b) The K loop runs `ceil_div(K, 64)` iterations.
-Find this count for K = 4096, 1000, and 64.
-(c) A host calls the kernel with K = 4096, 1000, 4096, and 64.
-When the loop count is `Constexpr`, how many compiled variants does the host need?
-How many would it need if the loop count were a runtime value?
-
-### Extra 11 · ★★★ Repair: a wrong stride in a 64x8 tile {#extra-11-repair-a-wrong-stride-in-a-64x8-tile .unnumbered}
-
-A kernel stages a 64x8 FP16 tile in SMEM. The intended row-major layout is `cute.make_layout((64, 8), stride=(8, 1))`.
-A later edit changed it to `cute.make_layout((64, 8), stride=(64, 1))`.
-The tests pass on small inputs, but the kernel writes past the SMEM allocation for the tile.
-
-\(a\) Find `size` and `cosize` of the intended layout, in elements and in bytes.
-(b) Find `size` and `cosize` of the edited layout, in elements and in bytes.
-What is the offset of its last element?
-(c) Write the one-line fix for the layout in the buggy sketch below.
-
-*Buggy sketch (fragment only)*
+The kernel reserves space for a compact $64\times8$ FP16 tile. Compare `size` and `cosize` in elements and bytes for the intended stride `(8,1)` and the stride below. Which offset does the last element use? Fix the layout.
 
 ``` text
 tile = cute.make_layout((64, 8), stride=(64, 1))         # wrong row stride
 sTile = smem.allocate_tensor(cutlass.Float16, tile, 128)
 ```
 
-### Extra 12 · ★★★ Repair: a static tile count that drops the last tile {#extra-12-repair-a-static-tile-count-that-drops-the-last-tile .unnumbered}
+### Extra 12 · ★★★ A missing partial tile {#extra-12-repair-a-static-tile-count-that-drops-the-last-tile .unnumbered}
 
-A kernel is compiled for row tiles of 64 rows.
-The host passes a tensor with M = 100 rows.
-The code computes the number of row tiles as `M // 64`.
-
-\(a\) How many row tiles does the code launch?
-How many rows does it process?
-(b) How many row tiles does the data need?
-How many rows are in the last tile?
-(c) Tile the shape (100, 64) with the tile (64, 64).
-How many row tiles do you get, and which rows does the last tile hold?
-Fix the buggy line below with `ceil_div`, and explain how to mask rows past the end.
-
-*Buggy sketch (fragment only)*
+A tensor has 100 rows and 64 columns. The kernel handles $64\times64$ tiles. How many rows does this launch cover? Give the correct tile count and the valid rows in the last tile. Fix the launch with `ceil_div` and explain how to guard the last tile’s accesses.
 
 ``` text
 num_row_tiles = M // 64                                   # drops the last partial tile
 ```
 
-### Extra 13 · ★★★ Repair: an expect_tx byte count for an A and B stage {#extra-13-repair-an-expect_tx-byte-count-for-an-a-and-b-stage .unnumbered}
+### Extra 13 · ★★★ A short transaction count {#extra-13-repair-an-expect_tx-byte-count-for-an-a-and-b-stage .unnumbered}
 
-A producer loads one stage of a 128x192x64 BF16 tile with TMA. The A tile is 128x64 and the B tile is 192x64, both in BF16 (2 B per element).
-The code sets the transaction byte count of the stage to the A bytes only.
-
-\(a\) Find the bytes of the A tile, the B tile, and the whole stage.
-(b) The barrier completes a phase when all expected bytes have arrived.
-What happens when the expected count is smaller than the bytes that arrive?
-Explain in two sentences.
-(c) Fix the buggy byte count in the sketch below for one CTA (`atom_thr_size = 1`).
-
-*Buggy sketch (fragment only)*
+One CTA loads BF16 tiles A ($128\times64$) and B ($192\times64$) with TMA. They share a barrier. Calculate the bytes for each tile and the whole stage. What can happen if A completes first under the count below? Correct the count for `atom_thr_size = 1`.
 
 ``` text
 a_copy_size = cute.size_in_bytes(self.a_dtype, a_smem_layout)
@@ -2683,13 +2168,9 @@ b_copy_size = cute.size_in_bytes(self.b_dtype, b_smem_layout)
 self.num_tma_load_bytes = a_copy_size * atom_thr_size     # misses B bytes
 ```
 
-### Extra 14 · ★★★ Repair: a missing fence before a TMA store {#extra-14-repair-a-missing-fence-before-a-tma-store .unnumbered}
+### Extra 14 · ★★★ Publishing a buffer to TMA {#extra-14-repair-a-missing-fence-before-a-tma-store .unnumbered}
 
-The C epilogue writes FP16 values from registers into an SMEM staging buffer.
-Then one warp starts a TMA store from that buffer.
-The sketch is this:
-
-*Illustrative sketch (fragment only)*
+The epilogue writes FP16 values into shared memory. Warp zero then issues a TMA store.
 
 ``` text
 cute.copy(tiled_copy_r2s, tRS_rC, tRS_sC[(None, None, None, c_buffer)])
@@ -2698,578 +2179,236 @@ if warp_idx == 0:
     cute.copy(tma_atom_c, bSG_sC[(None, c_buffer)], bSG_gC[(None, subtile_idx)])
 ```
 
-The output tile is 128 rows by 256 columns in FP16.
-Each subtile is 32 columns wide.
-The staging area has two C buffers.
+A $128\times256$ output is split into subtiles 32 columns wide. How many subtiles are there? Give the bytes per subtile, per output tile and for two staging buffers. Identify the two memory proxies. Where must the missing fence go, and why might some runs pass without it?
 
-\(a\) How many subtiles does one tile have?
-How many bytes are in one subtile, and in the whole tile?
-(b) How many bytes do the two C staging buffers hold?
-(c) Name the proxy that writes the staging buffer and the proxy that reads it.
-Which fence is missing, and where must it go?
-Why does the bug show up only sometimes?
+### Extra 15 · ★★★ Padding a column read {#extra-15-find-the-bank-conflict-in-a-16x16-fp32-tile .unnumbered}
 
-### Extra 15 · ★★★ Find the bank conflict in a 16x16 FP32 tile {#extra-15-find-the-bank-conflict-in-a-16x16-fp32-tile .unnumbered}
+Sixteen threads read column zero of a row-major $16\times16$ FP32 tile, one row per thread. List the word offsets and banks for pitches of 16 and 17 words. Compare the wavefront counts. Use `cosize` to find the extra words and bytes needed.
 
-A 16x16 FP32 tile is row-major with a row pitch of 16 words: `cute.make_layout((16, 16), stride=(16, 1))`.
-Sixteen threads read column 0 together, with thread r reading row r.
-A bank is the word offset modulo 32.
+### Extra 16 · ★★★ Choosing a swizzle {#extra-16-design-choose-the-swizzle-for-an-8x64-fp16-tile .unnumbered}
 
-\(a\) List the 16 word offsets and their banks.
-How many wavefronts does one read need?
-(b) Change the row pitch to 17: `cute.make_layout((16, 16), stride=(17, 1))`.
-List the banks again.
-How many wavefronts does one read need now?
-(c) What does the padding cost in words and in bytes?
-Use the cosize of each layout.
+Each row of an $8\times64$ FP16 tile holds eight 16-byte chunks. Eight threads read the first chunk of their respective rows. Compare no swizzle, `cute.make_swizzle(2, 3, 3)` and `cute.make_swizzle(3, 3, 3)`.
 
-### Extra 16 · ★★★ Design: choose the swizzle for an 8x64 FP16 tile {#extra-16-design-choose-the-swizzle-for-an-8x64-fp16-tile .unnumbered}
+Apply each swizzle to **element** offsets $64r+c$, then convert to four-byte words to find banks. How many wavefronts does each layout require? Which would you use?
 
-An FP16 tile has 8 rows and 64 columns.
-One row is 128 B, which is 8 chunks of 16 B, and each chunk holds 8 FP16 values.
+**Solutions to the extra problems**
 
-Eight threads read chunk 0 from the 8 rows at once, with one 16 B chunk per thread.
-The element offset of (row r, column c) is $64r + c$.
+For the budget calculations, distinguish the driver reservation from the stage heuristic. The B300 allows 232,448 shared bytes per CTA and 233,472 per SM. The driver takes 1,024 bytes per resident CTA. The K2a heuristic separately budgets 1,024 bytes for helpers. [TMEM](#ch08) has its own limit of 512 columns.
 
-Compare three layouts: no swizzle, `cute.make_swizzle(2, 3, 3)`, and `cute.make_swizzle(3, 3, 3)`.
-Each swizzle applies to the element offset, and a bank is the 4 B word offset modulo 32.
-
-\(a\) With no swizzle, how many wavefronts does the 8-thread read need?
-(b) With `make_swizzle(2,3,3)`, how many wavefronts does the read need?
-(c) With `make_swizzle(3,3,3)`, how many wavefronts does the read need?
-Which layout do you choose for this tile?
-
-Each solution starts with the reason for the step.
-Then it writes every intermediate value.
-The problems are in `problems/ex13_extra_practice.md`.
-The parts (a), (b), and (c) follow the parts of each problem.
-
-Constants used in the budget problems:
-
-- 232,448 B is 227 KiB. It is the largest SMEM a single CTA can request on B300 (SM103).
-  The chapter’s B300 tables give this limit.
-
-- 233,472 B is 228 KiB. It is the SMEM of one SM. The ncu report line “Shared Memory Configuration Size” shows 233.47 Kbyte for this value.
-
-- 1,024 B (1 KiB) is the driver reserve for each CTA. The ncu report line “Driver Shared Memory Per Block” shows 1.02 Kbyte.
-
-- 1,024 B is the size of the helper barriers in the official dense GEMM example, which the chapter cites.
-
-- 512 TMEM columns per SM. One column holds one 32-bit value for each of the 128 lanes.
-  So the TMEM is 512 x 128 x 4 B = 262,144 B (256 KiB).
-  The chapter 9 TMEM section gives the column count.
-
-### Solution 1 · make_layout, size, and cosize on a 2x4 tile {#solution-extra-1 .unnumbered}
+### Solution 1 · Size and cosize {#solution-extra-1 .unnumbered}
 
 ::: solution
 
-`size` counts the logical elements. `cosize` is the offset of the last element plus one.
-If `cosize` is larger than `size`, the layout has holes.
+The two rows cover offsets 0–3 and 4–7. There are **eight** logical elements and the last offset is 7, so `cosize` is also **eight**. All offsets are used.
 
-The shape is (2, 4), so `size = 2 x 4 = 8`.
-The stride is (4, 1).
-The last coordinate is (1, 3), and its offset is `1 x 4 + 3 x 1 = 7`.
-So `cosize = 7 + 1 = 8`.
-
-\(a\) `size(A) = 8` and `cosize(A) = 8`.
-The two numbers are equal, so there are no holes.
-Each offset from 0 to 7 is used once.
-
-\(b\) The coordinate (1, 2) gives the offset `1 x 4 + 2 x 1 = 6`.
-
-\(c\) In colex order the first coordinate changes fastest.
-For index 3, the first coordinate is `3 mod 2 = 1`, and the quotient is `3 div 2 = 1`.
-So the coordinate is (1, 1).
-Its offset is `1 x 4 + 1 x 1 = 5`.
+Coordinate (1, 2) maps to $4+2=$ **6**. Linear index 3 splits into (1, 1) because $3=1+2\times1$. Its offset is $4+1=$ **5**.
 :::
 
-### Solution 2 · coalesce a 2x4 layout with a gap {#solution-extra-2 .unnumbered}
+### Solution 2 · Coalescing a layout with gaps {#solution-extra-2 .unnumbered}
 
 ::: solution
 
-Coalesce merges two modes when one mode’s span equals the stride of the next mode.
-This keeps the same function but uses fewer modes.
+The first mode’s size times its stride is $2\times2=4$, the stride of the next mode. The modes therefore merge into **`8:2`**.
 
-Mode 0 has shape 2 and stride 2, so its span is `2 x 2 = 4`.
-Mode 1 has stride 4.
-Since 4 equals 4, the modes merge.
-The merged mode has shape `2 x 4 = 8` and stride 2.
-So `B` coalesces to `8:2`.
+Both layouts produce offsets `0, 2, 4, 6, 8, 10, 12, 14`. The eight logical entries still span 15 slots. Coalescing leaves all seven gaps in place.
 
-\(a\) `cute.coalesce(B) = 8:2`.
-Check the 8 indices.
-B(0) through B(7) are 0, 2, 4, 6, 8, 10, 12, 14 for the index order in colex, and the coalesced layout gives `2 x i` for i = 0 to 7, which is the same list.
-So it is the same function.
-
-\(b\) Both layouts have `size = 8`.
-The coalesced `cosize` is `2 x 7 + 1 = 15`, the same as `cosize(B)`.
-So the layout still has holes.
-Coalesce removes modes but not gaps.
-
-\(c\) The index 6 in the coalesced layout gives the offset `6 x 2 = 12`.
-In the original layout, the colex coordinate of 6 is (0, 3), and its offset is `0 x 2 + 3 x 4 = 12`.
-The two values match.
+For example, index 6 gives $6\times2=12$. In B the same index has coordinate (0, 3), hence offset $0\times2+3\times4=12$.
 :::
 
-### Solution 3 · composition with a tiler {#solution-extra-3 .unnumbered}
+### Solution 3 · Composing with a tiler {#solution-extra-3 .unnumbered}
 
 ::: solution
 
-Composition chains two functions.
-The tiler T picks indices of A. Here $R(c) = A(T(c))$.
+T selects indices 0, 2, 4 and 6. A has compact colex strides, so each linear index equals its offset. The composition is **`4:2`**, four elements at stride two.
 
-The tiler T = 4:2 gives $T(c) = 2c$. So T(0..3) = 0, 2, 4, 6.
-The layout A = (2, 4):(1, 2) is column-major, so colex index i gives offset i for every i from 0 to 7.
-So $A(T(c)) = T(c)$. We check each one:
-
-- A(0): coordinate (0, 0), offset 0.
-
-- A(2): coordinate (0, 1), offset `0 x 1 + 1 x 2 = 2`.
-
-- A(4): coordinate (0, 2), offset `0 x 1 + 2 x 2 = 4`.
-
-- A(6): coordinate (0, 3), offset `0 x 1 + 3 x 2 = 6`.
-
-\(a\) The composition offsets are $A(T(c)) = 0, 2, 4, 6$ for c = 0, 1, 2, 3.
-
-\(b\) The offsets increase by 2, so R = `4:2`.
-The size is 4.
-
-\(c\) Index 6 in colex order of A is coordinate (0, 3), which is the fourth column of the first row.
-R(3) = 6, and the coordinate (0, 3) is the one that gives offset 6.
+These are the elements of row zero. The final index $c=3$ selects $T(3)=6$, coordinate **(0, 3)** of A.
 :::
 
-### Solution 4 · local_tile on a 4x8 row-major tensor {#solution-extra-4 .unnumbered}
+### Solution 4 · Selecting a local tile {#solution-extra-4 .unnumbered}
 
 ::: solution
 
-`local_tile` picks one tile from a larger tensor.
-The start offset of a tile is the offset of its first element.
-Each tile coordinate is multiplied by the tile shape.
-Here the tile shape is (2, 4).
+Tile (1, 1) starts at element (2, 4), offset $2\times8+4=$ **20**. It inherits the parent strides, giving `(2,4):(8,1)`. In colex order, alternate between the rows to get `20, 28, 21, 29, 22, 30, 23, 31`.
 
-The tile coordinate is (1, 1).
-The first element of this tile is at the row `1 x 2 = 2` and the column `1 x 4 = 4`.
-
-\(a\) The start offset is `2 x 8 + 4 x 1 = 20`.
-
-\(b\) The tile layout is (2, 4):(8, 1).
-The offsets in index order are: index 0 gives 0, index 1 gives 8, index 2 gives 1, index 3 gives 9, index 4 gives 2, index 5 gives 10, index 6 gives 3, index 7 gives 11.
-Adding the start 20 gives 20, 28, 21, 29, 22, 30, 23, 31.
-
-\(c\) The tensor has `4 / 2 = 2` row blocks and `8 / 4 = 2` column blocks, so there are `2 x 2 = 4` tiles.
-The result of `zipped_divide` is `((2, 4), (2, 2)):((8, 1), (16, 4))`.
-The strides of the tile-count modes are (16, 4).
+There are two tiles along each axis. Moving down one tile advances two rows (16 elements), and moving right advances four columns. Thus `zipped_divide` gives `((2,4),(2,2)):((8,1),(16,4))`.
 :::
 
-### Solution 5 · make_swizzle on eight offsets {#solution-extra-5 .unnumbered}
+### Solution 5 · Swizzling eight offsets {#solution-extra-5 .unnumbered}
 
 ::: solution
 
-`make_swizzle(B,M,S)` is an XOR. It takes B bits from position M + S and XORs them into position M. An XOR is its own inverse, so applying it twice gives the input back.
+The result is **`0, 1, 2, 3, 5, 4, 7, 6`**. Bit 2 is clear for the first four offsets and set for the last four. Only the last four flip bit 0.
 
-With B = 1, M = 0, S = 2, the mask is `((1 << 1) - 1) << (0 + 2) = 1 << 2 = 4`.
-For x, the bit at position 2 is shifted down by 2 and XORed into bit 0.
-
-\(a\) For x = 0, 1, 2, 3, bit 2 is 0, so the offset stays.
-For x = 4, bit 2 is 1, so the result is `4 XOR 1 = 5`.
-For x = 5, the result is `5 XOR 1 = 4`.
-For x = 6, the result is `6 XOR 1 = 7`.
-For x = 7, the result is `7 XOR 1 = 6`.
-The list is 0, 1, 2, 3, 5, 4, 7, 6.
-
-\(b\) The offsets 4, 5, 6, and 7 move.
-The offsets 0, 1, 2, and 3 stay.
-They are the first row of the 2x4 tile.
-
-\(c\) The second application gives `5 XOR 1 = 4`, `4 XOR 1 = 5`, and so on.
-The list is 0 through 7 again.
-The reason is that the XOR of bit 0 with the same bit 2 cancels out.
-The swizzle has no information loss.
+Bit 2 itself stays unchanged, so the second application flips exactly the same bits and restores the original order.
 :::
 
-### Solution 6 · layout plus swizzle on an 8x8 fp32 tile {#solution-extra-6 .unnumbered}
+### Solution 6 · Swizzling an FP32 column {#solution-extra-6 .unnumbered}
 
 ::: solution
 
-A column read has the same bank for every row when the row pitch is a multiple of 32 words.
-The swizzle moves each row to a different bank group.
-A wavefront count is the largest number of different words in one bank.
+Without the swizzle, column zero starts at words `0, 8, 16, 24, 32, 40, 48, 56`. Banks 0, 8, 16 and 24 each serve two distinct words, giving **two wavefronts**.
 
-The layout (8, 8):(8, 1) gives the word offset `8r + c`.
-For column 0, the offset is `8r`.
-So the 8 offsets are 0, 8, 16, 24, 32, 40, 48, 56.
+In $8r$, bits 3–5 contain $r$. XOR them into bits 0–2 to get `0, 9, 18, 27, 36, 45, 54, 63`. The banks are `0, 9, 18, 27, 4, 13, 22, 31`. All eight are distinct, so **one wavefront** suffices.
 
-The banks are the word offset modulo 32: 0, 8, 16, 24, 0, 8, 16, 24.
-Bank 0 gets the words 0 and 32, so two different words land in each of the four banks 0, 8, 16, and 24.
-The maximum is 2.
-
-With `cute.make_swizzle(3, 0, 3)` (`S<3,0,3>`), the mask is `7 << 3 = 56`.
-The bits 3 to 5 of the offset are shifted down by 3 and XORed into bits 0 to 2.
-The offset `8r` has bits 3 to 5 equal to r, so the result is `8r XOR r`.
-
-\(a\) The eight word offsets are 0, 8, 16, 24, 32, 40, 48, 56.
-The banks are 0, 8, 16, 24, 0, 8, 16, 24.
-The largest number of different words in one bank is 2.
-So the read needs 2 wavefronts.
-
-\(b\) With the swizzle, the offsets are `8r XOR r`: 0, 9, 18, 27, 36, 45, 54, 63.
-Their banks are 0, 9, 18, 27, 4, 13, 22, 31.
-All 8 banks are different, so the read needs 1 wavefront.
-
-\(c\) The coordinate (3, 0) has the layout offset `8 x 3 + 0 = 24`.
-The swizzle gives `24 XOR ((24 AND 56) >> 3) = 24 XOR 3 = 27`.
-The composed offset is 27.
+For (3, 0), the layout gives 24 and the swizzle gives `24 ^ 3 = 27`.
 :::
 
-### Solution 7 · TV layout, which thread holds a tile element {#solution-extra-7 .unnumbered}
+### Solution 7 · Which thread owns an element? {#solution-extra-7 .unnumbered}
 
 ::: solution
 
-A TV layout maps a pair (thread, value) to a tile index.
-To find the owner of an element, invert the map by checking each pair.
+Write $t=t_0+2t_1$ and $v=v_0+2v_1$. The layout puts those four bits in the order $t_0+2v_1+4v_0+8t_1$. Each has a distinct place, so the 16 pairs cover indices 0–15 exactly once.
 
-The thread index is `t = t0 + 2 x t1`, where (t0, t1) = (t mod 2, t div 2).
-The value index is `v = v0 + 2 x v1`.
-The TV layout gives offset `t0 x 1 + t1 x 8 + v0 x 4 + v1 x 2`.
-The tile index of (row r, column c) is `r + 4c`, so the offset is the tile index.
+Element (1, 2) has index $1+4\times2=9$. Only the 1 and 8 bits are set, so **thread 3, value 0** owns it.
 
-\(a\) The tile element (row 1, column 2) has tile index `1 + 4 x 2 = 9`.
-We need `t0 + 8 t1 + 4 v0 + 2 v1 = 9`.
-The term `8 t1` must be 8, so t1 = 1.
-The rest is `t0 + 4 v0 + 2 v1 = 1`, so t0 = 1, v0 = 0, v1 = 0.
-The thread is `t = 1 + 2 x 1 = 3`.
-The value is `v = 0 + 2 x 0 = 0`.
-So the owner is thread 3, value 0.
-
-\(b\) Thread 0 has t0 = 0 and t1 = 0.
-Its offsets for values 0 to 3 are: v = 0 gives 0; v = 1 gives v0 = 1, so 4; v = 2 gives v1 = 1, so 2; v = 3 gives `4 + 2 = 6`.
-The offsets are 0, 4, 2, 6.
-Each tile index `i` gives row `i mod 4` and column `i div 4`.
-So the elements are (0, 0), (0, 1), (2, 0), and (2, 1).
-
-\(c\) The 16 pairs give the offsets `t0 + 8 t1 + 4 v0 + 2 v1` for all bits.
-Each bit pattern gives a different number from 0 to 15.
-So the 16 pairs cover every tile element exactly once.
+Thread 0’s values map to indices 0, 4, 2 and 6. Take the remainder and quotient by four to get **(0, 0), (0, 1), (2, 0), (2, 1)**.
 :::
 
-### Solution 8 · stages and SMEM for a 128x256x64 bf16 tile {#solution-extra-8 .unnumbered}
+### Solution 8 · Shared memory for a BF16 GEMM {#solution-extra-8 .unnumbered}
 
 ::: solution
 
-The SMEM of one stage is the sum of all the A and B tiles.
-The stage count is the number of full stages that fit after the epilogue and the reserves.
-TMEM is a separate budget and must also hold the accumulator.
+The A tile needs 16,384 bytes and B needs 32,768, giving **49,152 bytes per stage**. The two output buffers need $2\times128\times32\times2=16{,}384$ bytes.
 
-*Work:*
+The heuristic leaves $232{,}448-2(1{,}024+16{,}384)=197{,}632$ bytes, enough for **four stages**. The barrier region uses $16(4+1+1)=96$ bytes, rounded to 128. The actual allocation is $128+16{,}384+4\times49{,}152=$ **213,120 bytes**.
 
-- A tile: `128 x 64 x 2 B = 16,384 B`.
-
-- B tile: `256 x 64 x 2 B = 32,768 B`.
-
-- Stage total: `16,384 + 32,768 = 49,152 B`.
-
-- C staging: two buffers of `128 x 32 x 2 B = 8,192 B` each, so `16,384 B` in total.
-
-\(a\) The A tile is 16,384 B, the B tile is 32,768 B, and one stage is 49,152 B.
-
-\(b\) The available bytes after the reserves are `232,448 - 2 x (1,024 + 16,384) = 232,448 - 34,816 = 197,632 B`.
-The stage count is `197,632 // 49,152 = 4`, because `4 x 49,152 = 196,608 B` fits and `5 x 49,152 = 245,760 B` does not.
-
-The barrier region is `16 x 4 + 16 x 1 + 16 = 96 B`.
-This rounds up to 128 B. The total SMEM is `128 + 16,384 + 4 x 49,152 = 213,120 B`.
-That is 208.125 KiB.
-
-\(c\) By SMEM, one CTA needs `213,120 + 1,024 = 214,144 B`.
-The SM has 233,472 B, and `233,472 // 214,144 = 1`.
-So one CTA fits by SMEM.
-
-By TMEM, one accumulator buffer of N = 256 columns already is a power of 2.
-So it allocates 256 columns. `512 // 256 = 2` CTAs fit by TMEM.
-
-The limit on one SM is the smaller number, which is 1 CTA.
+With the driver reservation, each CTA costs 214,144 bytes of the SM’s 233,472. TMEM could hold two 256-column accumulators, but shared memory limits residency to **one CTA per SM**.
 :::
 
-### Solution 9 · TMEM columns for a double-buffered accumulator {#solution-extra-9 .unnumbered}
+### Solution 9 · Double-buffered accumulators {#solution-extra-9 .unnumbered}
 
 ::: solution
 
-TMEM is a 512-column budget per SM. The allocation must be a power of 2 from 32 to 512.
-So a need of 129 columns allocates 256 columns.
+Round the combined request $2N$ up to a power of two. Divide 512 by the allocation to get the TMEM limit.
 
-For each N, the columns needed are `2 x N`.
-The allocated count is the next power of 2, with a floor of 32.
-The CTAs by TMEM are `512 // allocated`, or 0 if the allocation is above 512.
+| $N$ | Required | Allocated | CTAs per SM |
+|--:|--:|--:|--:|
+| 64 | 128 | 128 | 4 |
+| 96 | 192 | 256 | 2 |
+| 160 | 320 | 512 | 1 |
+| 224 | 448 | 512 | 1 |
+| 320 | 640 | Too large | 0 |
 
-\(a\) N = 64: needs `2 x 64 = 128` columns and allocates 128.
-The count is `512 // 128 = 4` CTAs.
-
-N = 96: needs `2 x 96 = 192` columns and allocates 256.
-The count is `512 // 256 = 2` CTAs.
-
-\(b\) N = 160: needs `2 x 160 = 320` columns and allocates 512.
-The count is `512 // 512 = 1` CTA.
-
-N = 224: needs `2 x 224 = 448` columns and allocates 512.
-The count is 1 CTA.
-
-\(c\) N = 320: needs `2 x 320 = 640` columns.
-The next power of 2 is 1,024, which is more than the 512 that the SM has.
-So the tile does not fit in TMEM at all, and the count is 0.
-The fix is to split N, or to use one accumulator buffer.
+For $N=320$, split the tile along N or keep a single accumulator. A single buffer would need all 512 columns after rounding.
 :::
 
-### Solution 10 · compile-time vs runtime, which numbers are Constexpr {#solution-extra-10 .unnumbered}
+### Solution 10 · Which counts belong at compile time? {#solution-extra-10 .unnumbered}
 
 ::: solution
 
-A `Constexpr` value is known when the kernel is compiled.
-The compiler needs the SMEM array size, so the stage count must be known then.
-A loop bound can be a runtime value, because it only changes how many times the loop runs.
+The two inputs need 32,768 bytes per stage. The Extra 8 rule leaves $232{,}448-2\times1{,}024=230{,}400$ bytes, enough for **seven stages**. This kernel needs that count at compile time because it sets the shared array size.
 
-For one stage: A = `128 x 64 x 2 B = 16,384 B`, B = `16,384 B`, so one stage is 32,768 B. The C bytes are 0.
-
-\(a\) The stage count is `(232,448 - 2 x (1,024 + 0)) // 32,768 = 230,400 // 32,768 = 7`.
-We check: `7 x 32,768 = 229,376 B` fits, and `8 x 32,768 = 262,144 B` does not.
-The count sets the size of the SMEM array, so it must be `Constexpr`.
-
-\(b\) `ceil_div(K, 64)` rounds K up to a multiple of 64 and divides by 64.
-
-- K = 4096: `4096 / 64 = 64`, so 64 iterations.
-
-- K = 1000: `1000 / 64 = 15.6`, which rounds up to 16 iterations.
-
-- K = 64: `64 / 64 = 1`, so 1 iteration.
-
-\(c\) The calls use K = 4096, 1000, 4096, and 64.
-Their loop counts are 64, 16, 64, and 1.
-The distinct values are 64, 16, and 1.
-If the count were `Constexpr`, the host would compile 3 variants.
-If it were a runtime value, one compiled kernel would serve all four calls.
+For K values 4,096, 1,000, 4,096 and 64, the iteration counts are **64, 16, 64 and 1**. Specializing on the count produces three variants. A runtime bound lets one kernel handle all four calls.
 :::
 
-### Solution 11 · a wrong stride in a 64x8 tile {#solution-extra-11 .unnumbered}
+### Solution 11 · A wrong row stride {#solution-extra-11 .unnumbered}
 
 ::: solution
 
-A layout’s `cosize` tells you how far the offsets reach.
-An allocation must cover the cosize, not only the size.
+Both layouts have 512 logical FP16 values (1,024 bytes). The compact layout ends at $63\times8+7=511$, so its `cosize` is 512.
 
-The intended layout is (64, 8):(8, 1).
-Its size is `64 x 8 = 512` elements.
-Its last coordinate is (63, 7), with offset `63 x 8 + 7 = 511`.
-So `cosize = 512`.
-In fp16 that is `512 x 2 B = 1,024 B`.
+The edited layout ends at $63\times64+7=4{,}039$. Its last store starts at byte 8,078 and needs an allocation of **8,080 bytes**. In fact, row 8 already starts at offset 512, one element past the original allocation.
 
-The edited layout is (64, 8):(64, 1).
-Its last coordinate (63, 7) has offset `63 x 64 + 7 = 4,039`.
-So `cosize = 4,040`.
-
-\(a\) The intended layout has size 512 elements (1,024 B) and cosize 512 elements (1,024 B).
-
-\(b\) The edited layout has size 512 elements (1,024 B) and cosize 4,040 elements (8,080 B).
-Its last element is at offset 4,039, which is byte 8,078.
-The allocation is only 1,024 B, so the writes go far past it.
-
-\(c\) The fix is to set the row stride back to 8, which is the number of fp16 values in one row.
-The sketch above shows the change.
-The allocation then matches the cosize of 512 elements.
+Restore `tile = cute.make_layout((64, 8), stride=(8, 1))`.
 :::
 
-### Solution 12 · a static tile count that drops the last tile {#solution-extra-12 .unnumbered}
+### Solution 12 · A missing partial tile {#solution-extra-12 .unnumbered}
 
 ::: solution
 
-Integer division by 64 rounds down.
-If M is not a multiple of 64, the last partial tile is lost. `local_tile` requires an exact division, so it rejects a shape that is not a multiple of the tile.
+`100 // 64` launches just one tile, covering rows 0–63. Use `num_row_tiles = cute.ceil_div(M, 64)` to launch **two**.
 
-For M = 100 and a tile of 64 rows, the division gives `100 // 64 = 1`.
-The tiles cover rows 0 to 63.
-The data needs rows 64 to 99 too.
-
-\(a\) The code launches 1 row tile.
-It processes 64 rows.
-The other `100 - 64 = 36` rows are never written.
-
-\(b\) The data needs `ceil_div(100, 64) = 2` row tiles, because `100 / 64 = 1.56` rounds up to 2.
-The last tile holds `100 - 64 = 36` rows.
-The rest of the tile is past the end of the data and must be masked.
-
-\(c\) `local_tile` with the tile (64, 64) on the shape (100, 64) fails, because 100 is not a multiple of 64.
-The assertion checks `100 mod 64 = 36`, which is not 0.
-The fix is to use `cute.ceil_div(M, 64)` for the tile count, and to mask the rows at or after M in the last tile.
-The sketch above shows the count.
+The second `local_tile` spans logical rows 64–127. Only rows 64–99 contain data. Predicate loads and stores on `row < M`, and supply a neutral value for masked lanes if they participate in a reduction. Forming the tile view does not guard its accesses.
 :::
 
-### Solution 13 · an expect_tx byte count for an A and B stage {#solution-extra-13 .unnumbered}
+### Solution 13 · A short transaction count {#solution-extra-13 .unnumbered}
 
 ::: solution
 
-The barrier waits for a number of bytes.
-That number must match all the bytes the TMA loads.
-If it is too small, the barrier can finish before the B tile arrives.
+A contributes $128\times64\times2=16{,}384$ bytes and B contributes $192\times64\times2=24{,}576$. Set `self.num_tma_load_bytes = (a_copy_size + b_copy_size) * atom_thr_size`. For one CTA the total is **40,960 bytes**.
 
-*Work:*
-
-- A tile: `128 x 64 x 2 B = 16,384 B`.
-
-- B tile: `192 x 64 x 2 B = 24,576 B`.
-
-- Stage: `16,384 + 24,576 = 40,960 B`.
-
-\(a\) A is 16,384 B, B is 24,576 B, and the stage is 40,960 B.
-
-\(b\) When the expected count is smaller than the bytes that arrive, the phase can complete early.
-The consumers then read the B tile before it has arrived, so the results are wrong only on some runs.
-
-\(c\) The corrected count is `(a_copy_size + b_copy_size) x atom_thr_size = (16,384 + 24,576) x 1 = 40,960 B`.
-The sketch above uses these names.
-With one CTA, `atom_thr_size` is 1.
+With only A’s bytes registered, A can bring the transaction count to zero while B is still in flight. If all arrivals are in, the phase can end and consumers can read incomplete data.
 :::
 
-### Solution 14 · a missing fence before a TMA store {#solution-extra-14 .unnumbered}
+### Solution 14 · Publishing a buffer to TMA {#solution-extra-14 .unnumbered}
 
 ::: solution
 
-The register-to-SMEM writes go through the generic proxy.
-The TMA store reads SMEM through the async proxy.
-A `fence.proxy.async` makes the generic writes visible to the async proxy before the store starts.
+The output has $256/32=$ **eight subtiles**. Each holds $128\times32\times2=8{,}192$ bytes, so the full output is 65,536 bytes and two staging buffers occupy 16,384 bytes.
 
-*Work:*
-
-- One tile is 128 x 256 fp16 values.
-  Each fp16 value is 2 B. The tile is `128 x 256 x 2 = 65,536 B`.
-
-- The subtiles are 32 columns wide.
-  The count is `ceil_div(256, 32) = 8` subtiles.
-
-- One subtile is `128 x 32 x 2 = 8,192 B`.
-
-- The two C staging buffers hold `2 x 8,192 = 16,384 B`.
-
-\(a\) One tile has 8 subtiles.
-One subtile is 8,192 B. The whole tile is 65,536 B.
-
-\(b\) The two staging buffers hold 16,384 B.
-
-\(c\) The writes use the generic proxy, and the TMA store reads with the async proxy.
-The missing line is `cute.arch.fence_proxy("async.shared", space="cta")`.
-It goes after the register-to-SMEM copy and before `pipeline.sync(barrier_id=1)`.
-Without it, the TMA store can read some SMEM values before they are visible.
-The timing decides which subtile is affected, so the bug shows up only sometimes, mainly on large matrices.
+The writers use the generic proxy and TMA reads through the async proxy. Each writer must issue `cute.arch.fence_proxy("async.shared", space="cta")` after its copy and before `pipeline.sync(barrier_id=1)`. The barrier lets the issuing warp wait for every writer’s fence. Without those fences, visibility depends on timing.
 :::
 
-### Solution 15 · the bank conflict in a 16x16 fp32 tile {#solution-extra-15 .unnumbered}
+### Solution 15 · Padding a column read {#solution-extra-15 .unnumbered}
 
 ::: solution
 
-A bank is the word offset modulo 32.
-Threads that hit different words in the same bank must run one after another.
-The padding changes the bank of each row.
+At pitch 16 the offsets are $0,16,32,\ldots,240$. Even rows hit bank 0 and odd rows hit bank 16. Each bank serves eight distinct words, giving **eight wavefronts**.
 
-With pitch 16, row r has word offset `16r`.
-Its bank is `16r mod 32`, which is 0 for even r and 16 for odd r.
+At pitch 17 the banks are `0, 17, 2, 19, 4, 21, 6, 23, 8, 25, 10, 27, 12, 29, 14, 31`. All are distinct, so the read takes **one wavefront**.
 
-\(a\) The word offsets are 0, 16, 32, 48, ..., 240.
-Their banks are 0, 16, 0, 16, and so on.
-Bank 0 gets the eight words 0, 32, 64, 96, 128, 160, 192, and 224.
-Bank 16 gets the eight odd rows.
-The largest number of different words in one bank is 8, so the read needs 8 wavefronts.
-
-\(b\) With pitch 17, the word offset is `17r`.
-The banks for r = 0 to 15 are 0, 17, 2, 19, 4, 21, 6, 23, 8, 25, 10, 27, 12, 29, 14, and 31.
-All 16 banks are different.
-So the read needs 1 wavefront.
-
-\(c\) The cosize of `(16, 16):(16, 1)` is `15 x 16 + 15 + 1 = 256` words.
-The cosize of `(16, 16):(17, 1)` is `15 x 17 + 15 + 1 = 271` words.
-The padding adds 15 words.
-Each word is 4 B, so the cost is `15 x 4 = 60 B`.
+The last row starts at $15\times17=255$ and uses 16 words. The span grows from 256 to 271 words, a cost of **60 bytes**. Allocating 17 words for every row would also pay for padding after the last row.
 :::
 
-### Solution 16 · choose the swizzle for an 8x64 fp16 tile {#solution-extra-16 .unnumbered}
+### Solution 16 · Choosing a swizzle {#solution-extra-16 .unnumbered}
 
 ::: solution
 
-The 8 threads read 16 B each, so one read phase covers 128 B. The conflict count depends on the bank of each row’s chunk.
-A swizzle moves the chunk of row r by an amount that depends on r.
+Each 16-byte chunk spans four banks. Without a swizzle the rows start at word $32r$, so all eight threads use banks 0–3 and need **eight wavefronts**.
 
-The element offset of (row r, column 0) is `64r`.
-Its byte offset is `2 x 64r = 128r`.
-Its word offset is `32r`, and its bank is 0 for every row.
+`S<2,3,3>` puts the low two bits of $r$ into the chunk index. Rows $r$ and $r+4$ still share a group of banks, giving **two wavefronts**.
 
-\(a\) With no swizzle, all 8 rows start in bank 0.
-Each thread reads 4 words, so the 8 threads hit banks 0 to 3.
-Each of these banks gets 8 different words, one from each row.
-The read needs 8 wavefronts.
-
-\(b\) `make_swizzle(2,3,3)` XORs the row bits 0 and 1 (bits 6 and 7 of the element offset) into the chunk bits 3 and 4.
-The chunk becomes `0 XOR (r mod 4)`.
-So rows r and r + 4 get the same chunk, and their banks collide.
-The read needs 2 wavefronts.
-
-\(c\) `make_swizzle(3,3,3)` XORs the three row bits into the chunk bits.
-For row r the chunk becomes r.
-The byte offset is `128r + 16r`, and the first bank of that row is `4r mod 32`.
-For r = 0 to 7 the banks are 0, 4, 8, 12, 16, 20, 24, and 28.
-Each row covers 4 banks, so all 32 banks are used once.
-The read needs 1 wavefront.
-Choose `make_swizzle(3,3,3)` for this tile.
+Choose **`S<3,3,3>`**. All three row bits now select the chunk. The first banks are 0, 4, 8, 12, 16, 20, 24 and 28. Each thread uses four consecutive banks, so **one wavefront** serves all 128 bytes.
 :::
 
-## ex14 · Python-native CUDA: cuTile, cuda.core, Helion and TileLang {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
+## ex14 · Python kernels in the profiler {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
 
 ::: mininote
 [Chapter 13](#ch14) · `exercises/problems/ex14_python_native_cuda.md` · `exercises/solutions/ex14_python_native_cuda.py`
 :::
 
-Try the three examples below before opening their solutions. The [chapter’s practice section](#ch14:practice) has all eleven problems.
+Try these three problems before checking the solutions. The [chapter](#ch14:practice) has thirteen in all.
 
 :::: {.practiceletter letter="2" stars="2"}
-Two ncu reports of the same kernel: which version moves bytes faster, and what limits the slower one?
+Reading the Triton and cuTile reports
 
-Two Nsight Compute (ncu) reports profile the same fused add and RMSNorm kernel at D = 4096.
-The first report is the Triton version, and the second is the cuTile port.
-The Triton report shows 67.13 MB read and 20.94 MB written from DRAM, a duration of 28.67 µs, a DRAM throughput of 40.12%, 77 registers per thread, and a theoretical occupancy of 37.50%, with 128 threads per block.
-The cuTile report shows 67.15 MB read and 24.84 MB written, a duration of 112.67 µs, a DRAM throughput of 10.65%, a memory throughput of 816.49 GB/s, 255 registers per thread, and a theoretical occupancy of 12.50%, with 256 threads per block. (a) For each report, add the two DRAM byte counts, divide by the duration, and compare with the memory throughput line. (b) Compute the ratio of the two durations. (c) Compute the occupancy of each kernel from the register count and the block size, and name the difference that the reports show.
+Nsight Compute profiled two versions of fused residual RMSNorm at $D=4096$.
+
+| Measurement | Triton | cuTile |
+|:--|--:|--:|
+| DRAM read (MB) | 67.13 | 67.15 |
+| DRAM written (MB) | 20.94 | 24.84 |
+| Duration (µs) | 28.67 | 112.67 |
+| DRAM throughput (% of peak) | 40.12 | 10.65 |
+| Registers per thread | 77 | 255 |
+| Threads per block | 128 | 256 |
+
+Recover the bandwidth and duration ratio. Can the difference in traffic explain the time gap? Estimate occupancy from registers and threads, rounding allocations up to 256 registers per warp.
 
 ::: solution
-Start with the units. ncu prints the DRAM bytes in MB, where 1 MB is $10^{6}$ B, and the duration in µs.
-One MB per µs is exactly 1 TB/s, so you can divide the two numbers directly.
+One decimal MB per µs equals one TB/s. Triton transfers 88.07 MB at **3.07 TB/s**. cuTile transfers 91.99 MB at **816.5 GB/s**, close to the report’s 816.49 GB/s.
 
-**(a)** Triton reads 67.13 MB (64.0 MiB) and writes 20.94 MB (20.0 MiB), totaling 88.07 MB (84.0 MiB).
-Dividing 88.07 MB by 28.67 µs gives **3.07 TB/s per GPU**, matching the Triton report.
+cuTile moves about 4.5% more data but takes **3.93×** as long under the profiler. Look at how many warps can run while others wait.
 
-cuTile reads 67.15 MB (64.0 MiB) and writes 24.84 MB (23.7 MiB), totaling 91.99 MB (87.7 MiB).
-Dividing 91.99 MB by 112.67 µs gives 0.8165 TB/s per GPU, or **816.5 GB/s per GPU**, matching the reported 816.49 GB/s per GPU.
+- Triton requests $77\times32=2{,}464$ registers per warp, rounded to 2,560. Four warps take 10,240 registers. Six blocks fit, or 768 of 2,048 threads (**37.5%**).
+- cuTile requests $255\times32=8{,}160$ per warp, rounded to 8,192. Eight warps use all 65,536 registers. One block fits (**12.5%**).
 
-**(b)** Dividing the durations gives 112.67 µs ÷ 28.67 µs = **3.93×**.
-Under ncu, the cuTile kernel takes nearly four times as long.
-
-**(c)** The DRAM traffic is almost the same (cuTile writes 3.90 MB, or 3.72 MiB, more), so byte volume does not explain the gap.
-A B300 SM has 65,536 registers/SM and 2,048 threads/SM. Triton uses 77 registers/thread × 128 threads/block = 9,856 registers/block, so 65,536 registers/SM ÷ 9,856 registers/block = 6.6 gives 6 blocks/SM, or 768 threads/SM ÷ 2,048 threads/SM = **37.5%**.
-
-cuTile uses 255 registers/thread × 256 threads/block = 65,280 registers/block, so only 1 block/SM fits, giving 256 threads/SM ÷ 2,048 threads/SM = **12.5%**. cuTile has one-third as many resident threads (10.65% vs 40.12% DRAM throughput), so occupancy is the first hypothesis to test rather than a proven cause.
+The occupancy gap suggests a latency-hiding problem. [Change the launch configuration and remeasure](#ch14:p02) before attributing the slowdown to registers alone.
 :::
 ::::
 
 :::: {.practiceletter letter="3" stars="2"}
-Count the 16-byte loads: map the three Python load lines to SASS
+From three Python loads to SASS
 
-The Triton kernel loads x, r, and w with three `tl.load` calls on lines 19 to 21 of the kernel file.
-The SASS dump of the same kernel holds the load instructions.
-The three Python lines are:
+Here are the three input loads from Triton’s fused kernel.
 
 ``` {.python title="kernels/k2p_add_rmsnorm_pair.py (lines 19 to 21)"}
 x = tl.load(X + row * D + cols, mask=m, other=0.0).to(tl.float32)
-    r = tl.load(R + row * D + cols, mask=m, other=0.0).to(tl.float32)
-    w = tl.load(W + cols, mask=m, other=0.0).to(tl.float32)
+r = tl.load(R + row * D + cols, mask=m, other=0.0).to(tl.float32)
+w = tl.load(W + cols, mask=m, other=0.0).to(tl.float32)
 ```
 
-\(a\) The kernel uses BLOCK = 4,096 and 128 threads/block.
-How many elements does one thread load for one tensor? (b) One 16 B global load (`LDG.E.128`) moves 8 BF16 values.
-How many `LDG.E.128` instructions does one thread issue for one tensor, and for all three tensors? (c) The SASS dump below lists twelve `LDG.E.128` instructions.
-Match your count from part (b) to those lines (eight belong to `x` and `r`, and four belong to `w`).
+One block of 128 threads covers 4,096 BF16 elements per input. How many elements does each thread load per input? Predict the count of 16-byte `LDG.E.128` instructions, then group the instructions below by base address.
 
 ``` {.bash title="SASS dump of the Triton D = 4096 kernel: the 12 LDG.E.128 lines (dump line numbers)"}
 68:         /*01c0*/              @!P1 LDG.E.128 R36, desc[UR8][R2.64] ;
@@ -3287,46 +2426,33 @@ Match your count from part (b) to those lines (eight belong to `x` and `r`, and 
 ```
 
 ::: solution
-Start from the data layout before you read the SASS dump.
+Each thread loads $4096/128=$ **32 elements per tensor**. Eight BF16 values fit in 16 bytes, giving **four instructions per tensor** and **twelve** in all.
 
-**(a)** One block covers all 4,096 columns of a row.
-Each thread loads 4,096 elements/block ÷ 128 threads/block = **32 elements/thread** per tensor.
+| Input | Address base | Dump lines |
+|:--|:--|:--|
+| `x` | `R2.64` | 68, 78, 87, 96 |
+| `r` | `R30.64` | 71, 80, 89, 98 |
+| `w` | `R70.64` | 326, 341, 356, 357 |
 
-**(b)** One `LDG.E.128` moves 16 B, and one BF16 value takes 2 B, so each instruction loads 16 B/instruction ÷ 2 B/element = 8 elements/instruction.
-One tensor needs 32 elements/thread ÷ 8 elements/instruction = **4 instructions/thread**, and all three tensors need 3 × 4 = **12 instructions/thread**.
-
-**(c)** In the SASS dump above, `x` uses lines 68, 78, 87, and 96, `r` uses lines 71, 80, 89, and 98, and `w` uses lines 326, 341, 356, and 357.
-That totals 4 + 4 + 4 = **12 lines**, matching part (b).
-
-The PTX of the same kernel shows the same loads before the SASS. It has 12 `ld.global.v4.b32` instructions, and each one moves the same 16 bytes.
-
-Check: 4 + 4 + 4 = 12 SASS lines match the 12 loads per thread.
+Each group advances by `0x800` bytes, exactly $128\times16$. The PTX uses `ld.global.v4.b32` for the same 16-byte access.
 :::
 ::::
 
 :::: {.practiceletter letter="4" stars="2"}
-A register change that does not double the occupancy
+Can 64 registers double occupancy?
 
-A teammate says that lowering the Triton kernel from 77 to 64 registers per thread will double the occupancy at D = 4096.
-The block size stays at 128 threads.
-The D = 5000 Triton report uses 203 registers, and its block size is also 128 threads. (a) Compute the blocks per SM and the theoretical occupancy at 77 registers. (b) Compute the same values at 64 registers, and check the claim of the teammate. (c) Compute the blocks per SM and the occupancy at 203 registers, the D = 5000 case.
+At 128 threads per block, compare Triton’s 77 registers per thread at $D=4096$ with a proposed limit of 64. Would occupancy double? Repeat the calculation for the 203 registers reported at $D=5000$. Assume registers and threads are the only limits.
 
 ::: solution
-Occupancy is the resident threads divided by 2048 threads per SM. The number of blocks that fit comes from the registers, and each block adds its threads.
-The formula ignores the register allocation granularity, so it is an estimate that matches the ncu values for these cases.
+Round each warp up to a multiple of 256 registers, then multiply by four warps. Divide 65,536 by the block allocation and discard any fraction of a block.
 
-The SM has 65,536 registers.
-Each block needs the registers per thread times 128 threads.
+| Per thread | Per warp | Per block | Blocks per SM | Occupancy |
+|--:|--:|--:|--:|--:|
+| 77 | 2,560 | 10,240 | 6 | 37.5% |
+| 64 | 2,048 | 8,192 | 8 | 50% |
+| 203 | 6,656 | 26,624 | 2 | 12.5% |
 
-**(a)** At 77 registers/thread, one block needs 77 registers/thread × 128 threads/block = 9,856 registers/block.
-Dividing gives 65,536 registers/SM ÷ 9,856 registers/block = 6.65, so **6 blocks/SM** fit (768 threads/SM ÷ 2,048 threads/SM = **37.5%**), matching the Triton D = 4096 report.
-
-**(b)** At 64 registers/thread, one block needs 64 registers/thread × 128 threads/block = 8,192 registers/block.
-Dividing gives 65,536 registers/SM ÷ 8,192 registers/block = **8 blocks/SM** (1,024 threads/SM ÷ 2,048 threads/SM = **50%**).
-Occupancy rises by 50% ÷ 37.5% = 1.33×, so the claim of doubling is wrong.
-
-**(c)** At 203 registers/thread, one block needs 203 registers/thread × 128 threads/block = 25,984 registers/block.
-Dividing gives 65,536 registers/SM ÷ 25,984 registers/block = 2.52, so **2 blocks/SM** fit (256 threads/SM ÷ 2,048 threads/SM = **12.5%**), matching the D = 5000 report.
+The change buys two more blocks, a **one-third increase**. Check for spills before expecting a speedup.
 :::
 ::::
 
@@ -3338,86 +2464,33 @@ python -m pytest -q exercises/test_practice_ch14.py
 Worked example · [Counting bytes per row of a fused kernel](#ch14:p01){.withpage}
 :::
 
-The practice problems use `exercises/solutions/practice_ch14.py`.
+Use Chapter 13’s B300 measurements and compare your calculations with `exercises/solutions/practice_ch14.py`. Report capacity in binary units and throughput in decimal units.
 
-Use the B300 measurements and constants from Chapter 13. You can do the calculations on paper.
-Then run the tests to compare your answer with the reference values.
+### Problem 1 (easy) · Fused RMSNorm traffic {#problem-1-easy-bytes-and-flopb-per-element-of-fused-add-rmsnorm .unnumbered}
 
-Units: bytes are B, and FLOP is one floating-point operation.
-Capacities use KiB, MiB, and GiB (powers of 1024).
-Rates use GB/s and TFLOP/s (powers of 10).
+Count two BF16 reads (`x` and `r`) and two BF16 writes (`h` and `y`) per element. Ignore the weight vector in this estimate. With six FLOP per element, what are the bytes and FLOP/B? Implement `b1_fused_traffic()`.
 
-### Problem 1 (easy) · Bytes and FLOP/B per element of fused add + RMSNorm {#problem-1-easy-bytes-and-flopb-per-element-of-fused-add-rmsnorm .unnumbered}
+### Problem 2 (easy) · GEMM stage storage {#problem-2-easy-shared-memory-smem-bytes-of-the-gemm-stages .unnumbered}
 
-The fused add + RMSNorm kernel reads `x` and `r` for each element, and it writes `h` and `y` for each element.
-Each BF16 value takes 2 B, and the kernel performs 6 FLOP/element.
+Each stage holds both BF16 inputs for a $128\times256\times64$ tile. Implement `b2_stage_bytes()`. Find the bytes per stage and the total for three stages in bytes and KiB. How many of the compiler’s 147,472 bytes remain unaccounted for?
 
-\(a\) Find the bytes that the kernel moves per element. (b) Find the FLOP/B of the kernel.
+### Problem 3 (medium) · A load without a mask {#problem-3-medium-a-load-without-a-mask-debugging .unnumbered}
 
-Hint: Add the two reads and the two writes.
-Then divide the FLOP per element by the bytes per element.
-Implementation: `b1_fused_traffic()`.
-Self-check format: (a) an integer, (b) a number.
+A contiguous BF16 matrix has 4,096 rows of 4,000 elements each. Each program loads `tl.load(X + row * D + cols)` for 4,096 consecutive columns.
 
-### Problem 2 (easy) · Shared memory (SMEM) bytes of the GEMM stages {#problem-2-easy-shared-memory-smem-bytes-of-the-gemm-stages .unnumbered}
-
-A BF16 GEMM tile has `bm = 128`, `bn = 256`, and `bk = 64`.
-The kernel uses 3 stages.
-Each stage holds one A tile (bm × bk) and one B tile (bk × bn).
-
-\(a\) Find the bytes in one stage. (b) Find the bytes in the three stages, in B and in KiB. (c) The compiler reports 147,472 B. Compare your total with this value.
-
-Hint: Count the elements in both tiles.
-Then multiply by 2 B for each element.
-One KiB is 1024 B.
-Implementation: `b2_stage_bytes()`.
-Self-check format: (a) an integer, (b) an integer and a number, (c) the difference as an integer.
-
-### Problem 3 (medium) · A load without a mask (debugging) {#problem-3-medium-a-load-without-a-mask-debugging .unnumbered}
-
-A Triton kernel loads one row with `tl.load(X + row * D + cols, other=0.0)`.
-The mask argument is missing.
-The row length is $D = 4000$, `BLOCK = 4096`, there are $M = 4096$ rows, and the data type is BF16.
-
-\(a\) Find the number of elements per row that the load reads outside D. (b) Find the number of elements and the bytes that one call reads outside D. (c) Does this bug stop the kernel with an error, or does it give wrong values with no message?
-Answer with one word: error or silent.
-
-Hint: One row reads BLOCK columns. Only D columns are real.
-Implementation: `b3_out_of_range()`.
-Self-check format: (a) an integer, (b) two integers, (c) one word.
+Use `b3_out_of_range()` to count the excess reads per row and the total excess elements and bytes. Which reads land in the next row? Which go beyond the allocation? Explain how an incorrect reduction can occur even when the kernel reports no error. Repair the load with `mask=cols < D, other=0.0`.
 
 ### Problem 4 (medium) · Compute the block count {#problem-4-medium-coding-the-number-of-blocks .unnumbered}
 
-A vector add runs on $N = 50{,}000$ elements.
-Each CTA (thread block) has 256 threads.
-Write a function that returns the number of CTAs.
-If the division leaves a remainder, the function adds one more CTA.
-
-Hint: Use integer math for the ceiling of $N / 256$. The form `(n + block - 1) // block` gives the ceiling.
-Implementation: `b4_blocks(n, block)`.
-Self-check format: an integer.
+Implement `b4_blocks(n, block)` using integer arithmetic. For 50,000 elements at one element per thread and 256 threads per block, how many blocks do you launch? How many threads in the last block have work?
 
 ### Problem 5 (medium) · Check for power-of-two tile sizes {#problem-5-medium-coding-tile-sizes-are-powers-of-2 .unnumbered}
 
-A cuTile tile dimension must be a power of 2.
-For a row length D, the tile holds the smallest power of 2 that is at least D. The tile columns past D are padding columns.
-
-\(a\) For $D = 4000$, find the tile size and the number of padding columns. (b) For $D = 5000$, find the same two values.
-
-Hint: Find the smallest power of 2 that is greater than or equal to D.
-Implementation: `b5_next_pow2(d)` and `b5_padding(d)`.
-Self-check format: (a) two integers, (b) two integers.
+Choose the smallest power-of-two tile width that covers a row. Implement `b5_next_pow2(d)` and `b5_padding(d)`. Compare the tile widths and padding counts for $D=4000$ and $D=5000$.
 
 ### Problem 6 (hard) · Arithmetic intensity of one tile {#problem-6-hard-arithmetic-intensity-of-one-tile .unnumbered}
 
-One k step reads and computes a BF16 tile with `bm = 128`, `bn = 256`, and `bk = 64`.
-The FLOP count is $2 \times bm \times bn \times bk$. The bytes read are $(bm + bn) \times bk \times 2$.
-
-\(a\) Write the FLOP/B of one k step as a formula, and find its value. (b) Explain why bk cancels out of the formula.
-
-Hint: bk appears in both the numerator and the denominator.
-Implementation: `b6_tile_ai(bm, bn)`.
-Self-check format: (a) a formula and a number, (b) one sentence.
+For the tile in Problem 2, divide $2B_MB_NB_K$ FLOP by the BF16 input bytes per step. Why does $B_K$ cancel here even though it affects the number of stages that fit? Implement `b6_tile_ai(bm, bn)`.
 
 ### Practice problems {#practice-problems-12 .unnumbered}
 
@@ -3435,102 +2508,71 @@ Self-check format: (a) a formula and a number, (b) one sentence.
 12.  [Find the wait and read for a cuTile load](#ch14:p12){.withpage} ★★★
 13.  [Choose a programming model for Hopper](#ch14:p13){.withpage} ★★★
 
-## ex12 · Memory and communication sizing for TP, PP and FSDP, and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
+## ex12 · Training state, communication and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
 
 ::: mininote
 [Chapter 14](#ch12) · `exercises/problems/ex12_parallelism_sizing.md` · `exercises/solutions/ex12_parallelism_sizing.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · 16 bytes per parameter, and ZeRO
+Worked example 1 · Sharding a 7B model
 
-A 7B model runs with data parallel size dp = 8.
-DDP keeps a full copy of the training state on each GPU. ZeRO (a method that splits the training state across the GPUs) comes in stages.
-Leave out the activations.
-How much memory does each GPU hold for the parameters, the gradients, and the optimizer state with DDP, ZeRO-1, and ZeRO-3 (FSDP, the PyTorch form of ZeRO-3)?
+Eight GPUs train a model with seven billion parameters. Compare the persistent state per GPU for DDP, ZeRO-1 and ZeRO-3. Leave out activations and temporary buffers.
 
 ::: solution
-**Why 16 B/parameter?** Each parameter needs 2 B for its BF16 weight, 2 B for its BF16 gradient, and 12 B for the FP32 master weight and two Adam moments.
-That totals 2 + 2 + 12 = 16 B/parameter.
+Allow two bytes each for the BF16 weight and gradient. An FP32 master weight and two Adam moments add 12 bytes. Across the whole model that gives 14 GB of weights, 14 GB of gradients and 84 GB of optimizer state.
 
-For 7 × $10^{9}$ parameters, the three parts are weights at 14 × $10^{9}$ B (13.0 GiB), gradients at 14 × $10^{9}$ B (13.0 GiB), and optimizer state at 84 × $10^{9}$ B (78.2 GiB).
-Together they total 112 × $10^{9}$ B ÷ $2^{30}$ B/GiB = 104.3 GiB.
+| Scheme | GB per GPU | GiB per GPU |
+|:--|--:|--:|
+| DDP | $14+14+84=112$ | 104.3 |
+| ZeRO-1 | $14+14+84/8=38.5$ | 35.9 |
+| ZeRO-3 | $(14+14+84)/8=14$ | 13.0 |
 
-- DDP: every GPU holds all three parts, giving 112 × $10^{9}$ B = **104.3 GiB/GPU**.
-
-- ZeRO-1: only the optimizer state splits across 8 GPUs.
-  Each GPU holds (14 + 14 + 84 ÷ 8) × $10^{9}$ B = 38.5 × $10^{9}$ B = **35.9 GiB/GPU**.
-
-- ZeRO-3: all three parts split across 8 GPUs.
-  Each GPU holds 112 × $10^{9}$ B ÷ 8 = 14 × $10^{9}$ B = **13.0 GiB/GPU**, and each forward and backward pass runs an all-gather to collect the shards.
-
-A B300 has 268.6 GiB/GPU of HBM, so all three cases fit before activations are counted.
-Even DDP uses only 104.3 GiB of the 268.6 GiB/GPU.
+All three fit within 268.6 GiB before activations. With full sharding, also allow room to gather the weights a layer needs while it runs.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · Time for a ring all-reduce
+Worked example 2 · Timing a ring all-reduce
 
-A ring all-reduce (a method where the GPUs pass pieces around a ring, sum them, and give every GPU the full sum) runs on a gradient of 2 GB (2 × $10^{9}$ B, which is 1.8626 GiB) across 8 GPUs.
-NVLink is the fast link inside one node.
-InfiniBand (IB) is the network between nodes.
-What are the bytes that each GPU sends, and how long does the all-reduce take at 720 GB/s over NVLink and at 40 GB/s over IB?
+Eight GPUs all-reduce a 2 GB gradient. How many bytes does each send? Estimate the time at 720 GB/s over NVLink and 40 GB/s over InfiniBand, ignoring startup latency.
 
 ::: solution
-The ring has two phases.
-Reduce-scatter sends ((N − 1) / N) × S per GPU, and all-gather sends the same volume again.
-Together each GPU sends 2 × ((N − 1) / N) × S.
+During reduce-scatter, each GPU sends seven chunks of $2/8$ GB. All-gather repeats that volume. Each GPU therefore sends **3.5 GB**. Use one-way bandwidth because the receive path can run concurrently.
 
-For B300 NVLink, the nominal rate is 900 GB/s per GPU per direction (1.8 TB/s per GPU bidirectional, chapter 14).
-Multiplying by 0.8 efficiency gives 720 GB/s per GPU. For IB, the assumed nominal rate is 50 GB/s per GPU times 0.8 = 40 GB/s per GPU (not a B300 measurement).
+At 720 GB/s the transfer takes **4.86 ms**. At 40 GB/s it takes **87.5 ms**. Both rates assume 80% efficiency, starting from 900 and 50 GB/s respectively.
 
-With N = 8 GPUs and S = 2 × $10^{9}$ B (1.86 GiB), each GPU sends 2 × (7 / 8) × 2 × $10^{9}$ B = **3.5 × $10^{9}$ B/GPU (3.26 GiB/GPU)**.
-
-- NVLink: (3.5 × $10^{9}$ B/GPU) ÷ (720 × $10^{9}$ B/s per GPU) = **4.86 ms**.
-
-- IB: (3.5 × $10^{9}$ B/GPU) ÷ (40 × $10^{9}$ B/s per GPU) = **87.5 ms**.
-
-As N grows, the traffic per GPU approaches 2S = 4 × $10^{9}$ B/GPU (3.73 GiB/GPU), so the run time stays nearly flat for large N.
+For $N$ GPUs the bytes sent approach twice the message size, but the ring still takes $2(N-1)$ steps. A nonzero latency per step can dominate at large $N$.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · Pipeline bubble and overlap
+Worked example 3 · Pipeline bubbles and a communication queue
 
-In 1F1B (a pipeline schedule that alternates one forward and one backward pass), a microbatch is a small part of the batch that flows through the pipeline. (a) With p = 8 stages and m = 32 microbatches, what is the bubble fraction (the idle share of the time)?
-What is the smallest m that gives a bubble of 5% or less? (b) A backward pass takes 10 ms per bucket, for 4 buckets.
-A bucket is a group of gradients that is sent together.
-The communication of each bucket takes 12 ms, or 6 ms.
-What is the total time with overlap?
+An eight-stage 1F1B schedule processes 32 microbatches. What fraction of the time is idle? How many microbatches bring it down to 5%?
+
+In a separate experiment, backward produces one gradient bucket every 10 ms for four buckets. One communication stream sends them in order. When does the last transfer finish if each takes 12 ms? What if each takes 6 ms?
 
 ::: solution
-**(a)** Each stage sits idle for p − 1 slots while the pipeline fills and drains.
-So the bubble fraction is (p − 1) / (m + p − 1) = 7 / 39 ≈ **0.179 (17.9%)**.
-For 5% or less, 7 / (m + 7) ≤ 0.05 requires m + 7 ≥ 140.
-So the smallest value is **m = 133**.
+For balanced stages, filling and draining cost seven slots against 32 useful slots. The idle fraction is $7/39=$ **17.9%**. Solving $7/(m+7)\le0.05$ gives **at least 133 microbatches**.
 
-**(b)** The communication of a bucket starts when its backward pass ends and the previous communication ends.
-Each bucket finishes at max(ready time, previous finish) + communication time.
+A transfer waits for both its data and the previous transfer. Start it at the later of the two times.
 
-- 12 ms per bucket: the buckets are ready at 10, 20, 30, and 40 ms.
-  They finish at 22, 34, 46, and **58 ms**.
-  Without overlap, the total is 40 ms of compute plus 48 ms of communication, which is 88 ms.
-  Here the communication is slower than the compute, so the buckets wait.
+| Bucket ready (ms) | Finish at 12 ms each | Finish at 6 ms each |
+|--:|--:|--:|
+| 10 | 22 | 16 |
+| 20 | 34 | 26 |
+| 30 | 46 | 36 |
+| 40 | 58 | 46 |
 
-- 6 ms per bucket: the buckets finish at 16, 26, 36, and **46 ms**.
-  Without overlap, the total is 40 + 24 = 64 ms.
-  Only the last 6 ms of communication stays exposed.
-
-Check: 7 ÷ 39 = 0.179, which gives the bubble fraction.
+At 12 ms per transfer a queue builds up. The last bucket waits until 46 ms and finishes at **58 ms**, compared with 88 ms in series. At 6 ms the stream is free when each bucket arrives. Only the last transfer extends the step, to **46 ms** instead of 64 ms.
 :::
 ::::
 
 ::: callout
-Coding lab · `adam_bytes_per_gpu(...), overlap_times(...), feasible_configs(...)`
+Coding lab · Choosing a parallel configuration
 
-Implement the memory per GPU for each ZeRO stage, the overlap time, and a search over (tp, pp, dp) settings.
-Find every setting that fits a 70B model on 64 GPUs.
+Implement the ZeRO budget, simulate the communication queue and enumerate the layouts that fit a 70B model on 64 GPUs.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -3541,112 +2583,47 @@ python -m pytest -q exercises/test_part2.py -k ex12
 Worked example · [Choosing a ZeRO stage for a 60B model](#ch12:p02){.withpage}
 :::
 
-**Constants and sources:** Model state takes 16 B/param.
-That breaks down into 2 B/param of BF16 weights, 2 B/param of BF16 gradients, and 12 B/param of FP32 master weights plus the first and second Adam moments m and v (from the ZeRO paper).
+Use the 16-byte Adam model above and 268.6 GiB per B300. Report capacity in GiB ($2^{30}$ bytes), traffic in decimal GB ($10^9$ bytes) and one-way rates in GB/s.
 
-**Link speeds and units:** Each B300 (SM103) GPU has 268.6 GiB/GPU of HBM (275,040 MiB/GPU, or 288.4 × $10^{9}$ B/GPU).
-Unidirectional NVLink bandwidth is 720 GB/s per GPU, which is the nominal 900 GB/s per GPU times an achieved efficiency of 0.8.
-
-InfiniBand (IB) bandwidth is 40 GB/s per GPU, which is an assumed value: the nominal 50 GB/s per GPU times 0.8 efficiency (not a B300 measurement).
-Assume each GPU owns one IB port.
-If k GPUs share one network interface card (NIC), multiply the IB time by k.
-
-Units follow IEC for capacities and SI for rates: GiB = $2^{30}$ B, while GB = $10^{9}$ B and MB = $10^{6}$ B (1 GiB = 1.073741824 GB).
-Capacities and per-GPU footprints appear in GiB, with the decimal byte count shown once in parentheses.
-Traffic and rates stay in B, GB/s, and TB/s.
+Assume 720 GB/s for NVLink and 40 GB/s for InfiniBand per GPU. The latter assumes a dedicated port. If $k$ equally busy GPUs share one port, divide its bandwidth by $k$.
 
 ### Problem 1 (easy) · 16 bytes per parameter and ZeRO {#problem-1-easy-16-bytes-per-parameter-and-zero .unnumbered}
 
-A model has 7B ($7 \times 10^{9}$) parameters, and the data parallel size is `dp = 8`.
-Compare DDP (every GPU holds a full copy of the state) with ZeRO-1, ZeRO-2, and ZeRO-3 (FSDP).
-These stages split the optimizer state, the gradients, and the parameters across the `dp` GPUs, one stage at a time.
-For each option, find the per-GPU (param, grad, optimizer) memory (GiB/GPU) and the total (GiB/GPU).
-Leave out activations.
-
-Hint: ZeRO-1 splits only the optimizer state (12 B/param).
-ZeRO-2 also splits the gradients (2 B/param).
-ZeRO-3 also splits the parameters (2 B/param), which are divided by `dp`.
-Implementation: `adam_bytes_per_gpu(params, dp, zero) -> (param, grad, optim)`, in bytes.
-Divide by `2**30` to get GiB.
-Self-check format: Four totals, in GiB/GPU: 104.3 (DDP), 35.9 (ZeRO-1), 24.4 (ZeRO-2), and 13.0 (ZeRO-3).
-They are 112, 38.5, 26.25, and 14 × $10^{9}$ B. For example, ZeRO-2 has `param 13.0 GiB/GPU + grad 1.6 GiB/GPU + optim 9.8 GiB/GPU = 24.4 GiB/GPU`.
+Implement `adam_bytes_per_gpu(params, dp, zero)`. Return weight, gradient and optimizer bytes per GPU. For seven billion parameters and eight GPUs, reproduce the first example and add ZeRO-2, which shards gradients as well as optimizer state. For ZeRO-2 the three parts should sum to 26.25 GB (24.4 GiB).
 
 ### Problem 2 (easy) · Time for a ring all-reduce {#problem-2-easy-time-for-a-ring-all-reduce .unnumbered}
 
-The gradients of 1B ($10^{9}$) parameters in BF16 (2 B per element) are 2 GB ($2 \times 10^{9}$ B, which is 1.8626 GiB).
-Sum them across N = 8 GPUs with a ring all-reduce.
-In a ring all-reduce, the GPUs form a ring, and they run a reduce-scatter followed by an all-gather.
-A reduce-scatter sums the data and leaves each GPU with one piece of the result.
-An all-gather gives every GPU all the pieces.
+Implement `ring_allreduce_bytes` and `ring_allreduce_time_s` for the BF16 gradients of one billion parameters on eight GPUs. Check both link times against the second example. Add a latency $\alpha$ per ring step. Which term grows without bound as the number of ranks increases?
 
-\(a\) Find the traffic per GPU (B/GPU). (b) Find the time (ms) over NVLink at 720 GB/s per GPU. (c) Find the time (ms) over IB at 40 GB/s per GPU with latency $\alpha = 0$ µs. (d) As N becomes very large, what value does the traffic per GPU approach?
+### Problem 3 (medium) · The cost of crossing a node boundary {#problem-3-medium-why-tp-must-stay-inside-one-node .unnumbered}
 
-Hint: $2(N-1)/N \cdot S$. The reduce-scatter and the all-gather each take $(N-1)/N \cdot S$.
-Implementation: `ring_allreduce_bytes(size, n)` and `ring_allreduce_time_s(size, n, bw_bps, alpha_s=0.0)`.
-Self-check format: (a) 3.5e9 B/GPU, (b) 4.86 ms, (c) 87.5 ms, (d) `2S` (= 4 GB/GPU).
+Eight tensor-parallel ranks process one sequence of 4,096 tokens with hidden width 8,192. Each layer runs two all-reduces in forward and two in backward. Each operates on a full BF16 activation tensor.
 
-### Problem 3 (medium) · Why TP must stay inside one node {#problem-3-medium-why-tp-must-stay-inside-one-node .unnumbered}
-
-Tensor parallelism (TP) splits the matrix operations of one layer across several GPUs so they run in parallel.
-Use sequence length $s = 4096$ tokens, microbatch size $b = 1$, hidden size $h = 8192$, and $\mathit{tp} = 8$. Activations are BF16 (2 B/element), and each layer runs 2 all-reduces in the forward pass (attention and MLP) and 2 in the backward pass.
-
-\(a\) Find the traffic per GPU per layer (MB/GPU/layer, decimal MB = $10^{6}$ B).
-(b) Find the time (ms/layer) over NVLink at 720 GB/s per GPU and over IB at 40 GB/s per GPU.
-(c) In an 80-layer model with TP over IB, find how much time each step adds (one microbatch, s/step).
-
-Hint: One activation tensor is $s \cdot b \cdot h \cdot 2$ B. Multiply by the number of layers.
-Implementation: `tp_comm_bytes_per_layer(s, b, h, tp, bpe=2)`.
-Self-check format: (a) ≈ 469.8 MB/GPU/layer, (b) ≈ 0.65 ms over NVLink and 11.7 ms over IB (ms/layer), (c) 0.94 s/step over IB versus 0.052 s/step over NVLink (an extra time of about 0.89 s/step).
+Use `tp_comm_bytes_per_layer(s, b, h, tp, bpe=2)` to find the bytes sent per GPU per layer. With no overlap, compare the two link times for one layer and for an 80-layer step. Check that the difference for the step is about 0.89 seconds.
 
 ### Problem 4 (medium) · The pipeline bubble {#problem-4-medium-the-pipeline-bubble .unnumbered}
 
-In 1F1B (one-forward-one-backward, a schedule that alternates the forward and backward passes of each microbatch), there are $p = 8$ stages and $m = 32$ microbatches.
-Find the bubble fraction (the idle share of the total time, as a decimal).
-Also find the smallest $m$ (microbatches) that makes the bubble 5% or less.
-
-Hint: $(p-1)/(m+p-1)$. The bubble fraction is the idle time divided by the total time, which is $(p-1)/(m+p-1)$. The ratio $(p-1)/m$ shows the increase over the ideal time.
-Practice 7 uses it.
-Implementation: `pp_bubble_fraction(p, m)` and `pp_min_microbatches(p, target)`.
-Self-check format: The bubble fraction (3 digits after the point), and the smallest $m$ (an integer): 0.179 and 133.
+Implement `pp_bubble_fraction(p, m)` and `pp_min_microbatches(p, target)`. Reproduce the third example. Then compare the idle fraction $(p-1)/(m+p-1)$ with the overhead relative to ideal time $(p-1)/m$ used in [Practice 7](#ch12:p07). Explain the different denominators.
 
 ### Problem 5 (hard) · The gain from overlap {#problem-5-hard-the-gain-from-overlap .unnumbered}
 
-The backward pass takes 10 ms per bucket, for 4 buckets.
-Each bucket’s gradient communication takes (a) 12 ms per bucket, or (b) 6 ms per bucket.
-Find the serial total time (ms), the total time with overlap (ms), the gain (ms), and the exposed communication time (ms), which is the communication time that does not hide behind compute.
-
-Hint: The communication stream is first in, first out (FIFO): $\mathit{finish}_i = \max(\mathit{ready}_i, \mathit{finish}_{i-1}) + \mathit{comm}_i$. If communication takes longer than compute, the total is the time when the first bucket is ready, plus the sum of all communication times.
-Implementation: `overlap_times(compute, comm) -> (serial, overlapped)`.
-Self-check format: (a) serial 88 ms, overlap 58 ms, gain 30 ms, exposed communication 18 ms. (b) serial 64 ms, overlap 46 ms, gain 18 ms, exposed communication 6 ms.
+Implement `overlap_times(compute, comm)` for four buckets produced 10 ms apart. Return serial and overlapped time for both transfer durations from the third example. How much time did overlap save? How much communication remains exposed after 40 ms of compute?
 
 ### Problem 6 (hard) · Communication volume of EP all-to-all and CP ring {#problem-6-hard-communication-volume-of-ep-all-to-all-and-cp-ring .unnumbered}
 
-Find the communication volume of expert parallelism (EP, which splits the experts of a mixture-of-experts (MoE) model across GPUs) and context parallelism (CP, which splits a long sequence across GPUs).
-Use BF16 (2 B per element).
+Count BF16 bytes sent per GPU in each case.
 
-\(a\) An all-to-all sends each token to the GPU that owns its expert (dispatch), then returns the results (combine).
-In an MoE layer with `tokens = 8192`, hidden size $h = 4096$, `top_k = 2` experts per token, and `ep = 8`, find the traffic per GPU for one all-to-all (B/GPU) and the total per layer across dispatch and combine in forward and backward (B/GPU/layer).
+(a) **Expert parallelism.** Each GPU starts with 8,192 tokens of width 4,096. Route each to two experts, evenly distributed over eight GPUs. Each assignment sends one vector unless it stays local. Use `ep_alltoall_bytes` to calculate one dispatch, then include combine and the two backward exchanges.
 
-\(b\) In CP with sequence length $s = 32768$, microbatch size $b = 1$, key/value dimension `kv_dim = 1024`, and `cp = 4`, find the forward-pass traffic per GPU for the key (K) and value (V) tensors of one layer (B/GPU/layer).
+(b) **Context parallelism.** Split one sequence of 32,768 tokens evenly across four ranks. K and V each have width 1,024. Use `cp_ring_kv_bytes_fwd` to count both tensors over three ring steps in one layer’s forward pass.
 
-Hint: (a) A GPU does not send the $1/\mathit{ep}$ share that stays on itself. (b) There are two tensors, K and V, and $(\mathit{cp}-1)$ steps.
-Implementation: `ep_alltoall_bytes(tokens, h, top_k, ep, bpe=2)` and `cp_ring_kv_bytes_fwd(s, b, kv_dim, cp, bpe=2)`.
-Self-check format: (a) 117,440,512 B/GPU for one all-to-all, and 4 times that per layer (469,762,048 B/GPU/layer). (b) 100,663,296 B/GPU.
+### Problem 7 (hard) · Which layouts fit? {#problem-7-hard-search-the-parallel-configurations .unnumbered}
 
-### Problem 7 (hard) · Search the parallel configurations {#problem-7-hard-search-the-parallel-configurations .unnumbered}
+Train a 70B model on 64 B300s. Reserve $20\times10^9$ bytes per GPU for activations. Under ZeRO-1, divide four bytes per parameter by $tp\times pp$ and the remaining twelve by $tp\times pp\times dp$.
 
-A 70B-parameter model trains on 64 B300 (SM103) GPUs.
-Each GPU has 268.6 GiB/GPU of HBM (288.4 × $10^{9}$ B/GPU), which is the capacity limit for every fit check below.
-Assume a fixed activation budget of 18.6 GiB/GPU (20 × $10^{9}$ B/GPU).
+Implement `config_memory_gib` and `feasible_configs`. List the triples with $tp\times pp\times dp=64$, $tp\le8$ and $pp\in\{1,2,4,8\}$ that fit in 268.6 GiB. Convert the activation budget to GiB before passing it to the functions.
 
-Use the ZeRO-1 memory model, where `tp·pp` shards the parameters and gradients (4 B/param combined) and `tp·pp·dp` shards the 12 B/param optimizer state.
-Consider all layouts with $\mathit{tp} \cdot \mathit{pp} \cdot \mathit{dp} = 64$, $\mathit{tp} \le 8$, and $\mathit{pp} \in \{1, 2, 4, 8\}$:
-
-\(a\) Find all the configurations that fit. (b) Calculate by hand the memory per GPU for `(8,1,8)`. (c) Explain why `(1,1,64)` does not work.
-
-Hint: With the parameter share per GPU $\mathit{shard} = P / (\mathit{tp} \cdot \mathit{pp})$ (parameters/GPU), the memory is $4 \text{ B/param} \times \mathit{shard} + 12 \text{ B/param} \times \mathit{shard} / \mathit{dp} + 18.6$ GiB (the activation budget, 20 × $10^{9}$ B).
-Implementation: `config_memory_gib(params, tp, pp, dp, act_gib)` and `feasible_configs(params, world, mem_gib, act_gib)`, with memory in GiB.
-Self-check format: (b) 63.4 GiB/GPU (68.125 × $10^{9}$ B/GPU). (a) 15 configurations fit. `(8,1,8)` is in the list, and `(1,1,64)` is not. (c) `(1,1,64)` needs 291.6 GiB (313.125 × $10^{9}$ B) per GPU, which is more than 268.6 GiB.
+Check two cases by hand. Why does `(8,1,8)` fit at 63.4 GiB while `(1,1,64)` needs 291.6 GiB even though the optimizer shard is the same size?
 
 ### Practice problems {#practice-problems-13 .unnumbered}
 
@@ -3658,338 +2635,267 @@ Self-check format: (b) 63.4 GiB/GPU (68.125 × $10^{9}$ B/GPU). (a) 15 configura
 6.  [Find where a training job stopped](#ch12:p06){.withpage} ★★★★
 7.  [Budget one step of a 70B model on 64 GPUs](#ch12:p07){.withpage} ★★★★
 
-## ex15 · Mixture-of-Experts · Dual-Level NVFP4 · SM103 Grouped GEMM {#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm}
+## ex15 · MoE weights, padding and grouped GEMM {#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm}
 
 ::: mininote
 [Chapter 15](#ch15) · `exercises/problems/ex15_moe_nvfp4_grouped_gemm.md` · `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · Single-B300 MoE weight footprint in BF16 vs NVFP4
+Worked example 1 · What fits after the routed weights?
 
-A $48$-layer SwiGLU MoE model has $E = 128$ routed experts per layer, hidden size $H = 4096$, and per-expert intermediate width $I = 1536$ ($3 H I$ parameters per expert across `gate`, `up`, and `down`).
-Compute total routed parameters, total weight footprint in `GiB` in BF16 ($2.0\text{ B/param}$) and dual-level NVFP4 ($0.5\text{ B}$ `E2M1` data $+ 1\text{ B}$ `UE4M3` micro-scale per 16 elements $= 0.5625\text{ B/param}$), and remaining HBM3e headroom for KV cache on one B300 ($268.6\text{ GiB}$).
+A 48-layer MoE has 128 routed SwiGLU experts per layer, hidden width 4,096 and intermediate width 1,536. Size the routed weights in BF16 and NVFP4. How much of a B300’s 268.6 GiB remains for everything else? Ignore tensor scales and padding.
 
 ::: solution
-Step 1 (parameter counts).
-Each expert holds $3 \times 4096 \times 1536 = 18{,}874{,}368$ parameters; each layer holds $128 \times 18{,}874{,}368 = 2{,}415{,}919{,}104$ parameters; across $L = 48$ layers the routed stack totals $48 \times 2{,}415{,}919{,}104 = \mathbf{115{,}964{,}116{,}992}$ parameters ($115.96\text{B}$).
+The gate, up and down projections each contain $4096\times1536$ weights. Multiplying by three projections, 128 experts and 48 layers gives **115,964,116,992 parameters**.
 
-Step 2 (BF16 vs NVFP4 GiB).
-Dividing total bytes by $1024^{3} = 1{,}073{,}741{,}824$:
-$$\text{BF16}: \frac{115{,}964{,}116{,}992 \times 2.0}{1024^{3}} = \mathbf{216.00\text{ GiB}} \quad (52.60\text{ GiB free HBM3e}),$$
-$$\text{NVFP4}: \frac{115{,}964{,}116{,}992 \times 0.5625}{1024^{3}} = \mathbf{60.75\text{ GiB}} \quad (207.85\text{ GiB free HBM3e},\ 3.56\times\text{ smaller}).$$
-Verified in `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py` (`moe_weight_footprint`).
+- At two bytes per weight, BF16 needs **216 GiB**, leaving 52.6 GiB.
+- NVFP4 uses half a byte per weight plus one scale byte per 16 weights. At 0.5625 bytes per weight it needs **60.75 GiB**, leaving 207.85 GiB.
+
+The saving is **155.25 GiB**. The remaining memory must also cover shared weights, activations and workspace before you size the KV cache. Check with `moe_weight_footprint`.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · The three MoE token counts ($R$, $M_{\text{post\_pad}}$, and $M_{\text{alloc}}$)
+Worked example 2 · Assignments, padded rows and reserved rows
 
-Given $T = 512$ tokens, Top-$K = 2$, $E = 8$ experts, and runtime expert counts $m = [310, 0, 45, 128, 19, 512, 3, 7]$, compute $R = T K$, padded counts, $M_{\text{post\_pad}}$, tile count, padding overhead (%), and static CUDA-Graph allocation $M_{\text{alloc}} = T K + E(\text{tile\_M} - 1)$ at $\text{tile\_M} = 128$ vs Swap-AB decode $\text{tile\_M} = 16$.
+Route 512 tokens to two experts each. The eight counts are `[310, 0, 45, 128, 19, 512, 3, 7]`. Compare a row tile of 128 with one of 16 in the Swap-AB decode kernel. For each, find the padding cost, tile count and CUDA Graph capacity.
 
 ::: solution
-Logical token-expert assignments total $R = 512 \times 2 = \mathbf{1{,}024}$.
+There are $R=512\times2=$ **1,024 assignments**. Round each expert’s count separately. The graph must reserve space before those counts are known. Each expert can waste up to $M-1$ rows, giving a safe bound of $R+8(M-1)$.
 
-- **Regular grouped GEMM ($\text{tile\_M} = 128$):** Rounding each nonzero $m_{e}$ up to a multiple of 128 gives $[384, 0, 128, 128, 128, 512, 128, 128]$, summing to $M_{\text{post\_pad}} = \mathbf{1{,}536}$ rows ($\mathbf{12}$ tiles, $+50.0\%$ padding overhead over $R$), while CUDA-Graph static sizing reserves $M_{\text{alloc}} = 1{,}024 + 8 \times 127 = \mathbf{2{,}040}$ rows.
+- **128 rows.** `[384, 0, 128, 128, 128, 512, 128, 128]` totals **1,536 rows** in 12 tiles. Padding adds 50%. Reserve 2,040 rows.
+- **16 rows.** `[320, 0, 48, 128, 32, 512, 16, 16]` totals **1,072 rows** in 67 tiles. Padding adds 4.69%. Reserve 1,144 rows.
 
-- **Swap-AB decode ($\text{tile\_M} = 16$ on operand $B$):** Padded counts drop to $[320, 0, 48, 128, 32, 512, 16, 16]$, summing to $M_{\text{post\_pad}} = \mathbf{1{,}072}$ rows ($\mathbf{67}$ tiles, only $+4.69\%$ padding overhead) with $M_{\text{alloc}} = 1{,}024 + 8 \times 15 = \mathbf{1{,}144}$ rows.
-
-Verified in `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py` (`moe_padding_bounds`).
+The smaller tile does less padded work but creates more tiles. Compare both counts with `moe_padding_bounds`.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · SM103 $K = 96$ circular SMEM descriptor windows
+Worked example 3 · A 48-byte read across a buffer boundary
 
-On SM103, `UTCOMMA.BLOCK16` consumes $K_{\text{inst}} = 96$ FP4 elements ($48\text{ B}$) per MMA across three $128\text{ B}$ TMA-swizzled SMEM buffers ($\text{TileK} = 768 = 384\text{ B}$, 8 MMA steps).
-Identify which MMA steps straddle a $128\text{ B}$ buffer boundary and require circular descriptor wrapping (`lbo_mode = 1`).
+For one row of a logical $K=768$ tile, eight SM103 MMA instructions each consume 96 FP4 elements (48 bytes). Three successive 128-byte regions hold the row. Which instructions need circular addressing?
 
 ::: solution
-Stepping $[48 i,\; 48 i + 48)$ across $i = 0\dots 7$ against buffer boundaries at $128\text{ B}$ and $256\text{ B}$:
+Instruction $i$ reads bytes $[48i,48i+48)$. Compare each interval with the boundaries at 128 and 256.
 
-- **`MMA0`** $[0, 48)$ and **`MMA1`** $[48, 96)$ stay inside `buf0` (`lbo_mode = 0`).
+- **MMA2** reads $[96,144)$, taking 32 bytes from buffer 0 and 16 from buffer 1.
+- **MMA5** reads $[240,288)$, taking 16 bytes from buffer 1 and 32 from buffer 2.
 
-- **`MMA2`** $[96, 144)$ reads $32\text{ B}$ $[96, 128)$ from `buf0` and wraps $16\text{ B}$ $[0, 16)$ into `buf1` (**straddles**, `lbo_mode = 1`).
-
-- **`MMA3`** $[144, 192)$ and **`MMA4`** $[192, 240)$ stay inside `buf1` (`lbo_mode = 0`).
-
-- **`MMA5`** $[240, 288)$ reads $16\text{ B}$ $[112, 128)$ from `buf1` and wraps $32\text{ B}$ $[0, 32)$ into `buf2` (**straddles**, `lbo_mode = 1`).
-
-- **`MMA6`** $[288, 336)$ and **`MMA7`** $[336, 384)$ finish cleanly inside `buf2` (`lbo_mode = 0`).
-
-Exactly two instructions—**`MMA2`** and **`MMA5`**—require circular SMEM wrapping.
-Verified in `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py` (`sm103_circular_smem_trace`).
+Only these two steps set `lbo_mode = 1`. Use `sm103_circular_smem_trace` to check the [full sequence](#ch15:circular-smem).
 :::
 ::::
 
-## ex16 · Megakernels · Blackwell CLC · Stream-K · L2 Release-Acquire {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
+## ex16 · Scheduling, cancellation and residency {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
 
 ::: mininote
 [Chapter 16](#ch16) · `exercises/problems/ex16_megakernels_persistent_scheduling.md` · `exercises/solutions/ex16_megakernels_persistent_scheduling.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · Wave quantization vs Stream-K and busy-SM skew on 148 B300 SMs
+Worked example 1 · The last wave and delayed SMs
 
-\(a\) For $T = 160$ tiles of $K_{\text{iters}} = 128$ on $N_{\text{SM}} = 148$ B300 SMs, compute whole-tile SM utilization (%) and two-phase Stream-K SM utilization (%) plus ideal speedup ceiling.
-(b) For $T = 592 = 4 \times 148$ tiles when 28 SMs are held by a high-priority stream for $2.0\,t_{\text{tile}}$, compare completion time under Static Persistent, whole-tile CLC, and CLC + Stream-K.
+One tile takes 128 K iterations. On 148 SMs, compare whole tiles and two-phase Stream-K for 160 tiles. Ignore reduction and scheduling costs.
+
+Now consider 592 tiles. A high-priority stream occupies 28 SMs for two tile times. Compare four fixed tiles per worker with whole-tile CLC and with CLC followed by a final Stream-K split.
 
 ::: solution
-\(a\) Whole-tile scheduling needs $W = \lceil 160 / 148 \rceil = 2$ waves (136 idle SMs in Wave 2), giving $\eta_{\text{whole}} = 160 / 296 = \mathbf{54.05\%}$ ($256$ max $K$-iters/SM).
-Two-phase Stream-K runs 148 full tiles ($128$ $K$-iters/SM) and splits $12 \times 128 = 1{,}536$ remainder slices into $\lceil 1{,}536 / 148 \rceil = 11$ extra iterations ($K_{\max} = 139$), reaching $\eta_{\text{SK}} = 20{,}480 / (148 \times 139) = \mathbf{99.55\%}$ and ideal speedup $256 / 139 = \mathbf{1.84\times}$.
+With **160 tiles**, the second wave has only 12 active SMs. Whole tiles take 256 iterations at $160/296=$ **54.05%** utilization. Spread the last $12\times128=1{,}536$ iterations over 148 workers. Of these, 56 get eleven extra iterations and 92 get ten. The longest share is 139, so utilization is $20{,}480/(148\times139)=$ **99.55%**. The ideal speedup is $256/139=$ **1.84×**.
 
-\(b\) Under 28-SM skew for $2.0\,t_{\text{tile}}$: Static Persistent waits for the 28 delayed CTAs to finish all 4 static tiles ($2.0 + 4.0 = \mathbf{6.00\,t_{\text{tile}}}$); whole-tile CLC completes $2 \times 120 = 240$ tiles on free SMs and runs the remaining $352$ tiles in $\lceil 352 / 148 \rceil = 3$ waves ($2.0 + 3.0 = \mathbf{5.00\,t_{\text{tile}}}$); CLC + Stream-K splits those 352 tiles evenly in $\lceil 352 \times 128 / 148 \rceil / 128 = 2.383$ tile-equivalents ($\mathbf{4.38\,t_{\text{tile}}}$, $1.37\times$ faster than Static).
-Verified in `exercises/solutions/ex16_megakernels_persistent_scheduling.py`.
+With **592 tiles**, the delayed workers finish their fixed assignments at time **6**. Under CLC the other 120 workers finish 240 tiles by time two. The remaining 352 tiles take three whole waves, finishing at **5**.
+
+If we can repartition those 352 tiles at time two, the longest share is $\lceil352\times128/148\rceil=305$ iterations. The ideal finish is $2+305/128\approx$ **4.38 tile times**. Compare these estimates with `busy_sm_skew_completion`.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · Decoding a 128-bit SM103 CLC response and UB rules
+Worked example 2 · Decoding a cancellation response
 
-In a $2 \times 2 \times 1$ cluster, the 16 B CLC response contains four words. From `R4` to `R7` they are `0x0000001c`, `0x0003000a`, `0x00000001` and `0x00000000`. Decode the response and state both PTX ISA 9.5 rules for undefined behavior.
+In the chapter’s SM103 disassembly, registers `R4` through `R7` hold `0x0000001c`, `0x0003000a`, `0x00000001` and `0x00000000`. Decode the work claimed by a $2\times2\times1$ cluster. What must change after a failed cancellation?
 
 ::: solution
-Bit 0 of $R_{6}$ is $\texttt{0x1} \mathbin{\&} 1 = 1$, so `is_canceled = True`.
-Unpacking $R_{4}$ and $R_{5}$ gives anchor coordinate $\text{first\_ctaid} = (28,\ \texttt{0x000a} = 10,\ \texttt{0x0003} = 3)$, so the four cluster CTAs execute $(28, 10, 3)$, $(29, 10, 3)$, $(28, 11, 3)$, and $(29, 11, 3)$.
-**UB Rule 1:** never execute `query_cancel.get_first_ctaid` when `is_canceled == False` (guard with `@p_ok`).
-**UB Rule 2:** never issue a new `try_cancel` after observing `is_canceled == False`, and always execute `fence_view_async_shared()` (`FENCE.VIEW.ASYNC.S`) before reusing the response buffer.
-Verified in `exercises/solutions/ex16_megakernels_persistent_scheduling.py` (`decode_clc_response_b128`).
+Bit 0 of `R6` is set, so the query succeeded. In this lowering, `R4` gives $x=28$ and the low and high halves of `R5` give $y=10$ and $z=3$. Adding each CTA’s local coordinate gives **(28, 10, 3), (29, 10, 3), (28, 11, 3) and (29, 11, 3)**.
+
+After observing failure, skip `query_cancel.get_first_ctaid` for that response and issue no new `try_cancel` requests. Drain any requests already in flight and process successful claims. Separately, finish all reads and fence before reusing response storage. Use the query instructions in application code. `decode_clc_response_b128` models this particular register layout.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · Single-layer L2 residency and 227 KiB / 65,536-register megakernel budget
+Worked example 3 · Can the weights stay in L2?
 
-Compare Llama-3.2-1B ($D=2048, H_q=32, H_{kv}=8, d_h=64, I=8192$, BF16) vs Llama-3.1-8B ($D=4096, H_q=32, H_{kv}=8, d_h=128, I=14336$, BF16 and NVFP4) against B300’s $126\text{ MiB}$ L2, and verify that 13 SMEM pages of $16\text{ KiB} + 19\text{ KiB}$ static state and $(R_{\text{sys}}, R_{\text{cons}}) = (64, 104)$ fit 1 persistent 640-thread CTA/SM.
+Compare one decoder layer with 32 query heads and eight KV heads in two shapes. Use $(D,d_h,I)=(2048,64,8192)$ for Llama 3.2 1B and $(4096,128,14336)$ for Llama 3.1 8B. Budget 126 MiB of L2 and 6,720.7 GB/s for a cold read. Compare BF16 for both and NVFP4 for the larger layer.
+
+Can a 640-thread CTA use thirteen 16 KiB pages, 19 KiB of static state and 64 registers for each of 128 system threads plus 104 for each of 512 consumers?
 
 ::: solution
-Llama-3.2-1B has $60{,}817{,}408$ linear params $= \mathbf{116.00\text{ MiB}}$ BF16 ($92.1\%$ of L2, fits; cold floor $18.10\ \mu\text{s}$).
-Llama-3.1-8B has $218{,}103{,}808$ linear params $= \mathbf{416.00\text{ MiB}}$ BF16 ($3.30\times$ L2, thrashes without `EVICT_FIRST`; cold floor $64.91\ \mu\text{s}$), whereas NVFP4 shrinks it to $\mathbf{117.00\text{ MiB}}$ ($92.9\%$ of L2, fits; cold floor $18.25\ \mu\text{s}$).
-On each SM, $13 \times 16\text{ KiB} + 19\text{ KiB} = 227.0\text{ KiB} = 232{,}448\text{ B}$ hits B300’s opt-in SMEM ceiling with $0\text{ B}$ slack, and $128 \times 64 + 512 \times 104 = \mathbf{61{,}440} \le 65{,}536$ registers leaves $4{,}096$ spare registers with $0\text{ B}$ spills.
-Verified in `exercises/solutions/ex16_megakernels_persistent_scheduling.py`.
+The [projection count](#ch16:l2-residency) is 60,817,408 for the smaller layer and 218,103,808 for the larger one.
+
+| Layer | Weight storage | Cold read |
+|:--|--:|--:|
+| 1B, BF16 | 116 MiB | 18.10 µs |
+| 8B, BF16 | 416 MiB | 64.91 µs |
+| 8B, NVFP4 | 117 MiB | 18.25 µs |
+
+Two rows fit the capacity estimate. Whether those weights survive until reuse depends on intervening traffic.
+
+The CTA uses $13\times16+19=$ **227 KiB**, the full opt-in allowance. The threads use $128\times64+512\times104=$ **61,440 registers**, exactly the CTA budget at 96 per thread. The SM has 4,096 more registers outside that allocation. Check the compiler report for spills.
 :::
 ::::
 
-## ex17 · GPU Compiler Internals · GF(2) Layouts · NVPTX · SASS Scoreboards {#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards}
+## ex17 · TMEM addresses, register limits and SASS {#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards}
 
 ::: mininote
 [Chapter 17](#ch17) · `exercises/problems/ex17_gpu_compiler_internals.md` · `exercises/solutions/ex17_gpu_compiler_internals.py`
 :::
 
 :::: practicelabel
-Hand calc 1 · CuTe TMEM offset folding and 2D liveness packing on B300
+Worked example 1 · Packing live TMEM buffers
 
-\(a\) Evaluate `!cute.memref<f32, tmem, "(128,256):(65536,1)">` at $(\text{lane} = 95, \text{col} = 192)$ in decimal and hex.
-(b) Pack TMEM intervals `O_acc` $[0,10]$ ($256$ cols), `S_acc` $[1,4]$ ($128$ cols), and `P_tmem` $[4,7]$ ($128$ cols) against B300’s 512-column TMEM ceiling.
+For `!cute.memref<f32, tmem, "(128,256):(65536,1)">`, find the offset of lane 95, column 192. Then pack three buffers into 512 columns. `O_acc` needs 256 columns at steps 0–10, `S_acc` needs 128 at steps 1–4 and `P_tmem` needs 128 at steps 4–7. Both endpoints of a lifetime count.
 
 ::: solution
-\(a\) $\text{offset} = 95 \times 65{,}536 + 192 = \mathbf{6{,}226{,}112} = (\texttt{0x5f} \ll 16) \mid \texttt{0xc0} = \mathbf{\texttt{0x005f00c0}}$, which `cute-fold-static` folds into a uniform descriptor offset when `col` is compile-time constant.
-(b) `O_acc` occupies $[0, 256)$ and `S_acc` occupies $[256, 384)$; because `P_tmem` $[4,7]$ is simultaneously live with `S_acc` at step 4 ($4 \le 4$), it cannot reuse $[256, 384)$ and takes $[384, 512)$, hitting $\mathbf{512 / 512}$ TMEM columns exactly.
-Verified in `exercises/solutions/practice_ch17.py` (`p5_cute_tmem_address`, `p8_2d_smem_tmem_packing`).
+The offset is $95\times65{,}536+192=$ **6,226,112**, or `0x005f00c0`. The high half encodes lane 95 and the low half encodes column 192.
+
+Place `O_acc` in $[0,256)$ and `S_acc` in $[256,384)$. At step 4, `S_acc` is still live as `P_tmem` begins. Give the latter $[384,512)$. All 512 columns are live at that step. Check with `p5_cute_tmem_address` and `p8_2d_smem_tmem_packing` in `practice_ch17.py`.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 2 · `.reqntid` vs `-maxrregcount` and 3-CTA/SM `.maxnreg` budgeting
+Worked example 2 · Three blocks per SM
 
-Explain why `ptxas -maxrregcount=48` is ignored on a PTX kernel carrying `.reqntid 256`, and compute the exact `.maxnreg` directive needed to run 3 CTAs/SM on B300 ($65{,}536$ regs/SM, 8-register/thread warp allocation step).
+An entry specifies `.reqntid 256`. How would you check whether `ptxas -maxrregcount=48` took effect? Separately, find the largest register budget per thread that allows three 256-thread blocks on an SM with 65,536 registers. Round allocations to 256 registers per warp.
 
 ::: solution
-Whenever a PTX entry declares `.reqntid` or `.maxntid`, `ptxas` ignores the CLI `-maxrregcount` flag unless `.maxnreg` is emitted in the PTX header.
-Three 256-thread CTAs require $768$ resident threads/SM, giving $\lfloor 65{,}536 / 768 \rfloor = 85.33$ registers/thread; rounding down to B300’s 8-register warp step yields **`.maxnreg 80`** ($20{,}480$ regs/CTA $\Rightarrow 3$ CTAs/SM $= 37.5\%$ occupancy, whereas 88 regs/thread drops to 2 CTAs/SM $= 25.0\%$).
-Verified in `exercises/solutions/practice_ch17.py` (`p4_maxnreg_for_3_ctas_per_sm`).
+Compare the register counts from `ptxas -v` with and without `--override-directive-values`. A launch directive can take precedence over the command-line limit. In [the chapter’s test](#ch17:ptxas-sass) with `.reqntid 128` and a limit of 32, the count fell from 77 to 32 only with the override. An entry can also specify `.maxnreg` directly.
+
+Three blocks require 768 threads, giving $65{,}536/768\approx85.33$ registers each. The allocation step is eight per thread, so use **`.maxnreg 80`**. Three allocations of 20,480 registers fit (37.5% occupancy). At 88 only two fit (25%). Other resources can still limit residency. Check with `p4_maxnreg_for_3_ctas_per_sm`.
 :::
 ::::
 
 :::: practicelabel
-Hand calc 3 · Decoding 128-bit SM103 SASS `word1[63:41]` scoreboards
+Worked example 3 · Reading a scoreboard dependency
 
-Decode `stall`, `!yield`, `wrtdb`, `readb`, and `watdb` from `word1 = 0x000e6e0000002100` (`0x0010 S2R R0, SR_TID.X`) and `word1 = 0x002fda0003f26070` (`0x0050 ISETP`), and name the hardware scoreboard linking them.
+Decode `word1 = 0x000e6e0000002100` for the `S2R` at `0x0010` and `0x002fda0003f26070` for the `ISETP` at `0x0050`. Which scoreboard slot connects them?
 
 ::: solution
-Extracting bits $[63:41]$ (`word1 >> 41`):
+The chapter’s SM103 decoder reads `word1[61:41]` with `(word1 >> 41) & 0x1fffff`. In the two barrier fields, 7 means no slot.
 
-- **`0x0010 S2R`:** $\texttt{stall} = 7$, $\texttt{!yield} = 1$, $\texttt{wrtdb} = 1$ (**`SB1`**), $\texttt{readb} = 7$ (none), $\texttt{watdb} = \texttt{0x00}$.
+| Instruction | `stall` | `!yield` | `wrtdb` | `readb` | `watdb` |
+|:--|--:|--:|--:|--:|--:|
+| `S2R` | 7 | 1 | 1 | 7 | `0x00` |
+| `ISETP` | 13 | 0 | 7 | 7 | `0x02` |
 
-- **`0x0050 ISETP`:** $\texttt{stall} = 13$, $\texttt{!yield} = 0$ (`YIELD`), $\texttt{wrtdb} = 7$ (none), $\texttt{readb} = 7$ (none), $\texttt{watdb} = \texttt{0x02}$ (bit 1 set $\Rightarrow$ waits on **`SB1`**).
-
-Producer `0x0010` writes scoreboard `SB1` and consumer `0x0050` stalls on `SB1` (`short_scoreboard` in `ncu`).
-Verified in `exercises/solutions/ex17_gpu_compiler_internals.py` (`parse_and_lint_sass_scoreboards`).
+`S2R` writes `R0` and assigns **SB1**. Bit 1 of the consumer’s wait mask tells `ISETP` to wait if the write is still pending. If it has already finished, the dependency costs no extra cycles. Use `parse_and_lint_sass_scoreboards` to check the fields.
 :::
 ::::
 
 ## Self-assessment rubric {#self-assessment-rubric .unnumbered}
 
-After each set, pick the cell in each row that is closest to your level.
-If the five rows add up to 5–9 points, or if any row has 1 point, read the chapter again and repeat the hand calculations.
+After a set, score each row from 1 to 4. Use a result you can show, such as a test case or a trace, to choose the column.
 
 ::: {.tablewrap widths="19,19,19,19,19"}
-| **Area** | **1 · Starting** | **2 · Understanding** | **3 · Fluent** | **4 · Expert** |
+| Area | 1 · Starting | 2 · Understanding | 3 · Fluent | 4 · Independent |
 |:---|:---|:---|:---|:---|
-| Hand-calculation accuracy | You often get units or formulas wrong and never check the answer. | The formula is right, but units or rounding go wrong. | Most answers are right, and you check them with code. | You see a slip from the order of magnitude of the result alone. |
-| Model to hardware | You know the formulas but cannot say which resource limit applies. | You name the bottleneck, but without supporting numbers. | You link the bottleneck and the fix with numbers. | You state your assumptions and predict when the model breaks. |
-| Coding labs (tests pass) | Fewer than half of the tests pass. | Most tests pass, but edge cases fail. | All tests pass, and you can explain the difference to the buggy version. | You add your own brute-force and property-based checks. |
-| Debugging | You describe the symptom but not the cause. | You find the line that causes the bug. | You give the cause, the way to reproduce it, and the fix. | You predict where the same kind of bug can appear and add a check against it. |
-| Communication | You list result numbers only. | You include some tables or figures. | You separate assumptions, measurement setup, and limits. | Another person can reproduce your result with one command. |
+| Calculation | Formula or units missing | Correct formula, unit or rounding error | Result checked in code | Independent estimate catches mistakes |
+| Hardware | Limit unknown | Suspected bottleneck | Numbers support the diagnosis | Predicts when the limit will change |
+| Labs | Fewer than half the tests pass | Edge cases fail | All tests pass and you can explain the fix | New tests cover boundaries and invariants |
+| Debugging | Symptom recorded | Faulty line located | Reproduction and fix | Regression test catches related failures |
+| Reporting | Numbers only | Labeled table or figure | Setup, assumptions and limits clear | A reader can reproduce the result with one command |
 :::
 
 ::: callout
 Reading your score
 
-The five scores add up to a total. 5–9 points: review the chapter and repeat the hand calculations. 10–15 points: you are ready for a capstone. 16–20 points: you can stretch a project to a topic of your own.
+With 5–9 points, revisit the chapter and repeat the calculations. For any row scored 1, redo an example that exercises that skill. With 10–15 points, try a capstone. With 16–20, adapt the project to a workload you care about.
 :::
 
 ## Three capstone projects {#three-capstone-projects .unnumbered}
 
-Pick one project.
-Capstone 1 takes about 5 weeks, and Capstones 2 and 3 take about 3 to 4 weeks.
+Choose one project. Allow about five weeks for the first or three to four weeks for either of the others.
 
-Every project follows one rule: **keep measured values apart from assumed values**.
-Mark every unmeasured value as an assumption, and record the GPU, driver, CUDA version, and reproduction command for every measured number.
-Without a GPU, finish the design, sizing, and CPU oracle, and mark the GPU part as “not done”.
+Label estimates and measurements separately. For measurements, record the GPU, driver, CUDA version and command. Without a GPU, submit the design, calculations and CPU reference. Mark the GPU experiments as unrun.
 
-### Capstone 1 · A B300 (SM103) GEMM kernel with CuTe (swizzled SMEM and a TMA pipeline) {#capstone-1-a-b300-sm103-gemm-kernel-with-cute-swizzled-smem-and-a-tma-pipeline .unnumbered}
+### Capstone 1 · A BF16 GEMM on B300 {#capstone-1-a-b300-sm103-gemm-kernel-with-cute-swizzled-smem-and-a-tma-pipeline .unnumbered}
 
-**Goal.** Build a BF16 GEMM kernel from CuTe and CUTLASS parts on a B300 (sm_103a, with TMA, mbarrier, and tcgen05 with TMEM).
-The kernel must reach at least 80% of the cuBLAS throughput on the same GPU. The project joins three earlier ideas in one kernel: the **tile and SMEM sizing of ex04**, the **layout and swizzle of ex05 and ex06**, and the **mbarrier pipeline of ex07**.
+Build a CuTe Python kernel for `sm_103a` using TMA, `mbarrier` and `tcgen05`. Target 80% of cuBLAS throughput on the same B300 at $8192^3$.
 
-**Chapters to use:** CH07 (tile and register design) · CH02 (TiledMMA and TiledCopy layouts) · CH06 (choice of swizzle) · CH08 (TMA and the mbarrier pipeline) · CH09 (tcgen05 and TMEM on the B300) · CH05 (checks with ncu)
+Start with [GEMM tiling](#ch04), [thread layouts](#ch05) and [swizzles](#ch06). Use the [pipeline](#ch07) and [TMEM](#ch08) chapters to decide when each input and accumulator buffer can be reused.
 
 #### Milestones {#milestones .unnumbered}
 
-1.  M1 (1 week) Design document: BM, BN, BK, the number of stages, the SMEM footprint (by hand, as in ex04), the register budget, the expected arithmetic intensity, and the position on the roofline.
-
-2.  M2 (1 week) CPU oracle: use the ex05 and ex06 modules to choose the SMEM layout and swizzle of the A and B tiles.
-    Write a script that proves every ldmatrix phase is 1-way.
-
-3.  M3 (2 weeks) Working kernel: a TMA load (with a TensorMap), then the mbarrier full/empty pipeline, then tcgen05 with TMEM on a B300, then the epilogue (`fence.proxy.async`, then a TMA store).
-    Compare with PyTorch `A @ B` on small sizes.
-
-4.  M4 (1 week) Tune and profile: sweep the number of stages, try warp specialization, and optionally cluster multicast.
-    Record bank conflicts, TMA waits, and tensor pipe use with ncu.
+1. **Design, one week.** Choose $B_M,B_N,B_K$ and pipeline depth. Estimate shared memory, registers, arithmetic intensity, last-wave utilization and the roofline bound.
+2. **CPU reference, one week.** Use ex05 and ex06 to map A and B into shared memory. Enumerate bank accesses for each phase of your chosen copy instructions. If you use `ldmatrix`, verify that each phase is conflict-free.
+3. **Kernel, two weeks.** Load through TMA, track full and empty slots, accumulate into TMEM and write the epilogue. Publish shared stores before TMA reads them. Compare small cases with PyTorch `A @ B`.
+4. **Tuning, one week.** Sweep stage counts and try warp specialization. Optionally test cluster multicast. Profile bank conflicts, TMA waits and Tensor Core utilization.
 
 #### What to hand in {#what-to-hand-in .unnumbered}
 
-- The CuTe Python kernel source (`.py` using `@cute.jit` / `@cute.kernel`) and one command to run and verify it
-
-- design.md: the hand-calculation table (SMEM, intensity, wave quantization, which is the partly filled last wave when the block count is not a multiple of the SM count) and the reason for each choice
-
-- An accuracy report: the maximum absolute and relative error over a sweep of M, N, K and data types
-
-- A performance table: TFLOP/s against size, the percentage of cuBLAS, and the key ncu metrics as a screenshot or a CSV
-
-- A retrospective: the three main bottlenecks you found and the ncu evidence for each
+- The `@cute.jit` and `@cute.kernel` source and one command to run and verify it.
+- `design.md` with your estimates, tile choices and reasons.
+- Maximum absolute and relative errors over the shape and dtype sweep.
+- Throughput by shape in TFLOP/s and as a percentage of cuBLAS, plus a profiler screenshot or CSV.
+- The three main bottlenecks you found and the evidence for each.
 
 #### Pass criteria {#pass-criteria .unnumbered}
 
-- At least 80% of the cuBLAS throughput (TFLOP/s) on the same GPU, for a BF16 GEMM with M = N = K = 8,192.
-  For reference, chapter 7 measured cuBLAS at 1,524.1 TFLOP/s for M = N = K = 4,096 on a B300.
-  If you miss the target, explain the largest gap with ncu evidence.
+- Compare against cuBLAS at the same shape, precision and accumulation mode. If you miss 80% at $8192^3$, use [profiler evidence](#ch11) to explain the largest gap.
+- Aim for near-zero excessive shared wavefronts after swizzling. On the Nsight Compute Source page inspect *L1 Wavefronts Shared Excessive*. Check available counter names with `ncu --query-metrics`.
+- Use a fixed seed and test eight shapes, including partial tiles. Reject any NaN or infinity. For BF16 inputs with FP32 accumulation, require $|C-C_{\mathrm{ref}}|\le10^{-3}+10^{-2}|C_{\mathrm{ref}}|$ elementwise. The absolute term covers values near zero.
 
-- Shared memory bank conflicts near zero after the swizzle.
-  Check the sum of *L1 Wavefronts Shared Excessive* on the ncu Source page (see ch06).
-  The raw metric names (for example `l1tex__data_bank_conflicts_*`) change between ncu versions, so list them first with `ncu --query-metrics`.
+### Capstone 2 · Fused attention and a profiling report {#capstone-2-a-flashattention-style-fused-attention-kernel-and-a-profiling-report .unnumbered}
 
-- **Numerical accuracy:** with BF16 inputs and FP32 accumulation, \|C − C_ref\| ≤ atol + rtol × \|C_ref\| must hold (rtol = 1e-2, atol = 1e-3, the same rule as `np.allclose`).
-  When the output is near zero, the relative error divides by a tiny number, so keep the absolute tolerance atol as well.
-
-- **Defect and reproducibility check:** a single NaN or Inf in the result is an immediate failure.
-  Fix the seed of the random inputs and record it.
-  Pass 8 matrix sizes, including sizes that are not a multiple of the tile size.
-
-### Capstone 2 · A FlashAttention-style fused attention kernel and a profiling report {#capstone-2-a-flashattention-style-fused-attention-kernel-and-a-profiling-report .unnumbered}
-
-**Goal.** Write a fused attention forward kernel (backward is optional) in Triton or CuTe DSL. Then write a profiling report that compares the speed you predicted with the speed you measured.
-Use the **online softmax formula of ex09** and the **HBM traffic model of ex10** for the prediction.
-
-**Chapters to use:** CH11 (online softmax, tiling, causal masks) · CH10 (Triton fusion) · CH05 (ncu, nsys, determinism) · CH08 (TMA and pipelines, advanced) · CH01 (roofline)
+Write an attention forward kernel in Triton or CuTe DSL. Predict its running time using [online softmax](#ch09:online-softmax), the [traffic model](#ch10) and the [roofline](#ch01:roofline). Then [profile it](#ch11:tools) and explain the gap.
 
 #### Milestones {#milestones-1 .unnumbered}
 
-1.  M1 (3 days) NumPy reference: extend the `streaming_attention` function of ex09 into a reference that supports GQA (grouped-query attention), causal masks, and masks for variable lengths.
-    Add tests.
-
-2.  M2 (1 week) Triton forward kernel: tune BLOCK_M and BLOCK_N, skip tiles under the causal mask (ex09 problem 5), and store the logsumexp.
-
-3.  M3 (1 week) Performance model: compute the theoretical lower bound of the time from the HBM bytes (Q, K, V, O, L) and the FLOP. Make a table of the gap to the measured time.
-
-4.  M4 (1 week) Profiling report: check tensor pipe use, stall reasons, and register spills with ncu.
-    Repeat the optimization at least twice and compare the numbers before and after.
-
-5.  M5 (optional) Backward kernel: rebuild P from the logsumexp (ex09 problem 7) and check dQ, dK, and dV.
+1. **Reference, three days.** Extend `streaming_attention` from ex09 to grouped-query attention, causal masking and variable lengths. Test each case.
+2. **Forward pass, one week.** Tune the query and key tile sizes. Skip fully masked tiles, mask the diagonal and save the row logsumexp.
+3. **Model, one week.** Count FLOPs and HBM transfers for Q, K, V, O and the logsumexp. Compare the larger of the compute and transfer time bounds with measured time.
+4. **Profiling, one week.** Check tensor utilization, stalls and spills. Make at least two changes, timing each separately.
+5. **Optional backward pass.** Reconstruct probabilities from the logsumexp and check the gradients of Q, K and V.
 
 #### What to hand in {#what-to-hand-in-1 .unnumbered}
 
-- The attention kernel source and unit tests (maximum absolute error against the naive version)
-
-- profile_report.md: the roofline position, the stall analysis (in the table form of the ex11 triage), and the before-and-after table
-
-- A determinism check: run the same input 100 times and test whether every bit is equal.
-  If not, give the cause and a remedy.
-
-- The command to reproduce: the environment (GPU, Triton, PyTorch versions) and a one-line run script
+- Kernel source and unit tests reporting maximum absolute error against dense attention.
+- `profile_report.md` with the roofline estimate, stall analysis and before-and-after timings.
+- A bitwise comparison of 100 runs on identical inputs. Explain any variation and propose a remedy.
+- GPU and software versions and a one-line reproduction command.
 
 #### Pass criteria {#pass-criteria-1 .unnumbered}
 
-- At least 60% of the throughput (TFLOP/s) of PyTorch SDPA (scaled dot-product attention, flash backend) for sequence lengths of 4,096–16,384 tokens, head dimension d = 128, and BF16.
-  If you miss it, include a cause analysis.
+- Target at least 60% of PyTorch SDPA’s flash backend throughput for BF16, head dimension 128 and sequence lengths from 4,096 to 16,384. Explain any shortfall.
+- Bound maximum absolute error by `1e-2` for BF16 output and `1e-5` for an FP32 implementation against the FP32 reference. For a square $t\times t$ causal tile grid, verify that only $t(t+1)/2$ tiles need computation. For rectangular tiles, use [ex09](#problem-5-medium-tiles-that-a-causal-mask-skips).
+- Measure peak extra activation memory as sequence length grows. With other dimensions fixed, it should grow linearly. Check that the kernel never materializes the full probability matrix.
 
-- A maximum absolute error against the naive version of at most 1e-2 (BF16) and 1e-5 (against an FP32 reference).
-  With a causal mask, the number of compute tiles must be about t(t+1)/2.
+### Capstone 3 · Multi-GPU training and serving {#capstone-3-a-multi-gpu-training-and-serving-study-overlap-of-traffic-and-compute .unnumbered}
 
-- Memory: measure that the extra activation memory grows as O(n) with the sequence length, so the P matrix is never stored.
+Use [the parallelism model](#ch12) to size a cluster for a 70B model. Then study communication overlap on two to eight GPUs. A CPU Gloo experiment and simulation can stand in for the GPU study if you label the results accordingly.
 
-### Capstone 3 · A multi-GPU training and serving study (overlap of traffic and compute) {#capstone-3-a-multi-gpu-training-and-serving-study-overlap-of-traffic-and-compute .unnumbered}
-
-**Goal.** Write a parallelism design that fits a 70B-class model on any GPU cluster.
-Build the design with the **sizing model of ex12**.
-Then measure and analyze the overlap of communication and compute in a setup you can reach (2 to 8 GPUs, or a simulation).
-Without hardware, do a model-based study with a small CPU experiment on gloo, and say so in the report.
-
-**Chapters to use:** CH14 (TP, PP, FSDP, CP, EP, and overlap) · CH01 (bandwidth and roofline) · CH05 (nsys timelines, determinism) · CH10 (fusion and CUDA graphs)
+Use [timelines](#ch11:tools) to see which transfers delay a step. Revisit [fusion and graphs](#ch10) when estimating decode latency.
 
 #### Milestones {#milestones-2 .unnumbered}
 
-1.  M1 (3 days) A table of memory and traffic: the memory per GPU for each ZeRO stage, the TP all-reduce bytes per layer, the PP bubble, and the EP all-to-all bytes.
-    Put the assumptions (bandwidth and efficiency) at the top of the table.
-
-2.  M2 (1 week) A configuration explorer: extend the `feasible_configs` function of ex12.
-    It must filter the (tp, pp, dp, cp, ep) candidates by the memory limit and rank them with a step-time model.
-
-3.  M3 (1 week) An overlap experiment: change the gradient bucket size of PyTorch DDP or FSDP and measure how much communication hides behind the backward pass (nsys timeline or CUDA events).
-    Without a GPU, use gloo and a simulation.
-
-4.  M4 (1 week) An inference study: show with the roofline that decode is memory-bound.
-    Then describe the throughput and latency trade-off between TP serving and replicated serving.
+1. **Budget, three days.** State link rates and efficiencies. Tabulate per-GPU memory at each ZeRO stage, TP all-reduce bytes per layer, the pipeline bubble and expert all-to-all bytes.
+2. **Search, one week.** Extend `feasible_configs` from ex12 to include context and expert parallelism. Explain which groups share ranks. Filter candidates by memory and rank the survivors by predicted step time.
+3. **Overlap, one week.** Vary DDP bucket size or FSDP wrapping granularity. Use Nsight Systems or CUDA events to measure communication exposed after backward. For the CPU study, time Gloo collectives and simulate the schedule.
+4. **Inference, one week.** Locate decode on the [roofline](#ch01:roofline) at several batch sizes. Compare throughput and latency for tensor-parallel and replicated serving where both fit.
 
 #### What to hand in {#what-to-hand-in-2 .unnumbered}
 
-- system_study.md: a table of configuration candidates, and the numbers behind the chosen and the rejected options
-
-- The estimator code and unit tests (at least 3 hand calculations as assertions)
-
-- The overlap measurement log or timeline capture, and an analysis of the exposed communication time
-
-- A section on limits: where the model can be wrong (topology, NCCL algorithm, latency $\alpha$)
+- `system_study.md` with the candidate table and reasons for accepting or rejecting each configuration.
+- Estimator source and tests against at least three hand calculations.
+- A timeline or log showing how you computed exposed communication time.
+- The effects omitted from the model, including topology, collective algorithm and per-step latency.
 
 #### Pass criteria {#pass-criteria-2 .unnumbered}
 
-- Split the difference between the model and the measured step time into its parts and explain each part.
-  Aim for an error within 30%, and give the cause when you miss it.
-
-- Check whether overlap cuts the exposed communication time by at least 30% compared with the serial run, and state the measuring environment.
-  If it does not, analyze why.
-
-- Give a source for every external specification number (NVLink and IB bandwidth and so on).
-  Write each effective rate as nominal bandwidth × efficiency.
-
-- Hand in one reproduction command that includes the environment variables.
+- Break down the difference between predicted and measured step time. Aim for an error within 30%. Explain larger misses.
+- Compare exposed communication time with a serial run. Did overlap reduce it by at least 30%? If it fell short, locate the delay on the timeline.
+- Cite each external specification. For assumed effective rates, give both nominal bandwidth and efficiency.
+- Supply one reproduction command with the required environment variables.
 
 ::: callout
-Which one to pick
+Choosing a project
 
-Pick capstone 1 if kernel-level speed attracts you.
-Pick capstone 2 for algorithms and profiling.
-Pick capstone 3 for system design and cost estimates.
-Capstones 1 and 2 both use the pipeline ideas of chapter 8, so doing both gives a large gain.
+Choose GEMM to work on memory layout and pipelines, attention to connect an algorithm to its profile, or the cluster study to weigh memory cost against communication time.
 :::
