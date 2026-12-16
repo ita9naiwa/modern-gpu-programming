@@ -37,7 +37,7 @@ Ch01 · Part I · Foundations & CuTe Layouts
 
 - **Little’s law** gives the average bytes in flight as bandwidth × latency. At 8 TB/s and 500 ns that is 4,000,000 B (3.81 MiB) across the GPU.
 
-- **Occupancy.** Compute how many blocks fit within each SM’s thread, register and shared memory budgets. Take the smallest count, capped at 32 blocks per SM.
+- **Occupancy.** Take the smallest block count allowed by threads, registers and shared memory, capped at 32 blocks per SM. Multiply by warps per block and divide by 64 to get the theoretical occupancy for these limits.
 
 - **Allocation.** Round register use up to a multiple of 256 per warp. Allow 1 KiB of reserved shared memory per block, leaving 227 KiB with opt-in.
 
@@ -49,7 +49,7 @@ Ch02 · Part I · Foundations & CuTe Layouts
 
 - **Offset.** Pair the shape and stride modes, then evaluate `dot(coord, stride)`.
 
-- **Scalar index.** CuTe decodes it in colexicographic order, with the leftmost mode changing fastest. The strides then determine the storage order.
+- **Scalar index.** CuTe converts it to coordinates with the leftmost mode changing fastest (colexicographic order). The strides then determine the storage order.
 
 - **Size.** `size(L)` counts logical positions. For a nonnegative, zero-based layout, `cosize(L)` is one plus the largest offset. Gaps count toward that span.
 
@@ -69,7 +69,7 @@ Ch03 · Part I · Foundations & CuTe Layouts
 
 - **Vector copies.** Four adjacent FP32 values per thread can fit one `LDG.E.128` if the address is 16-byte aligned. Verify the caller's alignment before setting `assumed_align=16`. Check the [generated load](#ch17:three-stacks).
 
-- **Warp reduction.** For a full warp, butterfly shuffles at distances 16, 8, 4, 2 and 1 put the sum in every lane.
+- **Warp reduction.** In a full warp, use butterfly shuffles at distances 16, 8, 4, 2 and 1. Add the received value at each step and every lane ends up with the sum.
 
 - **Block reduction.** Store one partial per warp in shared memory and synchronize the CTA. Warp 0 loads the partials, fills unused lanes with zero and repeats the shuffle reduction.
 
@@ -117,7 +117,7 @@ Ch06 · Part III · Shared Memory & the GEMM Ladder
 
 - **Bank.** Compute `(byte_addr // 4) % 32`. Within one wavefront, reads of different words in the same bank conflict. Reads of the same word can broadcast.
 
-- **Swizzle.** For positive `S`, `make_swizzle(B, M, S)` XORs a field of `B` higher bits into the field starting at bit `M`. The lowest `M` bits stay unchanged.
+- **Swizzle.** For positive `S`, `make_swizzle(B, M, S)` XORs the `B` bits starting at bit `M + S` into the `B` bits starting at bit `M`. The lowest `M` bits stay unchanged.
 
 - **128-byte rows.** In 16-bit element units, `make_swizzle(3, 3, 3)` permutes eight 16-byte chunks per row. The first chunks of eight successive rows now occupy disjoint bank groups.
 
@@ -157,7 +157,7 @@ Ch08 · Part IV · Asynchronous Pipelines & Blackwell tcgen05
 
 - **Warp specialization.** Producer warps issue copies and consumer warps issue MMA. If their register needs differ, budget both groups before using `setmaxnreg`.
 
-- **Ring buffer.** A producer waits for an empty stage and signals the full barrier with the expected byte count. Consumers wait for data and release the stage only after the last asynchronous read completes.
+- **Ring buffer.** The producer waits for an empty stage and sets the expected byte count on its full barrier. Consumers wait for the transfer to complete and release the stage only after the last asynchronous read finishes.
 
 ### Blackwell tcgen05, TMEM & CuTe DSL {#blackwell-tcgen05-tmem-cute-dsl}
 
@@ -173,7 +173,7 @@ Ch09 · Part IV · Asynchronous Pipelines & Blackwell tcgen05
 
 - **Block scaling.** MXFP8 uses one E8M0 scale per 32 values. NVFP4 uses one UE4M3 scale per 16 values and a tensor-wide FP32 scale.
 
-- **Allocation.** Request a power of two from 32 to 512 columns. Free the allocation after the final use and relinquish the allocation permit.
+- **Allocation.** For standard non-exclusive TMEM allocation, request a power of two from 32 to 512 columns. Relinquish the permit after the last request. Free the columns after the last use.
 
 ## Part V · Fusion, Triton & FlashAttention {#part-v-fusion-triton-flashattention}
 
@@ -207,7 +207,7 @@ Ch11 · Part V · Fusion, Triton & FlashAttention
 
 - **FA4.** Blackwell keeps accumulators in TMEM and can shift part of the exponential work onto FMA pipelines.
 
-- **Bottom-right causal mask.** Allow $j\le i+n_k-n_q$. Skip blocks wholly above the boundary. Mask individual entries where a block crosses it.
+- **Bottom-right causal mask.** Query row $i$ may attend to key column $j$ if $j\le i+n_k-n_q$. Skip a block if all its columns are too far right for every row. Mask individual entries in blocks that cross the boundary.
 
 ## Part VI · Python-Native GPU Compilers & DSLs {#part-vi-python-native-gpu-compilers-dsls}
 
@@ -267,13 +267,13 @@ Ch14 · Part VII · Multi-GPU Serving & MoE
 Ch15 · Part VII · Multi-GPU Serving & MoE
 :::
 
-- **Routing.** For $T$ tokens, top-$K$ routing and $E$ experts, rounding each expert to a multiple of $b$ rows adds at most $E(b-1)$ rows. Reserve $TK+E(b-1)$ before graph capture.
+- **Routing.** Routing $T$ tokens to $K$ experts each gives $TK$ assignments. Rounding each of $E$ experts up to a multiple of $b$ rows adds at most $b-1$ rows per expert. Reserve $TK+E(b-1)$ rows before graph capture.
 
 - **NVFP4 storage.** Sixteen E2M1 values plus one UE4M3 scale take nine bytes. Count the tensor-wide FP32 scale and any layout padding separately.
 
 - **SM103.** Eight K=96 instructions cover a depth of 768. The [NVFP4 measurement](#ch08) reached 7,293.7 TFLOP/s on B300.
 
-- **Grouped GEMM.** For small expert batches, try $B^\mathsf{T} A^\mathsf{T}$ to put tokens on the N axis. Check the padded tile count before and after the swap.
+- **Grouped GEMM.** For small expert batches, try computing $(AB)^\mathsf{T}=B^\mathsf{T} A^\mathsf{T}$ to move tokens from the M axis to N. Compare the padded tile counts before and after the swap.
 
 - **SwiGLU.** Fusing activation and requantization into the FC1 epilogue can avoid storing and reloading the two projections. Include routing and packing when reporting layer time.
 
@@ -285,7 +285,7 @@ Ch15 · Part VII · Multi-GPU Serving & MoE
 Ch16 · Part VIII · Megakernels, Compilers & Capstones
 :::
 
-- **CLC.** Launch the logical grid. A successful cancellation gives the worker another cluster's work. Read its ID only on success. After failure, stop issuing queries. Fence shared memory before reusing the response buffer.
+- **CLC.** Launch the logical grid. On successful cancellation, read the canceled cluster’s ID and take over its work. On failure, stop issuing queries. Fence shared memory before reusing the response buffer.
 
 - **Stream-K.** CLC assigns whole tiles. Stream-K can split the K loop of a tail tile across workers at the cost of combining partial results.
 
@@ -293,7 +293,7 @@ Ch16 · Part VIII · Megakernels, Compilers & Capstones
 
 - **Register split.** In the 640-thread example, $128\times64+512\times104=61{,}440$ registers fit the CTA allocation. Check the initial allocation before redistributing registers.
 
-- **Batch crossover.** Measure the launch savings and the difference in per-token times. A crossover requires an advantage at small batches that reverses as the batch grows.
+- **Batch crossover.** If a kernel saves launch time but costs more per token, divide the time saved by the extra time per token to estimate the break-even batch size. Check that estimate with measured batches.
 
 ### GPU Compiler Internals & SASS Scoreboards {#gpu-compiler-internals-sass-scoreboards}
 
@@ -309,4 +309,4 @@ Ch17 · Part VIII · Megakernels, Compilers & Capstones
 
 - **Register limits.** Check the entry directives and the final register count. A fixed `.x128` load failed assembly at `.maxnreg 64`. Recompiling from Triton allowed four `.x32` loads.
 
-- **Scoreboards.** In `word1`, bits 46–48 assign a write barrier, 49–51 a read barrier and 52–57 a wait mask. A wait can cost zero cycles. Check the [producer and register](#ch17:sass-scoreboards) before attributing a stall.
+- **Scoreboards.** In `word1`, bits 46–48 assign a write barrier, 49–51 a read barrier and 52–57 a wait mask. If the producer finishes before the wait, the wait costs no stall cycles. Check the [producer and register](#ch17:sass-scoreboards) when tracing a stall.

@@ -1,7 +1,7 @@
 # References & Reading Order {#app:references}
 
 ::: chapterlead
-Use the [chapter list](#app:reading-order) to find a starting point for a topic. For a specific instruction, kernel or paper, search the sources below by name. The measurements in the chapters come from the accompanying `labs/` directory.
+Use the [chapter list](#app:reading-order) to find a starting point for a topic. To look up an instruction, kernel or paper, search this appendix by name. The `labs/` directory contains the code and logs for the book’s own measurements.
 :::
 
 ::: callout
@@ -128,7 +128,7 @@ Covers Blackwell's two-die design and FP4 support.
 ::: refentry
 [**NVIDIA ConnectX InfiniBand adapters**](https://www.nvidia.com/en-us/networking/infiniband-adapters/) (NVIDIA)
 
-Lists adapter rates. To convert a 400 Gb/s link to a byte rate, divide by eight before accounting for protocol overhead.
+A 400 Gb/s adapter can carry up to 50 GB/s before protocol overhead. Divide the listed bit rate by eight when comparing it with memory bandwidth.
 :::
 
 ::: refentry
@@ -230,7 +230,7 @@ Defines SIMT execution, the memory hierarchy and synchronization.
 ::: refentry
 [**CUDA Programming Guide: Pipelines**](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/pipelines.html) (NVIDIA)
 
-Follow a stage from producer acquisition through commitment, consumer wait and release.
+Follow a stage as the producer acquires and commits it, then watch the consumer wait for the data and release the stage.
 :::
 
 ::: refentry
@@ -314,7 +314,7 @@ Derives transformer FLOP per parameter and bytes per KV cache entry.
 ::: refentry
 [**Inside NVIDIA Blackwell Ultra**](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) (NVIDIA (Kyle Aubrey, Nick Stam))
 
-The full design has up to 160 SMs. The B300 in [Chapter 1](#ch01:b300-measured) exposed 148. Use the device count when sizing a persistent grid.
+The full design has up to 160 SMs. The B300 in [Chapter 1](#ch01:b300-measured) exposed 148. Use the SM count reported by your GPU when sizing a persistent grid.
 :::
 
 ::: refentry
@@ -606,7 +606,7 @@ Defines which accesses a proxy fence orders.
 ::: refentry
 [**PTX ISA: warp-level matrix load instruction ldmatrix**](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-ldmatrix) (NVIDIA)
 
-Maps shared-memory rows to the lanes and registers involved in `ldmatrix`.
+For each `ldmatrix` shape, check which lanes supply row addresses and which registers receive the values.
 :::
 
 ::: refentry
@@ -664,7 +664,7 @@ Introduces the objects used in [Chapter 2](#ch05) through a first CuTe program.
 ::: refentry
 [**CuTe docs: 01_layout**](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/01_layout.md) (NVIDIA)
 
-Defines how a layout maps a coordinate to an index, including colexicographic decoding of a scalar index.
+Shows how CuTe maps coordinates to offsets. When you pass a scalar index, CuTe decodes the first mode first (colexicographic order).
 :::
 
 ::: refentry
@@ -736,7 +736,7 @@ Follow the AST rewrite and tracing steps to see why `print` and `cute.printf` ru
 ::: refentry
 [**CuTe DSL Framework Integration (DLPack, PyTorch)**](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/framework_integration.html) (NVIDIA)
 
-Recommends caching explicit DLPack conversions. The quoted 2–3 µs per call comes without a test configuration.
+Recommends caching explicit DLPack conversions. The guide quotes 2–3 µs per call without specifying the test setup.
 :::
 
 ::: refentry
@@ -802,7 +802,7 @@ The Blackwell fused attention implementation used in Chapter 12's K6 experiment.
 ::: refentry
 [**CUTLASS CuTe DSL sm103 block-scaled GEMM at commit fec108a**](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/python/CuTeDSL/cute/blackwell/kernel/blockscaled_gemm/sm103_dense_blockscaled_gemm_persistent.py) (NVIDIA)
 
-The SM103 block-scaled GEMM used in K5.
+The SM103 block-scaled GEMM used in Chapter 12’s K5 experiment.
 :::
 
 ::: refentry
@@ -820,7 +820,7 @@ Describes the `block_scale` syntax and the UE8M0 and UE4M3 scale formats.
 ::: refentry
 [**CUTLASS blackwell_functionality.md (raw)**](https://raw.githubusercontent.com/NVIDIA/cutlass/main/media/docs/cpp/blackwell_functionality.md) (NVIDIA CUTLASS)
 
-Lists the scale types and vector sizes of the MX and NVFP4 types.
+Lists the scale formats and number of values per scale for MX and NVFP4.
 :::
 
 ::: refentry
@@ -844,7 +844,7 @@ The Python implementation of CuTe DSL. Use the pinned examples above for complet
 ::: refentry
 [**CuTe DSL API: cute.runtime (from_dlpack, make_fake_compact_tensor, sym_int32/sym_int64)**](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_api/cute_runtime.html) (NVIDIA)
 
-Lists the signatures of `from_dlpack`, `make_fake_compact_tensor`, `sym_int32` and `sym_int64`.
+Check how to import a tensor through DLPack or describe a tensor with symbolic dimensions for compilation.
 :::
 
 ::: refentry
@@ -874,7 +874,7 @@ Maps a thread ID and a value index to a position in a tile.
 ::: refentry
 [**On CuTe layouts (work in progress)**](https://hyhieu.github.io/blog/on_cute_layouts) (Hyhieu Pham (blog author))
 
-A work in progress on the algebra behind the operations. Use the versioned CuTe reference for the exact definitions.
+An introduction to the algebra behind layout operations. Use the versioned CuTe reference for the exact definitions.
 :::
 :::::
 
@@ -1082,7 +1082,7 @@ Compare the `m64nNk16` variants as the output width changes.
 ::: refentry
 [**CUTLASS include/cute/arch/tmem_allocator_sm100.hpp at commit fec108a**](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/include/cute/arch/tmem_allocator_sm100.hpp) (NVIDIA)
 
-The allocator checks for a power-of-two request of at least 32 columns.
+This allocator checks that the requested column count is a power of two and at least 32.
 :::
 
 ::: refentry
@@ -1118,7 +1118,7 @@ The Blackwell pipeline implementation shows how the CTA pair coordinates across 
 ::: refentry
 [**CUTLASS include/cutlass/pipeline/sm90_pipeline.hpp at commit fec108a**](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/include/cutlass/pipeline/sm90_pipeline.hpp) (NVIDIA)
 
-In `PipelineTmaAsync`, trace one buffer through acquisition, commitment and release.
+Trace one slot in `PipelineTmaAsync` from the producer’s `empty` wait through TMA completion to the consumer’s release.
 :::
 
 ::: refentry
@@ -1178,7 +1178,7 @@ Reports how warp specialization and `setmaxnreg` affected an FA3 implementation 
 ::: refentry
 [**Microscaling Data Formats for Deep Learning (arXiv:2310.10537)**](https://arxiv.org/abs/2310.10537) (Rouhani et al. (OCP MX — Microsoft, AMD, Arm, Meta, Intel, NVIDIA, Qualcomm))
 
-Describes MX blocks of 32 values with a shared E8M0 scale. See the NVFP4 article above for the other side of the comparison.
+Each block of 32 MX values shares one E8M0 scale. Compare that with the 16 values per scale in the NVFP4 article above.
 :::
 
 ::: refentry
@@ -1236,7 +1236,7 @@ Follows `program_id` through offset calculation, tail masking and launch grid se
 ::: refentry
 [**Triton 02 Fused Softmax**](https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html) (Triton)
 
-Counts $5MN+2M$ element reads and $3MN+2M$ writes in the unfused example. A fused row that fits on chip needs $MN$ reads and $MN$ writes across the matrix.
+The unfused example reads $5MN+2M$ elements and writes $3MN+2M$. If each row fits on chip, the fused kernel reads and writes each of the $MN$ elements just once.
 :::
 
 ::: refentry
@@ -1272,7 +1272,7 @@ A minimal `@helion.kernel` with an `hl.tile` loop.
 ::: refentry
 [**tl.load**](https://triton-lang.org/main/python-api/generated/triton.language.load.html) (Triton)
 
-If a masked lane has no `other` value, its result is undefined. Choose the identity of the following reduction.
+A masked load without `other` leaves the result undefined. If the next operation is a reduction, supply its identity, such as zero for a sum or negative infinity for a floating-point maximum.
 :::
 
 ::: refentry
@@ -1344,7 +1344,7 @@ The compiler source for tracing the lowering passes in [Chapter 17](#ch17).
 ::: refentry
 [**Triton Matrix Multiplication tutorial**](https://triton-lang.org/main/getting-started/tutorials/03-matrix-multiplication.html) (Philippe Tillet / Triton)
 
-In the tutorial's example, grouping output tiles cuts the block loads for the first nine outputs from 90 to 54.
+In the tutorial’s example, grouping output tiles cuts the number of input blocks needed for the first nine output tiles from 90 to 54.
 :::
 
 ::: refentry
@@ -1486,7 +1486,7 @@ Check inference settings and CUDA Graph options against the version of vLLM you 
 ::: refentry
 [**Basic idea behind FlashAttention**](https://damek.github.io/random/basic-idea-behind-flash-attention/) (Damek Davis)
 
-Derives the FA1 update and explains the IO bound.
+Derives the update rule for the original FlashAttention algorithm and bounds the amount of data moved between HBM and on-chip memory.
 :::
 
 ::: refentry
@@ -1564,7 +1564,7 @@ Lists conditions for capturing and replaying NCCL operations.
 ::: refentry
 [**NCCL Group Calls**](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/groups.html) (NVIDIA)
 
-Explains how `ncclGroupStart` and `ncclGroupEnd` group operations. Ranks still need to agree on collective order.
+Shows how to group calls with `ncclGroupStart` and `ncclGroupEnd`. All ranks must still issue collectives in the same order.
 :::
 
 ::: refentry
@@ -1708,7 +1708,7 @@ Gives installation and calling conventions for the CuTe DSL implementation of `f
 ::: refentry
 [**FlashAttention-4: Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling (arXiv:2603.05451)**](https://arxiv.org/abs/2603.05451) (Zadouri et al. (Princeton / Together AI / Meta / NVIDIA / Colfax Research))
 
-Describes the Blackwell attention pipeline, including the use of TMEM and `tcgen05`. The paper results quoted here refer to version 1.
+Describes how Blackwell’s attention pipeline uses TMEM and `tcgen05`. The measurements cited in this book come from version 1 of the paper.
 :::
 
 ::: refentry
@@ -1756,7 +1756,7 @@ A video diffusion application of trainable block-sparse attention.
 ::: refentry
 [**sm103_grouped_blockscaled_gemm.py (CuTe Python DSL)**](https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/examples/python/CuTeDSL/cute/blackwell/kernel/blockscaled_grouped_gemm/sm103_grouped_blockscaled_gemm.py) (NVIDIA CUTLASS)
 
-Shows how the SM103 kernel assigns seven warps, advances K=768 tiles and updates tensor maps in shared memory.
+Shows how the SM103 kernel divides work among seven warps, advances along $K$ in steps of 768 and updates tensor maps in shared memory.
 :::
 
 ::: refentry
@@ -1778,7 +1778,7 @@ Inspect the NVFP4 grouped kernel, the Swap-AB path for small batches and the str
 ::: refentry
 [**CUTLASS C++: Blackwell Cluster Launch Control**](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/blackwell_cluster_launch_control.html) (NVIDIA)
 
-Uses `clusterlaunchcontrol.try_cancel` to claim work from an unstarted cluster.
+Shows how a running cluster uses `clusterlaunchcontrol.try_cancel` to claim work from a cluster that has yet to start.
 :::
 
 ::: refentry
@@ -1856,16 +1856,16 @@ Describes progressive lowering through multiple dialects.
 
 ## Reading by chapter {#app:reading-order}
 
-Each row links to an introduction, a worked example and more detailed material. The source count in the web edition filters the library to entries cited in that chapter.
+Follow the suggested links from left to right for each chapter. In the web edition, select the number in the **Cited** column to see all sources cited in that chapter.
 
 ::: callout
 Sources of the B300 numbers
 
-- **SM count.** The architecture article gives up to 160 SMs. Use the device's active count for a launch, 148 in the [B300 experiments](#ch01:b300-measured).
+- **SM count.** The architecture article gives a maximum of 160 SMs. Size your launch for the number of active SMs on your device. The [B300 experiments](#ch01:b300-measured) used 148.
 
 - **Compute.** The HGX table lists a sparse BF16 peak of 36 PFLOP/s for eight GPUs. Dense throughput per GPU is $36/(8\times2)=2.25$ PFLOP/s. For FP32, the Best Practices Guide gives 128 results per SM per clock.
 
-- **Residency.** In the compute capability 10.3 column, check 2,048 threads and 228 KiB of shared memory per SM. The default static limit is 48 KiB per block. Opting in allows up to 227 KiB.
+- **Residency.** The compute capability 10.3 column lists 2,048 threads and 228 KiB of shared memory per SM. Static shared memory is limited to 48 KiB per block. A block can use up to 227 KiB by opting in to a larger dynamic allocation.
 :::
 
 ::: {.tablewrap widths="0,27,0,50"}

@@ -184,9 +184,18 @@ def test_practice_ch02_float_sum_order():
 
 def test_practice_ch02_float_steps_above_2p19():
     x = np.full(2**24, 0.1, dtype=np.float32)
-    # Number of steps where the accumulator is at least 2^19 (ulp 0.0625 or more; each add over-adds by 0.125): 11,286,409 of 16,777,216 steps.
+    # Count the totals after each addition, including the first crossing of 2^19.
     assert p.steps_at_or_above_f32(x, 2.0**19) == 11_286_409
     assert 11_286_409 / 2**24 == pytest.approx(0.6727, abs=1e-4)
+
+
+def test_practice_ch02_short_step_at_2p20():
+    # The spacing doubles at the boundary, so this step lands exactly on 2^20.
+    x = np.float32(0.1)
+    before = np.float32(2**20 - 0.0625)
+    assert before + x == 2**20
+    assert (before + x) - before == 0.0625
+    assert 524_287.9375 + 11_286_408 * 0.125 + 0.0625 == 1_935_089.0
 
 
 def test_practice_ch02_float_not_associative():

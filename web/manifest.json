@@ -417,10 +417,20 @@
     "file": "web/visuals/c02-tile-address.js",
     "title": "How does a tile coordinate become one memory offset?"
   },
+  "c02-compose": {
+    "type": "visual",
+    "file": "web/visuals/c02-compose.js",
+    "title": "Where does every third element land?"
+  },
   "c02-tiler": {
     "type": "visual",
     "file": "web/visuals/c02-tiler.js",
     "title": "Which coordinates survive a strided tiler?"
+  },
+  "c02-transpose-read": {
+    "type": "visual",
+    "file": "web/visuals/c02-transpose-read.js",
+    "title": "Which bank serves each lane?"
   },
   "c03-pitch-drift": {
     "type": "visual",

@@ -2339,6 +2339,21 @@
       "svg": null
     }
   },
+  "c02-compose": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "The same four cells are marked in both grids. Logical indices 0, 3, 6 and 9 occupy slots 0, 3, 8 and 11 when each column has two padding slots.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-compose.js"
+    },
+    "web": "web/visuals/c02-compose.js",
+    "static": {
+      "pdf": "figures/c02-compose.pdf",
+      "png": "figures/c02-compose.png",
+      "svg": null
+    }
+  },
   "c02-tiler": {
     "chapter": "ch02",
     "kind": "visual",
@@ -2351,6 +2366,21 @@
     "static": {
       "pdf": "figures/c02-tiler.pdf",
       "png": "figures/c02-tiler.png",
+      "svg": null
+    }
+  },
+  "c02-transpose-read": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Lane 2 reads the same cell in both layouts. Padding moves it from offset 64 in bank 0 to offset 66 in bank 2.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-transpose-read.js"
+    },
+    "web": "web/visuals/c02-transpose-read.js",
+    "static": {
+      "pdf": "figures/c02-transpose-read.pdf",
+      "png": "figures/c02-transpose-read.png",
       "svg": null
     }
   },

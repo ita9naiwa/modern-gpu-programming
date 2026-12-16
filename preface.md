@@ -8,7 +8,9 @@ Pick one thread and write down the address it reads. Do the same for the other 3
 
 You’ll need some Python, PyTorch indexing and matrix multiplication. We write kernels in CuTe Python (`cutlass.cute`) and turn to PTX and SASS when we need to see which instructions the compiler chose.
 
-Before timing a kernel, estimate how long it should take. Keep the units beside the numbers. We use KiB, MiB and GiB for capacity and GB/s and TB/s for bandwidth. When you compare your timing with ours, check which rate the estimate uses. A vendor peak and a rate we measured on an NVIDIA B300 SXM6 (`sm_103a`) answer different questions.
+Before timing a kernel, estimate how long it should take. Keep the units beside the numbers. We use KiB, MiB and GiB for capacity and GB/s and TB/s for bandwidth.
+
+For an optimistic lower bound on time, use the vendor’s peak rate. For a sense of what you might see on our NVIDIA B300 SXM6 (`sm_103a`), use a rate we measured on similar work. We’ll show you how to repeat those measurements on your own GPU.
 
 ## Returning to the book {.unnumbered}
 
