@@ -9,7 +9,7 @@
    "If you use PyTorch and can follow a matrix multiply, you have enough background to start.",
    "If you already write kernels, bring a slow one. Chapter 5 shows how to time it and choose a profiler counter that can test your explanation."
   ],
-  "how_intro": "Start with the first lab in any chapter. Download the Python file, run it and predict what will change when you vary one input. Follow the links beside the experiment to work through the calculation. All 17 opening labs run on a CPU with Python 3.9 or later and no extra packages.",
+  "how_intro": "Start with the first lab in any chapter. Run it once, then predict what will change when you vary one input. Follow the links beside the experiment to work through the calculation. All 17 opening labs run on a CPU with Python 3.9 or later and no extra packages.",
   "tracks": [
    {
     "name": "Chapters 1–7 · Your first matrix multiply",

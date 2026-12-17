@@ -20,62 +20,68 @@ Unless a problem specifies otherwise, use the [B300 figures from Chapter 1](#ch0
 The arithmetic exercises use 75 TFLOP/s for FP32 and 2,250 TFLOP/s for dense BF16. The GPU has 148 SMs with 65,536 registers each and a maximum SM clock of 2.032 GHz. Treat 80% link efficiency, a 5 µs launch and profiler thresholds as assumptions unless the exercise supplies measurements.
 :::
 
-**Companion notebooks in Google Colab**
-
-[Foundations & GEMM (Ch01, 03, 04, 07)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/01_foundations_cuda_gemm.ipynb) · [CuTe Layouts & Swizzle (Ch02, 06)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/02_cute_layout_swizzle.ipynb) · [Async TMA & Blackwell tcgen05 (Ch08–09)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/03_hopper_blackwell_async.ipynb) · [Fusion, Triton & FlashAttention (Ch10–11)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/04_flash_attention_triton.ipynb) · [CuTe DSL & Python Compilers (Ch12–13)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/06_python_native_cute_dsl_cutile.ipynb) · [Profiling & Multi-GPU (Ch05, 14)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/05_profiling_distributed.ipynb)
-
 ## How to work through a set {#how-to-work-through-a-set .unnumbered}
 
-1. Open the set in `exercises/problems/`. Work out the answer before reading the solution. Keep the units in each step.
-2. Compare your result with the corresponding function in `exercises/solutions/`. The tests import that file. To test your own implementation, save a copy of the original and replace the function body, keeping its signature.
-3. When a set includes a `buggy_*` implementation, find the smallest input that exposes the error.
+Choose a chapter in [GPU Bible Labs](https://github.com/ita9naiwa/gpu-bible-labs). Each directory contains a short CPU experiment, problems, reference solutions and tests. The opening experiments need only Python 3.9 or later.
 
-The calculation tests run on a CPU. Install NumPy and pytest, then run the commands from the repository root.
+Try Chapter 2. Six threads copy 24 floats. When you change the stride from two to one, does thread 3 still start at the same slot? Predict its four reads before the second run.
 
-``` {.bash title="Core & full-book sets · ex01–ex17 · from the book root"}
-python -m pytest -q exercises/test_part1.py              # ex01–ex06
-python -m pytest -q exercises/test_part2.py              # ex07–ex12
-python -m pytest -q exercises/test_practice_ch1[3-7].py  # Chapters 13–17
-python -m pytest -q exercises                            # all sets and extra practice
+``` {.bash title="Run the Chapter 2 lab"}
+git clone https://github.com/ita9naiwa/gpu-bible-labs.git
+cd gpu-bible-labs
+python3 ch02/lab.py
+python3 ch02/lab.py --stride 1
 ```
 
-The two digits match the chapter number. For example, in Chapter 7 the lab is `labs/ch07_gemm_ladder_dsl_b300.py`. The `ex07` problems ask you to work out the tile sizes by hand. Run `python -m pytest -q exercises/test_part2.py -k ex07` to check those calculations and `python -m pytest -q exercises/test_practice_ch07.py` for the longer practice problems.
+The first read moves from slot 9 to slot 12. Use the [complement](#ch05:complement) to explain why. Then open the [Chapter 2 problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/problems.md) and work out a set of starting offsets by hand.
+
+To check your own implementation, replace the body of `complement` in your copy of the [solution file](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/solutions/ex02_cute_layout.py#L175). Keep its signature. With Python 3.10 or later on Linux or macOS, install the test packages once in `gpu-bible-labs`. The first test command checks just that function. The second runs the whole chapter.
+
+``` {.bash title="Check one problem, then the chapter"}
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 -m pytest -q ch02/test_core_ch02.py::test_ex02_complement
+python3 -m pytest -q ch02
+```
+
+The unedited solutions already pass the tests. For a `buggy_*` implementation, find the smallest input that exposes the error. Run the other examples and tests in this workbook from the same `gpu-bible-labs` directory.
 
 ## Map of the sets {#map-of-the-sets .unnumbered}
 
-- [ex01 · Roofline, arithmetic intensity, occupancy](#ex01-roofline-arithmetic-intensity-occupancy) (Chapter 1)
+- [ex01 · Roofline, arithmetic intensity, occupancy](#ex01-roofline-arithmetic-intensity-occupancy) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch01) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch01/problems.md)
 
-- [ex02 · CuTe layout algebra](#ex05-cute-layout-algebra) (Chapter 2)
+- [ex02 · CuTe layout algebra](#ex05-cute-layout-algebra) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch02) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/problems.md)
 
-- [ex03 · Coalescing, shuffle reduction, scan](#ex02-coalescing-shuffle-reduction-scan) (Chapter 3)
+- [ex03 · Coalescing, shuffle reduction, scan](#ex02-coalescing-shuffle-reduction-scan) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch03) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch03/problems.md)
 
-- [ex04 · PTX state spaces, reading SASS, proxy fence](#ex03-ptx-state-spaces-reading-sass-proxy-fence) (Chapter 4)
+- [ex04 · PTX state spaces, reading SASS, proxy fence](#ex03-ptx-state-spaces-reading-sass-proxy-fence) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch04) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch04/problems.md)
 
-- [ex05 · ncu metric triage and determinism audit](#ex11-ncu-metric-triage-and-a-determinism-audit) (Chapter 5)
+- [ex05 · ncu metric triage and determinism audit](#ex11-ncu-metric-triage-and-a-determinism-audit) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch05) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch05/problems.md)
 
-- [ex06 · SMEM bank conflicts, padding vs swizzle](#ex06-smem-bank-conflicts-padding-vs-swizzle) (Chapter 6)
+- [ex06 · SMEM bank conflicts, padding vs swizzle](#ex06-smem-bank-conflicts-padding-vs-swizzle) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch06) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch06/problems.md)
 
-- [ex07 · GEMM tiling: SMEM, registers, intensity](#ex04-gemm-tiling-smem-registers-ai) (Chapter 7)
+- [ex07 · GEMM tiling: SMEM, registers, intensity](#ex04-gemm-tiling-smem-registers-ai) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch07) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch07/problems.md)
 
-- [ex08 · mbarrier pipelines: stage, phase, deadlock](#ex07-mbarrier-pipelines-stage-phase-deadlock) (Chapter 8)
+- [ex08 · mbarrier pipelines: stage, phase, deadlock](#ex07-mbarrier-pipelines-stage-phase-deadlock) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch08) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch08/problems.md)
 
-- [ex09 · MXFP4 and NVFP4 quantization, TMEM size, WGMMA vs tcgen05](#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05) (Chapter 9)
+- [ex09 · MXFP4 and NVFP4 quantization, TMEM size, WGMMA vs tcgen05](#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch09) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch09/problems.md)
 
-- [ex10 · HBM traffic of kernel fusion](#ex10-hbm-traffic-of-kernel-fusion) (Chapter 10)
+- [ex10 · HBM traffic of kernel fusion](#ex10-hbm-traffic-of-kernel-fusion) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch10) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch10/problems.md)
 
-- [ex11 · Online softmax and FlashAttention](#ex09-online-softmax-and-flashattention) (Chapter 11)
+- [ex11 · Online softmax and FlashAttention](#ex09-online-softmax-and-flashattention) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch11) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch11/problems.md)
 
-- [ex12 · CuTe DSL in Python](#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget) (Chapter 12)
+- [ex12 · CuTe DSL in Python](#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch12) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch12/problems.md)
 
-- [ex13 · Python-native CUDA and cuTile](#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang) (Chapter 13)
+- [ex13 · Python-native CUDA and cuTile](#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch13) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch13/problems.md)
 
-- [ex14 · TP, PP, ZeRO memory budgets and communication overlap](#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap) (Chapter 14)
+- [ex14 · TP, PP, ZeRO memory budgets and communication overlap](#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch14) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch14/problems.md)
 
-- [ex15 · MoE routing, padding bounds, dual-level NVFP4, SM103 grouped GEMM](#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm) (Chapter 15)
+- [ex15 · MoE routing, padding bounds, dual-level NVFP4, SM103 grouped GEMM](#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch15) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch15/problems.md)
 
-- [ex16 · Blackwell CLC work stealing, Stream-K, L2 release-acquire, megakernels](#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire) (Chapter 16)
+- [ex16 · Blackwell CLC work stealing, Stream-K, L2 release-acquire, megakernels](#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch16) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch16/problems.md)
 
-- [ex17 · MLIR/TTGIR GF(2) layouts, NVPTX address spaces, ptxas spills, SASS scoreboards](#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards) (Chapter 17)
+- [ex17 · MLIR/TTGIR GF(2) layouts, NVPTX address spaces, ptxas spills, SASS scoreboards](#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch17) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch17/problems.md)
 
 ## Key problems and solutions, set by set {#key-problems-and-solutions-set-by-set .unnumbered}
 
@@ -84,7 +90,7 @@ The worked examples show how to check intermediate results. Stars mark difficult
 ## ex01 · Roofline · Arithmetic Intensity · Occupancy {#ex01-roofline-arithmetic-intensity-occupancy}
 
 ::: mininote
-[Chapter 1](#ch01) · `exercises/problems/ex01_roofline_occupancy.md` · `exercises/solutions/ex01_roofline_occupancy.py`
+[Chapter 1](#ch01) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch01) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch01/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch01/solutions/ex01_roofline_occupancy.py)
 :::
 
 :::: practicelabel
@@ -133,7 +139,7 @@ Coding lab · `roofline_table(kernels, peak_tflops, bw_tbs)`
 Start with a single row for SAXPY. Keep the work and byte counts per element so you can check both against the first example.
 
 ``` {.python}
-from exercises.solutions.ex01_roofline_occupancy import roofline_table
+from ch01.solutions.ex01_roofline_occupancy import roofline_table
 
 row, = roofline_table([("SAXPY", 2, 12)], 75, 8)
 print(row[2], round(row[3], 3))
@@ -142,14 +148,14 @@ print(row[2], round(row[3], 3))
 You should see `memory-bound 1.333`. Change 8 to 6.72. Which entries in the row should stay the same? Use the functions from Problems 1–3 to build the full table in Problem 8. For an extension, add shared-memory allocation rounding to `occupancy()` and find a case where it changes the answer.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex01
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch01/test_core_ch01.py
 ```
 
 ::: mininote
 Worked example · [Overlapping loads at 25% occupancy](#ch01:p03){.withpage}
 
-Tests: `exercises/test_part1.py` (`python -m pytest -q exercises/test_part1.py`).
+Tests: [`ch01/test_core_ch01.py`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch01/test_core_ch01.py) (`python3 -m pytest -q ch01/test_core_ch01.py`).
 
 Use the [hardware table](#app:cheatsheet) for peak rates. To estimate a measured ridge, use Chapter 1's 6,720.7 GB/s and 1,770.6 TFLOP/s. Keep rates in decimal units. One TB/s is $10^{12}$ B/s.
 
@@ -246,7 +252,7 @@ The function returns `[(name, ai, "memory-bound" or "compute-bound", attainable_
 
 Try `[("vec_add", 1, 12), ("gemm4096_fp16", 2*4096**3, 3*4096**2*2)]` with `peak_tflops=2250` and `bw_tbs=8`. This call uses the same compute ceiling for both rows. To model FP32 addition separately, use `peak_tflops=75` for that row.
 
-Combine the functions from Problems 1–3. Compare your result with `roofline_table` in `exercises/solutions/ex01_roofline_occupancy.py`.
+Combine the functions from Problems 1–3. Compare your result with `roofline_table` in [`ch01/solutions/ex01_roofline_occupancy.py`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch01/solutions/ex01_roofline_occupancy.py).
 
 ### Practice problems {#practice-problems .unnumbered}
 
@@ -263,7 +269,7 @@ The vector add uses an illustrative timing. For the last problem use the A100 li
 ## ex02 · CuTe layout algebra {#ex05-cute-layout-algebra}
 
 ::: mininote
-[Chapter 2](#ch05) · `exercises/problems/ex02_cute_layout.md` · `exercises/solutions/ex02_cute_layout.py`
+[Chapter 2](#ch05) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch02) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/solutions/ex02_cute_layout.py)
 :::
 
 :::: practicelabel
@@ -318,7 +324,7 @@ Coding lab · `composition(A, B)`, `complement(L, M)`, `logical_divide(L, T)`
 Implement the three operations in Python. For composition, index 11 is a weak test. Both $A(B(11))$ and $A(11)$ give 42. Try index 1, where B sends you to index 3 of A. Then check the entire domain.
 
 ``` {.python}
-from exercises.solutions.ex02_cute_layout import composition, layout_eval
+from ch02.solutions.ex02_cute_layout import composition, layout_eval
 
 A, B = ((6, 2), (8, 2)), ((4, 3), (3, 1))
 C = composition(A, B)
@@ -330,12 +336,12 @@ for i in range(12):
 If the check fails, the pair in the error gives the original index and the intermediate index. For the exact tilings below, check that the original layout paired with its complement covers each position once.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex02
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch02/test_core_ch02.py
 ```
 
 ::: mininote
-**Extra practice set:** problem file `exercises/problems/ex02_extra_practice.md`, worked solutions `exercises/solutions/ex02_extra_solutions.md`, and tests `python -m pytest -q exercises/test_practice_ch02_extra.py`.
+**Extra practice set:** problem file [`ch02/ex02_extra_practice.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/ex02_extra_practice.md), worked solutions [`ch02/solutions/ex02_extra_solutions.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/solutions/ex02_extra_solutions.md), and tests `python3 -m pytest -q ch02/test_practice_ch02_extra.py`.
 :::
 
 ::: mininote
@@ -612,12 +618,12 @@ A pitch of 64, 72 or 80 elements advances by 8, 9 or 10 groups respectively. Mod
 
 ### Chapter 2 extra practice solutions {#chapter-2-extra-practice-solutions .unnumbered}
 
-Each solution follows its problem above. Check the six results with `python -m pytest -q exercises/test_practice_ch02_extra.py`.
+Each solution follows its problem above. Check the six results with `python3 -m pytest -q ch02/test_practice_ch02_extra.py`.
 
 ## ex03 · Coalescing · Shuffle Reduction · Scan {#ex02-coalescing-shuffle-reduction-scan}
 
 ::: mininote
-[Chapter 3](#ch02) · `exercises/problems/ex03_coalescing_reduction.md` · `exercises/solutions/ex03_coalescing_reduction.py`
+[Chapter 3](#ch02) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch03) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch03/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch03/solutions/ex03_coalescing_reduction.py)
 :::
 
 ::::: practicelabel
@@ -684,8 +690,8 @@ Trace all 32 lanes after each shuffle. Keep the input to each step intact until 
 For a 256-thread reduction, save the eight warp sums in shared memory, synchronize the CTA and let warp 0 finish. Check `block_reduce(range(256)) == 32640`.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex03
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch03/test_core_ch03.py
 ```
 
 ::: mininote
@@ -776,7 +782,7 @@ Treat the profiler excerpts as examples. Derive the sector counts before reading
 ## ex04 · PTX State Spaces · Reading SASS · Proxy Fence {#ex03-ptx-state-spaces-reading-sass-proxy-fence}
 
 ::: mininote
-[Chapter 4](#ch03) · `exercises/problems/ex04_ptx_proxy.md` · `exercises/solutions/ex04_ptx_proxy.py`
+[Chapter 4](#ch03) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch04) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch04/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch04/solutions/ex04_ptx_proxy.py)
 :::
 
 :::: practicelabel
@@ -823,8 +829,8 @@ Coding lab · `find_races(seq), insert_missing_syncs(seq)`
 Label each access from the point of view of the shared buffer. A TMA store reads that buffer, so its token is `A_LD`. A TMA load writes it and gets `A_ST`. Find conflicting accesses, then insert the missing waits, fences and synchronizations in order. Check that `find_races(seq) == []` on the repaired sequence.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex04
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch04/test_core_ch04.py
 ```
 
 ::: mininote
@@ -926,7 +932,7 @@ Explain in two sentences why `REQUIRED[(A_ST, G_LD)] == {MBAR_TX}`. What makes t
 ## ex05 · ncu metric triage and a determinism audit {#ex11-ncu-metric-triage-and-a-determinism-audit}
 
 ::: mininote
-[Chapter 5](#ch11) · `exercises/problems/ex05_ncu_triage.md` · `exercises/solutions/ex05_ncu_triage.py`
+[Chapter 5](#ch11) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch05) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch05/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch05/solutions/ex05_ncu_triage.py)
 :::
 
 :::: practicelabel
@@ -978,8 +984,8 @@ Coding lab · `triage(t), occupancy_limiter(...), float_sum_distinct_results(...
 Classify each kernel and choose the next check. Then hold the FP32 inputs fixed and change only the order of addition. Count the distinct results. A second result demonstrates sensitivity to order. Getting just one result in thirty trials still leaves other orders untested.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex05
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch05/test_core_ch05.py
 ```
 
 ::: mininote
@@ -1070,7 +1076,7 @@ The launch costs in the timing problems are assumptions.
 ## ex06 · SMEM bank conflicts, padding vs swizzle {#ex06-smem-bank-conflicts-padding-vs-swizzle}
 
 ::: mininote
-[Chapter 6](#ch06) · `exercises/problems/ex06_swizzle_banks.md` · `exercises/solutions/ex06_swizzle_banks.py`
+[Chapter 6](#ch06) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch06) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch06/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch06/solutions/ex06_swizzle_banks.py)
 :::
 
 :::: practicelabel
@@ -1139,12 +1145,12 @@ Coding lab · `make_swizzle(B,M,S)` and ldmatrix phases
 Implement the `apply` rule from `include/cute/swizzle.hpp` in `swizzle_offset`. Keep the offset in FP16 elements through the XOR. For example, element 64 moves to element 72, so `bank_of` must receive byte address 144. For **64 FP16 elements per row**, verify degree 8 before swizzling and degree 1 with `make_swizzle(3,3,3)` for each chunk position.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex06
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch06/test_core_ch06.py
 ```
 
 ::: mininote
-**Extra practice set:** problem file `exercises/problems/ex06_extra_practice.md`, worked solutions `exercises/solutions/ex06_extra_solutions.md`, and tests `python -m pytest -q exercises/test_practice_ch06_extra.py`.
+**Extra practice set:** problem file [`ch06/ex06_extra_practice.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch06/ex06_extra_practice.md), worked solutions [`ch06/solutions/ex06_extra_solutions.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch06/solutions/ex06_extra_solutions.md), and tests `python3 -m pytest -q ch06/test_practice_ch06_extra.py`.
 :::
 
 ::: mininote
@@ -1208,7 +1214,7 @@ A kernel doubles its FP16 pitch from 64 to 128 elements but keeps `make_swizzle(
 
 ### Chapter 6 extra practice problems {#chapter-6-extra-practice-problems .unnumbered}
 
-The next four examples work through the addresses in detail. Check your results with `python -m pytest -q exercises/test_practice_ch06_extra.py`.
+The next four examples work through the addresses in detail. Check your results with `python3 -m pytest -q ch06/test_practice_ch06_extra.py`.
 
 In the 32-bank model, divide a byte address by four and discard the remainder. Take that word number modulo 32. Count repeated reads of the same word once.
 
@@ -1341,12 +1347,12 @@ The [worked example](#worked-example-one-swizzled-offset-by-hand) used `0x1A8`. 
 
 ### Chapter 6 extra practice solutions {#chapter-6-extra-practice-solutions .unnumbered}
 
-The solutions above trace each address. Compare your intermediate offsets with `exercises/solutions/ex06_extra_solutions.md`.
+The solutions above trace each address. Compare your intermediate offsets with [`ch06/solutions/ex06_extra_solutions.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch06/solutions/ex06_extra_solutions.md).
 
 ## ex07 · GEMM tiles, shared memory and registers {#ex04-gemm-tiling-smem-registers-ai}
 
 ::: mininote
-[Chapter 7](#ch04) · `exercises/problems/ex07_gemm_tiling.md` · `exercises/solutions/ex07_gemm_tiling.py`
+[Chapter 7](#ch04) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch07) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch07/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch07/solutions/ex07_gemm_tiling.py)
 :::
 
 :::: practicelabel
@@ -1403,7 +1409,7 @@ Start with a single dot product whose only nonzero term comes last. Change the t
 
 ``` {.python}
 import numpy as np
-from exercises.solutions.ex07_gemm_tiling import buggy_tiled_gemm
+from ch07.solutions.ex07_gemm_tiling import buggy_tiled_gemm
 
 A = np.array([[0., 0., 7.]])
 B = np.ones((3, 1))
@@ -1414,8 +1420,8 @@ for bk in (3, 2):
 Both calls should produce 7 if they visit all three terms. If one fails, mark the indices visited by each trip through the inner loop. Once that case works in your version, compare against `A @ B` with tails in all three dimensions.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex07
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch07/test_core_ch07.py
 ```
 
 ::: mininote
@@ -1498,7 +1504,7 @@ Implementation: `gemm_time_lower_bound_us`, which returns the ridge point as `ri
 ## ex08 · Pipeline stages and barrier phases {#ex07-mbarrier-pipelines-stage-phase-deadlock}
 
 ::: mininote
-[Chapter 8](#ch07) · `exercises/problems/ex08_mbarrier_pipeline.md` · `exercises/solutions/ex08_mbarrier_pipeline.py`
+[Chapter 8](#ch07) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch08) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch08/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch08/solutions/ex08_mbarrier_pipeline.py)
 :::
 
 :::: practicelabel
@@ -1553,8 +1559,8 @@ Coding lab · mbarrier rules and a producer-consumer ring
 Track pending arrivals, outstanding bytes and parity for each barrier. Compare the default ring with a wrong producer parity, too few consumer arrivals and a wrong consumer parity. With four slots, run `simulate_pipeline(4, 4)` and then `simulate_pipeline(5, 4)` before trying the longer trace. Only the fifth tile needs a slot that has already been used.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex08
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch08/test_core_ch08.py
 ```
 
 ::: mininote
@@ -1620,7 +1626,7 @@ For six tiles, calculate the end time with two stages and with eight. For 100 ti
 ## ex09 · Block scales, rounding and TMEM {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
 
 ::: mininote
-[Chapter 9](#ch08) · `exercises/problems/ex09_nvfp4_tmem.md` · `exercises/solutions/ex09_nvfp4_tmem.py`
+[Chapter 9](#ch08) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch09) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch09/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch09/solutions/ex09_nvfp4_tmem.py)
 :::
 
 :::: practicelabel
@@ -1680,8 +1686,8 @@ Implement nearest-even rounding and block quantization for groups of 16. Fix the
 Repeat with a maximum magnitude of 2,688. The scale already equals 448, so doubling the inputs leaves the decoded maximum at 2,688.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex09
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch09/test_core_ch09.py
 ```
 
 ::: mininote
@@ -1743,7 +1749,7 @@ For each nonzero block choose $6\times2^{-6}\le\mathrm{amax}\le1{,}344$. Verify 
 ## ex10 · How much traffic does fusion save? {#ex10-hbm-traffic-of-kernel-fusion}
 
 ::: mininote
-[Chapter 10](#ch10) · `exercises/problems/ex10_fusion_traffic.md` · `exercises/solutions/ex10_fusion_traffic.py`
+[Chapter 10](#ch10) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch10) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch10/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch10/solutions/ex10_fusion_traffic.py)
 :::
 
 :::: practicelabel
@@ -1799,8 +1805,8 @@ Coding lab · Instrumenting RMSNorm
 Compare both arrays returned by `rmsnorm_residual_eager` and `rmsnorm_residual_fused`, including the residual sum `h`. Then compare the byte counts. The `Hbm` counter charges each array’s `nbytes`. A length-$D$ weight vector loaded once costs $D$ elements even if NumPy broadcasts it across every row. Materializing the broadcast before the load changes that count.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex10
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch10/test_core_ch10.py
 ```
 
 ::: mininote
@@ -1870,7 +1876,7 @@ Use the stated launch overhead and efficiency for these estimates. The profiler 
 ## ex11 · Online softmax and FlashAttention {#ex09-online-softmax-and-flashattention}
 
 ::: mininote
-[Chapter 11](#ch09) · `exercises/problems/ex11_online_softmax.md` · `exercises/solutions/ex11_online_softmax.py`
+[Chapter 11](#ch09) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch11) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch11/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch11/solutions/ex11_online_softmax.py)
 :::
 
 :::: practicelabel
@@ -1922,7 +1928,7 @@ You can reproduce the second example with a single query. With head dimension on
 
 ``` {.python}
 import numpy as np
-from exercises.solutions.ex11_online_softmax import streaming_attention
+from ch11.solutions.ex11_online_softmax import streaming_attention
 
 Q = np.array([[1.]])
 K = np.array([[0.], [2.], [4.], [4.]])
@@ -1934,8 +1940,8 @@ for block in (4, 2, 3):
 All three should give about 3.3845. A block of four checks a single tile. Two forces a change of maximum between tiles, and three leaves just one key for the last tile. Compare larger cases with dense attention in FP64 before trying the three faulty updates.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex11
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch11/test_core_ch11.py
 ```
 
 ::: mininote
@@ -1995,7 +2001,7 @@ These profiles and bug reports are teaching examples. You can work through them 
 ## ex12 · CuTe layouts, banks and shared memory {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
 
 ::: mininote
-[Chapter 12](#ch13) · `exercises/problems/ex12_cute_dsl_python.md` · `exercises/solutions/ex12_cute_dsl_python.py`
+[Chapter 12](#ch13) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch12) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch12/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch12/solutions/ex12_cute_dsl_python.py)
 :::
 
 :::: practicelabel
@@ -2046,20 +2052,20 @@ Coding lab · Reproducing the layout and stage counts
 For K2a, use `stage_cap_range(6, 32768, 16384)` to find the smallest capacity that permits six stages. Pass that capacity to `auto_stages`, then reduce it by one byte. If both runs still give six, check whether you used the actual barrier allocation where the stage selection rule sets aside helper space.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex12
-python -m pytest -q exercises/test_practice_ch12.py
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch12/test_core_ch12.py
+python3 -m pytest -q ch12/test_practice_ch12.py
 ```
 
 ::: mininote
-For more problems, see `exercises/problems/ex12_extra_practice.md` and `exercises/solutions/ex12_extra_solutions.md`. Run `python -m pytest -q exercises/test_practice_ch12_extra.py`.
+For more problems, see [`ch12/ex12_extra_practice.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch12/ex12_extra_practice.md) and [`ch12/solutions/ex12_extra_solutions.md`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch12/solutions/ex12_extra_solutions.md). Run `python3 -m pytest -q ch12/test_practice_ch12_extra.py`.
 :::
 
 ::: mininote
 Worked example · [Counting TMEM columns](#ch13:p08){.withpage}
 :::
 
-The calculations run on the CPU. The PTX excerpts and measurements come from the chapter’s B300 logs. The linked practice problems use `exercises/solutions/practice_ch12.py`.
+The calculations run on the CPU. The PTX excerpts and measurements come from the chapter’s B300 logs. The linked practice problems use [`ch12/solutions/practice_ch12.py`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch12/solutions/practice_ch12.py).
 
 ### Problem 1 (easy) · Index to offset in a layout {#problem-1-easy-index-to-offset-in-a-layout .unnumbered}
 
@@ -2131,7 +2137,7 @@ Classify `NCU_K2A`, `NCU_K4` and `NCU_K6`. Treat each label as a hypothesis. Whi
 
 **Sixteen more layout and pipeline problems**
 
-The [solutions](#solution-extra-1) follow Extra 16. Run `python -m pytest -q exercises/test_practice_ch12_extra.py` to check your calculations.
+The [solutions](#solution-extra-1) follow Extra 16. Run `python3 -m pytest -q ch12/test_practice_ch12_extra.py` to check your calculations.
 
 ### Extra 1 · ★ Size and cosize {#extra-1-drill-make_layout-size-and-cosize-on-a-2x4-tile .unnumbered}
 
@@ -2406,7 +2412,7 @@ Choose **`S<3,3,3>`**. All three row bits now select the chunk. The first banks 
 ## ex13 · Python kernels in the profiler {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
 
 ::: mininote
-[Chapter 13](#ch14) · `exercises/problems/ex13_python_native_cuda.md` · `exercises/solutions/ex13_python_native_cuda.py`
+[Chapter 13](#ch14) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch13) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch13/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch13/solutions/ex13_python_native_cuda.py)
 :::
 
 The next three examples follow Problems 2–4 of the [chapter’s thirteen practice problems](#ch14:practice). Compare your answers with `practice_ch13.py`. The separate problem file starts with the byte count for one element.
@@ -2498,15 +2504,15 @@ At $D=4096$, reducing the count from 77 to 64 adds two blocks, a **one-third inc
 :::
 ::::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_practice_ch13.py
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch13/test_practice_ch13.py
 ```
 
 ::: mininote
 Worked example · [Counting bytes per row of a fused kernel](#ch14:p01){.withpage}
 :::
 
-For the six problems below, compare your calculations with the functions numbered b1 through b6 in `exercises/solutions/ex13_python_native_cuda.py`. Use Chapter 13’s B300 measurements. Report capacity in binary units and throughput in decimal units.
+For the six problems below, compare your calculations with the functions numbered b1 through b6 in [`ch13/solutions/ex13_python_native_cuda.py`](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch13/solutions/ex13_python_native_cuda.py). Use Chapter 13’s B300 measurements. Report capacity in binary units and throughput in decimal units.
 
 ### Problem 1 (easy) · Fused RMSNorm traffic {#problem-1-easy-bytes-and-flopb-per-element-of-fused-add-rmsnorm .unnumbered}
 
@@ -2553,7 +2559,7 @@ For the tile in Problem 2, divide $2B_MB_NB_K$ FLOP by the BF16 input bytes per 
 ## ex14 · Training state, communication and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
 
 ::: mininote
-[Chapter 14](#ch12) · `exercises/problems/ex14_parallelism_sizing.md` · `exercises/solutions/ex14_parallelism_sizing.py`
+[Chapter 14](#ch12) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch14) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch14/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch14/solutions/ex14_parallelism_sizing.py)
 :::
 
 :::: practicelabel
@@ -2617,8 +2623,8 @@ Coding lab · Choosing a parallel configuration
 Implement the ZeRO budget and simulate the communication queue. Pass `[10] * 4` as the compute times to `overlap_times`. If your last bucket becomes ready at 100 ms, you have added up the timestamps in the table. The function takes the duration of each compute interval. Once the queue agrees with the table, enumerate the layouts that fit a 70B model on 64 GPUs.
 :::
 
-``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_practice_ch14.py -k ex14
+``` {.bash title="Check the reference solutions"}
+python3 -m pytest -q ch14/test_practice_ch14.py -k ex14
 ```
 
 ::: mininote
@@ -2680,7 +2686,7 @@ Check two cases by hand. Why does `(8,1,8)` fit at 63.4 GiB while `(1,1,64)` nee
 ## ex15 · MoE weights, padding and grouped GEMM {#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm}
 
 ::: mininote
-[Chapter 15](#ch15) · `exercises/problems/ex15_moe_nvfp4_grouped_gemm.md` · `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py`
+[Chapter 15](#ch15) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch15) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch15/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch15/solutions/ex15_moe_nvfp4_grouped_gemm.py)
 :::
 
 :::: practicelabel
@@ -2731,7 +2737,7 @@ Only these two steps set `lbo_mode = 1`. Use `sm103_circular_smem_trace` to chec
 In Problem 4, try moving one assignment from the busiest expert to the idle one. The same 1,024 assignments now occupy eight experts. Will this change the padded row count, the graph reservation or both?
 
 ``` {.python}
-from exercises.solutions.ex15_moe_nvfp4_grouped_gemm import moe_padding_bounds
+from ch15.solutions.ex15_moe_nvfp4_grouped_gemm import moe_padding_bounds
 
 for moved in (0, 1):
     counts = [310, moved, 45, 128, 19, 512 - moved, 3, 7]
@@ -2739,12 +2745,12 @@ for moved in (0, 1):
     print(rows["m_post_pad"], rows["m_alloc"])
 ```
 
-The busy expert still needs four tiles. The newly active expert needs its first tile, so the padded count grows by 128. The graph reservation stays fixed because it already allows for any routing of the batch. Run `python -m pytest -q exercises/test_practice_ch15.py` to check this set.
+The busy expert still needs four tiles. The newly active expert needs its first tile, so the padded count grows by 128. The graph reservation stays fixed because it already allows for any routing of the batch. Run `python3 -m pytest -q ch15/test_practice_ch15.py` to check this set.
 
 ## ex16 · Scheduling, cancellation and residency {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
 
 ::: mininote
-[Chapter 16](#ch16) · `exercises/problems/ex16_megakernels_persistent_scheduling.md` · `exercises/solutions/ex16_megakernels_persistent_scheduling.py`
+[Chapter 16](#ch16) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch16) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch16/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch16/solutions/ex16_megakernels_persistent_scheduling.py)
 :::
 
 :::: practicelabel
@@ -2802,7 +2808,7 @@ The CTA uses $13\times16+19=$ **227 KiB**, the full opt-in allowance. The thread
 For Problem 2, leave the coordinate bits intact and clear only the success bit. What work can the cluster claim now?
 
 ``` {.python}
-from exercises.solutions.ex16_megakernels_persistent_scheduling import decode_clc_response_b128
+from ch16.solutions.ex16_megakernels_persistent_scheduling import decode_clc_response_b128
 
 for flag in (1, 0):
     words = [0x1c, 0x0003000a, flag, 0]
@@ -2810,12 +2816,12 @@ for flag in (1, 0):
     print(reply["first_ctaid"], len(reply["cluster_ctaids"]))
 ```
 
-The second response must give `None` and zero CTAs. A decoder that returns the previous coordinates on failure could schedule the same tile twice. Run `python -m pytest -q exercises/test_practice_ch16.py` to check the decoder and scheduling models.
+The second response must give `None` and zero CTAs. A decoder that returns the previous coordinates on failure could schedule the same tile twice. Run `python3 -m pytest -q ch16/test_practice_ch16.py` to check the decoder and scheduling models.
 
 ## ex17 · TMEM addresses, register limits and SASS {#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards}
 
 ::: mininote
-[Chapter 17](#ch17) · `exercises/problems/ex17_gpu_compiler_internals.md` · `exercises/solutions/ex17_gpu_compiler_internals.py`
+[Chapter 17](#ch17) · [Lab and tests](https://github.com/ita9naiwa/gpu-bible-labs/tree/main/ch17) · [Problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch17/problems.md) · [Solutions](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch17/solutions/ex17_gpu_compiler_internals.py)
 :::
 
 :::: practicelabel
@@ -2864,7 +2870,7 @@ The chapter’s SM103 decoder extracts bits 41 through 61 of `word1` with `(word
 Before writing the linter in Problem 11, check one dependency with the same control fields you decoded in Problem 2.
 
 ``` {.python}
-from exercises.solutions.ex17_gpu_compiler_internals import decode_sm103_word1
+from ch17.solutions.ex17_gpu_compiler_internals import decode_sm103_word1
 
 producer = decode_sm103_word1(0x000e6e0000002100)
 consumer = decode_sm103_word1(0x002fda0003f26070)
@@ -2872,7 +2878,7 @@ assert producer.wrtdb != 7
 assert consumer.watdb & (1 << producer.wrtdb)
 ```
 
-The first check rules out the special value for an unassigned slot. The second still succeeds if the instruction waits on other slots too. Try a mask of `0x03` by hand. An equality check against `0x02` would miss the dependency. Run `python -m pytest -q exercises/test_practice_ch17.py` to check the full set.
+The first check rules out the special value for an unassigned slot. The second still succeeds if the instruction waits on other slots too. Try a mask of `0x03` by hand. An equality check against `0x02` would miss the dependency. Run `python3 -m pytest -q ch17/test_practice_ch17.py` to check the full set.
 
 ## Self-assessment rubric {#self-assessment-rubric .unnumbered}
 

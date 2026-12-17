@@ -8,16 +8,20 @@ One manuscript builds the offline web book, EPUB and print PDF.
 
 ## Learn through the labs
 
-Start with the [17 short experiments](labs/README.md#start-with-a-lab). Each needs only Python 3.9 or later. For example, run the same 24-element copy with two layouts.
+Start with the [17 chapter labs](https://github.com/ita9naiwa/gpu-bible-labs). Each needs only Python 3.9 or later. For example, run the same 24-element copy with two layouts.
 
 ```bash
-python3 labs/ch02_first.py
-python3 labs/ch02_first.py --stride 1
+git clone https://github.com/ita9naiwa/gpu-bible-labs.git
+cd gpu-bible-labs
+python3 ch02/lab.py
+python3 ch02/lab.py --stride 1
 ```
 
-Why did thread 3 move its first read from slot 9 to slot 12? Check the [complement calculation](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:complement), then try `--stride 3` and predict its four reads. Each chapter links the short experiment to a longer lab and [practice problems](exercises/README.md).
+Why did thread 3 move its first read from slot 9 to slot 12? Check the [complement calculation](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:complement), then try `--stride 3` and predict its four reads. Each chapter links the short experiment to a longer lab and [practice problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/problems.md).
 
 ## Build
+
+Run the build commands from the root of `modern-gpu-programming`.
 
 ```
 make help     # list targets
@@ -71,7 +75,6 @@ python3 -m pytest -q exercises    # exercise solutions (CPU)
 | `html/`, `epub/` | Pandoc template, CSS, navigation and metadata for the HTML and EPUB builds |
 | `labs/` | runnable CPU and B300 code and evidence |
 | `exercises/` | problems, solutions and pytest tests |
-| `colab/` | Colab notebooks |
 | `scripts/` | `build_all.py` (the single build/check entry point; the Makefile calls it), `check_*.py`, `make_*.py` (figure generators), `pandoc_filter.lua` for HTML and EPUB, `print_book.py` for print, `scripts/tools/` one-off helpers (HTML-to-TeX draft, blog bundle, diet check, manifest registration) |
 | `docs/` | `AUTHORING.md` (practice blocks, figures, editing rules), `CONVERTING.md`, `BUILD_REPORT.md` (historical), `PHASE2-PLAN.md` |
 

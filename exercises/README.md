@@ -2,6 +2,8 @@
 
 The [workbook](https://ita9naiwa.github.io/gpu-bible/exercises.html) follows the book chapter by chapter. Chapter 7 uses `ex07` for the problems and core solutions, `practice_ch07.py` for additional solutions and `ch07_` for its lab files. You can work through the calculations on a CPU. Some labs require a GPU.
 
+For a checkout organized by chapter, use [GPU Bible Labs](https://github.com/ita9naiwa/gpu-bible-labs). The commands below use the paths in the book repository.
+
 ## Try the first problem
 
 In [Chapter 1’s first exercise](problems/ex01_roofline_occupancy.md), how much arithmetic do you get for each byte you move? Computing `c[i] = a[i] + b[i]` takes one addition. You read two FP32 values and write one, so the three transfers cost 12 bytes. That gives you **1/12 FLOP per byte**.

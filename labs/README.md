@@ -2,6 +2,8 @@
 
 ## Start with a lab
 
+[GPU Bible Labs](https://github.com/ita9naiwa/gpu-bible-labs) pairs each of the 17 experiments with its problems, solutions and tests. The commands below use the filenames in this book checkout.
+
 Pick a question from the table. Open the Python file and predict the first result before running it. Each file works on its own with Python 3.9 or later and the standard library. Run these commands from the directory containing the file.
 
 ```bash
@@ -112,19 +114,6 @@ In the CPU environment above, this Bash loop runs the 17 opening experiments and
   python -m pytest -q exercises/test_part1.py exercises/test_part2.py
 )
 ```
-
-## Use Google Colab
-
-Notebook numbers group related experiments. The chapter numbers in the second column follow the book. Check the runtime GPU before attempting an architecture-specific kernel.
-
-| Notebook | Chapters | Experiments |
-|---|---|---|
-| [Open 01](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/01_foundations_cuda_gemm.ipynb) | 1, 3, 4, 7 | Roofline, coalescing, PTX and GEMM |
-| [Open 02](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/02_cute_layout_swizzle.ipynb) | 2, 6 | CuTe layouts and swizzles |
-| [Open 03](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/03_hopper_blackwell_async.ipynb) | 8, 9 | Asynchronous pipelines and Blackwell |
-| [Open 04](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/04_flash_attention_triton.ipynb) | 10, 11 | Fusion and online softmax |
-| [Open 05](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/05_profiling_distributed.ipynb) | 5, 14 | Profiling and distributed execution |
-| [Open 06](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/06_python_native_cute_dsl_cutile.ipynb) | 12, 13 | CuTe Python, cuTile and cuda.core |
 
 ## Run a kernel and profile it
 
