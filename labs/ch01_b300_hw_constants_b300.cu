@@ -2,8 +2,8 @@
 // ch01_b300_hw_constants_b300.cu : Measured B300 Hardware Constants (HBM Gap,
 //   L2 Streaming Bandwidth, Aggregate Shared Memory Bandwidth, PCIe Link BW)
 //
-// [Goal] Replace unmeasured/upper-bound placeholders in Chapters 1, 4, and 6
-//   with direct NVIDIA B300 (SM103, 148 SMs, 126 MiB L2) measurements:
+// [Goal] Measure memory capacity and bandwidth for Chapter 1
+//   on NVIDIA B300 (SM103, 148 SMs, 126 MiB L2).
 //   [Part 1] HBM capacity & reservation audit via CUDA Driver API (cuDeviceTotalMem
 //            before context creation vs cuMemGetInfo after primary context + kernel).
 //   [Part 2] L2 cache streaming read bandwidth (32 MiB, 64 MiB, 96 MiB resident in

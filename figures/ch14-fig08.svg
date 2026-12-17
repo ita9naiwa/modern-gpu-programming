@@ -33,7 +33,7 @@
   <rect x="24" y="224" width="872" height="156" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
   <g font-size="11" fill="#111827">
     <text x="38" y="246" font-weight="700" fill="#d97706">CuTe DSL</text>
-    <text x="176" y="246" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">row, _, _ = arch.block_idx(); t, _, _ = arch.thread_idx()  (ch14_cute_twins_b300.py:59-60)</text>
+    <text x="176" y="246" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">row, _, _ = arch.block_idx(); t, _, _ = arch.thread_idx()  (ch13_cute_twins_b300.py:59-60)</text>
 
     <text x="38" y="268" font-weight="700" fill="#2563eb">cuTile</text>
     <text x="176" y="268" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="10.5">row = ct.bid(0) — tile CTA index; no thread index in source  (k2_rmsnorm_cutile.py:12)</text>

@@ -1,381 +1,405 @@
-"""Analytical verification core for the Chapter 8 (`ch07` semantic ID) practice problems (plain Python).
+"""Answer module for the Chapter 7 (`chapters/ch07.md`) GEMM optimization ladder practice problems (standard library only, no GPU run needed).
 
-Every number that the Chapter 8 (`chapters/ch08.md`) practice solutions print comes from a function in this file.
-The mbarrier rules follow the PTX ISA. A phase ends when pending == 0 and tx == 0. The barrier then re-arms itself.
-try_wait.parity(P) is true when the current phase bit differs from P.
-Hardware values (B300: 148 SMs, register file of 65536 registers of 32 bits, which is 256 KiB per SM,
-and 227 KiB of shared memory per CTA with opt-in) come from Chapter 8 and Chapter 1; GPU execution counterparts live in `labs/ch07_tma_pipeline_cute_b300.py`.
+The problem text is in the GEMM tiling exercise file, in the practice section.
+The Chapter 7 practice section has the same problems.
+
+Hardware constants. The module uses the B300 (SM103) values of the Chapter 7 constants table:
+  - B300: 148 SMs, HBM bandwidth 8 TB/s (vendor, SI decimal), dense BF16 2,250 TFLOP/s, FP32 75 TFLOP/s.
+    The FP32 value is 600 TFLOP/s divided by 8 GPUs in the HGX table. The BF16 value is 36 PFLOP/s sparse, halved, divided by 8.
+  - Shared memory per SM: 228 KiB = 233472 bytes. Maximum per block: 227 KiB = 232448 bytes (opt-in).
+    The B300 occupancy example in `labs/ch01_occupancy_b300.cu` uses these limits.
+  - Registers per SM: 65536. Maximum registers per thread: 255. Source: Chapter 7 and the Hopper/Blackwell tuning guides.
+  - Maximum threads per block: 1024.
+  - Estimate of registers per thread: TM * TN + TM + TN + 24 (`make_rmem_tensor` fragments plus loop/address state).
+    The real count comes from `CUTE_DSL_KEEP=ptx` and `ptxas -v`.
 """
 from __future__ import annotations
 
 import math
+from itertools import product
+from statistics import median
 
-# 1 KiB = 1024 bytes (binary prefix, used for capacities).
-KB = 1024
-SMEM_BLOCK_MAX = 227 * KB          # 232,448 bytes (227 KiB)
-REGFILE = 65536
-B300_SMS = 148                     # SM count of the B300 (chapter 1, measured)
-MIB = 1024 * 1024                  # 1 MiB in bytes (binary prefix, for sizes)
-
-# Measured CuTe Python copy rates of the STAGES sweep of Chapter 8, section 13 (labs/ch07_tma_pipeline_cute_b300.log, read+write, median), in GB/s (SI, 10^9 B/s).
-COPY_RATES_GBS = {1: 2056.5, 2: 3088.6, 4: 4181.8, 8: 5020.1}
-
-
-# ------------------------------------------------------------------ Practice 1: cp.async wait_group arithmetic
-def guaranteed_complete(committed: int, wait_n: int) -> int:
-    """Number of groups guaranteed complete right after wait_group N: committed - N. The result is 0 if that is negative."""
-    return max(0, committed - wait_n)
+B300_SMS = 148
+SMEM_PER_SM = 233472          # 228 KiB
+SMEM_PER_BLOCK_MAX = 232448   # 227 KiB
+REGS_PER_SM = 65536
+MAX_REGS_PER_THREAD = 255
+MAX_THREADS_PER_BLOCK = 1024
+BW_TBS = 8.0
+PEAK_BF16_TFLOPS = 2250.0
+PEAK_FP32_TFLOPS = 75.0
 
 
-def multistage_tile_ready(k: int, stages: int, wait_n: int, wait_before_commit: bool) -> bool:
-    """Is tile k guaranteed complete right after the wait, at iteration k of an S-stage cp.async loop?
+# ---------------------------------------------------------------- P1 (log diagnosis: pipeline shared memory)
+def stage_bytes(BM: int, BN: int, BK: int, elem_bytes: int) -> int:
+    """Bytes in one `SmemAllocator` pipeline stage: the A tile (BM x BK) plus the B tile (BK x BN)."""
+    return (BM * BK + BK * BN) * elem_bytes
 
-    The prologue loads tiles 0 to S - 2 and commits them as groups 1 to S - 1.
-    Iteration k issues and commits tile k + S - 1. The commit happens even when the tile is empty.
-    wait_before_commit = True means the order is wait, then issue and commit.
-    wait_before_commit = False means the order is issue and commit, then wait.
-    Tile t is in group t + 1.
+
+def check_pipeline_smem(BM: int, BN: int, BK: int, elem_bytes: int, stages: int) -> dict:
+    """For a chosen number of stages, the total shared memory of the block, whether it is over the per-block limit,
+    and the number of blocks per SM that the shared memory allows.
+
+    Steps: one stage uses stage_bytes bytes. The block uses stages times that. Compare the total with the limit.
+    Blocks per SM = shared memory per SM divided by the block total (rounded down).
     """
-    committed = (stages - 1) + k + (0 if wait_before_commit else 1)
-    return guaranteed_complete(committed, wait_n) >= k + 1
+    per = stage_bytes(BM, BN, BK, elem_bytes)
+    total = stages * per
+    return dict(
+        stage_bytes=per,
+        total=total,
+        fits_block=total <= SMEM_PER_BLOCK_MAX,
+        over_by=max(0, total - SMEM_PER_BLOCK_MAX),
+        blocks_per_sm=SMEM_PER_SM // total if total else 0,
+    )
 
 
-def safe_wait_n(stages: int, wait_before_commit: bool) -> int:
-    """Largest N that guarantees tile k at every k. This is the value with the most overlap that is still safe."""
-    best = -1
-    for n in range(0, stages + 1):
-        if all(multistage_tile_ready(k, stages, n, wait_before_commit) for k in range(0, 64)):
-            best = n
-    return best
+def max_stages_per_block(BM: int, BN: int, BK: int, elem_bytes: int) -> int:
+    """Largest number of stages that fit in the per-block shared memory limit (rounded down)."""
+    return SMEM_PER_BLOCK_MAX // stage_bytes(BM, BN, BK, elem_bytes)
 
 
-# ------------------------------------------------------------------ Practice 2: tensor map size and checks
-def tensor_map_strides(dims_inner_first, elem_bytes):
-    """globalStrides: the byte stride of dimensions 1 to rank - 1. Dimension 0 is implied and has no stride entry.
+# ---------------------------------------------------------------- P2 (design: prune the tuning search space)
+P2_BM = (64, 128, 256)
+P2_BN = (64, 128, 256)
+P2_BK = (16, 32, 64)
+P2_TILE = ((4, 4), (8, 4), (8, 8))   # (TM, TN): output elements per thread
+P2_STAGES = 2
+P2_ELEM = 2                           # bf16: 2 bytes per element
+P2_MIN_BLOCKS_BY_REGS = 2             # Rule for this problem only: at least 2 blocks per SM. It does not guarantee speed.
 
-    Each stride is the previous stride times the previous dimension size.
+
+def config_reject_reason(BM, BN, BK, TM, TN, stages=P2_STAGES, elem_bytes=P2_ELEM):
+    """Check a configuration in this order: shape, threads, registers per thread, registers per block, shared memory, occupancy.
+
+    A configuration that passes returns (None, info dict). A rejected one returns (reason string, {}).
     """
-    out, acc = [], dims_inner_first[0] * elem_bytes
-    for d in dims_inner_first[1:]:
-        out.append(acc)
-        acc *= d
-    return out
+    if BM % TM or BN % TN:
+        return "shape", {}
+    # Threads per block = number of output tiles of size TM x TN. It must be a whole number of warps (32 threads).
+    threads = (BM // TM) * (BN // TN)
+    if threads > MAX_THREADS_PER_BLOCK or threads % 32:
+        return "threads", {}
+    regs_thread = TM * TN + TM + TN + 24
+    if regs_thread > MAX_REGS_PER_THREAD:
+        return "regs_thread", {}
+    regs_block = threads * regs_thread
+    if regs_block > REGS_PER_SM:
+        return "regs_block", {}
+    smem = stages * stage_bytes(BM, BN, BK, elem_bytes)
+    if smem > SMEM_PER_BLOCK_MAX:
+        return "smem", {}
+    blocks_by_regs = REGS_PER_SM // regs_block
+    if blocks_by_regs < P2_MIN_BLOCKS_BY_REGS:
+        return "occupancy", {}
+    info = dict(
+        BM=BM, BN=BN, BK=BK, TM=TM, TN=TN,
+        threads=threads,
+        regs_thread=regs_thread,
+        regs_block=regs_block,
+        smem=smem,
+        blocks_by_regs=blocks_by_regs,
+        blocks_by_smem=SMEM_PER_SM // smem,
+        # Arithmetic intensity of the tile: FLOP per byte loaded, 2 * BM * BN / ((BM + BN) * elem_bytes).
+        ai=2 * BM * BN / ((BM + BN) * elem_bytes),
+    )
+    return None, info
 
 
-def tensor_map_violations(dims_inner_first, elem_bytes, box, swizzle_bytes=128):
-    """Check the rules from the Chapter 8 TMA constraint table (§4.1) and return the list of violations."""
-    v = []
-    for i, s in enumerate(tensor_map_strides(dims_inner_first, elem_bytes), start=1):
-        if s % 16:
-            v.append(f"globalStrides[{i - 1}]={s} is not a multiple of 16")
-    for i, b in enumerate(box):
-        if b < 1 or b > 256:
-            v.append(f"boxDim[{i}]={b} must be in 1..256")
-    inner = box[0] * elem_bytes
-    if inner % 16:
-        v.append(f"boxDim[0]*elem={inner} is not a multiple of 16")
-    if swizzle_bytes and inner > swizzle_bytes:
-        v.append(f"inner box {inner} B exceeds swizzle span {swizzle_bytes} B")
-    return v
+def prune_tile_configs() -> dict:
+    """Check all 81 candidates (3 x 3 x 3 x 3). Return total, survivors (list), reasons (count of each reason), and best.
 
-
-def box_bytes(box, elem_bytes) -> int:
-    """Bytes in one box: the product of the box dimensions times the element size."""
-    n = elem_bytes
-    for b in box:
-        n *= b
-    return n
-
-
-def pad_inner_to_16B(inner_elems: int, elem_bytes: int) -> int:
-    """Round the leading dimension up to the smallest element count that is a multiple of 16 bytes."""
-    unit = max(1, 16 // math.gcd(16, elem_bytes))
-    return -(-inner_elems // unit) * unit
-
-
-# ------------------------------------------------------------------ Practice 3: mbarrier tracker
-class MBarrier:
-    """Model of an mbarrier that follows the PTX rules. It tracks expected, pending, tx and phase."""
-
-    def __init__(self, count: int):
-        self.expected = self.pending = count
-        self.tx = 0
-        self.phase = 0
-
-    def _maybe_complete(self):
-        """End the phase when both the pending arrivals and the tx-count reach 0. Then re-arm the barrier."""
-        if self.pending == 0 and self.tx == 0:
-            self.phase += 1
-            self.pending = self.expected
-
-    def arrive(self):
-        """One thread arrives at the barrier."""
-        self.pending -= 1
-        self._maybe_complete()
-
-    def arrive_expect_tx(self, nbytes: int):
-        """One arrival that also adds nbytes of expected transaction bytes to the tx-count."""
-        self.tx += nbytes
-        self.pending -= 1
-        self._maybe_complete()
-
-    def complete_tx(self, nbytes: int):
-        """A transfer of nbytes completes. The tx-count goes down by nbytes."""
-        self.tx -= nbytes
-        self._maybe_complete()
-
-    def try_wait_parity(self, parity: int) -> bool:
-        """True when the current phase bit differs from parity, which means the wait for that phase is over."""
-        return (self.phase & 1) != parity
-
-    def state(self):
-        """Current (pending, tx, phase bit) tuple."""
-        return (self.pending, self.tx, self.phase & 1)
-
-
-def mbarrier_trace(init_count, events):
-    """Run the events on an mbarrier and record the state after each event.
-
-    events is a list of ("expect_tx", n), ("arrive",), or ("complete_tx", n).
-    The result has one row for the start and one row per event: (state, try_wait(0)).
+    Ranking: the highest tile arithmetic intensity first. For a tie, the most blocks per SM from registers.
+    For a tie again, the smallest shared memory.
     """
-    b = MBarrier(init_count)
-    rows = [(b.state(), b.try_wait_parity(0))]
-    for e in events:
-        getattr(b, {"expect_tx": "arrive_expect_tx"}.get(e[0], e[0]))(*e[1:])
-        rows.append((b.state(), b.try_wait_parity(0)))
-    return rows
+    reasons: dict[str, int] = {"ok": 0, "shape": 0, "threads": 0, "regs_thread": 0, "regs_block": 0, "smem": 0, "occupancy": 0}
+    survivors = []
+    total = 0
+    for BM, BN, BK, (TM, TN) in product(P2_BM, P2_BN, P2_BK, P2_TILE):
+        total += 1
+        reason, info = config_reject_reason(BM, BN, BK, TM, TN)
+        if reason is None:
+            reasons["ok"] += 1
+            survivors.append(info)
+        else:
+            reasons[reason] += 1
+    best = sorted(survivors, key=lambda d: (-d["ai"], -d["blocks_by_regs"], d["smem"]))[0]
+    return dict(total=total, survivors=survivors, reasons=reasons, best=best)
 
 
-def full_barrier_two_iterations(expect_bytes: int, a_bytes=8192, b_bytes=8192):
-    """Use the same full barrier for two iterations. Tiles A and B each complete with complete_tx.
+# ---------------------------------------------------------------- P3 (judge an ncu table: ladder step)
+def ladder_step(m: dict) -> str:
+    """Judge one kernel from its ncu-style metrics and return its ladder step.
 
-    The consumer checks parity p each time data arrives. Once the check passes, it reads only the bytes that
-    arrived up to that point. Bytes that arrive after the pass still update the barrier, but late.
-    The result is (per iteration: (bytes the consumer read, passed or not), final barrier state).
-    A correct run gives (a + b, True) twice.
+    This is a teaching rule. Check it with measurements.
+    Keys of m: dram_pct, compute_pct, tensor_pct, top_stall (the name of the top stall reason).
     """
-    bar = MBarrier(1)
-    seen = []
-    for it in range(2):
-        parity = it & 1
-        bar.arrive_expect_tx(expect_bytes)
-        got, passed = 0, bar.try_wait_parity(parity)
-        for nb in (a_bytes, b_bytes):
-            if not passed:
-                got += nb
-            bar.complete_tx(nb)
-            if not passed and bar.try_wait_parity(parity):
-                passed = True
-        seen.append((got, passed))
-    return seen, bar.state()
+    if m["tensor_pct"] < 1 and m["compute_pct"] >= 70 and m["top_stall"] == "Math Pipe Throttle":
+        return "tensor_core"          # CUDA cores are saturated. Use another unit (step 9).
+    if m["top_stall"] == "Long Scoreboard" and m["dram_pct"] >= 60:
+        return "smem_tiling"          # Waiting on global memory and bandwidth is saturated. Reuse is too low (step 3).
+    if m["top_stall"] in ("MIO Throttle", "Short Scoreboard"):
+        return "blocktile_2d"         # Too many shared-memory load instructions (steps 4 and 5, from 1D to 2D).
+    if m["top_stall"] == "Barrier":
+        return "double_buffer"        # Waiting at arch.sync_threads() means loads and compute do not overlap (step 8).
+    return "profile_more"
 
 
-# ------------------------------------------------------------------ Practice 4: producer and consumer protocol simulation
-class _Ring:
-    """A ring of S stages. Each stage has one full barrier and one empty barrier.
+P3_KERNELS = {
+    "A_smem_tiled_fp32": dict(dram_pct=35.0, compute_pct=25.0, tensor_pct=0.0, top_stall="MIO Throttle"),
+    "B_blocktile_fp32": dict(dram_pct=20.0, compute_pct=62.0, tensor_pct=0.0, top_stall="Barrier"),
+    "C_coalesced_no_smem": dict(dram_pct=75.0, compute_pct=12.0, tensor_pct=0.0, top_stall="Long Scoreboard"),
+    "D_blocktile_fp32_v2": dict(dram_pct=18.0, compute_pct=88.0, tensor_pct=0.0, top_stall="Math Pipe Throttle"),
+}
 
-    The producer and the consumer each keep their own (index, phase) pair.
+
+def classify_kernels() -> dict:
+    """Ladder step of each kernel in P3_KERNELS."""
+    return {name: ladder_step(m) for name, m in P3_KERNELS.items()}
+
+
+P3_TIME_MS = {"A_smem_tiled_fp32": 12.76, "B_blocktile_fp32": 3.65, "C_coalesced_no_smem": 19.10, "D_blocktile_fp32_v2": 2.60}
+P3_MNK = (4096, 4096, 4096)
+
+
+def sm_pct_upper_bound_tflops(compute_pct: float, peak_tflops: float = PEAK_FP32_TFLOPS) -> float:
+    """Upper bound of the achieved FP32 TFLOP/s: Compute (SM) % times the FP32 peak (TFLOP/s, 75 on B300).
+
+    This is an upper bound, not the achieved value. The ncu Compute (SM) % is the highest utilization among the SM
+    sub-units (issue, LSU/MIO, and each pipe). The FMA pipe utilization is at most this value.
     """
-
-    def __init__(self, stages):
-        self.S = stages
-        self.full = [MBarrier(1) for _ in range(stages)]
-        self.empty = [MBarrier(1) for _ in range(stages)]
-        self.filled = [False] * stages
-
-    def run(self, ntiles, pph, cph, consumer_first=False, max_steps=10_000):
-        """Run one output tile (ntiles K tiles). Start from PipelineState {0, pph} and {0, cph}.
-
-        Returns ("ok", n), ("deadlock", produced, consumed), or ("race", consumed).
-        """
-        S = self.S
-        pi = ci = produced = consumed = 0
-
-        def producer():
-            nonlocal pi, pph, produced
-            if produced < ntiles and self.empty[pi].try_wait_parity(pph):      # producer_acquire
-                self.full[pi].arrive_expect_tx(1)
-                self.full[pi].complete_tx(1)                                   # the TMA load completes the transfer
-                self.filled[pi] = True
-                produced += 1
-                pi += 1
-                if pi == S:
-                    pi, pph = 0, pph ^ 1
-                return True
-            return False
-
-        def consumer():
-            nonlocal ci, cph, consumed
-            if consumed < ntiles and self.full[ci].try_wait_parity(cph):       # consumer_wait
-                if not self.filled[ci]:
-                    return "race"
-                self.filled[ci] = False
-                self.empty[ci].arrive()                                        # consumer_release
-                consumed += 1
-                ci += 1
-                if ci == S:
-                    ci, cph = 0, cph ^ 1
-                return True
-            return False
-
-        order = (consumer, producer) if consumer_first else (producer, consumer)
-        for _ in range(max_steps):
-            if consumed == ntiles:
-                return ("ok", consumed)
-            moved = False
-            for fn in order:
-                r = fn()
-                if r == "race":
-                    return ("race", consumed)
-                moved = moved or bool(r)
-            if not moved:
-                return ("deadlock", produced, consumed)
-        raise RuntimeError("no termination")
+    return compute_pct / 100.0 * peak_tflops
 
 
-def simulate_protocol(stages, ntiles, prod_start_phase=1, cons_start_phase=0, consumer_first=False):
-    """Run the producer and consumer on a fresh ring and return the outcome."""
-    return _Ring(stages).run(ntiles, prod_start_phase, cons_start_phase, consumer_first)
+def achieved_tflops(M: int, N: int, K: int, time_ms: float) -> float:
+    """Achieved TFLOP/s = 2 * M * N * K FLOP divided by the measured time in seconds, divided by 1e12."""
+    return 2 * M * N * K / (time_ms * 1e-3) / 1e12
 
 
-def parity_table(stages, n):
-    """For each iteration k, return (stage, consumer full parity, producer empty parity)."""
-    return [(k % stages, (k // stages) & 1, ((k // stages) & 1) ^ 1) for k in range(n)]
+def p3_report() -> dict:
+    """For each kernel: the ladder step, the achieved TFLOP/s (from the time), and the Compute (SM) % upper bound."""
+    M, N, K = P3_MNK
+    return {name: dict(step=ladder_step(m),
+                       achieved=achieved_tflops(M, N, K, P3_TIME_MS[name]),
+                       upper=sm_pct_upper_bound_tflops(m["compute_pct"]))
+            for name, m in P3_KERNELS.items()}
 
 
-def persistent_state_reset_outcome(stages, k_tiles, out_tiles):
-    """What happens when PipelineState is reset to {0, 1} and {0, 0} for each output tile. This is a bug.
+# ---------------------------------------------------------------- P4 (debug: output mapping of the 2D blocktile)
+def thread_tile_origin(tid: int, BM: int, BN: int, TM: int, TN: int, buggy: bool = False) -> tuple[int, int]:
+    """Top-left corner (row, column) of the TM x TN output piece that thread `tid` (`tid, _, _ = arch.thread_idx()`) owns.
 
-    The result is compared with the correct path, where the state carries over from one output tile to the next.
+    Correct: thread_row = tid // (BN // TN), thread_col = tid % (BN // TN).
+    Bug: BM // TM is used where BN // TN should be. This is a leftover from square-tile code.
     """
-    ring, done, reset = _Ring(stages), 0, ("ok", k_tiles * out_tiles)
-    for _ in range(out_tiles):
-        r = ring.run(k_tiles, 1, 0)
-        if r[0] != "ok":
-            reset = (r[0], done + r[-1]) if r[0] == "race" else (r[0], done + r[1], done + r[2])
-            break
-        done += k_tiles
-    return dict(continuous=simulate_protocol(stages, k_tiles * out_tiles), reset=reset)
+    div = (BM // TM) if buggy else (BN // TN)
+    tr, tc = tid // div, tid % div
+    return tr * TM, tc * TN
 
 
-# ------------------------------------------------------------------ Practice 5: stage count and shared-memory budget
-def stage_smem_bytes(bm, bn, bk, elem_bytes=2):
-    """Bytes of one pipeline stage: the A tile (bm x bk) plus the B tile (bn x bk), each element elem_bytes wide."""
-    return (bm * bk + bn * bk) * elem_bytes
+def coverage_counts(BM: int, BN: int, TM: int, TN: int, nthreads: int, buggy: bool = False) -> dict:
+    """Count how many threads write each output element.
 
-
-def max_stages_by_smem(stage_bytes, epilogue_bytes=0, budget=SMEM_BLOCK_MAX):
-    """Number of whole stages that fit in the budget after the epilogue buffers take their share (rounded down)."""
-    return (budget - epilogue_bytes) // stage_bytes
-
-
-def s_min(t_load, t_mma, t_xfer=0):
-    """Smallest number of stages that keeps the tensor core busy.
-
-    The stages must cover the load time plus the MMA time, measured in units of the slower of MMA and transfer.
+    Returns four counts: elements written once, elements written two or more times,
+    elements that no thread writes, and writes outside the tile (out of range).
     """
-    return math.ceil((t_load + t_mma) / max(t_mma, t_xfer))
+    hits = [[0] * BN for _ in range(BM)]
+    oob = 0
+    for tid in range(nthreads):
+        r0, c0 = thread_tile_origin(tid, BM, BN, TM, TN, buggy)
+        for i in range(TM):
+            for j in range(TN):
+                r, c = r0 + i, c0 + j
+                if 0 <= r < BM and 0 <= c < BN:
+                    hits[r][c] += 1
+                else:
+                    oob += 1
+    flat = [h for row in hits for h in row]
+    return dict(
+        once=sum(1 for h in flat if h == 1),
+        twice=sum(1 for h in flat if h >= 2),
+        missing=sum(1 for h in flat if h == 0),
+        oob=oob,
+    )
 
 
-def pipeline_time(n, s, t_load, t_mma, t_xfer=0):
-    """Total time of n tiles with s stages, from the recurrence in Chapter 8, section 6.1. The producer issue is free.
+# ---------------------------------------------------------------- P5 (cp.async wait_group safety)
+def safe_wait_n(stages: int, k: int, T: int) -> int:
+    """Largest N that guarantees tile k is done at iteration k.
 
-    The total time is the end of the last MMA.
+    `cute.arch.cp_async_wait_group(N)` (with `cpasync.CopyG2SOp`) means: all groups are complete except the N most recent ones.
+    After tile k, the number of groups still queued is min(stages - 1, T - 1 - k).
+    So N must not be larger than this value.
     """
-    start, arrive, mma_done = [0] * n, [0] * n, [0] * n
-    for k in range(n):
-        prev_start = start[k - 1] if k else 0
-        free = mma_done[k - s] if k >= s else 0
-        start[k] = max(prev_start, free)
-        arrive[k] = max(start[k] + t_load, (arrive[k - 1] + t_xfer) if k else 0)
-        mma_start = max(arrive[k], mma_done[k - 1] if k else 0)
-        mma_done[k] = mma_start + t_mma
-    return mma_done[-1]
+    return min(stages - 1, T - 1 - k)
 
 
-def tensor_core_utilization(n, s, t_load, t_mma, t_xfer=0):
-    """Share of the total time that the tensor core is busy: n * t_mma divided by the total time."""
-    return n * t_mma / pipeline_time(n, s, t_load, t_mma, t_xfer)
+def is_safe_wait(N: int, stages: int, k: int, T: int) -> bool:
+    """True when wait_group N is safe at iteration k."""
+    return N <= safe_wait_n(stages, k, T)
 
 
-# ------------------------------------------------------------------ Practice 6: setmaxnreg register budget
-def reg_total(producer_threads, producer_regs, consumer_threads, consumer_regs):
-    """Total registers used by the producer and the consumer threads together."""
-    return producer_threads * producer_regs + consumer_threads * consumer_regs
+def wait_table(N_of_k, stages: int, T: int) -> list[tuple[int, int, bool]]:
+    """Table of (k, N used, safe?). N_of_k(k) is the N that the kernel uses at iteration k."""
+    return [(k, N_of_k(k), is_safe_wait(N_of_k(k), stages, k, T)) for k in range(T)]
 
 
-def max_consumer_regs(producer_regs, consumer_wgs, producer_wgs=1):
-    """Largest setmaxnreg value for the consumers (a multiple of 8, at most 256).
+# ---------------------------------------------------------------- P6 (alignment and tail tiles)
+def pad_to(x: int, m: int) -> int:
+    """Round x up to the next multiple of m."""
+    return -(-x // m) * m
 
-    Steps: the producer gets producer_regs per thread (128 threads per warpgroup).
-    The rest of the register file is shared by the consumer warpgroups (128 threads each).
-    Round down to a multiple of 8.
+
+def misaligned_rows(M: int, K: int, elem_bytes: int, align: int = 16) -> list[int]:
+    """Rows whose start address is not on an align-byte boundary.
+
+    The base address is assumed to be aligned. The matrix is row-major with leading dimension lda = K.
     """
-    left = REGFILE - producer_wgs * 128 * producer_regs
-    per = left // (consumer_wgs * 128)
-    return min(256, per - per % 8)
+    return [r for r in range(M) if (r * K * elem_bytes) % align != 0]
 
 
-def accum_regs_per_thread(bm, bn, consumer_wgs, acc_bytes=4):
-    """32-bit registers per thread for the FP32 accumulator, when the consumer warpgroups split the tile evenly.
+def tail_plan(K: int, BK: int) -> dict:
+    """Split K into full tiles of size BK and one tail tile.
 
-    Steps: total bytes of the tile accumulator, divided by 4 (bytes per register), divided by the consumer threads.
+    tiles: total tiles. full: full tiles. tail: size of the last tile in elements.
     """
-    return bm * bn * acc_bytes // 4 // (consumer_wgs * 128)
+    tiles = math.ceil(K / BK)
+    return dict(tiles=tiles, full=K // BK, tail=K - (tiles - 1) * BK)
 
 
-def uniform_regs_per_thread(total_threads):
-    """Registers per thread when every thread gets the same count. The count is rounded down to a multiple of 8."""
-    per = REGFILE // total_threads
-    return per - per % 8
+def k_padding_options(K: int, BK: int, elem_bytes: int = 2, align: int = 16) -> dict:
+    """Two ways to pad K, and the wasted fraction of each.
 
-
-# ------------------------------------------------------------------ Practice 7: persistent grid and cluster
-def tiles_and_waves(m, n, bm, bn, num_sms):
-    """Number of tiles, number of waves, and the fraction of all SM slots that are used across the waves.
-
-    Waves = tiles divided by SMs, rounded up. The fraction is tiles / (waves x SMs).
+    Vector padding: round K up so that each row starts on a 16-byte (`128-bit CopyUniversalOp` / `cpasync.CopyG2SOp`) boundary.
+    Tile padding: round K up to a multiple of BK, which removes the tail tile.
+    waste = (padded K - K) / K.
     """
-    tiles = math.ceil(m / bm) * math.ceil(n / bn)
-    waves = math.ceil(tiles / num_sms)
-    return tiles, waves, tiles / (waves * num_sms)
+    vec = align // elem_bytes                       # elements in one 16-byte vector load (bf16: 8)
+    k_vec = pad_to(K, vec)                          # smallest padding that aligns each row start to 16 bytes
+    k_tile = pad_to(K, BK)                          # padding that removes the tail tile
+    return dict(
+        vec_elems=vec,
+        k_vec=k_vec, waste_vec=(k_vec - K) / K,
+        k_tile=k_tile, waste_tile=(k_tile - K) / K,
+    )
 
 
-def cluster_empty_count(cluster_x, cluster_y, consumer_wgs):
-    """Initial arrival count of the empty barrier under 2D cluster multicast (Chapter 8, section 9).
+# ---------------------------------------------------------------- P7 (an honest cuBLAS ratio)
+def flops_gemm(M: int, N: int, K: int) -> int:
+    """FLOP of one GEMM: 2 * M * N * K (one multiply and one add for each term)."""
+    return 2 * M * N * K
 
-    With one CTA per cluster, num_consumers is the number of consumer threads (128 per warpgroup), and every consumer thread arrives.
-    With more than one CTA per cluster, the count is (cluster_x + cluster_y - 1) times the consumer warpgroups.
-    Each warpgroup arrives once.
+
+def summarize(times_ms: list[float], flops: int) -> dict:
+    """Median, minimum and maximum time in ms, and the median TFLOP/s for the given FLOP count."""
+    med = median(times_ms)
+    return dict(
+        median_ms=med,
+        min_ms=min(times_ms),
+        max_ms=max(times_ms),
+        tflops_median=flops / (med * 1e-3) / 1e12,
+    )
+
+
+def cublas_fraction(ours_ms: list[float], ref_ms: list[float], M: int, N: int, K: int) -> dict:
+    """Speed ratio from the medians, and a verdict that depends on whether the two measurement ranges (min to max) overlap.
+
+    fraction = reference median time / our median time. 1.0 means the same speed, 0.99 means 1 % slower.
+    If the ranges overlap, the result cannot say which kernel is faster.
     """
-    if cluster_x * cluster_y == 1:
-        return consumer_wgs * 128
-    return (cluster_x + cluster_y - 1) * consumer_wgs
+    f = flops_gemm(M, N, K)
+    a = summarize(ours_ms, f)
+    b = summarize(ref_ms, f)
+    overlap = not (a["max_ms"] < b["min_ms"] or b["max_ms"] < a["min_ms"])
+    fraction = b["median_ms"] / a["median_ms"]
+    if overlap:
+        verdict = "indistinguishable (the ranges overlap)"
+    elif fraction > 1.0:
+        verdict = "our kernel is faster"
+    else:
+        verdict = "cuBLAS is faster"
+    return dict(
+        ours=a, ref=b, fraction=fraction, overlap=overlap, verdict=verdict,
+        fraction_pct=100.0 * fraction,
+    )
 
 
-def persistent_grid(num_sms, cluster_size):
-    """Largest grid that is a multiple of the cluster size and does not exceed the SM count."""
-    return num_sms - num_sms % cluster_size
+P7_OURS_MS = [0.0912, 0.0904, 0.0918, 0.0907, 0.0935]
+P7_REF_MS = [0.0900, 0.0923, 0.0902, 0.0897, 0.0917]
 
 
-# ------------------------------------------------------------------ Practice 8: copy speed on B300
-def copy_bytes(side: int = 8192, elem_bytes: int = 2) -> int:
-    """Bytes moved by one copy of a side x side matrix: one read and one write of the whole matrix.
+# ---------------------------------------------------------------- Extra checks used by the chapter numbers
+def smem_over_sm(total: int) -> int:
+    """Bytes by which a block's shared memory is over the SM limit (0 when it fits on one SM)."""
+    return max(0, total - SMEM_PER_SM)
 
-    Steps: the matrix holds side x side elements of elem_bytes each. The copy reads it once and writes it once.
+
+def ctas_fit_with_reserve(total: int, reserve: int = 1024) -> float:
+    """SM shared memory divided by (block bytes + reserve), before rounding down.
+
+    The reserve is 1 KiB (1,024 B) of SMEM for each CTA, as the NVIDIA tuning guide describes.
     """
-    return 2 * side * side * elem_bytes
+    return SMEM_PER_SM / (total + reserve)
 
 
-def copy_time_us(nbytes: float, rate_gbs: float) -> float:
-    """Time in microseconds to move nbytes at rate_gbs GB/s (SI decimal, 1 GB = 10^9 B).
+def worst_case_smem_2stage(BM: int = 256, BN: int = 256, BK: int = 64) -> int:
+    """Shared memory of the 2-stage worst case: 2 stages x (BM x BK + BK x BN) elements x 2 B."""
+    return 2 * (BM * BK + BK * BN) * P2_ELEM
 
-    Steps: bytes divided by (GB/s x 1e9 B/s) gives seconds. Multiply by 1e6 to get microseconds.
+
+def smem_per_bk_128(BK: int) -> int:
+    """2-stage shared memory of a 128 x 128 tile. It equals 1,024 x BK bytes."""
+    return 2 * (128 * BK + BK * 128) * P2_ELEM
+
+
+def tile_ai(BM: int, BN: int, elem_bytes: int = P2_ELEM) -> float:
+    """Arithmetic intensity of a BM x BN tile in FLOP/B: 2 BM BN / ((BM + BN) elem_bytes)."""
+    return 2 * BM * BN / ((BM + BN) * elem_bytes)
+
+
+def cta_regs(BM: int, BN: int, TM: int, TN: int, regs_thread: int | None = None) -> dict:
+    """Threads, registers and warp share of one CTA, and how many CTAs the register file holds.
+
+    regs_thread defaults to the estimate TM*TN + TM + TN + 24. Pass the ptxas count to use a measured value.
     """
-    return nbytes / (rate_gbs * 1e9) * 1e6
+    threads = (BM // TM) * (BN // TN)
+    rt = TM * TN + TM + TN + 24 if regs_thread is None else regs_thread
+    regs_block = threads * rt
+    warps = threads // 32
+    return dict(threads=threads, regs_thread=rt, regs_block=regs_block, warps=warps,
+                warp_share_pct=100.0 * warps / 64, ctas_exact=REGS_PER_SM / regs_block,
+                ctas=REGS_PER_SM // regs_block)
 
 
-def per_sm_gbs(rate_gbs: float, sms: int = B300_SMS) -> float:
-    """Average rate per SM in GB/s, when all SMs run the copy at the same time."""
-    return rate_gbs / sms
+FLOP_4096 = 2 * 4096 ** 3                       # 137,438,953,472 FLOP per 4096^3 GEMM
+P2_MEASURED_US = {"T1": 4555.6, "T2": 4628.4, "T3": 5174.6}   # B300 teaching timing, median of 5 calls
+
+
+def tile_rate_tflops(time_us: float) -> float:
+    """Rate of one 4096^3 GEMM call in TFLOP/s for a time in microseconds."""
+    return FLOP_4096 / (time_us * 1e-6) / 1e12
+
+
+def time_vs_base(time_us: float, base_us: float) -> float:
+    """Time ratio against the base tile (T1). 1.02 means 2 % slower."""
+    return time_us / base_us
+
+
+def peak_fraction_pct(tflops: float, peak: float = PEAK_BF16_TFLOPS) -> float:
+    """Share of a vendor peak in percent."""
+    return 100.0 * tflops / peak
+
+
+def spread_ms(times_ms: list[float]) -> float:
+    """Gap between the slowest and the fastest run in ms."""
+    return max(times_ms) - min(times_ms)
+
+
+def overlap_window_ms(ours_ms: list[float], ref_ms: list[float]) -> tuple[float, float]:
+    """Window where both measurement ranges (min to max) overlap, in ms: (largest minimum, smallest maximum)."""
+    return max(min(ours_ms), min(ref_ms)), min(max(ours_ms), max(ref_ms))
+
+
+def best_run_ratio_pct(ours_ms: list[float], ref_ms: list[float]) -> float:
+    """Fastest cuBLAS run divided by fastest run of our kernel, in percent."""
+    return 100.0 * min(ref_ms) / min(ours_ms)

@@ -186,6 +186,34 @@
   });
 })();
 
+// Download the whole lab or copy just the listing the reader opened.
+document.querySelectorAll('details.implementation').forEach(panel => {
+  const code = panel.querySelector('pre code');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Copy code';
+  button.setAttribute('aria-live', 'polite');
+  let timer;
+  button.addEventListener('click', async () => {
+    clearTimeout(timer);
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+    } catch {
+      // A file:// reader may restrict the clipboard. Select the listing for
+      // the native Copy command in that case.
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      button.textContent = 'Selected for copying';
+    }
+    timer = setTimeout(() => { button.textContent = 'Copy code'; }, 2400);
+  });
+  panel.querySelector('.code-actions').append(button);
+});
+
 // The diagrams are discrete steps. Decode just the current frame and preserve its
 // authored delay. Offline readers and browsers without WebCodecs can switch
 // between the native GIF and the book's printable key frames.

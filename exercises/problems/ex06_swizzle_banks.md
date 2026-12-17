@@ -1,9 +1,13 @@
-# ex06: Shared memory banks, conflict degree, and padding versus swizzle
+# ex06 · Chapter 6 · Shared memory banks, padding and swizzles
+
+Convert each byte address to a word number first. Keep the word number beside the bank number so you can tell a broadcast from a conflict.
 
 > [Chapter 6 · Finding the bank index in an address](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p01)
 
-> Related chapter: Chapter 6 (`chapters/ch06.md`, shared memory banks and swizzling in CuTe Python). Solution module: `exercises/solutions/ex06_swizzle_banks.py`.
->
+[Chapter 6](../../chapters/ch06.md) · [Core solutions](../solutions/ex06_swizzle_banks.py) · [Practice solutions](../solutions/practice_ch06.py)
+
+Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex06`.
+
 > Bank model: Shared memory has **32 banks × 4 B/bank**. When multiple lanes (threads in a 32-thread warp) read the same 4 B word, the hardware sends it to all of them in one wavefront (a **broadcast**, not a conflict).
 >
 > When lanes read *different* words in the same bank, a **bank conflict** occurs. The hardware then serializes those reads across separate wavefronts.
@@ -81,11 +85,10 @@ Answer format: `answer = (2, "…")`. Fix hint: keep `M` at 3 (a 16 B chunk), an
 
 ## Practice problems
 
-> Chapter 6 (`chapters/ch06.md`) has 11 practice problems, each with step-by-step solutions ("Show solution"). This file has the same 11 problems, in the same order, with the same numbers. The extra file `problems/ex06_extra_practice.md` also covers Practice 1 to 3 and 11.
-> The calculation functions are pure Python in `exercises/solutions/practice_ch06.py`. Tests: `python -m pytest -q exercises/test_practice_ch06.py` from the book root (the consistency test checks the key numbers of all 11 practices).
+> These eleven problems follow Chapter 6 in order. The [extra set](ex06_extra_practice.md) revisits problems 1, 2, 3 and 11.
 
 ```bash
-python -m pytest -q exercises/test_practice_ch06.py
+python3 -m pytest -q exercises/test_practice_ch06.py
 ```
 
 The hardware constants match the B300 (SM103): 148 SMs/GPU, a maximum SM clock of 2.032 GHz, and a measured High Bandwidth Memory (HBM, the GPU's main off-chip memory) peak of 6,720.7 GB/s per GPU. The vendor peak is 8 TB/s per GPU.
@@ -93,6 +96,8 @@ The hardware constants match the B300 (SM103): 148 SMs/GPU, a maximum SM clock o
 Practice 4 uses real B300 Nsight Compute counters, and the other logs and profiler excerpts are teaching examples.
 
 ### Practice 1 (★): Read the bank of each address from its bits
+
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p01)
 
 Shared memory has 32 banks, and each bank is 4 B wide. A byte address gives its bank with `bank = (address ÷ 4) mod 32`. Find the bank of these six byte addresses: 0, 4, 36, 128, 300, and 516.
 
@@ -103,6 +108,8 @@ Shared memory has 32 banks, and each bank is 4 B wide. A byte address gives its 
 (c) Write bits 6 to 2 of address 300. Do they give its bank?
 
 ### Practice 2 (★): A 4-bank toy tile: which row pitch removes the column conflict?
+
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p02)
 
 Use a toy shared memory with 4 banks of 4 B words, where word `w` lives in bank `w mod 4`. Store a 4-row tile row by row.
 
@@ -118,6 +125,8 @@ Lane r reads column c = 1. So lane 0 reads (0, 1), lane 1 reads (1, 1), and so o
 
 ### Practice 3 (★★): Paper swizzle: make_swizzle(1, 1, 2) on a 2 × 4 chunk tile
 
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p03)
+
 Take a tile with 2 rows and 4 chunks per row, where each chunk holds 2 elements. The element offset is `o = 8r + 2k + e`, with row `r` in {0, 1}, chunk `k` in {0, 1, 2, 3}, and element `e` in {0, 1}.
 
 This toy has 4 bank groups. The bank group of offset `o` is `(o ÷ 2) mod 4`, which equals `k` before the swizzle.
@@ -131,6 +140,8 @@ The swizzle is `make_swizzle(1, 1, 2)`. It XORs bit 3 (the row bit) into bit 1 (
 (c) Column k = 1, rows 0 and 1. What is the conflict degree before and after?
 
 ### Practice 4 (★★): The Nsight report says 8.0: read the average conflict degree and fix the stride
+
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p04)
 
 A teammate profiled the plain unswizzled transpose from section 13 (`mode="plain"` on a 4096 × 4096 element FP32 matrix, 32 × 32 `SmemAllocator` tiles, and a 32 × 8 thread block on B300). Each column read uses a stride of 32 words. The Nsight Compute counters for the shared memory loads appear below.
 
@@ -153,6 +164,8 @@ l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum  : 16,378,381
 
 ### Practice 5 (★★★): Is two cells of padding enough? Padding size and stage count for an ldmatrix tile
 
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p05)
+
 An FP16 tile has 128 rows and 64 columns, and one row is 128 B. A GEMM kernel reads the tile with PTX `ldmatrix.sync.aligned.x4.m8n8.shared.b16` (the hardware warp-level matrix load instruction). A teammate says, "We have conflicts, so add padding." The teammate suggests 1, 2, or 8 elements of padding.
 
 In one phase, 8 rows read the same 16 B chunk. Each pipeline stage holds two tiles, A and B. A thread block can use up to 227 KiB of shared memory (227 × 1,024 B).
@@ -166,6 +179,8 @@ In one phase, 8 rows read the same 16 B chunk. Each pipeline stage holds two til
 (d) How strong is the case for switching to swizzle, based on this result?
 
 ### Practice 6 (★★★): A TMA buffer that fails without a crash: 128B swizzle physical addresses and the alignment bug
+
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p06)
 
 TMA (Tensor Memory Accelerator, hardware that copies tiles asynchronously between global and shared memory via `cpasync.make_tiled_tma_atom`) writes a tile into shared memory in 128B swizzle mode (`SWIZZLE_128B`). A consumer then reads the tile at logical byte address `base + 128 · row + 16 · chunk`.
 
@@ -182,6 +197,8 @@ The consumer assumes the `SmemAllocator` buffer base is aligned to 1,024 B (`sme
 (e) How do you fix it?
 
 ### Practice 7 (★★★★): 8192×8192 transpose: is shared memory time or HBM time the bottleneck?
+
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p07)
 
 A CuTe Python kernel transposes an 8192 × 8192 `Float32` matrix in 32 × 32 `SmemAllocator` tiles (synchronizing between the write and read phases with `arch.sync_threads()`). For one tile, a warp writes 32 rows (32 requests) and then reads 32 columns (32 requests). A request is one warp access.
 
@@ -203,6 +220,8 @@ Use the measured HBM peak of 6,720.7 GB/s per GPU from Chapter 1 (vendor peak: 8
 
 ### Practice 8 (★★★★): Code review: find the bugs in three swizzle implementations
 
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p08)
+
 For an FP16 tile with 128 B rows (8 rows × 64 elements), the correct function is `offset ^ ((offset & 0x1C0) >> 3)`, which is `make_swizzle(3, 3, 3)`. The review found three implementations.
 
 ```python
@@ -221,6 +240,8 @@ def C(byte_addr): return swizzle(byte_addr, 3, 3, 3)   # unit? (make_swizzle(3, 
 
 ### Practice 9 (★★★★): A new data type: derive make_swizzle(B, M, S) for FP16, FP32, and int8 tiles
 
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p09)
+
 A 128 B row is one bank line. A warp reads a tile of these rows in 16 B vectors, which is the unit of `128-bit CopyUniversalOp` and PTX `ldmatrix`. Section 6 showed that FP16 uses `make_swizzle(3, 3, 3)`.
 
 The team now adds FP32 tiles (4 B per element), with 32 elements per row, and int8 tiles (1 B per element), with 128 elements per row.
@@ -233,6 +254,8 @@ The team now adds FP32 tiles (4 B per element), with 32 elements per row, and in
 
 ### Practice 10 (★★★★★): Write an ldmatrix.x4 address generator and count wavefronts
 
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p10)
+
 Write a new CuTe Python address generator (using `lane, _, _ = arch.thread_idx()` and `make_composed_layout`) for PTX `ldmatrix.sync.aligned.x4.m8n8.shared.b16` (the hardware warp-level matrix load instruction) on an FP16 tile (2 B per element). The row pitch is 64 elements (128 B per row), and the lane rule from section 5 applies.
 
 (a) For k0 = 0, what is the element offset of lane 13? For k0 = 16, what is it for lane 16?
@@ -244,6 +267,8 @@ Write a new CuTe Python address generator (using `lane, _, _ = arch.thread_idx()
 (d) Write the code.
 
 ### Practice 11 (★★★★★): Compose a layout with a swizzle: one swizzle, two layouts, two offsets
+
+[Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p11)
 
 A tile of 8 rows and 64 columns of FP16 elements uses `make_swizzle(3, 3, 3)` via `make_composed_layout(make_swizzle(3, 3, 3), 0, outer)`. The team tests both row-major and column-major outer layouts to compare them.
 

@@ -91,7 +91,7 @@ def cute_crd2off(idx: int, shape: int | tuple, stride: int | tuple) -> int:
 
 
 def coalesce_flat_mode(shape: tuple[int, ...], stride: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Apply Chapter 5 CuTe 1-D mode coalescing to a flat (shape, stride) tuple."""
+    """Apply Chapter 2 CuTe 1-D mode coalescing to a flat (shape, stride) tuple."""
     out_s = [shape[0]]
     out_d = [stride[0]]
     for s, d in zip(shape[1:], stride[1:]):

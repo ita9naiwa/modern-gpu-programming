@@ -5,7 +5,7 @@
 
   ch08-fig03             1-CTA (CtaGroup.ONE, 48 KiB/CTA, 85.3 FLOP/B) vs 2-CTA Pair-UMMA (CtaGroup.TWO, 32 KiB/CTA, 128 FLOP/B)
   ch08-mcast-masks       multicast masks of CTA 0 in a 4x4 cluster with a 2-CTA MMA atom (2,1): A 0x1111, B 0x0005, C 0x333f, arr 5
-  ch08-tmem-lifecycle    5-step CuTe Python TMEM lifecycle (labs/ch08_tmem_lifecycle_cute_b300.py): mma_mbar, TmemAllocator, warps 0..3
+  ch08-tmem-lifecycle    5-step CuTe Python TMEM lifecycle (labs/ch09_tmem_lifecycle_cute_b300.py): mma_mbar, TmemAllocator, warps 0..3
   web/color/ch08-fig04.svg   static default-state diagram for interactive lab ch08-fig04
   web/color/ch08-fig05.svg   static default-state diagram for interactive lab ch08-fig05
 """
@@ -83,7 +83,7 @@ def fig03_panels():
 
     # Frame 3: B300 Measured Throughput (8192^3 BF16, CuTe Python DenseGemmKernel)
     p = Panel("B300 (SM103): 8192³ BF16 DenseGemmKernel",
-              ["Source: labs/ch08_cluster_mcast_cute_b300.py on NVIDIA B300 (148 SMs).",
+              ["Source: labs/ch09_cluster_mcast_cute_b300.py on NVIDIA B300 (148 SMs).",
                "Cutting SMEM from 48 -> 32 KiB/CTA unlocks 1.52x higher GEMM TFLOP/s."])
     rows = [
         ("1×1 CtaGroup.ONE", "48 KiB · 85.3 FLOP/B", 1200.2, BLUE),
@@ -342,7 +342,7 @@ def write_lab_svgs(out_dir):
         '<rect x="408" y="232" width="322" height="74" rx="6" fill="#ffffff" stroke="#dfe1e6"/>',
         '<text x="418" y="252" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">CTA 0 = (x=0, y=0) · leader of pair {0, 1}</text>',
         '<text x="418" y="271" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">arrivals = 4/2 + 4/1 - 1 = 5 ({0,2,4,8,12})</text>',
-        '<text x="418" y="290" font-size="9.5" font-weight="700" fill="#059669">✓ Verified on B300: ch08_cluster_mcast_cute_b300.py</text>',
+        '<text x="418" y="290" font-size="9.5" font-weight="700" fill="#059669">✓ Verified on B300: ch09_cluster_mcast_cute_b300.py</text>',
         '</svg>',
     ])
     open(os.path.join(cdir, "ch08-fig04.svg"), "w", encoding="utf-8").write("\n".join(svg4))

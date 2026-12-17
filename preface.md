@@ -12,6 +12,10 @@ Before timing a kernel, estimate how long it should take. Keep the units beside 
 
 For an optimistic lower bound on time, use the vendor’s peak rate. For a sense of what you might see on our NVIDIA B300 SXM6 (`sm_103a`), use a rate we measured on similar work. We’ll show you how to repeat those measurements on your own GPU.
 
+In the web edition, open the listing beneath a short example to see how the surrounding code fits together. **Copy code** copies the lines you see. **Download** saves the whole lab file. For [the first GEMM kernel](#ch04:step1-2), you can follow one thread through the loop here in the book, then open the code to find the other threads in its warp.
+
+Lab and exercise numbers match the chapters. The measured logs preserve the original runs. In the excerpts we’ve updated the chapter labels and file paths to match the commands you can run today.
+
 ## Returning to the book {.unnumbered}
 
 Follow the links in the text to revisit a calculation or definition. The [cheat sheet](#app:cheatsheet) collects the formulas and the [workbook](#app:exercises) has more problems. If you already have a slow kernel, start with [timing](#ch11:measure) and [the stream timeline](#ch11:tools).

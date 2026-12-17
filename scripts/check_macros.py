@@ -35,7 +35,7 @@ big Big bigg Bigg biggl biggr Biggl Biggr langle rangle lvert rvert lVert rVert 
 cline noalign phantom hphantom vphantom makebox mbox parbox raisebox rule colorbox textcolor color
 nonumber notag tag intertext shortintertext lbrace rbrace backslash""".split())
 ALLOWED_CMDS |= STANDARD
-ALLOWED_ENVS = set("""document quote itemize enumerate description tabular lstlisting equation equation* align align* aligned gather gather*
+ALLOWED_ENVS = set("""document quote itemize enumerate description tabular minipage lstlisting equation equation* align align* aligned gather gather*
 cases matrix pmatrix bmatrix array""".split()) | defenv(pre)
 for p in sorted(glob.glob(os.path.join(ROOT, "dist", "print", "chapters", "*.tex")) + glob.glob(os.path.join(ROOT, "dist", "print", "appendices", "*.tex"))):
     t = re.sub(r"(?m)^\s*%.*$", "", rd(p))

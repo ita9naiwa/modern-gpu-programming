@@ -43,6 +43,21 @@ i = bidx * bdim + tidx
 
 Use `::: tablewrap` for natural column widths. Explicit widths are percentages of the print line, with zero for a natural-width column. Keep one value per cell. A pipe inside a cell needs escaping.
 
+## Short examples and complete implementations
+
+Show the few lines that change the result beside the calculation. Define the symbols in those lines and follow one thread, element or counter through them. The argument should make sense with the implementation closed.
+
+To show code from a lab, use an empty block. Include the decorator and the entire function. Line numbers start at one and include both endpoints.
+
+```markdown
+::: {.lab-source file="labs/ch04_vec_add_cute_b300.py" lines="37-57" title="CuTe vector addition kernel and launcher"}
+:::
+```
+
+The web edition reads the lines at build time and offers the entire file for download. The PDF and EPUB link to those lines. Check the range whenever you edit the lab. For a longer teaching example written in the manuscript, add `.full-code` and a short `summary="..."` to the fenced block. Its contents stay in the PDF and EPUB. An optional `lab="labs/..."` adds the download. Tell the reader when a listing is a simplified version.
+
+Use the reading order for file names, imports and commands. For example, Chapter 7 uses `ch07` and `ex07`. Keep previously published section IDs, including `#ch04:step1-2`, so existing links still work.
+
 ## Callouts, exercises and solutions
 
 The first paragraph in a `callout`, `workedexample`, `practice` or `quiz` is its title. Separate it from the body with a blank line. Use more colons on the outer fence when you nest blocks.

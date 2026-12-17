@@ -68,6 +68,13 @@ def div(c):
     (name, classes, attrs), blocks = c
     kind = classes[0]
     attrs = dict(attrs)
+    if kind == "lab-source":
+        if blocks:
+            raise ValueError("lab-source must be empty")
+        start, stop = attrs["lines"].split("-")
+        url = ("https://github.com/sizigi/modern-gpu-programming/blob/main/"
+               + attrs["file"] + "#L" + start + "-L" + stop)
+        return r"\href{" + literal(url) + "}{" + literal(attrs["title"]) + "}"
     if kind == "tablewrap":
         if len(blocks) != 1 or blocks[0]["t"] != "Table":
             raise ValueError("Expected one pipe table in tablewrap")
@@ -157,7 +164,14 @@ def render(node):
             opts.append(r"basicstyle=\ttfamily\fontsize{7}{8.5}\selectfont,basewidth=3.675pt")
         if "title" in dict(attrs):
             opts.append("title={" + literal(dict(attrs)["title"]) + "}")
-        return env("lstlisting", code, "[" + ",".join(opts) + "]" if opts else "")
+        listing = env("lstlisting", code, "[" + ",".join(opts) + "]" if opts else "")
+        # A short loop and its final store should fit on the same page.
+        lines = code.splitlines()
+        if ("title" not in dict(attrs) and "full-code" not in classes
+                and 1 < len(lines) <= 12 and max(map(len, lines)) <= 128):
+            return (r"\bibblockbreak\noindent\begin{minipage}{\linewidth}" + "\n"
+                    + listing + "\n" + r"\end{minipage}\bibblockbreak")
+        return listing
     if t in ("BulletList", "OrderedList"):
         items = c if t == "BulletList" else c[1]
         return env("itemize" if t == "BulletList" else "enumerate",

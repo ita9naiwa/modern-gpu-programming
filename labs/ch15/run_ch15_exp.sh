@@ -70,7 +70,7 @@ run_py_logged() {
     rc=$?
     set -e
     echo "[exit_code=$rc]"
-    exit "$rc"
+    return "$rc"
   } > "$log_out"
 }
 

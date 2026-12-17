@@ -1,6 +1,7 @@
-"""Tests for the solution modules ex01 to ex06.  Run: `python -m pytest -q exercises/test_part1.py` (from the book root or from inside exercises/).
+"""Basic exercises ex01 to ex06.
 
-The expected values are hand-calculated values from the problem files, written as literals. They were derived separately, not copied from the solution module output.
+Run `python -m pytest -q exercises/test_part1.py` from the book root.
+The expected values come from independent hand calculations.
 """
 import itertools
 import os
@@ -12,10 +13,10 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "solutions"))
 
 import ex01_roofline_occupancy as e1  # noqa: E402
-import ex02_coalescing_reduction as e2  # noqa: E402
-import ex03_ptx_proxy as e3  # noqa: E402
-import ex04_gemm_tiling as e4  # noqa: E402
-import ex05_cute_layout as e5  # noqa: E402
+import ex02_cute_layout as e2  # noqa: E402
+import ex03_coalescing_reduction as e3  # noqa: E402
+import ex04_ptx_proxy as e4  # noqa: E402
+import ex05_ncu_triage as e5  # noqa: E402
 import ex06_swizzle_banks as e6  # noqa: E402
 
 
@@ -81,256 +82,255 @@ def test_ex01_roofline_table():
 
 
 # ============================================================== ex02
-def test_ex02_sector_counts():
-    got = [(e2.sectors_touched(e2.warp_addresses(0, s)), e2.lines_touched(e2.warp_addresses(0, s))) for s in (1, 2, 32)]
-    assert got == [(4, 1), (8, 2), (32, 32)]
-    assert (e2.sectors_touched(e2.warp_addresses(16, 1)), e2.lines_touched(e2.warp_addresses(16, 1))) == (5, 2)
+def test_ex02_idx2crd():
+    assert e2.idx2crd(11, (4, 3)) == (3, 2)
+    assert e2.idx2crd(11, ((2, 2), 3)) == ((1, 1), 2)
+    assert e2.idx2crd(5, (4, 3)) == (1, 1) and e2.buggy_idx2crd_rowmajor(5, (4, 3)) == (1, 2)
 
 
-def test_ex02_efficiency():
-    eff = [e2.efficiency(e2.warp_addresses(0, s)) for s in (1, 2, 32)]
-    assert eff == pytest.approx([1.0, 0.5, 0.125])
+def test_ex02_layout_tables():
+    assert e2.layout_table((4, 2), (2, 8)) == [0, 2, 4, 6, 8, 10, 12, 14]
+    assert e2.layout_table((2, 3), (3, 1)) == [0, 3, 1, 4, 2, 5]
+    assert e2.layout_table(((2, 2), 3), ((1, 6), 2)) == [0, 1, 6, 7, 2, 3, 8, 9, 4, 5, 10, 11]
+    assert (e2.size((4, 2)), e2.cosize((4, 2), (2, 8))) == (8, 15)
 
 
-def test_ex02_aos():
-    a = e2.aos_field_addresses()
-    assert e2.sectors_touched(a) == 12
-    assert e2.efficiency(a) == pytest.approx(128 / 384)
-
-
-def test_ex02_transpose():
-    assert e2.transpose_sector_counts(1024) == (32, 4)
-
-
-def test_ex02_shfl_down_trace():
-    tr = e2.shfl_down_trace([1] * 32)
-    assert len(tr) == 6
-    assert [s[0] for s in tr] == [1, 2, 4, 8, 16, 32]
-    vals = list(range(1, 33))
-    assert e2.warp_reduce_sum(vals) == 528
-    assert e2.shfl_xor_reduce(vals) == [528] * 32
-
-
-def test_ex02_block_reduce_and_bug():
-    assert e2.block_reduce(list(range(256))) == 32640
-    assert e2.block_reduce([1.0] * 32) == 32
-    vals = list(range(1, 33))
-    assert e2.buggy_warp_result(vals) != 528
-    assert e2.buggy_warp_result(vals) == 32 * 2 ** 5   # Lane 31 is out of range at every step, so it only doubles its own value. The result is not the sum.
-
-
-def test_ex02_scan():
-    assert e2.warp_inclusive_scan([1] * 32) == list(range(1, 33))
-    v = [3, 1, 4, 1, 5, 9, 2, 6] * 4
-    assert e2.warp_inclusive_scan(v) == list(itertools.accumulate(v))
-    assert e2.warp_exclusive_scan([1] * 32) == list(range(32))
-    assert e2.hillis_steele_adds(32) == 31 + 30 + 28 + 24 + 16 == 129
-
-
-def test_ex02_reduction_time():
-    assert e2.reduction_time_ms(2 ** 30, 8) == pytest.approx(0.5369, rel=1e-3)
-
-
-# ============================================================== ex03
-def test_ex03_state_space():
-    ins = ["ld.global.nc.v4.f32 {a,b,c,d}, [%rd1]", "st.shared.u32 [%r2], %r3", "ld.param.u64 %rd4, [p0]",
-           "ld.f32 %f1, [%rd5]", "ld.local.f32 %f2, [%rd6]", "ld.const.f32 %f3, [c0]",
-           "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%r1], [%rd2], 4096, [%r3]",
-           "mov.u32 %r1, %tid.x"]
-    assert [e3.state_space(i) for i in ins] == ["global", "shared", "param", "generic", "local", "const", "shared", "register"]
-
-
-def test_ex03_bytes_and_sass():
-    assert e3.bytes_per_thread("ld.global.nc.v4.f32") == 16
-    assert 32 * e3.bytes_per_thread("ld.global.nc.v4.f32") == 512
-    assert e3.bytes_per_thread("st.shared.b16") == 2
-    assert e3.bytes_per_thread("ld.global.u64") == 8
-    assert e3.sass_mem_op("LDG.E.128") == ("global", "load", 16)
-    assert e3.sass_mem_op("LDS.U8") == ("shared", "load", 1)
-    assert e3.sass_mem_op("LDGSTS.E.BYPASS.128") == ("global->shared", "async copy", 16)
-
-
-@pytest.mark.parametrize("seq,racy", [
-    ([e3.A_ST, e3.MBAR_TX, e3.G_LD], False),
-    ([e3.G_ST, e3.SYNC, e3.A_LD], True),
-    ([e3.G_ST, e3.FENCE_PA, e3.SYNC, e3.A_LD], False),
-    ([e3.A_LD, e3.SYNC, e3.G_ST], True),
-    ([e3.A_LD, e3.WAIT_READ, e3.SYNC, e3.G_ST], False),
-    ([e3.G_ST, e3.G_LD], True),
-    ([e3.G_ST, e3.SYNC, e3.FENCE_PA, e3.A_LD], True),   # The fence comes after SYNC, so there is no way to tell the issuing thread.
-    ([e3.G_ST, e3.SYNC, e3.G_LD], False),
-    ([e3.G_LD, e3.A_LD], False),   # A read after a read is not a conflict.
-])
-def test_ex03_find_races(seq, racy):
-    assert bool(e3.find_races(seq)) is racy
-
-
-def test_ex03_missing_fence_is_reported():
-    assert e3.find_races([e3.G_ST, e3.SYNC, e3.A_LD]) == [(0, 2, [e3.FENCE_PA])]
-
-
-def test_ex03_insert_missing_syncs():
-    for consumer in (e3.G_LD, e3.G_ST, e3.A_LD):
-        seq = [e3.A_ST, consumer]
-        fixed = e3.insert_missing_syncs(seq)
-        assert fixed == [e3.A_ST, e3.MBAR_TX, consumer]
-        assert not e3.find_races(fixed)
-        assert seq == [e3.A_ST, consumer]
-    assert e3.insert_missing_syncs([e3.G_ST, e3.A_LD]) == [e3.G_ST, e3.FENCE_PA, e3.SYNC, e3.A_LD]
-    # The fence must come before SYNC. A sequence with only SYNC gets the fence inserted before SYNC.
-    assert e3.insert_missing_syncs([e3.G_ST, e3.SYNC, e3.A_LD]) == [e3.G_ST, e3.FENCE_PA, e3.SYNC, e3.A_LD]
-    # If the fence comes after SYNC, the sequence is still racy. Fix it by adding one more SYNC after the fence.
-    swapped = [e3.G_ST, e3.SYNC, e3.FENCE_PA, e3.A_LD]
-    assert e3.find_races(swapped) == [(0, 3, [e3.SYNC])]
-    assert e3.insert_missing_syncs(swapped) == [e3.G_ST, e3.SYNC, e3.FENCE_PA, e3.SYNC, e3.A_LD]
-    assert e3.find_races(e3.insert_missing_syncs(swapped)) == []
-    # WAIT_READ must also come before SYNC.
-    assert e3.find_races([e3.A_LD, e3.SYNC, e3.WAIT_READ, e3.G_ST]) == [(0, 3, [e3.SYNC])]
-    assert e3.insert_missing_syncs([e3.A_LD, e3.SYNC, e3.G_ST]) == [e3.A_LD, e3.WAIT_READ, e3.SYNC, e3.G_ST]
-    fixed = e3.insert_missing_syncs(e3.BUGGY_EPILOGUE)
-    assert e3.find_races(fixed) == []
-    assert e3.find_races(e3.BUGGY_EPILOGUE) != []
-    # A sequence that is already safe does not change.
-    safe = [e3.A_ST, e3.MBAR_TX, e3.G_LD]
-    assert e3.insert_missing_syncs(safe) == safe
-
-
-def test_ex03_buggy_epilogue_pairs():
-    assert e3.find_races(e3.BUGGY_EPILOGUE) == [(3, 5, ["FENCE_PA"]), (5, 6, ["SYNC", "WAIT_READ"]), (6, 8, ["FENCE_PA"])]
-
-
-def test_ex03_expect_tx_and_parity():
-    assert e3.expect_tx_bytes((128, 64), 2, num_tiles=2) == 32768
-    assert e3.expect_tx_bytes((64, 64), 4) == 16384
-    assert [e3.mbarrier_parity(n) for n in range(4)] == [0, 1, 0, 1]
-    assert e3.REQUIRED[(e3.A_ST, e3.G_LD)] == {e3.MBAR_TX}
-
-
-# ============================================================== ex04
-def test_ex04_smem():
-    assert e4.smem_bytes(128, 128, 32, 4) == 32768
-    assert e4.smem_bytes(128, 256, 64, 2, stages=4) == 196608
-    assert e4.smem_bytes(128, 256, 64, 2, stages=5) == 245760 > 227 * 1024   # over the 232,448 B opt-in limit
-    assert e4.max_stages(128, 256, 64, 2) == 4
-
-
-def test_ex04_tile_ai():
-    assert [e4.tile_ai(n, n, 4) for n in (1, 32, 64, 128)] == [0.25, 8.0, 16.0, 32.0]
-    assert e4.tile_ai(256, 256, 2) == 128.0
-    ai = e4.ladder_ai()
-    assert ai["naive"] == ai["coalesced"] == 0.25 and ai["tensor_core"] == 128.0
-    assert ai["blocktile_1d"] > 9.375 > ai["smem_tiled"]         # 64 x 64 (16) is the first tile above the FP32 ridge (75 / 8 = 9.375)
-
-
-def test_ex04_registers():
-    assert e4.blocktile_config(128, 128, 8, 8) == dict(threads=256, acc_regs=64, min_regs=80)
-    assert e4.blocktile_config(128, 128, 4, 4) == dict(threads=1024, acc_regs=16, min_regs=24)
-
-
-def test_ex04_traffic():
-    t = e4.gmem_traffic_bytes(4096, 4096, 4096, 128, 128, 4)
-    n = e4.naive_traffic_bytes(4096, 4096, 4096, 4)
-    assert t == 4_294_967_296 and n == 549_755_813_888 and n // t == 128
-
-
-def test_ex04_waves():
-    w = e4.num_waves(4096, 4096, 128, 128, 148)
-    assert (w["tiles"], w["waves"]) == (1024, 7) and w["efficiency"] == pytest.approx(1024 / 1036)
-    w2 = e4.num_waves(4096, 4096, 128, 256, 148)
-    assert (w2["tiles"], w2["waves"]) == (512, 4) and w2["efficiency"] == pytest.approx(512 / 592)
-    assert e4.num_waves(4096, 4096, 128, 128, 128)["efficiency"] == 1.0
-
-
-@pytest.mark.parametrize("M,N,K", [(64, 64, 64), (70, 45, 70), (33, 129, 31)])
-def test_ex04_tiled_gemm(M, N, K):
-    rng = np.random.default_rng(0)
-    A = rng.standard_normal((M, K)).astype(np.float32)
-    B = rng.standard_normal((K, N)).astype(np.float32)
-    assert np.allclose(e4.tiled_gemm(A, B, 32, 32, 32), A @ B, atol=1e-4)
-
-
-def test_ex04_buggy_gemm_fails_on_tail():
-    rng = np.random.default_rng(1)
-    A, B = rng.standard_normal((70, 70)), rng.standard_normal((70, 45))
-    assert not np.allclose(e4.buggy_tiled_gemm(A, B, 32, 32, 32), A @ B)
-    A2, B2 = rng.standard_normal((64, 64)), rng.standard_normal((64, 64))
-    assert np.allclose(e4.buggy_tiled_gemm(A2, B2, 32, 32, 32), A2 @ B2)   # It is correct by chance when the sizes are multiples of the tile.
-
-
-def test_ex04_time_bound():
-    r = e4.gemm_time_lower_bound_us(4096, 4096, 4096, 2, 2250, 8)
-    assert r["compute_us"] == pytest.approx(61.08, rel=1e-3) and r["memory_us"] == pytest.approx(12.58, rel=1e-3)
-    assert r["limiter"] == "compute"
-    m = e4.gemm_time_lower_bound_us(4096, 4096, 4096, 2, 1770.6, 6.7207)     # measured roof of chapter 1 (part b)
-    assert m["compute_us"] == pytest.approx(77.62, rel=1e-4) and m["memory_us"] == pytest.approx(14.98, rel=1e-3)
-    assert m["limiter"] == "compute" and m["ridge_flop_per_b"] == pytest.approx(263.45, abs=0.01)
-    assert r["ridge_flop_per_b"] == pytest.approx(281.25)
-
-
-# ============================================================== ex05
-def test_ex05_idx2crd():
-    assert e5.idx2crd(11, (4, 3)) == (3, 2)
-    assert e5.idx2crd(11, ((2, 2), 3)) == ((1, 1), 2)
-    assert e5.idx2crd(5, (4, 3)) == (1, 1) and e5.buggy_idx2crd_rowmajor(5, (4, 3)) == (1, 2)
-
-
-def test_ex05_layout_tables():
-    assert e5.layout_table((4, 2), (2, 8)) == [0, 2, 4, 6, 8, 10, 12, 14]
-    assert e5.layout_table((2, 3), (3, 1)) == [0, 3, 1, 4, 2, 5]
-    assert e5.layout_table(((2, 2), 3), ((1, 6), 2)) == [0, 1, 6, 7, 2, 3, 8, 9, 4, 5, 10, 11]
-    assert (e5.size((4, 2)), e5.cosize((4, 2), (2, 8))) == (8, 15)
-
-
-def test_ex05_coalesce():
+def test_ex02_coalesce():
     cases = [(((2, (1, 6)), (1, (6, 2))), "12:1"), (((4, 2), (1, 4)), "8:1"), (((4, 2), (2, 8)), "8:2"),
              (((4, 2), (1, 8)), "(4,2):(1,8)")]
     for lay, want in cases:
-        c = e5.coalesce(lay)
-        assert e5.show(c) == want
-        assert e5.same_function(lay, c)
+        c = e2.coalesce(lay)
+        assert e2.show(c) == want
+        assert e2.same_function(lay, c)
 
 
-def test_ex05_composition_matches_definition():
+def test_ex02_composition_matches_definition():
     A, B = ((6, 2), (8, 2)), ((4, 3), (3, 1))
-    C = e5.composition(A, B)
-    assert e5.show(C) == "((2,2),3):((24,2),8)"
-    assert all(e5.layout_eval(*A, e5.layout_eval(*B, i)) == e5.layout_eval(*C, i) for i in range(12))
+    C = e2.composition(A, B)
+    assert e2.show(C) == "((2,2),3):((24,2),8)"
+    assert all(e2.layout_eval(*A, e2.layout_eval(*B, i)) == e2.layout_eval(*C, i) for i in range(12))
     A2 = ((4, 2), (1, 4))           # compact: A2(j) = j.  B = 4:2  ->  (A2∘B)(i) = A2(2i) = 0,2,4,6
-    C2 = e5.composition(A2, (4, 2))
-    assert e5.layout_table(*C2) == [e5.layout_eval(*A2, 2 * i) for i in range(4)]
+    C2 = e2.composition(A2, (4, 2))
+    assert e2.layout_table(*C2) == [e2.layout_eval(*A2, 2 * i) for i in range(4)]
 
 
-def test_ex05_complement():
+def test_ex02_complement():
     cases = [(((4), (1)), 24, "6:4"), ((6, 4), 24, "4:1"), ((6, 4), 48, "(4,2):(1,24)"),
              (((2, 2), (1, 4)), 16, "(2,2):(2,8)")]
     for lay, m, want in cases:
-        c = e5.complement(lay, m)
-        assert e5.show(c) == want
-        assert e5.is_bijection_onto(e5.make_layout(lay, c), m)
+        c = e2.complement(lay, m)
+        assert e2.show(c) == want
+        assert e2.is_bijection_onto(e2.make_layout(lay, c), m)
 
 
-def test_ex05_divide_and_product():
+def test_ex02_divide_and_product():
     L, T = ((4, 2, 3), (2, 1, 8)), (4, 2)
-    assert e5.show(e5.logical_divide(L, T)) == "((2,2),(2,3)):((4,1),(2,8))"
-    assert e5.show(e5.logical_product((2, 1), (3, 1))) == "(2,3):(1,2)"
-    assert e5.show(e5.logical_product(((2, 2), (1, 2)), (3, 1))) == "((2,2),3):((1,2),4)"
+    assert e2.show(e2.logical_divide(L, T)) == "((2,2),(2,3)):((4,1),(2,8))"
+    assert e2.show(e2.logical_product((2, 1), (3, 1))) == "(2,3):(1,2)"
+    assert e2.show(e2.logical_product(((2, 2), (1, 2)), (3, 1))) == "((2,2),3):((1,2),4)"
     # Splitting does not lose elements. It lists the same offset set in a different order.
-    d = e5.logical_divide(L, T)
-    assert sorted(e5.layout_table(*d)) == sorted(e5.layout_table(*L))
+    d = e2.logical_divide(L, T)
+    assert sorted(e2.layout_table(*d)) == sorted(e2.layout_table(*L))
 
 
-def test_ex05_random_composition_property():
+def test_ex02_random_composition_property():
     # The lhs is coalesced first (as in CuTe). A = (4,6):(1,4) becomes 24:1, so (A∘B)(i) = d·i holds without a rejection.
     A = ((4, 6), (1, 4))
     for d in (1, 2, 4):
         for s in (1, 2, 3, 4):
-            C = e5.composition(A, (s, d))
-            assert [e5.layout_eval(*C, i) for i in range(s)] == [d * i for i in range(s)]
-    assert [e5.layout_eval(*e5.composition(A, (3, 2)), i) for i in range(3)] == [0, 2, 4]
+            C = e2.composition(A, (s, d))
+            assert [e2.layout_eval(*C, i) for i in range(s)] == [d * i for i in range(s)]
+    assert [e2.layout_eval(*e2.composition(A, (3, 2)), i) for i in range(3)] == [0, 2, 4]
     # For the lhs (4,6):(6,1), which is not coalesced, the first mode (4) is involved. If it does not divide evenly, the composition is rejected.
     A2 = ((4, 6), (6, 1))
     with pytest.raises(ValueError):
-        e5.composition(A2, (3, 3))
+        e2.composition(A2, (3, 3))
+
+
+# ============================================================== ex03
+def test_ex03_sector_counts():
+    got = [(e3.sectors_touched(e3.warp_addresses(0, s)), e3.lines_touched(e3.warp_addresses(0, s))) for s in (1, 2, 32)]
+    assert got == [(4, 1), (8, 2), (32, 32)]
+    assert (e3.sectors_touched(e3.warp_addresses(16, 1)), e3.lines_touched(e3.warp_addresses(16, 1))) == (5, 2)
+
+
+def test_ex03_efficiency():
+    eff = [e3.efficiency(e3.warp_addresses(0, s)) for s in (1, 2, 32)]
+    assert eff == pytest.approx([1.0, 0.5, 0.125])
+
+
+def test_ex03_aos():
+    a = e3.aos_field_addresses()
+    assert e3.sectors_touched(a) == 12
+    assert e3.efficiency(a) == pytest.approx(128 / 384)
+
+
+def test_ex03_transpose():
+    assert e3.transpose_sector_counts(1024) == (32, 4)
+
+
+def test_ex03_shfl_down_trace():
+    tr = e3.shfl_down_trace([1] * 32)
+    assert len(tr) == 6
+    assert [s[0] for s in tr] == [1, 2, 4, 8, 16, 32]
+    vals = list(range(1, 33))
+    assert e3.warp_reduce_sum(vals) == 528
+    assert e3.shfl_xor_reduce(vals) == [528] * 32
+
+
+def test_ex03_block_reduce_and_bug():
+    assert e3.block_reduce(list(range(256))) == 32640
+    assert e3.block_reduce([1.0] * 32) == 32
+    vals = list(range(1, 33))
+    assert e3.buggy_warp_result(vals) != 528
+    assert e3.buggy_warp_result(vals) == 32 * 2 ** 5   # Lane 31 is out of range at every step, so it only doubles its own value. The result is not the sum.
+
+
+def test_ex03_scan():
+    assert e3.warp_inclusive_scan([1] * 32) == list(range(1, 33))
+    v = [3, 1, 4, 1, 5, 9, 2, 6] * 4
+    assert e3.warp_inclusive_scan(v) == list(itertools.accumulate(v))
+    assert e3.warp_exclusive_scan([1] * 32) == list(range(32))
+    assert e3.hillis_steele_adds(32) == 31 + 30 + 28 + 24 + 16 == 129
+
+
+def test_ex03_reduction_time():
+    assert e3.reduction_time_ms(2 ** 30, 8) == pytest.approx(0.5369, rel=1e-3)
+
+
+# ============================================================== ex04
+def test_ex04_state_space():
+    ins = ["ld.global.nc.v4.f32 {a,b,c,d}, [%rd1]", "st.shared.u32 [%r2], %r3", "ld.param.u64 %rd4, [p0]",
+           "ld.f32 %f1, [%rd5]", "ld.local.f32 %f2, [%rd6]", "ld.const.f32 %f3, [c0]",
+           "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%r1], [%rd2], 4096, [%r3]",
+           "mov.u32 %r1, %tid.x"]
+    assert [e4.state_space(i) for i in ins] == ["global", "shared", "param", "generic", "local", "const", "shared", "register"]
+
+
+def test_ex04_bytes_and_sass():
+    assert e4.bytes_per_thread("ld.global.nc.v4.f32") == 16
+    assert 32 * e4.bytes_per_thread("ld.global.nc.v4.f32") == 512
+    assert e4.bytes_per_thread("st.shared.b16") == 2
+    assert e4.bytes_per_thread("ld.global.u64") == 8
+    assert e4.sass_mem_op("LDG.E.128") == ("global", "load", 16)
+    assert e4.sass_mem_op("LDS.U8") == ("shared", "load", 1)
+    assert e4.sass_mem_op("LDGSTS.E.BYPASS.128") == ("global->shared", "async copy", 16)
+
+
+@pytest.mark.parametrize("seq,racy", [
+    ([e4.A_ST, e4.MBAR_TX, e4.G_LD], False),
+    ([e4.G_ST, e4.SYNC, e4.A_LD], True),
+    ([e4.G_ST, e4.FENCE_PA, e4.SYNC, e4.A_LD], False),
+    ([e4.A_LD, e4.SYNC, e4.G_ST], True),
+    ([e4.A_LD, e4.WAIT_READ, e4.SYNC, e4.G_ST], False),
+    ([e4.G_ST, e4.G_LD], True),
+    ([e4.G_ST, e4.SYNC, e4.FENCE_PA, e4.A_LD], True),   # The fence comes after SYNC, so there is no way to tell the issuing thread.
+    ([e4.G_ST, e4.SYNC, e4.G_LD], False),
+    ([e4.G_LD, e4.A_LD], False),   # A read after a read is not a conflict.
+])
+def test_ex04_find_races(seq, racy):
+    assert bool(e4.find_races(seq)) is racy
+
+
+def test_ex04_missing_fence_is_reported():
+    assert e4.find_races([e4.G_ST, e4.SYNC, e4.A_LD]) == [(0, 2, [e4.FENCE_PA])]
+
+
+def test_ex04_insert_missing_syncs():
+    for consumer in (e4.G_LD, e4.G_ST, e4.A_LD):
+        seq = [e4.A_ST, consumer]
+        fixed = e4.insert_missing_syncs(seq)
+        assert fixed == [e4.A_ST, e4.MBAR_TX, consumer]
+        assert not e4.find_races(fixed)
+        assert seq == [e4.A_ST, consumer]
+    assert e4.insert_missing_syncs([e4.G_ST, e4.A_LD]) == [e4.G_ST, e4.FENCE_PA, e4.SYNC, e4.A_LD]
+    # The fence must come before SYNC. A sequence with only SYNC gets the fence inserted before SYNC.
+    assert e4.insert_missing_syncs([e4.G_ST, e4.SYNC, e4.A_LD]) == [e4.G_ST, e4.FENCE_PA, e4.SYNC, e4.A_LD]
+    # If the fence comes after SYNC, the sequence is still racy. Fix it by adding one more SYNC after the fence.
+    swapped = [e4.G_ST, e4.SYNC, e4.FENCE_PA, e4.A_LD]
+    assert e4.find_races(swapped) == [(0, 3, [e4.SYNC])]
+    assert e4.insert_missing_syncs(swapped) == [e4.G_ST, e4.SYNC, e4.FENCE_PA, e4.SYNC, e4.A_LD]
+    assert e4.find_races(e4.insert_missing_syncs(swapped)) == []
+    # WAIT_READ must also come before SYNC.
+    assert e4.find_races([e4.A_LD, e4.SYNC, e4.WAIT_READ, e4.G_ST]) == [(0, 3, [e4.SYNC])]
+    assert e4.insert_missing_syncs([e4.A_LD, e4.SYNC, e4.G_ST]) == [e4.A_LD, e4.WAIT_READ, e4.SYNC, e4.G_ST]
+    fixed = e4.insert_missing_syncs(e4.BUGGY_EPILOGUE)
+    assert e4.find_races(fixed) == []
+    assert e4.find_races(e4.BUGGY_EPILOGUE) != []
+    # A sequence that is already safe does not change.
+    safe = [e4.A_ST, e4.MBAR_TX, e4.G_LD]
+    assert e4.insert_missing_syncs(safe) == safe
+
+
+def test_ex04_buggy_epilogue_pairs():
+    assert e4.find_races(e4.BUGGY_EPILOGUE) == [(3, 5, ["FENCE_PA"]), (5, 6, ["SYNC", "WAIT_READ"]), (6, 8, ["FENCE_PA"])]
+
+
+def test_ex04_expect_tx_and_parity():
+    assert e4.expect_tx_bytes((128, 64), 2, num_tiles=2) == 32768
+    assert e4.expect_tx_bytes((64, 64), 4) == 16384
+    assert [e4.mbarrier_parity(n) for n in range(4)] == [0, 1, 0, 1]
+    assert e4.REQUIRED[(e4.A_ST, e4.G_LD)] == {e4.MBAR_TX}
+
+
+# ============================================================== ex05
+def test_ex05_classify_bound():
+    cases = [((12, 87), "memory-bound"), ((85, 30), "compute-bound"), ((18, 22), "latency-bound"),
+             ((75, 80), "memory-bound"), ((50, 50), "balanced")]
+    for args, want in cases:
+        assert e5.classify_bound(*args) == want
+
+
+def test_ex05_occupancy():
+    assert e5.occupancy_limiter(256, 128, 48 * 1024) == (2, "registers", 0.25)
+    blocks, lim, occ = e5.occupancy_limiter(256, 32, 100 * 1024)
+    assert lim == "smem" and blocks == 2
+    assert e5.occupancy_limiter(1024, 32, 0)[2] == 1.0
+
+
+def test_ex05_stall_fix():
+    st = {"long_scoreboard": 55, "barrier": 20, "short_scoreboard": 10, "not_selected": 12, "wait": 3}
+    assert e5.top_stall_fix(st)[0] == "long_scoreboard"
+    assert e5.top_stall_fix({"math_pipe_throttle": 62, "not_selected": 25, "wait": 13}) == (
+        "math_pipe_throttle", "use_tensor_cores_or_lower_precision")
+    assert e5.top_stall_fix({"not_selected": 90, "wait": 10})[0] == "wait"  # not_selected is not a bottleneck candidate
+
+
+def test_ex05_coalescing_and_banks():
+    assert [e5.sectors_per_request(s) for s in (1, 2, 4, 32)] == [4, 8, 16, 32]
+    assert [e5.bank_conflict_ways(s) for s in (1, 2, 3, 4, 32)] == [1, 2, 1, 4, 32]
+    assert e5.sectors_per_request(1, elem_bytes=8) == 8  # 8 B elements span 256 B
+
+
+def test_ex05_triage_table():
+    rows = {
+        "A": (dict(sm_pct=8, dram_pct=91, duration_us=420, sectors_per_request=4.0, stalls={"long_scoreboard": 70}),
+              ("memory-bound", "reduce_bytes_fuse_or_compress")),
+        "B": (dict(sm_pct=35, dram_pct=30, duration_us=900, sectors_per_request=4.0, stalls={"long_scoreboard": 55, "wait": 5}),
+              ("latency-bound", "prefetch_cp_async_or_improve_locality")),
+        "C": (dict(sm_pct=12, dram_pct=18, duration_us=3.2, sectors_per_request=4.0, stalls={"wait": 50}),
+              ("launch-bound", "fuse_kernels_or_cuda_graph")),
+        "D": (dict(sm_pct=20, dram_pct=78, duration_us=600, sectors_per_request=16, stalls={"long_scoreboard": 60}),
+              ("memory-bound", "fix_coalescing")),
+        "E": (dict(sm_pct=88, dram_pct=25, duration_us=1500, sectors_per_request=4.0, stalls={"math_pipe_throttle": 62, "not_selected": 20}),
+              ("compute-bound", "use_tensor_cores_or_lower_precision")),
+    }
+    for name, (t, want) in rows.items():
+        assert e5.triage(t) == want, name
+
+
+def test_ex05_determinism():
+    assert e5.float_sum_distinct_results() > 1          # A change of order changes the bits.
+    x = np.random.default_rng(3).normal(size=1001).astype(np.float32)
+    assert e5.fixed_tree_sum(x) == e5.fixed_tree_sum(x.copy())
+    assert e5.fixed_tree_sum(np.ones(1000)) == 1000.0
+    src = "torch.backends.cudnn.benchmark = True\ny = x @ w\nout.index_add_(0, idx, vals)"
+    assert e5.determinism_audit(src) == ["cudnn_benchmark", "missing_cublas_workspace_config",
+                                          "missing_deterministic_flag", "scatter_add", "unseeded"]
+    good = ("import os; os.environ['CUBLAS_WORKSPACE_CONFIG']=':4096:8'\ntorch.manual_seed(0)\n"
+            "torch.use_deterministic_algorithms(True)\ny = x @ w")
+    assert e5.determinism_audit(good) == []
+    assert "float_atomicAdd" in e5.determinism_audit("__global__ void k(float* s){ atomicAdd(&s[0], 1.0f); }")
 
 
 # ============================================================== ex06

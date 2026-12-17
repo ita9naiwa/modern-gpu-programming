@@ -1,279 +1,167 @@
 # -*- coding: utf-8 -*-
-"""Calculation core for the chapter 12 practice problems (plain Python, standard library only, no GPU needed).
+"""Analytical verification core for the Chapter 12 practice problems (plain Python).
 
-The practice problems are in the chapter 12 practice section and in the parallelism sizing exercise file.
+Matches the inline drills and end-of-chapter practice problems in Chapter 12 (`chapters/ch12.md`) and `exercises/problems/ex12_cute_dsl_python.md`.
 
-The constants are the same values as in that exercise, for one B300 GPU:
-NVLink 720 GB/s per GPU in one direction (nominal 900 x 0.8), InfiniBand 40 GB/s per GPU (an assumed value, nominal 50 x 0.8),
-measured HBM 6.72 TB/s per GPU, and BF16 dense peak 2250 TFLOP/s per GPU.
-The logs and measurement tables are teaching values. The numbers that the functions print are calculated, not measured.
+The PTX lines, ncu numbers and times in the problems come from the B300 measurement files of this book's lab evidence.
+This module recalculates the intermediate values and the answers of the solutions from those numbers.
 """
 from __future__ import annotations
 
-import math
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ex12_parallelism_sizing import (  # noqa: E402
-    GB, IB_EFF_BPS, NVLINK_EFF_BPS, adam_bytes_per_gpu, overlap_times, ring_allreduce_bytes,
-    tp_comm_bytes_per_layer,
+from ex12_cute_dsl_python import (  # noqa: E402
+    MAX_WARPS_PER_SM, NUM_SMS, REGS_PER_SM, auto_stages, persistent_stages, smem_total, stage_bytes, stage_cap_range,
+    swizzle, tmem_alloc_columns,
 )
 
-HBM_BPS = 6.72e12
-B300_PEAK = 2250e12
 
+# ------------------------------------------------------------------ Practice 1: one K1 load line to PTX
+def p1_k1_loads(contig_elems: int = 4, elems_per_thread: int = 16, elem_bytes: int = 4) -> dict:
+    """Tensor thrA, stride-1 mode of size 4: 16 contiguous bytes per group.
 
-# ------------------------------------------------------------------ Practice 1: reading nccl-tests logs
-def bus_factor(op: str, n: int) -> float:
-    """Correction factor of nccl-tests that turns algbw into busbw, for each collective and n GPUs."""
-    if op == "allreduce":
-        return 2.0 * (n - 1) / n
-    if op in ("reducescatter", "allgather", "alltoall"):
-        return (n - 1) / n
-    if op in ("broadcast", "reduce"):
-        return 1.0
-    raise ValueError(op)
-
-
-def algbw_busbw(size_bytes: float, t_s: float, n: int, op: str = "allreduce") -> tuple:
-    """Return (algbw, busbw), both in B/s.
-
-    algbw = S / t, where S is the data size in bytes and t is the time in seconds.
-    busbw = algbw x correction factor.
+    16 scalar b32 loads, or 4 .v4 loads. One warp instruction moves 128 bytes with scalar loads
+    and 512 bytes with .v4 loads (32 threads x 4 bytes, or 32 threads x 4 x 4 bytes).
     """
-    alg = size_bytes / t_s
-    return alg, alg * bus_factor(op, n)
+    return {
+        "contig_bytes": contig_elems * elem_bytes,                           # 16 bytes
+        "scalar_loads": elems_per_thread,                                    # 16 loads
+        "v4_loads": elems_per_thread // 4,                                   # 4 loads
+        "warp_bytes_scalar": 32 * elem_bytes,                                # 128 bytes
+        "warp_bytes_v4": 32 * 4 * elem_bytes,                                # 512 bytes
+    }
 
 
-def allreduce_floor_ms(size_bytes: float, n: int, bw_bps: float) -> float:
-    """Lower bound in ms for an all-reduce with zero latency, when the slowest link of the ring runs at bw_bps."""
-    return ring_allreduce_bytes(size_bytes, n) / bw_bps * 1e3
+# ------------------------------------------------------------------ Practice 2: check that ncu caught the right kernel
+K1_EXPECTED = {"block": 32 * 4, "grid": (4096 // 16) * (4096 // 128)}       # 128 threads per block, 8,192 blocks
+K1_NCU_REPORT = {"kernel": "distribution_elementwise_grid_stride_kernel", "block": 256, "grid": 1184,
+                 "duration_us": 64.51, "regs": 56}
+K1_PTX_ENTRY = "cutlass_dsl_elementwise_add_kernel_kernel_cutlass_elementwise_add_kernel_"
 
 
-def naive_gather_ms(size_bytes: float, n: int, bw_bps: float) -> float:
-    """For comparison: the receive time in ms when one GPU gets the full vectors of the other n - 1 GPUs and adds them up."""
-    return (n - 1) * size_bytes / bw_bps * 1e3
+def p2_is_same_kernel(report: dict, expected: dict = K1_EXPECTED) -> bool:
+    """True when the block size and the grid size of the report match the expected values."""
+    return report["block"] == expected["block"] and report["grid"] == expected["grid"]
 
 
-# ------------------------------------------------------------------ Practice 2: choosing a ZeRO stage before running out of memory
-def zero_table(params: float, dp: int, act_gb: float) -> dict:
-    """Total memory per GPU for ZeRO stages 0 to 3, in decimal GB (10^9 bytes).
+def p2_filter_matches(pattern_substring: str, kernel_name: str) -> bool:
+    """Simple model of the -k regex:<pattern> filter: a kernel is caught when its name contains the substring."""
+    return pattern_substring in kernel_name
 
-    Memory = (parameters + gradients + optimizer states) / 1e9 + activations, in decimal GB.
+
+# ------------------------------------------------------------------ Practice 3: PTX constants to a shared-memory map
+def p3_smem_map(expect_tx: int = 32768, wrap: int = 6, shl: int = 14, a_off: int = 16512) -> dict:
+    a_stage = 1 << shl                                    # 16,384 bytes per A stage
+    b_stage = expect_tx - a_stage                         # 16,384 bytes per B stage
+    a_end = a_off + wrap * a_stage                        # 114,816 (start of B)
+    b_end = a_end + wrap * b_stage                        # 213,120
+    lo, hi = stage_cap_range(6, expect_tx, 16384)         # [231,424, 264,192)
+    return {"a_stage": a_stage, "b_stage": b_stage, "stages": wrap, "b_start": a_end, "end": b_end,
+            "ncu_kbyte": b_end / 1000, "cap_lo": lo, "cap_hi": hi,
+            "stages_at_b300": auto_stages(expect_tx, 16384), "remainder": (232448 - 34816) % expect_tx}
+
+
+# ------------------------------------------------------------------ Practice 4: missing proxy fence
+P4_FIX = {
+    "writer_proxy": "generic",            # st.shared / STS.128
+    "reader_proxy": "async",              # cp.async.bulk.tensor (TMA store) / UTMASTG.3D
+    "python": 'cute.arch.fence_proxy("async.shared", space="cta")',
+    "ptx": "fence.proxy.async.shared::cta",
+    "sass": ("MEMBAR.ALL.CTA", "FENCE.VIEW.ASYNC.S"),
+}
+
+
+def p4_order_ok(ops: list) -> bool:
+    """The order must be: generic write, then proxy fence, then barrier, then async read.
+
+    Example ops: ['sts', 'fence', 'bar', 'tma_store'] is correct. The fence must come before the barrier,
+    because the barrier tells the issuing thread that the writes are ready. A barrier before the fence is wrong.
     """
-    return {z: sum(adam_bytes_per_gpu(params, dp, z)) / GB + act_gb for z in range(4)}
+    try:
+        w = ops.index("sts")
+        f = ops.index("fence", w + 1)
+        b = ops.index("bar", f + 1)
+        r = ops.index("tma_store", b + 1)
+    except ValueError:
+        return False
+    return w < f < b < r
 
 
-def min_zero_stage(params: float, dp: int, act_gb: float, mem_gb: float):
-    """Lowest ZeRO stage that fits in mem_gb. Returns None if no stage fits.
-
-    A lower stage needs less communication, so the lowest stage that fits is the best choice.
-    """
-    t = zero_table(params, dp, act_gb)
-    for z in range(4):
-        if t[z] <= mem_gb:
-            return z
-    return None
-
-
-def zero_comm_multiplier(stage: int) -> float:
-    """Gradient communication of ZeRO relative to the all-reduce of plain data parallelism (DP).
-
-    From the ZeRO paper: stages 1 and 2 are the same as DP, and stage 3 is 1.5 times DP.
-    """
-    return 1.5 if stage >= 3 else 1.0
+# ------------------------------------------------------------------ Practice 5: 2-CTA expect_tx and stages
+def p5_two_cta() -> dict:
+    s = stage_bytes(256, 128, 64, eb=2, cg=2)            # a: 16,384 bytes, b: 8,192 bytes, ab: 24,576 bytes, expect_tx: 49,152 bytes
+    st = auto_stages(s["ab"], 16384)                       # 8 stages
+    total = smem_total(256, 16384, st, s["ab"])            # 213,248 bytes
+    flop_k = 2 * 128 * 128 * 64                            # 2 x 128 x 128 x 64 = 2,097,152 FLOP per tile
+    return {**s, "stages": st, "remainder": (232448 - 34816) - st * s["ab"], "total": total,
+            "flop_per_b_2cta": flop_k / s["ab"], "flop_per_b_1cta": flop_k / 32768,
+            "ratio": (flop_k / s["ab"]) / (flop_k / 32768)}
 
 
-# ------------------------------------------------------------------ Practice 3: DDP bucket size
-def bucket_overlap(total_bytes: float, bucket_bytes: float, n: int, bw_bps: float, alpha_s: float, backward_s: float) -> dict:
-    """Time that the all-reduce of gradient buckets (bucket_bytes each) overlaps with backward, in FIFO order.
-
-    Communication time of one bucket = 2(n - 1) x alpha + 2(n - 1) / n x b / bw.
-    The backward compute is split into equal parts, one for each bucket.
-    """
-    nb = math.ceil(total_bytes / bucket_bytes)
-    b = total_bytes / nb
-    comm_each = 2 * (n - 1) * alpha_s + ring_allreduce_bytes(b, n) / bw_bps
-    serial, over = overlap_times([backward_s / nb] * nb, [comm_each] * nb)
-    return {"buckets": nb, "comm_each_ms": comm_each * 1e3, "comm_total_ms": comm_each * nb * 1e3,
-            "total_ms": over * 1e3, "exposed_ms": (over - backward_s) * 1e3, "serial_ms": serial * 1e3}
+# ------------------------------------------------------------------ Practice 6: ncu triage of K4 and experiment design
+K4_NCU = {"duration_us": 371.46, "sm_pct": 34.40, "mem_pct": 85.17, "dram_pct": 2.93, "l2_pct": 44.57,
+          "l1_pct": 89.13, "tensor_pct": 28.4, "cycles_per_issue": 54.78, "l1tex_stall": 44.1}
 
 
-def boundary_bucket_bytes(total_bytes: float, n: int, bw_bps: float, alpha_s: float, backward_s: float) -> float:
-    """Bucket size where the communication of one bucket equals its backward slice (the U-shape boundary).
-
-    Slice = backward_s x b / total_bytes. Communication = 2(n - 1) x alpha + 2(n - 1)/n x b / bw.
-    Solve for b. Below this size the fixed latency makes communication fall behind.
-    """
-    slope = backward_s / total_bytes - 2 * (n - 1) / n / bw_bps
-    return 2 * (n - 1) * alpha_s / slope
-
-
-# ------------------------------------------------------------------ Practice 4: inside-node and outside-node share of expert-parallel all-to-all
-def ep_alltoall_split(tokens: int, h: int, top_k: int, ep: int, gpus_per_node: int = 8, bpe: int = 2,
-                      remote_node_frac: float | None = None) -> dict:
-    """In one all-to-all, split the bytes that one GPU sends into three parts: to itself, to another GPU on the same node
-    (NVLink), and to a GPU on another node (InfiniBand).
-
-    Assumes the experts are spread evenly over ep GPUs and the routing is uniform.
-    Each copy goes to each GPU with probability 1 / ep.
-    If remote_node_frac is given, it replaces the share of copies that go to other nodes (node-limited routing is assumed).
-    """
-    copies_bytes = tokens * top_k * h * bpe
-    k = min(ep, gpus_per_node)                 # Number of GPUs on the same node, including itself.
-    local = copies_bytes / ep
-    nvlink = copies_bytes * (k - 1) / ep
-    ib = copies_bytes * (ep - k) / ep          # 0 when ep <= gpus_per_node (it never becomes negative)
-    if remote_node_frac is not None:
-        ib = copies_bytes * remote_node_frac
-        nvlink = (copies_bytes - ib) * (gpus_per_node - 1) / gpus_per_node
-        local = copies_bytes - ib - nvlink
-    return {"total": copies_bytes, "local": local, "nvlink": nvlink, "ib": ib}
+def p6_k4() -> dict:
+    """Triage of kernel K4 from its ncu numbers: launch-bound or not, memory or compute side, the busiest layer, and the stall share."""
+    r = K4_NCU
+    layers = {"DRAM": r["dram_pct"], "L2": r["l2_pct"], "L1TEX": r["l1_pct"]}
+    return {
+        "launch_bound": r["duration_us"] < 5,
+        "side": "memory" if r["mem_pct"] > r["sm_pct"] else "compute",
+        "layer": max(layers, key=layers.get),
+        "stall_share": r["l1tex_stall"] / r["cycles_per_issue"],          # 44.1 / 54.78 = 0.805 (80.5 percent)
+        "suspect_ptx": "st.global.L1::no_allocate.b16",
+        "suspect_count": 128,
+        "stages_with_tma_store": persistent_stages(32768, 16384),              # 6 stages (down from 7)
+        "stages_without": persistent_stages(32768, 0),                          # 7 stages
+    }
 
 
-def alltoall_link_times_ms(split: dict, nvlink_bps: float = NVLINK_EFF_BPS, ib_bps: float = IB_EFF_BPS) -> tuple:
-    """Time in ms that the NVLink share and the IB share each take, on their own links."""
-    return split["nvlink"] / nvlink_bps * 1e3, split["ib"] / ib_bps * 1e3
+# ------------------------------------------------------------------ Practice 7: attention grid
+def p7_fmha(B: int = 4, S: int = 1024, H: int = 8, cta_rows: int = 256, threads: int = 512, regs: int = 128) -> dict:
+    tiles = (S // cta_rows) * H * B                         # 128 tiles
+    grid = min(NUM_SMS, tiles)
+    s_min = next(s for s in range(cta_rows, 1 << 16, cta_rows) if (s // cta_rows) * H * B >= NUM_SMS)
+    tiles_min = (s_min // cta_rows) * H * B
+    return {
+        "tiles": tiles, "grid": grid, "waves": round(grid / NUM_SMS, 2),
+        "regs_per_cta": threads * regs, "ctas_per_sm": REGS_PER_SM // (threads * regs),
+        "occupancy": (threads // 32) / MAX_WARPS_PER_SM,
+        "s_min": s_min, "tiles_at_s_min": tiles_min, "rounds_at_s_min": round(tiles_min / NUM_SMS, 2),
+        "tail_ctas": tiles_min - NUM_SMS,
+    }
 
 
-def alltoall_time_ms(split: dict, nvlink_bps: float = NVLINK_EFF_BPS, ib_bps: float = IB_EFF_BPS) -> float:
-    """Time in ms. The two links are assumed to work at the same time, so the result is the slower one."""
-    return max(alltoall_link_times_ms(split, nvlink_bps, ib_bps))
+# ------------------------------------------------------------------ Practice 8: TMEM allocation
+def p8_tmem() -> dict:
+    a_need, b_need, c_need = 192, 128 * 2, 256 * 2
+    return {
+        "a_need": a_need, "a_alloc": tmem_alloc_columns(a_need), "a_waste": tmem_alloc_columns(a_need) - a_need,
+        "b_need": b_need, "b_alloc": tmem_alloc_columns(b_need),
+        "c_need": c_need, "c_alloc": tmem_alloc_columns(c_need), "c_ctas": 512 // tmem_alloc_columns(c_need),
+    }
 
 
-# ------------------------------------------------------------------ Practice 5: inference capacity planning
-def kv_bytes_per_token(layers: int, kv_heads: int, head_dim: int, bpe: int = 2) -> int:
-    """Bytes of KV cache per token: keys and values (2) x bytes per element x KV heads x head dimension x layers."""
-    return 2 * bpe * kv_heads * head_dim * layers
+# ------------------------------------------------------------------ Practice 9: K7 swizzle
+def p9_k7() -> dict:
+    plain = 32 * 5 + 7
+    swz = swizzle(5, 0, 5, plain)
+    banks_plain = {(32 * r) % 32 for r in range(32)}
+    banks_swz = {swizzle(5, 0, 5, 32 * r) % 32 for r in range(32)}
+    return {
+        "plain": plain, "swizzled": swz, "byte_addr": swz * 4, "xor": 7 ^ 5,
+        "banks_plain": len(banks_plain), "banks_swz": len(banks_swz),
+        "noswz_wavefronts": 8 * 32, "min_wavefronts": 8 * 4, "noswz_conflicts": 8 * 32 - 8 * 4,
+        "swz_wavefronts": 32 * 1, "swz_conflicts": 0,
+    }
 
 
-def paged_tokens(length: int, block: int = 16) -> int:
-    """Token slots that block-wise allocation really reserves: ceil(length / block) x block."""
-    return math.ceil(length / block) * block
-
-
-def max_requests(free_bytes: float, tokens_per_request: int, per_token: int) -> int:
-    """Number of whole requests that fit in free_bytes, when each request reserves tokens_per_request tokens."""
-    return int(free_bytes // (tokens_per_request * per_token))
-
-
-def decode_floor_ms_multi(weight_bytes: float, kv_total_bytes: float, n_gpus: int, bw_bps: float = HBM_BPS) -> float:
-    """Lower bound per decode step in ms. The weights and the KV cache are read at the same time by n_gpus GPUs.
-
-    Assumes the TP sharding splits them evenly.
-    """
-    return (weight_bytes + kv_total_bytes) / (n_gpus * bw_bps) * 1e3
-
-
-def decode_compute_ms(requests: int, params: float, n_gpus: int, peak: float = B300_PEAK, eff: float = 1.0) -> float:
-    """Compute time in ms of one decode step: 2 FLOP per parameter per token, one token per request.
-
-    eff is the achieved share of the peak (1.0 is the lower bound, 0.4 is the assumption of the chapter).
-    """
-    return 2 * params * requests / (n_gpus * peak * eff) * 1e3
-
-
-# ------------------------------------------------------------------ Practice 6: mismatched order of collective calls
-def first_collective_mismatch(seqs: dict):
-    """seqs maps each rank to its list of (op, bytes) in call order, within one communicator. NCCL matches calls by their order.
-
-    Returns the first position i where the (op, bytes) pairs differ, with the call at that position for each rank.
-    Returns None if all ranks match.
-    If one rank ran out of calls earlier, the other ranks have no partner. The function marks that rank as 'MISSING'
-    at position len(shorter list).
-    """
-    longest = max(len(v) for v in seqs.values())
-    for i in range(longest):
-        row = {r: (v[i] if i < len(v) else "MISSING") for r, v in seqs.items()}
-        if len(set(row.values())) > 1:
-            return i, row
-    return None
-
-
-def ddp_call_sequence(steps: int, buckets: int, bucket_bytes: int, skip_backward_at: tuple = ()) -> list:
-    """DDP: each step's backward pass issues `buckets` all-reduce calls. The steps listed in skip_backward_at skip backward."""
-    seq = []
-    for s in range(steps):
-        if s in skip_backward_at:
-            continue
-        seq.extend([("allreduce", bucket_bytes)] * buckets)
-    return seq
-
-
-# ------------------------------------------------------------------ Practice 7: step time model
-def step_time_model(params: float, layers: int, hidden: int, seq: int, global_batch: int, tp: int, pp: int, world: int,
-                    mfu: float = 0.4, peak: float = B300_PEAK, buckets: int = 20, act_gb: float = 20.0) -> dict:
-    """Simple model of one training step for a model of about 70B parameters. The default peak is one B300 GPU.
-
-    It joins the formulas of sections 4 and 5 of the chapter text.
-
-    - Compute: t_comp = 6 x P x T / (W x peak x mfu), where T = global_batch x seq. Backward takes 2/3 of it.
-    - Micro-batch size is 1. dp = world / (tp x pp), and m = global_batch / dp.
-      The pipeline makes the compute (1 + (pp - 1) / m) times longer.
-    - TP communication (NVLink, not overlapped): layers / pp x m x TP bytes per layer / 720 GB/s. It is 0 when tp = 1.
-    - DP communication (InfiniBand, ZeRO-1): the same total as a ring all-reduce, 2(dp - 1) / dp x 2 x shard bytes,
-      split into two halves. The gradient reduce-scatter half overlaps with backward in FIFO order, using `buckets` buckets.
-      The all-gather half of the updated parameters runs after the optimizer step. It cannot overlap, so it is fully exposed.
-    - The model ignores the activation traffic between PP stages, the latency alpha, and the optimizer time.
-      All of them are assumed to be small.
-    """
-    dp = world // (tp * pp)
-    assert tp * pp * dp == world
-    m = global_batch // dp
-    tokens = global_batch * seq
-    t_comp = 6 * params * tokens / (world * peak * mfu)
-    stretch = 1 + (pp - 1) / m
-    t_pipe = t_comp * stretch
-    bwd = t_pipe * 2 / 3
-    shard = params / (tp * pp)
-    tp_s = 0.0 if tp == 1 else (layers / pp) * m * tp_comm_bytes_per_layer(seq, 1, hidden, tp) / NVLINK_EFF_BPS
-    dp_s = 0.0 if dp == 1 else ring_allreduce_bytes(2 * shard, dp) / IB_EFF_BPS
-    rs_s = ag_s = dp_s / 2                      # reduce-scatter half and all-gather half
-    _, over = overlap_times([bwd / buckets] * buckets, [rs_s / buckets] * buckets)
-    step = (t_pipe - bwd) + over + ag_s + tp_s
-    mem = (4 * shard + 12 * shard / dp) / GB + act_gb
-    return {"dp": dp, "m": m, "t_comp": t_comp, "t_pipe": t_pipe, "tp_s": tp_s, "dp_s": dp_s,
-            "rs_exposed_s": over - bwd, "ag_s": ag_s,
-            "dp_exposed_s": over - bwd + ag_s, "step_s": step, "eff_mfu": mfu * t_comp / step, "mem_gb": mem}
-
-
-# ------------------------------------------------------------------ Small examples from the extra sections of the chapter (for hand-check)
-def _matmul(a: list, b: list) -> list:
-    """Small matrix product of lists of lists. It checks the hand-worked examples without numpy."""
-    return [[sum(a[i][k] * b[k][j] for k in range(len(b))) for j in range(len(b[0]))] for i in range(len(a))]
-
-
-def _relu(z: list) -> list:
-    """ReLU applied to each element of a list of lists."""
-    return [[max(v, 0) for v in row] for row in z]
-
-
-def tp_mlp_split_demo() -> dict:
-    """Section 4.2: split Y = relu(X A) B with TP = 2. A is split by columns and B by rows.
-
-    Returns the full result, the partial result of each GPU, and their sum.
-    """
-    X = [[1, 2]]
-    A = [[1, -1, 1, 2], [1, 1, 0, 1]]
-    B = [[1, 0], [2, 1], [0, 1], [1, -1]]
-    full = _matmul(_relu(_matmul(X, A)), B)
-    y0 = _matmul(_relu(_matmul(X, [row[:2] for row in A])), B[:2])
-    y1 = _matmul(_relu(_matmul(X, [row[2:] for row in A])), B[2:])
-    total = [[u + v for u, v in zip(r0, r1)] for r0, r1 in zip(y0, y1)]
-    return {"full": full, "gpu0": y0, "gpu1": y1, "sum": total}
-
-
-def pp_forward_grid(p: int, m: int) -> list:
-    """Section 4.3: pipeline grid for the forward pass only. grid[stage][t] is the micro-batch number (1 to m), or None when the stage is idle."""
-    return [[(t - s + 1) if 0 <= t - s < m else None for t in range(m + p - 1)] for s in range(p)]
-
-
-def ring_owner(piece: int, n: int) -> int:
-    """Section 2.2: piece number `piece` starts on GPU `piece`. When reduce-scatter finishes, GPU (piece + n - 1) % n holds its sum."""
-    return (piece + n - 1) % n
-
-
-def static_vs_continuous_util(remaining: list, slots: int) -> float:
-    """Section 6.3: slot use in static batching = tokens actually generated / (slots x steps of the longest request)."""
-    return sum(remaining) / (slots * max(remaining))
+# ------------------------------------------------------------------ Practice 10: static layout and conversion cost
+def p10_overhead(kernel_us: float = 37.20, n_tensors: int = 3) -> dict:
+    """Conversion overhead of the static layout: 2 to 3 us per tensor, as a share of the kernel time."""
+    lo, hi = n_tensors * 2.0, n_tensors * 3.0
+    return {"lo_us": lo, "hi_us": hi, "lo_pct": round(100 * lo / kernel_us, 1), "hi_pct": round(100 * hi / kernel_us, 1)}

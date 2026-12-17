@@ -584,6 +584,17 @@ def enhance_references_and_citations(pages, rel):
 
 def build_pages(whole):
     t = open(whole, encoding="utf-8").read()
+    # Bundle only the files attached to listings. Serve them as plain text,
+    # with the original filename supplied by the link's download attribute.
+    for name in sorted(set(re.findall(r'href="web/listings/([^"]+)\.txt"', t))):
+        if not re.fullmatch(r"labs/[\w./-]+\.(?:py|cu|cuh|cpp|h|hpp|sh)", name) or ".." in name:
+            raise ValueError("Invalid lab source path: " + name)
+        source = os.path.realpath(os.path.join(ROOT, name))
+        if not source.startswith(os.path.join(ROOT, "labs", "")):
+            raise ValueError("Lab source outside labs: " + name)
+        dest = os.path.join(HTMLDIR, "web", "listings", name + ".txt")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(source, dest)
     toc = re.search(r"<!--TOC-->(.*?)<!--/TOC-->", t, re.S).group(1)
     body = re.search(r"<!--BODY-->(.*?)<!--/BODY-->", t, re.S).group(1)
     secs = split_sections(body, 1)
@@ -881,6 +892,9 @@ def build_pages(whole):
         '<div class="landing-card">'
         '<h2>How to Read This Book</h2>'
         '<p>%s</p>'
+        '<p>Open a code listing to see the implementation. Copy the lines shown or download the lab file. '
+        'The <a href="https://github.com/sizigi/modern-gpu-programming/tree/main/labs">lab guide</a> '
+        'and <a href="exercises.html">workbook</a> use the same numbers as the chapters.</p>'
         '<div class="track-list">%s</div>'
         '</div>'
         '</section>' % (who_lis, htmlmod.escape(landing_meta.get("how_intro", "")), tracks_html)
@@ -987,6 +1001,41 @@ def write_legacy_chapter_redirects():
 """)
 
 
+def check_listings(htmldir, page, text):
+    """Every implementation should open in place, including in the offline book."""
+    with open(os.path.join(ROOT, page[:-5] + ".md"), encoding="utf-8") as f:
+        expected = len(re.findall(r'^`{3,} *\{[^}\n]*\.full-code\b|^:{3,} *\{\.lab-source\b', f.read(), re.M))
+    panels = re.findall(r'<details class="implementation"([^>]*)>(.*?)</details>', text, re.S)
+    if len(panels) != expected:
+        err(f"html: {page} has {len(panels)} of {expected} implementations")
+    for attrs, panel in panels:
+        code = re.search(r'<pre\b[^>]*><code\b[^>]*>(.*?)</code>', panel, re.S)
+        if not code or '<summary>' not in panel or ' open' in attrs:
+            err("html: malformed code listing in " + page)
+            continue
+        source = re.search(r'href="\.\./web/listings/(labs/[\w./-]+)\.txt" download="([^"]+)"', panel)
+        if not source:
+            if 'data-lines' in attrs or 'download=' in panel:
+                err("html: missing lab download in " + page)
+            continue
+        name, filename = source.groups()
+        if os.path.basename(name) != filename or '..' in name:
+            err("html: incorrect download name in " + page)
+            continue
+        with open(os.path.join(ROOT, name), 'rb') as lab:
+            data = lab.read()
+        with open(os.path.join(htmldir, 'web', 'listings', name + '.txt'), 'rb') as copy:
+            if data != copy.read():
+                err("html: stale download for " + name)
+        location = re.search(r'data-lines="(\d+)-(\d+)"', attrs)
+        if location:
+            first, last = map(int, location.groups())
+            selected = data.decode('utf-8').splitlines()[first - 1:last]
+            shown = htmlmod.unescape(re.sub(r'<[^>]+>', '', code.group(1)))
+            if shown != "\n".join(selected):
+                err(f"html: {page} differs from {name} lines {first}-{last}")
+
+
 def check_html(htmldir):
     """every page exists; no page over 1 MB; every link and asset resolves (file and #anchor); lab scripts parse"""
     ch_pages = ["chapters/" + os.path.basename(p)[:-3] + ".html" for p in sources() if re.match(r"ch\d\d\.md$", os.path.basename(p))]
@@ -1021,6 +1070,7 @@ def check_html(htmldir):
                 err("html: broken link %s -> %s#%s" % (f, key, frag))
     for f, t in texts.items():
         if f.startswith("chapters/"):
+            check_listings(htmldir, f, t)
             m = re.search(r'<li class="current"><details open>.*?</details>', t, re.S)
             if not m or '<li><a href="#' not in m.group(0):
                 err("html: sidebar of %s has no section list for the current chapter" % f)
@@ -1132,7 +1182,7 @@ LATEX_NATIVE_CHAPTERS = {"ch15", "ch16", "ch17"}  # authored directly in LaTeX (
 
 def check_hierarchy():
     """ch05 hierarchy widget: oracle JSON is current, and the widget's JS gives the oracle's coordinate, offset and cosize (6 x 32 cases)"""
-    r = run([sys.executable, "-I", "labs/ch05_hierarchy_oracle.py", "--check"])
+    r = run([sys.executable, "-I", "labs/ch02_hierarchy_oracle.py", "--check"])
     print(r.stdout, r.stderr)
     if r.returncode:
         err("check_hierarchy: oracle JSON is stale")

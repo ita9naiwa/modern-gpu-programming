@@ -92,6 +92,50 @@ code.sourceCode .co, code.sourceCode .do, code.sourceCode .an, code.sourceCode .
 code.sourceCode .kw, code.sourceCode .cf, code.sourceCode .dt, code.sourceCode .pp, code.sourceCode .im { color: #1d3f73; }
 code.sourceCode .st, code.sourceCode .ch, code.sourceCode .ss, code.sourceCode .sc { color: #2b5e3a; }
 
+/* The longer implementation can be inspected without leaving the example. */
+details.implementation {
+  margin: var(--s4) 0 var(--s5); max-width: 100%; min-width: 0;
+  background: var(--paper); border: var(--line); border-radius: var(--radius);
+  font: 14px/1.5 var(--font-sans);
+}
+details.implementation > summary {
+  cursor: pointer; list-style: none; display: flex; align-items: center;
+  gap: 12px; padding: 11px 16px; color: var(--accent); font-weight: 600;
+  overflow-wrap: anywhere; min-height: 44px; box-sizing: border-box;
+}
+details.implementation > summary::-webkit-details-marker { display: none; }
+details.implementation > summary::before {
+  content: ""; width: 7px; height: 7px; flex: none;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg);
+}
+details.implementation[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+details.implementation > summary:hover { background: var(--tint); }
+.implementation .line-count {
+  margin-left: auto; white-space: nowrap; font-size: 12px;
+  font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.implementation .code-actions {
+  display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center;
+  border-top: var(--line); padding: 4px 16px; font-size: 13px;
+}
+.implementation .code-actions:empty { display: none; }
+.implementation .lab-file { overflow-wrap: anywhere; padding: 6px 0; }
+.implementation button {
+  margin-left: auto; font: inherit; font-weight: 600; cursor: pointer; color: var(--accent);
+  border: 0; background: transparent; padding: 8px 0;
+}
+.implementation button:hover { text-decoration: underline; }
+.implementation > div.sourceCode, .implementation > div.code-block, .implementation > pre {
+  margin: 0; border: 0; border-top: var(--line); border-radius: 0;
+}
+.implementation pre { max-height: 66vh; overflow: auto; }
+.implementation pre code { overflow-wrap: normal; }
+@media print {
+  .implementation .code-actions { display: none; }
+  details.implementation::details-content { content-visibility: visible; }
+  .implementation pre { max-height: none; overflow: visible; white-space: pre-wrap; }
+}
+
 /* ---- callouts: hairline card, 3 px accent rule on the left, faint tint, title in the accent ---- */
 div.callout, div.workedexample { margin: var(--s5) 0; padding: var(--s4) 20px; border: var(--line); border-left: 3px solid var(--k, var(--info)); border-radius: var(--radius); background: color-mix(in srgb, var(--k, var(--info)) 4%, var(--paper)); }
 div.callout > :last-child, div.workedexample > :last-child { margin-bottom: 0; }

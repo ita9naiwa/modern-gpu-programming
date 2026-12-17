@@ -1,10 +1,13 @@
-# ex01 (Chapter 1): Roofline, arithmetic intensity, and occupancy
+# ex01 · Chapter 1 · Roofline, arithmetic intensity and occupancy
+
+Count the reads and writes for one FP32 sum. Then replace the sum with a multiply and an add and see which counts change.
 
 > [Chapter 1 · Overlapping loads at 25% occupancy](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p03)
 
-> Related chapter: Chapter 1 (`ch01`: GPU hardware, SIMT, Roofline, and first CuTe Python kernels). Solution module: `exercises/solutions/ex01_roofline_occupancy.py`.
-> Tests: `exercises/test_part1.py` (`python -m pytest -q exercises/test_part1.py`).
->
+[Chapter 1](../../chapters/ch01.md) · [Core solutions](../solutions/ex01_roofline_occupancy.py) · [Practice solutions](../solutions/practice_ch01.py)
+
+Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex01`.
+
 > Assumed hardware for these problems is the B300 SXM6, the primary GPU of this book. Its vendor limits are **8 TB/s per GPU** of HBM3e bandwidth, **75 TFLOP/s per GPU** of non-tensor FP32 compute, **2,250 TFLOP/s per GPU** of dense BF16 Tensor Core compute, and **148 SMs/GPU** (Streaming Multiprocessors).
 >
 > Each SM holds **65,536 registers/SM**, **2,048 resident threads/SM**, **32 resident blocks/SM**, and **228 KiB/SM** (233,472 B/SM) of shared memory (SMEM). A warp has **32 threads/warp**.
@@ -124,12 +127,14 @@ Answer format: The list described above. Implementation location: `exercises/sol
 
 ## Practice problems
 
-> Related chapter: Chapter 1 (`chapters/ch01.html`). Each inline drill and end-of-chapter problem has a collapsed "Show solution" block.
-> Calculation functions: `exercises/solutions/practice_ch01.py`. Tests: `python -m pytest -q exercises/test_practice_ch01.py` from the book root (16 tests).
+> Work through each problem before opening its [Chapter 1 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:practice).
+> Calculation functions: `exercises/solutions/practice_ch01.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch01.py` from the book root (16 tests).
 > The constants are the B300 values above. Practice 7 uses the A100 values: 108 SMs, bandwidth 2.039 TB/s, a 1.41 GHz clock, and 164 KiB (167,936 B) of SMEM per SM. Its other per-SM limits equal the B300 limits.
 > Practice 1 numbers are illustrative, except where a problem marks a value as measured on the B300.
 
 ### Practice 1 (★): Is this vector add slow?
+
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p01)
 
 A teammate shows one line of an `nsys` (Nsight Systems) summary: `vec_add_f32` takes 130.0 µs on average. The kernel computes `c[i] = a[i] + b[i]` for N = 2^26 float values. The colleague says the kernel uses only 0.69 % of the FP32 peak of 75 TFLOP/s, so the kernel is broken.
 
@@ -140,6 +145,8 @@ A teammate shows one line of an `nsys` (Nsight Systems) summary: `vec_add_f32` t
 
 ### Practice 2 (★★): Read the occupancy steps from the register count in a ptxas log
 
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p02)
+
 On the B300, you dump the PTX of an aggressively unrolled CuTe Python `@cute.kernel` with 256 threads per CTA and no shared memory (`CUTE_DSL_KEEP=ptx`) and run `ptxas -arch=sm_103a -v`. The log prints `Used 168 registers, 0 bytes spill stores`.
 
 (a) Use the occupancy formulas of section 5. Find the resident blocks per SM, the resident warps, the occupancy (%), and the limiting resource.
@@ -147,6 +154,8 @@ On the B300, you dump the PTX of an aggressively unrolled CuTe Python `@cute.ker
 (c) You lower the unroll factor `UNROLL` (or cap `ptxas --maxrregcount`) to fit 2 CTAs per SM. What register limit per thread does 2 CTAs/SM allow, and what risk does forcing a tighter register cap create?
 
 ### Practice 3 (★★): 25 % occupancy because of registers: how many loads must a copy kernel overlap?
+
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p03)
 
 A copy kernel uses 128 registers per thread. Two blocks of 256 threads fit on each SM, so 512 threads are resident (25 % occupancy). Assume a memory latency of 600 cycles, the maximum SM clock of 2.032 GHz, and 8 TB/s of bandwidth.
 
@@ -156,6 +165,8 @@ A copy kernel uses 128 registers per thread. Two blocks of 256 threads fit on ea
 (d) Write a CuTe Python `@cute.kernel` that meets the answer to (c).
 
 ### Practice 4 (★★★): The in-house roofline calculator says that RMSNorm is compute-bound
+
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p04)
 
 A teammate's script (shown in Chapter 1, Practice 4) prints a time floor for RMSNorm (Root Mean Square Normalization) on a B300. The input is BF16, with 4,096 tokens and a hidden size of 8,192.
 
@@ -169,6 +180,8 @@ The script wrongly labels the kernel compute-bound with a floor of 5.97 × 10^10
 
 ### Practice 5 (★★★): How many extra bytes does eager PyTorch move for RMSNorm?
 
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p05)
+
 Eager mode runs one GPU kernel for each operation. This problem uses BF16 RMSNorm with a shape of 4096 × 8192. Each intermediate tensor goes to HBM and is read back.
 
 (a) Count the passes through HBM and the bytes they move.
@@ -176,6 +189,8 @@ Eager mode runs one GPU kernel for each operation. This problem uses BF16 RMSNor
 (c) On the B300, the same code on a 4096 × 4096 BF16 input measured a median of 97.9 µs (B300 measured). What does the byte model explain, and what does it leave out?
 
 ### Practice 6 (★★★★): Batch size and quantization on a decode server
+
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p06)
 
 One layer computes Y = X·W, with W of shape 8192 × 8192 in BF16. X and Y have shape M × 8192. The math runs on BF16 Tensor Cores at 2,250 TFLOP/s.
 
@@ -186,6 +201,8 @@ One layer computes Y = X·W, with W of shape 8192 × 8192 in BF16. X and Y have 
 
 ### Practice 7 (★★★★): A kernel tuned on the B300 becomes slow on an A100
 
+[Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p07)
+
 A streaming kernel uses 256 threads/block, 64 registers/thread, and 56 KiB/block (57,344 B/block) of SMEM, and each thread issues one 4 B/thread load. Both GPUs have a memory latency of 600 cycles, with clocks of 2.032 GHz (B300 maximum) and 1.41 GHz (A100).
 
 The B300 has 148 SMs/GPU, 8 TB/s per GPU of bandwidth, and 228 KiB/SM of SMEM. The A100 has 108 SMs/GPU, 2.039 TB/s per GPU of bandwidth, and 164 KiB/SM of SMEM.
@@ -195,4 +212,4 @@ The B300 has 148 SMs/GPU, 8 TB/s per GPU of bandwidth, and 228 KiB/SM of SMEM. T
 (c) To get 3 blocks back on the A100, what is the largest SMEM request per block (in bytes)? How many loads per thread does the kernel then need?
 (d) What happens if each thread issues a 16 B 128-bit (`4×Float32`) vector load instead?
 
-Check your answers: The step-by-step solutions are in the "Show solution" sections under `#practice` in the chapter. You can check every answer number from the book root with `python -m pytest -q exercises/test_practice_ch01.py`.
+Compare your numbers with the [worked problems](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:practice) and run `python3 -m pytest -q exercises/test_practice_ch01.py` from the repository root.

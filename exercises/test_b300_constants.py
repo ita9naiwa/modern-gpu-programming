@@ -20,7 +20,7 @@ BAD_PATTERNS = [
     r"3\.35\s?TB/s",          # H100 HBM bandwidth (use 8 TB/s vendor or 6,720.7 GB/s measured)
     r"\b3,?350\s?GB/s",       # the same value in GB/s
     r"\b989\b",               # H100 BF16 dense TFLOP/s (use 2,250)
-    r"\b990\b",               # H100 BF16 value used in the old ex04 practice
+    r"\b990\b",               # H100 BF16 value used in an earlier GEMM exercise
     r"\b132\s+SMs?\b",        # H100 SXM SM count (use 148)
     r"\b1\.98\s?GHz",         # H100 boost clock (use 2.032 GHz maximum)
     r"\b1,979\b",             # H100 FP16 sparse or FP8 dense TFLOP/s
@@ -104,8 +104,8 @@ def test_b300_base_constants_in_the_solution_modules():
     # Positive check: the modules that carry the B300 base use the section C values.
     e1 = (HERE / "solutions" / "ex01_roofline_occupancy.py").read_text(encoding="utf-8")
     assert "2250" in e1 and "148" in e1 and "2.032" in e1 and "8" in e1
-    e11 = (HERE / "solutions" / "ex11_ncu_triage.py").read_text(encoding="utf-8")
-    assert "65536" in e11 and "233472" in e11 and "2048" in e11
+    e5 = (HERE / "solutions" / "ex05_ncu_triage.py").read_text(encoding="utf-8")
+    assert "65536" in e5 and "233472" in e5 and "2048" in e5
 
 
 if __name__ == "__main__":

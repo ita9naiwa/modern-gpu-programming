@@ -1,13 +1,13 @@
-"""Tests for the Chapter 5 (`ch11` semantic ID) practice problems. Run from the book root: `python -m pytest -q exercises/test_practice_ch11.py`
+"""Tests for the chapter 11 practice problems. Run from the book root: `python -m pytest -q exercises/test_practice_ch11.py`
 
 The expected values are the hand-worked values written in the practice solutions, entered as *literals*
 (the values are not copied from the output of the answer module).
 """
+import math
 import os
 import sys
 
-import math
-
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "solutions"))
@@ -15,203 +15,192 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "sol
 import practice_ch11 as p  # noqa: E402
 
 
-# ============================================================== Problem 1: A/B benchmark
-def test_practice_ch11_p1_async_ratio():
-    assert p.async_timing_ratio(0.1, 8.0) == pytest.approx(80.0)
-    assert p.async_timing_ratio(0.07, 0.98) == pytest.approx(14.0)
+# ============================================================== Problem 1: HBM time versus compute time
+def test_practice_ch11_p1_hbm_vs_compute():
+    r = p.attention_hbm_report(16384, 128)
+    assert r["s_bytes"] == 536870912 and r["traffic"] == 2147483648     # 512 MiB; 4 x 512 MiB = 2 GiB
+    assert r["flops"] == 137438953472                                   # 4 N^2 d
+    assert r["t_mem_us"] == pytest.approx(319.53, abs=0.01)             # 2,147,483,648 B / 6.7207e12 B/s
+    assert r["t_cmp_us"] == pytest.approx(77.62, abs=0.01)              # 1.3744e11 FLOP / 1.7706e15 FLOP/s
+    assert r["ratio"] == pytest.approx(4.1165, abs=0.001)               # 319.53 / 77.62 = 4.12
 
 
-def test_practice_ch11_p1_stats():
-    a = p.bench_stats(p.A1)
-    assert (a["median"], a["p90"], a["min"], a["max"]) == (1.00, 1.04, 0.99, 1.05)
-    assert a["spread"] == pytest.approx(0.04)
-    b = p.bench_stats(p.B)
-    assert (b["median"], b["p90"]) == (0.98, 1.02)
-    assert p.bench_stats(p.A2)["median"] == 1.02
+def test_practice_ch11_p1_arithmetic_intensity():
+    r = p.attention_hbm_report(16384, 128)
+    assert r["qkvo"] == 16777216
+    assert r["ai_standard"] == pytest.approx(63.5, abs=0.05)
+    assert r["ai_fused"] == 8192.0                                      # N / 2 (ideal upper bound)
+    assert r["ai_streaming"] == pytest.approx(127.0, abs=0.1)           # Model that rereads K and V for each Q tile (Br = 128; same formula as the lab's hbm_bytes)
+    assert p.attention_hbm_report(8192, 128)["ai_streaming"] == pytest.approx(126.0, abs=0.1)   # N = 8192 from chapter section 1
 
 
-def test_practice_ch11_p1_verdict():
-    v = p.ab_verdict(p.A1, p.B, p.A2)
-    assert v["effect"] == pytest.approx(0.02)
-    assert v["drift"] == pytest.approx(0.02)
-    assert v["noise"] == pytest.approx(0.04)
-    assert v["verdict"] == "indistinguishable"
-    # If B is really 10% faster, the test detects it.
-    fast = [t * 0.90 for t in p.B]
-    assert p.ab_verdict(p.A1, fast, p.A2)["verdict"] == "improved"
+# ============================================================== Problem 2: accumulator precision
+def test_practice_ch11_p2_running_sum_stalls():
+    assert p.running_sum(4096, "fp32") == 4096.0
+    assert p.running_sum(4096, "fp16") == 2048.0                        # 2048 + 1 = 2048 (spacing is 2, so it rounds to even)
+    assert p.running_sum(4096, "bf16") == 256.0                         # bf16 stops at 256.
+    assert p.stall_point("fp16") == 2048.0 and p.stall_point("bf16") == 256.0
 
 
-# ============================================================== Problem 2: launch-bound
-def test_practice_ch11_p2_step_times():
-    assert p.step_time_us(300, 3.2, 5.0) == pytest.approx(1498.2)
-    assert p.step_time_us(300, 3.2, 1.5, 10.0) == pytest.approx(970.0)
-    assert p.step_time_us(30, 4.5, 5.0) == pytest.approx(149.5)
-    assert p.step_time_us(30, 4.5, 1.5, 10.0) == pytest.approx(145.0)
+def test_practice_ch11_p2_to_bf16_rounding():
+    assert float(p.to_bf16(257.0)) == 256.0                             # 257 is halfway between 256 and 258, so it rounds to the even value 256.
+    assert float(p.to_bf16(259.0)) == 260.0                             # 259 is halfway between 258 and 260, so it rounds to 260.
+    assert float(p.to_bf16(1.0)) == 1.0
 
 
-def test_practice_ch11_p2_idle_fraction():
-    assert p.gpu_idle_fraction(300, 3.2, 1498.2) == pytest.approx(0.3592, abs=1e-4)
-    assert p.gpu_idle_fraction(300, 3.2, 970.0) == pytest.approx(0.0103, abs=1e-4)
-    assert p.gpu_idle_fraction(30, 4.5, 149.5) == pytest.approx(0.0970, abs=1e-4)
-    assert p.gpu_idle_fraction(30, 4.5, 145.0) == pytest.approx(0.0690, abs=1e-4)
-    assert 1498.2 / 970.0 == pytest.approx(1.545, abs=1e-3)
-    assert 1498.2 / 149.5 == pytest.approx(10.02, abs=1e-2)
+# ============================================================== Problem 3: number of tiles in a block mask
+def test_practice_ch11_p3_tile_counts():
+    causal = p.block_mask_tiles(32768, 128)
+    assert (causal["t"], causal["tiles"], causal["dense"]) == (256, 32896, 65536)
+    win = p.block_mask_tiles(32768, 128, window_tiles=32, sink_tiles=1)
+    assert win["tiles"] == 7920
+    assert win["pct_dense"] == pytest.approx(12.085, abs=0.001)
+    assert 100.0 * win["tiles"] / causal["tiles"] == pytest.approx(24.08, abs=0.01)
+    assert p.block_mask_tiles(1024, 128, window_tiles=2, sink_tiles=1)["tiles"] == 21   # sink + local window from chapter section 7.1
 
 
-def test_practice_ch11_p2_triage():
-    st = {"wait": 70, "long_scoreboard": 30}
-    assert p.triage_report(12, 18, 3.2, 4.0, st) == ("launch-bound", "fuse_kernels_or_cuda_graph")
-    assert p.triage_report(12, 18, 32.0, 4.0, st)[0] == "latency-bound"     # Same % but a longer duration is not launch-bound.
+# ============================================================== Problem 4: merging split-KV partitions
+def test_practice_ch11_p4_partition_merge():
+    oA, sA = p.partition_stats([1, 3], [2, -1])
+    oB, sB = p.partition_stats([2, 5], [4, 0.5])
+    assert oA == pytest.approx(-0.64239, abs=1e-5) and sA == pytest.approx(3.12693, abs=1e-5)
+    assert oB == pytest.approx(0.66599, abs=1e-5) and sB == pytest.approx(5.04859, abs=1e-5)
+    assert p.merge_partitions(oA, sA, oB, sB) == pytest.approx(0.498941, abs=1e-6)   # matches the value in chapter section 2.4
 
 
-# ============================================================== Problem 3: coalescing diagnosis
-def test_practice_ch11_p3_sectors_and_traffic():
-    assert [p.aos_stride_sectors(k) for k in (1, 2, 3, 4)] == [4, 8, 12, 16]
-    assert p.warp_traffic_bytes(12, 4) == 512
-    assert p.warp_traffic_bytes(4, 4) == 256
-    assert 380 * 256 / 512 == pytest.approx(190.0)
+def test_practice_ch11_p4_lse_base_bug_and_empty():
+    oA, sA = p.partition_stats([1, 3], [2, -1])
+    oB, sB = p.partition_stats([2, 5], [4, 0.5])
+    sA2, sB2 = sA / math.log(2), sB / math.log(2)
+    wrong = p.merge_partitions(oA, sA2, oB, sB2)                         # combines a base-2 LSE as if it were natural log (base e)
+    assert wrong == pytest.approx(0.58901, abs=1e-5)
+    assert p.merge_partitions(oA, sA2, oB, sB2, merge_base=2.0) == pytest.approx(0.498941, abs=1e-6)
+    assert p.merge_partitions(oA, -math.inf, oB, sB) == oB               # an empty partition is skipped
 
 
-def test_practice_ch11_p3_triage():
-    st = {"long_scoreboard": 61, "lg_throttle": 18, "wait": 12, "not_selected": 9}
-    assert p.triage_report(14, 83, 380, 12, st) == ("memory-bound", "fix_coalescing")
-    assert p.triage_report(14, 83, 190, 4.0, st) == ("memory-bound", "reduce_bytes_fuse_or_compress")
+# ============================================================== Problem 5: bottleneck calculator
+def test_practice_ch11_p5_exp_share():
+    assert p.EXP_TFLOPS == pytest.approx(4.812, abs=0.001)               # 16 x 148 x 2.032 GHz
+    assert p.exp_share(64) == pytest.approx(1.8266, abs=1e-4)            # exp takes longer than matmul
+    assert p.exp_share(128) == pytest.approx(0.9133, abs=1e-4)
+    assert p.exp_share(256) == pytest.approx(0.4566, abs=1e-4)
 
 
-# ============================================================== Problem 4: occupancy
-def test_practice_ch11_p4_occupancy_table():
-    assert p.occupancy_table([(256, 128, 49152), (256, 64, 49152), (128, 64, 24576), (256, 32, 16384)]) == [
-        (2, "registers", 0.25), (4, "registers+smem", 0.5), (8, "registers", 0.5), (8, "registers+threads", 1.0)]
+def test_practice_ch11_p5_fa4_cycles():
+    c64 = p.fa4_forward_cycles(128, 128, 64)
+    assert c64["mma"] == pytest.approx(560.6, abs=0.1) and c64["smem"] == 384 and c64["exp"] == 1024
+    assert c64["bottleneck"] == "EXP"
+    c128 = p.fa4_forward_cycles(128, 128, 128)
+    assert c128["mma"] == pytest.approx(1121.2, abs=0.1) and c128["smem"] == 768 and c128["exp"] == 1024
+    assert c128["bottleneck"] == "MMA"
+    assert p.fa4_forward_cycles(128, 128, 256)["mma"] == pytest.approx(2242.3, abs=0.1)
+    assert p.fa4_forward_cycles(128, 128, 256)["bottleneck"] == "MMA"
+    paper = [p.fa4_forward_cycles(128, 128, d, mma_per_clk=8192, exp_per_clk=32) for d in (64, 128, 256)]
+    assert [c["mma"] for c in paper] == [512, 1024, 2048] and [c["exp"] for c in paper] == [512, 512, 512]   # paper rates: d = 64 ties
+    emu = p.fa4_forward_cycles(128, 128, 64, exp_fraction_emulated=0.25)
+    assert emu["exp"] == 768 and emu["bottleneck"] == "EXP"              # 768 > 561: with 25 % emulation, d = 64 still has exp as the bottleneck.
 
 
-def test_practice_ch11_p4_threads_needed_and_waves():
-    # B300: 6,720.7 GB/s measured, 600 cycles, 2.032 GHz, 148 SMs
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 16) == 839
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 4) == 3353
-    assert p.threads_needed_per_sm(8.0, 600, 2.032, 148, 16) == 998     # vendor 8 TB/s peak
-    assert p.wave_quantization(1200, 2, 148) == (5, pytest.approx(0.8108, abs=1e-4))
-    assert p.wave_quantization(1200, 4, 148) == (3, pytest.approx(0.6757, abs=1e-4))
-    assert p.wave_quantization(2400, 8, 148) == (3, pytest.approx(0.6757, abs=1e-4))
-    assert p.wave_quantization(1200, 8, 148) == (2, pytest.approx(0.5068, abs=1e-4))
+# ============================================================== Problem 6: rows of -inf
+def test_practice_ch11_p6_masked_rows():
+    assert p.masked_rows(5, 2) == [0, 1, 2]
+    assert p.masked_rows(2, 5) == []
+    m = p.bottom_right_causal_mask(5, 2)
+    assert m.sum(axis=1).tolist() == [0, 0, 0, 1, 2]
 
 
-# ============================================================== Problem 5: tolerance
-def test_practice_ch11_p5_error_bounds_and_rtol():
-    worst, typ, pair = p.error_bounds(4096, "bf16")
-    assert worst == pytest.approx(15.99609, abs=1e-4)
-    assert typ == pytest.approx(0.25)
-    assert pair == pytest.approx(0.046875)
-    assert p.error_bounds(4096, "fp32")[1] == pytest.approx(3.8147e-6, rel=1e-4)
-    assert p.pick_rtol("bf16", "fp32", 4096) == pytest.approx(0.0078201, abs=1e-6)
-    assert p.pick_rtol("bf16", "bf16", 4096) == pytest.approx(0.5078125)
+def test_practice_ch11_p6_nan_vs_safe():
+    rng = np.random.default_rng(0)
+    S = np.where(p.bottom_right_causal_mask(5, 2), rng.standard_normal((5, 2)), -np.inf)
+    V = rng.standard_normal((2, 3))
+    safe = p.streaming_masked(S, V, 1, safe=True)
+    bad = p.streaming_masked(S, V, 1, safe=False)
+    assert not np.isnan(safe).any() and (safe[:3] == 0).all()
+    assert np.isnan(bad).any(axis=1).tolist() == [True, True, True, False, False]
+    w = np.exp(S[4] - S[4].max()); w /= w.sum()
+    assert np.abs(safe[4] - w @ V).max() < 1e-12
 
 
-def test_practice_ch11_p5_ulp_and_l2():
-    assert p.ulp_distance_f32(1.0, 1.0 + 2.0 ** -23) == 1
-    assert p.ulp_distance_f32(1.0, 1.0 + 4 * 2.0 ** -23) == 4
-    assert p.ulp_distance_f32(-0.0, 0.0) == 0
-    assert p.relative_l2([1, 2, 3], [1, 2, 3.03]) == pytest.approx(0.0079665, abs=1e-6)
-
-
-# ============================================================== Problem 6: determinism
-def test_practice_ch11_p6_order_sweep():
-    r = p.arrival_order_sweep()
-    assert r[0] == 16777216.0 and r[1] == 16777216.0
-    assert r[2] == 16777220.0
-    assert r[-1] == 16777232.0
-    assert sorted(set(r)) == [16777216.0, 16777220.0, 16777224.0, 16777228.0, 16777232.0]
-    assert len(r) == 17
-
-
-def test_practice_ch11_p6_tree_and_audit():
-    assert p.tree_sum_big_plus_ones() == 16777232.0
-    assert p.tree_sum_big_plus_ones() == p.tree_sum_big_plus_ones()
-    assert float(sum([2.0 ** 24] + [1.0] * 16)) == 16777232.0          # exact sum (float64)
-    assert p.audit_script(p.TRAIN_SCRIPT) == [
-        "cudnn_benchmark", "missing_cublas_workspace_config", "missing_deterministic_flag", "scatter_add", "unseeded"]
-    fixed = p.TRAIN_SCRIPT.replace("benchmark = True", "benchmark = False") + (
-        "torch.manual_seed(0)\ntorch.use_deterministic_algorithms(True)\n"
-        'import os\nos.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"\nout.index_add_(0, idx, vals)\n')
-    assert p.audit_script(fixed) == ["scatter_add"]   # The scatter_add line remains, so it is still reported for review.
-    # A setting that is commented out does not count as set.
-    assert "missing_deterministic_flag" in p.audit_script("# torch.use_deterministic_algorithms(True)\ny = x + 1")
-    assert "float_atomicAdd" in p.audit_script(
-        "@cute.kernel\ndef k(gX: cute.Tensor, gOut: cute.Tensor):\n    cute.arch.atomic_add(gOut.iterator, gX[0])"
-    )
-
-
-# ============================================================== Problem 7: sanitizer
-def test_practice_ch11_p7_tail_oob():
-    assert p.tail_oob(1000, 256) == (4, 24, 232, 7, 24)
-    assert p.tail_oob(1024, 256) == (4, 0, None, None, 0)
-    assert p.tail_oob(1025, 256) == (5, 255, 1, 0, 31)
-
-
-def test_practice_ch11_p7_exit_code_and_scratch():
-    assert p.ci_exit_code(0, 3) == 0              # Default: the exit code is 0 even when errors are reported.
-    assert p.ci_exit_code(0, 3, 1) == 1
-    assert p.ci_exit_code(0, 0, 1) == 0
-    assert p.ci_exit_code(7, 0, 1) == 7
-    x = [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 7.0], [8.0, 9.0, 10.0, 11.0]]
-    once = p.accumulate_no_zero([0.0] * 3, x)
-    assert once == [6.0, 22.0, 38.0]
-    assert p.accumulate_no_zero(list(once), x) == [12.0, 44.0, 76.0]
-    assert all(math.isnan(v) for v in p.accumulate_no_zero([math.nan] * 3, x))
+# ============================================================== Problem 7: attention budget in a training step
+def test_practice_ch11_p7_training_budget():
+    b = p.attention_training_budget(32768, 128, 32, 2, layers=32)
+    assert b["qkvo"] == 2147483648                                       # 2 GiB
+    assert b["p_naive"] == 137438953472                                  # 128 GiB
+    assert b["lse"] == 8388608
+    assert b["flash_total"] == 2155872256 and b["naive_total"] == 139586437120
+    assert b["fwd_flops"] == 17592186044416.0 and b["bwd_flops"] == 43980465111040.0
+    assert b["ms_per_layer"] == pytest.approx(54.73, abs=0.01)           # 6.1573e13 FLOP / (2250 TFLOP/s x 0.5)
+    assert b["s_per_step"] == pytest.approx(1.7514, abs=0.001)           # 54.731 ms x 32 layers
 
 
 # ============================================================== Key numbers of the chapter practice section
 def test_practice_ch11_chapter_key_numbers():
-    # Practice 1: timer and noise floor
-    a, b, a2 = p.bench_stats(p.A1), p.bench_stats(p.B), p.bench_stats(p.A2)
-    assert (a["median"], a["p90"]) == (1.00, 1.04) and (b["median"], b["p90"]) == (0.98, 1.02)
-    assert (a2["median"], a2["p90"]) == (1.02, 1.06)
-    assert a["spread"] * 100 == pytest.approx(4.0, abs=0.05)
-    assert b["spread"] * 100 == pytest.approx(4.1, abs=0.05)
-    assert a2["spread"] * 100 == pytest.approx(3.9, abs=0.05)
-    v = p.ab_verdict(p.A1, p.B, p.A2)
-    assert v["effect"] * 100 == pytest.approx(2.0) and v["drift"] * 100 == pytest.approx(2.0)
-    assert v["noise"] * 100 == pytest.approx(4.0, abs=0.05)
-    assert p.async_timing_ratio(0.07, 0.98) == pytest.approx(14.0, abs=0.1)
-    assert 1.00 * (1 - 0.04) == pytest.approx(0.96)                       # the B median must be below this
-    # Practice 2: 300 kernels of 3.2 us, 5 us launch in eager mode, 1.5 us per kernel and 10 us per graph launch
-    assert p.step_time_us(300, 3.2, 5.0) == pytest.approx(1498.2)
-    assert p.step_time_us(300, 3.2, 1.5, 10.0) == pytest.approx(970.0)
-    assert p.step_time_us(30, 4.5, 5.0) == pytest.approx(149.5)
-    assert p.step_time_us(30, 4.5, 1.5, 10.0) == pytest.approx(145.0)
-    assert round(p.gpu_idle_fraction(300, 3.2, 1498.2) * 100, 1) == 35.9
-    assert round(p.gpu_idle_fraction(300, 3.2, 970.0) * 100, 1) == 1.0
-    assert round(p.gpu_idle_fraction(30, 4.5, 149.5) * 100, 1) == 9.7
-    assert round(p.gpu_idle_fraction(30, 4.5, 145.0) * 100, 1) == 6.9
-    assert round(1498.2 / 970.0, 2) == 1.54 and round(1498.2 / 149.5, 1) == 10.0
-    # Practice 3: 12 sectors per request, 33.3 % efficiency, 512 B and 256 B per warp
-    assert p.aos_stride_sectors(3) == 12 and round(4 / 12 * 100, 1) == 33.3
-    assert p.warp_traffic_bytes(12, 4) == 512 and p.warp_traffic_bytes(4, 4) == 256
-    assert 380 * 256 / 512 == pytest.approx(190.0)
-    assert 217.4 / 183.5 == pytest.approx(1.185, abs=1e-3)                  # measured on B300, 2^26 particles
-    assert round(2926 / 6720.7 * 100, 1) == 43.5                             # SoA useful GB/s over the measured HBM peak
-    # Practice 4: need per SM and the share that each candidate supplies
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 16) == 839
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 4) == 3353
-    assert round(8192 / 13408.5 * 100) == 61 and round(16384 / 13408.5 * 100) == 122
-    assert p.threads_needed_per_sm(8.0, 600, 2.032, 148, 16) == 998
-    assert round(8192 / 15961 * 100) == 51 and round(16384 / 15961 * 100) == 103
-    assert p.wave_quantization(1200, 2, 148)[1] * 100 == pytest.approx(81.1, abs=0.05)
-    assert p.wave_quantization(1200, 4, 148)[1] * 100 == pytest.approx(67.6, abs=0.05)
-    assert p.wave_quantization(2400, 8, 148)[1] * 100 == pytest.approx(67.6, abs=0.05)
-    assert p.wave_quantization(1200, 8, 148)[1] * 100 == pytest.approx(50.7, abs=0.05)
-    # Practice 5: BF16 accumulator versus FP32 accumulator with K = 4096
-    assert p.unit_roundoff("bf16") == 2.0 ** -8 and p.unit_roundoff("fp32") == 2.0 ** -24
-    worst, typ, pair = p.error_bounds(4096, "bf16")
-    assert round(worst, 1) == 16.0 and typ == pytest.approx(0.25) and round(pair * 100, 1) == 4.7
-    assert p.error_bounds(4096, "fp32")[1] == pytest.approx(3.81e-6, rel=1e-2)
-    assert p.pick_rtol("bf16", "fp32", 4096) == pytest.approx(0.00782, abs=1e-5)
-    assert p.pick_rtol("bf16", "bf16", 4096) / p.pick_rtol("bf16", "fp32", 4096) == pytest.approx(65, abs=0.5)
-    assert p.ulp_distance_f32(1.0, 1.0 + 4 * 2.0 ** -23) == 4
-    assert p.relative_l2([1, 2, 3], [1, 2, 3.03]) == pytest.approx(0.00797, abs=1e-5)
-    # Practice 6: arrival order of 2^24 and sixteen 1.0 values
-    assert p.arrival_order_sweep()[0:6] == [16777216.0, 16777216.0, 16777220.0, 16777220.0, 16777220.0, 16777220.0]
-    assert p.tree_sum_big_plus_ones() == 16777232.0 and 2.0 ** 24 + 16 == 16777232
-    assert 5 * 2.0 ** -24 == pytest.approx(2.98e-7, abs=1e-9)               # pairwise bound for 17 values
-    # Practice 7: 1,000 and 1,025 inputs with 256 threads per block
-    assert p.tail_oob(1000, 256)[:2] == (4, 24) and p.tail_oob(1025, 256)[:2] == (5, 255)
-    assert p.ci_exit_code(0, 25) == 0 and p.ci_exit_code(0, 25, 1) == 1
+    # Practice 1: N = 16384, d = 128, FP16, measured 6720.7 GB/s and 1770.6 TFLOP/s, then vendor 8 TB/s and 2250 TFLOP/s
+    r = p.attention_hbm_report(16384, 128)
+    assert r["s_bytes"] / 2 ** 20 == 512.0                              # one S is 512 MiB
+    assert r["traffic"] / 2 ** 30 == 2.0                                # four moves of 512 MiB are 2 GiB
+    assert r["t_mem_us"] == pytest.approx(319.5, abs=0.1)
+    assert r["t_cmp_us"] == pytest.approx(77.62, abs=0.01)
+    assert r["ratio"] == pytest.approx(4.12, abs=0.01)
+    assert r["math_share"] == pytest.approx(0.243, abs=0.001)           # 77.62 / 319.5 = 24.3 %
+    v = p.attention_hbm_report(16384, 128, hbm_tbs=8.0, peak_tflops=2250.0)
+    assert v["t_mem_us"] == pytest.approx(268.4, abs=0.1) and v["t_cmp_us"] == pytest.approx(61.08, abs=0.01)
+    assert v["ratio"] == pytest.approx(4.39, abs=0.01)
+    assert r["ai_standard"] == pytest.approx(63.5, abs=0.05)
+    assert r["ai_fused"] == 8192.0
+    assert r["ai_streaming"] == pytest.approx(127.0, abs=0.05)
+    # Practice 2: uniform row, N = 4096
+    assert [p.running_sum(4096, d) for d in ("fp32", "fp16", "bf16")] == [4096.0, 2048.0, 256.0]
+    assert p.output_error_factor(4096, "fp16") == 2.0
+    assert p.output_error_factor(4096, "bf16") == 16.0
+    # Practice 3: N = 32768, tile 128, window of 32 tiles, one sink tile
+    c = p.window_speedup(32768, 128, 32, 1)
+    assert (c["causal_tiles"], c["dense_tiles"], c["window_tiles"]) == (32896, 65536, 7920)
+    assert 100.0 * c["causal_tiles"] / c["dense_tiles"] == pytest.approx(50.2, abs=0.05)
+    assert c["pct_dense"] == pytest.approx(12.08, abs=0.01)
+    assert c["pct_causal"] == pytest.approx(24.08, abs=0.01)
+    assert c["speedup_vs_causal"] == pytest.approx(4.15, abs=0.01)
+    assert p.window_speedup(1024, 128, 2, 1)["window_tiles"] == 21
+    # Practice 4: split-KV merge
+    oA, sA = p.partition_stats([1, 3], [2, -1])
+    oB, sB = p.partition_stats([2, 5], [4, 0.5])
+    assert oA == pytest.approx(-0.642391, abs=1e-6) and sA == pytest.approx(3.126928, abs=1e-6)
+    assert oB == pytest.approx(0.665991, abs=1e-6) and sB == pytest.approx(5.048587, abs=1e-6)
+    assert p.merge_partitions(oA, sA, oB, sB) == pytest.approx(0.498941, abs=1e-6)
+    wrong = p.merge_partitions(oA, sA / math.log(2), oB, sB / math.log(2))
+    assert wrong == pytest.approx(0.589011, abs=1e-6)
+    assert (wrong - 0.498941) / 0.498941 == pytest.approx(0.1805, abs=1e-4)      # about 18 %
+    # Practice 5: exp and matmul on B300 (16 exp per clock, 7482 FLOP per clock, 2.032 GHz)
+    assert p.exp_share(64) == pytest.approx(1.83, abs=0.01)
+    assert p.exp_share(128) == pytest.approx(0.91, abs=0.01)
+    assert p.exp_share(256) == pytest.approx(0.46, abs=0.01)
+    c64, c128, c256 = (p.fa4_forward_cycles(128, 128, d) for d in (64, 128, 256))
+    assert (round(c64["mma"]), c64["smem"], c64["exp"]) == (561, 384, 1024)
+    assert (round(c128["mma"]), c128["smem"]) == (1121, 768)
+    assert (round(c256["mma"]), c256["smem"]) == (2242, 1536)
+    assert round(c128["mma"]) - c128["exp"] == 97                       # slack without emulation
+    assert round(c128["mma"]) - 0.75 * c128["exp"] == pytest.approx(353)  # slack with 25 % emulation
+    assert p.min_emulation_fraction(64) == pytest.approx(0.452, abs=0.001)
+    # Practice 6: 5 queries and 2 keys, bottom-right causal
+    assert p.masked_rows(5, 2) == [0, 1, 2]
+    # Practice 7: 32 layers, N = 32768, batch 2, 32 heads, d = 128, BF16
+    b = p.attention_training_budget(32768, 128, 32, 2, layers=32)
+    assert b["qkvo_gib"] == 2.0 and b["p_naive_gib"] == 128.0
+    assert b["naive_gib"] == 130.0 and b["naive_gib_model"] == 4160.0
+    assert b["naive_gib_model"] / 268.6 == pytest.approx(15.5, abs=0.05)
+    assert b["flash_gib"] == pytest.approx(2.008, abs=0.001)
+    assert b["flash_gib_model"] == pytest.approx(64.25, abs=0.01)
+    assert b["mem_ratio"] == pytest.approx(64.7, abs=0.05)
+    assert b["ms_per_layer"] == pytest.approx(54.73, abs=0.01)
+    assert b["s_per_step"] == pytest.approx(1.7514, abs=0.001)
+"""Bottom-right rectangular causal attention regression."""
+import importlib.util
+from pathlib import Path
+
+
+def test_rectangular_causal_attention():
+    path = Path(__file__).resolve().parents[1] / "labs" / "ch11_flash_attention_triton.py"
+    spec = importlib.util.spec_from_file_location("flash_attention_lab", path)
+    lab = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lab)
+    lab.demo_rectangular_causal()

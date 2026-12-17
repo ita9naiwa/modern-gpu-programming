@@ -6,6 +6,8 @@ The 17 chapters and three appendices are written in [Pandoc Markdown](https://pa
 [Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.
 One manuscript builds the offline web book, EPUB and print PDF.
 
+Read a few lines in the text, then expand the implementation in the web edition. **Copy code** copies the listing. **Download** saves the lab file. The [labs](labs/README.md) and [exercises](exercises/README.md) follow the chapter numbers. For example, [Chapter 7](chapters/ch07.md) uses the [GEMM ladder](labs/ch07_gemm_ladder_dsl_b300.py) and [GEMM tiling problems](exercises/problems/ex07_gemm_tiling.md).
+
 ## Build
 
 ```
@@ -32,7 +34,7 @@ Every build ends with `N error(s), M warning(s)`; the exit code is non-zero if N
 
 ```
 make check                        # parse Markdown, check print macros, exercises and solutions,
-                                  # ch05 widget vs oracle, preservation self-test, and (if dist/html exists) the HTML link/asset/lab check
+                                  # Chapter 2 widget vs oracle, preservation self-test, and (if dist/html exists) the HTML link/asset/lab check
 make html && make check           # the full set above, including the HTML checks
 make check SRC=/path/to/gpu-programming-bible-en   # optional comparison with the historical HTML manuscript
 make visuals                      # regenerate interactive snapshots with Node and Playwright (see below)

@@ -1,4 +1,4 @@
-"""Tests for the chapter 6 practice problems 4 to 10. Run: `python -m pytest -q exercises/test_practice_ch06.py` from the book root or from the exercises folder.
+"""Tests for the chapter 6 practice problems 4 to 10. Run: `python -m pytest -q exercises/test_practice_ch06.py` from the book root.
 
 Practice 1 to 3 and 11 are tested in test_practice_ch06_extra.py.
 The expected values are the numbers written in the chapter's practice solutions, entered as literals.

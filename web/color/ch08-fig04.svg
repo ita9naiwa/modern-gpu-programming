@@ -70,5 +70,5 @@
 <rect x="408" y="232" width="322" height="74" rx="6" fill="#ffffff" stroke="#dfe1e6"/>
 <text x="418" y="252" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">CTA 0 = (x=0, y=0) · leader of pair {0, 1}</text>
 <text x="418" y="271" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">arrivals = 4/2 + 4/1 - 1 = 5 ({0,2,4,8,12})</text>
-<text x="418" y="290" font-size="9.5" font-weight="700" fill="#059669">✓ Verified on B300: ch08_cluster_mcast_cute_b300.py</text>
+<text x="418" y="290" font-size="9.5" font-weight="700" fill="#059669">✓ Verified on B300: ch09_cluster_mcast_cute_b300.py</text>
 </svg>

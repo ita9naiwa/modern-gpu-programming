@@ -1,4 +1,4 @@
-"""Tests for the chapter 1 practice problems. Run: `python -m pytest -q exercises/test_practice_ch01.py` from the book root or from the exercises folder.
+"""Tests for the chapter 1 practice problems. Run: `python -m pytest -q exercises/test_practice_ch01.py` from the book root.
 
 The expected values are the numbers written in the chapter's practice solutions, entered as literals.
 The hardware numbers are the values assumed for the problems.

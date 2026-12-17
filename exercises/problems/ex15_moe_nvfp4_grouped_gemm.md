@@ -1,8 +1,12 @@
-# ex15: Mixture-of-Experts (MoE), Dual-Level NVFP4, and SM103 Grouped GEMM on B300
+# ex15 · Chapter 15 · Routing and grouped GEMM for mixture-of-experts models
+
+Count the weights in one expert’s three matrices. Keep separate totals for the experts that must fit in memory and those a token actually visits.
 
 > [Chapter 15 · Routed weights](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p01)
 
-Related chapter: ch15 (Mixture-of-Experts, NVFP4, and Grouped GEMM on Blackwell B300). Solution module: `exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py`. The practice problems use `exercises/solutions/practice_ch15.py`.
+[Chapter 15](../../chapters/ch15.md) · [Core solutions](../solutions/ex15_moe_nvfp4_grouped_gemm.py) · [Practice solutions](../solutions/practice_ch15.py)
+
+Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_practice_ch15.py`.
 
 This is a CPU exercise covering the exact routing, alignment, quantization, scale-factor layout, circular SMEM descriptor, and roofline rules of Chapter 15 on NVIDIA B300 (`sm_103a`, `148 SMs`, `268.6 GiB` HBM3e, `8 TB/s` vendor / `6,720.7 GB/s` measured HBM bandwidth, `2,250 TFLOP/s` vendor BF16, `13,500 TFLOP/s` vendor dense NVFP4). Capacities use `KiB`, `MiB`, and `GiB` (powers of 1024). Rates use `GB/s`, `TB/s`, `TFLOP/s`, and `GHz` (powers of 10).
 
@@ -85,22 +89,22 @@ Blackwell Ultra B300 (`sm_103a`) `UTCOMMA.BLOCK16` (`tcgen05.mma...kind::mxf4nvf
 
 ## Practice problems
 
-> These 12 problems match Chapter 15's 9 inline drills (`ch15:p01`..`ch15:p09`) and 3 end-of-chapter integrative Practice problems (`ch15:p10`..`ch15:p12` in `\section{Practice Problems}\label{ch15:practice}`). Labels `ch15:p01`..`ch15:p12` match `test_practice_ch15_p1..p12`. Solve each problem on paper first, then verify your numbers with pytest.
+> The links below lead to nine drills and three longer practice problems. Try each calculation before opening its solution. The test command checks the reference calculations for all twelve.
 
 ```
 # Run from the book root
-python -m pytest -q exercises/test_practice_ch15.py
+python3 -m pytest -q exercises/test_practice_ch15.py
 ```
 
-1. **Inline Drill (`ch15:p01`, ★, Sec 1.2)**: NVFP4 storage (`MiB`/`GiB`, including `UE4M3` micro-scales and FP32 per-expert global scales) and ideal B300 decode bandwidth floor ($\mu\text{s}$ at `6,720.7 GB/s`) for $E = 64, K = 8, H = 4096, I = 2048$ across BF16, MXFP8, MXFP4, and NVFP4.
-2. **Quick Drill 3 (`ch15:p02`, ★, Sec 4.1)**: Hand quantization in dual-level NVFP4 on `[0.25, -0.60, 1.10, -0.45, 0.89, -1.30, 0.15, 7.20]` with $\max|X| = 36.0$, comparing rounded-scale division (`23.97 dB`) vs exact-scale division (`23.83 dB`).
-3. **Quick Drill 1 (`ch15:p03`, ★★, Sec 2.2)**: DeepSeek-V3 grouped sigmoid router (`n_group = 4, topk_group = 2, topk = 4`) on 16 experts and fixing the `0 / 0 = NaN` underflow bug.
-4. **Quick Drill 2 (`ch15:p04`, ★★, Sec 3.2)**: Three token counts (`R = 1,024`, `M_post_pad`, `M_alloc = 3,056`) for $T = 256, K = 4, E = 16, \text{tile\_M} = 128$, plus exact achievable min (`1,024`), max (`2,944`), and when $M_{\text{post\_pad}} = M_{\text{alloc}}$.
-5. **Quick Drill 4 (`ch15:p05`, ★★, Sec 4.2)**: Exact byte offset of logical scale $(m = 77, k_{\text{sf}} = 9)$ in `SWIZZLE_32_4_4` and algebraic Chapter 2 `coalesce` equivalence between SM100 and SM103 scale atoms.
-6. **Quick Drill 8 (`ch15:p06`, ★★, Sec 7.1)**: Router weight placement bug hunt — proving why multiplying by $w_{t,k}$ before `FC1 + SwiGLU` scales activations by $\alpha^2 \sigma(\beta \alpha x_g)$ instead of $\alpha \sigma(\beta x_g)$.
-7. **Quick Drill 5 (`ch15:p07`, ★★★, Sec 4.3)**: TMEM `512`-column budget on B300 (`292` columns for 1 stage vs `548` columns for 2 stages, `36`-column overflow) and early `epi_tile_n = 32` subtile release.
-8. **Quick Drill 6 (`ch15:p08`, ★★★, Sec 5.2)**: SM103 `K = 96` circular SMEM descriptor trace across `TileK = 768` and output corruption diagnosis when `lbo_mode = 0` on `MMA2` and `MMA5`.
-9. **Quick Drill 7 (`ch15:p09`, ★★★, Sec 6.2)**: Swap-AB (`MMA_M = 128, MMA_N = 16`) vs regular (`MMA_M = 128, MMA_N = 128`) decode FLOP/SMEM efficiency across $m_e \in \{1, 2, 4, 8, 32, 128\}$ and exact crossover token count.
-10. **Practice 10 (`ch15:p10`, ★★★)**: Auditing 32-bit signed `cutlass.Int32` stride overflow at row `65,536` ($T = 16,384, K = 8, I = 16,384$, fixed via `cutlass.Int64`) and unaligned per-expert `SFA` base pointers when $m_0 = 37$.
-11. **Practice 11 (`ch15:p11`, ★★★★)**: Vectorized fused `SwiGLU + Dual-Level NVFP4 Quantization + SWIZZLE_32_4_4` scale packer with zeroed sentinel padding (`SQNR > 19.5 dB`).
-12. **Practice 12 (`ch15:p12`, ★★★★)**: Dual-stream shared-expert overlap crossover (`SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD`) and `<= 8`-bucket CUDA-Graph capture schedule on B300 (`148 SMs`, `268.6 GiB`).
+1. [Problem 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p01) · ★ · NVFP4 storage (`MiB`/`GiB`, including `UE4M3` micro-scales and FP32 per-expert global scales) and ideal B300 decode bandwidth floor ($\mu\text{s}$ at `6,720.7 GB/s`) for $E = 64, K = 8, H = 4096, I = 2048$ across BF16, MXFP8, MXFP4, and NVFP4.
+2. [Problem 2](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p02) · ★ · Hand quantization in dual-level NVFP4 on `[0.25, -0.60, 1.10, -0.45, 0.89, -1.30, 0.15, 7.20]` with $\max|X| = 36.0$, comparing rounded-scale division (`23.97 dB`) vs exact-scale division (`23.83 dB`).
+3. [Problem 3](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p03) · ★★ · DeepSeek-V3 grouped sigmoid router (`n_group = 4, topk_group = 2, topk = 4`) on 16 experts and fixing the `0 / 0 = NaN` underflow bug.
+4. [Problem 4](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p04) · ★★ · Three token counts (`R = 1,024`, `M_post_pad`, `M_alloc = 3,056`) for $T = 256, K = 4, E = 16, \text{tile\_M} = 128$, plus exact achievable min (`1,024`), max (`2,944`), and when $M_{\text{post\_pad}} = M_{\text{alloc}}$.
+5. [Problem 5](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p05) · ★★ · Exact byte offset of logical scale $(m = 77, k_{\text{sf}} = 9)$ in `SWIZZLE_32_4_4` and algebraic Chapter 2 `coalesce` equivalence between SM100 and SM103 scale atoms.
+6. [Problem 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p06) · ★★ · Router weight placement bug hunt — proving why multiplying by $w_{t,k}$ before `FC1 + SwiGLU` scales activations by $\alpha^2 \sigma(\beta \alpha x_g)$ instead of $\alpha \sigma(\beta x_g)$.
+7. [Problem 7](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p07) · ★★★ · TMEM `512`-column budget on B300 (`292` columns for 1 stage vs `548` columns for 2 stages, `36`-column overflow) and early `epi_tile_n = 32` subtile release.
+8. [Problem 8](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p08) · ★★★ · SM103 `K = 96` circular SMEM descriptor trace across `TileK = 768` and output corruption diagnosis when `lbo_mode = 0` on `MMA2` and `MMA5`.
+9. [Problem 9](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p09) · ★★★ · Swap-AB (`MMA_M = 128, MMA_N = 16`) vs regular (`MMA_M = 128, MMA_N = 128`) decode FLOP/SMEM efficiency across $m_e \in \{1, 2, 4, 8, 32, 128\}$ and exact crossover token count.
+10. [Problem 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p10) · ★★★ · Auditing 32-bit signed `cutlass.Int32` stride overflow at row `65,536` ($T = 16,384, K = 8, I = 16,384$, fixed via `cutlass.Int64`) and unaligned per-expert `SFA` base pointers when $m_0 = 37$.
+11. [Problem 11](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p11) · ★★★★ · Vectorized fused `SwiGLU + Dual-Level NVFP4 Quantization + SWIZZLE_32_4_4` scale packer with zeroed sentinel padding (`SQNR > 19.5 dB`).
+12. [Problem 12](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:p12) · ★★★★ · Dual-stream shared-expert overlap crossover (`SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD`) and `<= 8`-bucket CUDA-Graph capture schedule on B300 (`148 SMs`, `268.6 GiB`).

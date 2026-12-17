@@ -1,8 +1,12 @@
-# ex16: Megakernels, Cluster Launch Control (CLC), Stream-K, and Persistent Scheduling on B300
+# ex16 · Chapter 16 · Persistent scheduling, Stream-K and megakernels
+
+Divide the output tile count by 148. Keep the remainder and count how many inner iterations it leaves for the last wave.
 
 > [Chapter 16 · Wave scheduling](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-1)
 
-Related chapter: ch16 (Megakernels & Persistent Scheduling on Blackwell). Solution module: `exercises/solutions/ex16_megakernels_persistent_scheduling.py`. The practice problems use `exercises/solutions/practice_ch16.py`.
+[Chapter 16](../../chapters/ch16.md) · [Core solutions](../solutions/ex16_megakernels_persistent_scheduling.py) · [Practice solutions](../solutions/practice_ch16.py)
+
+Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_practice_ch16.py`.
 
 This is a CPU exercise covering the exact wave-quantization, Stream-K, Blackwell Cluster Launch Control (`UGETNEXTWORKID.BROADCAST`), `0x80000000u` sense-reversing L2 barrier, single-layer L2 residency, `227 KiB` paged SMEM, and asymmetric `setmaxnreg` rules of Chapter 16 on NVIDIA B300 (`sm_103a`, `148 SMs`, `65,536` 32-bit registers/SM, `228 KiB/SM` SMEM with `227 KiB` = `232,448 B` max opt-in per CTA, `256 KiB/SM` TMEM, `126 MiB` L2 cache, `6,720.7 GB/s` measured HBM bandwidth). Capacities use `KiB`, `MiB`, and `GiB` (powers of 1024). Rates use `GB/s`, `TB/s`, `TFLOP/s`, and `GHz` (powers of 10).
 
@@ -77,3 +81,20 @@ A persistent B300 bytecode megakernel launches `1` CTA/SM (`grid = 148`) with `2
 - Hint: Equate the compute-bound branches to find $B^*$ when large-$B$ execution leaves the HBM roof.
 - Implementation: implement functions `megakernel_cudagraph_crossover(...)` and `interpreter_vs_scheduler_sm_tradeoff(...)`.
 - Self-check format: dictionaries containing `crossover_batch_B` and `waste_threshold_pct`.
+
+## Practice problems
+
+Each link opens a Chapter 16 problem and its worked solution. The [practice module](../solutions/practice_ch16.py) numbers its functions in the same order.
+
+1. [How much can splitting save?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-1)
+2. [Which format leaves room for activations?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-2)
+3. [Which tile goes to rank 2?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-3)
+4. [When must the scheduler stop?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-4)
+5. [What if CTA 0 arrives last?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-5)
+6. [The counter changed. Is the payload ready?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-6)
+7. [Assigning all thirteen pages](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-7)
+8. [Which splits fit the SM?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-8)
+9. [Can the producer start?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-9)
+10. [When would a Tensor Core megakernel lose its lead?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-10)
+11. [Pipelining the two projections](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-11)
+12. [How much padding pays for a scheduler?](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-12)

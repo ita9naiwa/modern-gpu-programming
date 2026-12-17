@@ -1,7 +1,7 @@
-"""Tests for the Chapter 8 (`ch07` semantic ID) practice problems. Run: `python -m pytest -q exercises/test_practice_ch07.py` from the book root.
+"""Tests for the Chapter 7 (`chapters/ch07.md`) GEMM optimization ladder practice problems. Run from the book root with `python -m pytest -q exercises/test_practice_ch07.py`.
 
-The expected values are the numbers written in the chapter's practice solutions, entered as literals.
-All of them are arithmetic and state-machine simulations on the CPU.
+The expected values are the hand-worked values written in the practice solutions, entered as *literals*
+(the values are not copied from the output of the answer module).
 """
 import os
 import sys
@@ -13,187 +13,222 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "sol
 import practice_ch07 as p  # noqa: E402
 
 
-# ---------------------------------------------------------------- Problem 1
-def test_practice_ch07_p1_wait_group_arithmetic():
-    assert [p.guaranteed_complete(3 + k, 2) for k in range(3)] == [1, 2, 3]       # S = 4, wait, then issue and commit
-    assert p.guaranteed_complete(1, 3) == 0
-    assert (p.safe_wait_n(4, True), p.safe_wait_n(4, False)) == (2, 3)
-    assert (p.safe_wait_n(2, True), p.safe_wait_n(2, False)) == (0, 1)             # The double buffer in chapter section 2 commits, then waits with N = 1.
+# ============================================================== Problem 1: log diagnosis, pipeline SMEM
+def test_practice_ch07_p1_smem_stages():
+    assert p.stage_bytes(128, 256, 64, 2) == 49152
+    five = p.check_pipeline_smem(128, 256, 64, 2, 5)
+    assert (five["total"], five["fits_block"], five["over_by"]) == (245760, False, 13312)
+    four = p.check_pipeline_smem(128, 256, 64, 2, 4)
+    assert (four["total"], four["fits_block"], four["blocks_per_sm"]) == (196608, True, 1)
+    two = p.check_pipeline_smem(128, 256, 64, 2, 2)
+    assert (two["total"], two["blocks_per_sm"]) == (98304, 2)
 
 
-def test_practice_ch07_p1_too_large_n_is_unsafe():
-    assert [p.multistage_tile_ready(k, 4, 3, True) for k in range(4)] == [False] * 4
-    assert [p.multistage_tile_ready(k, 4, 2, True) for k in range(4)] == [True] * 4
-    assert p.multistage_tile_ready(0, 4, 3, False) is True                         # With the order changed, N = 3 is correct.
+def test_practice_ch07_p1_max_stages():
+    assert p.max_stages_per_block(128, 256, 64, 2) == 4   # 232448 // 49152 = 4 (4.73)
 
 
-# ---------------------------------------------------------------- Problem 2
-def test_practice_ch07_p2_k4100_violates_stride():
-    assert p.tensor_map_strides([4100, 4096, 8], 2) == [8200, 33_587_200]
-    assert p.tensor_map_violations([4100, 4096, 8], 2, [64, 128, 1]) == ["globalStrides[0]=8200 is not a multiple of 16"]
-    assert p.pad_inner_to_16B(4100, 2) == 4104
-    assert p.tensor_map_strides([4104, 4096, 8], 2) == [8208, 33_619_968]
-    assert p.tensor_map_violations([4104, 4096, 8], 2, [64, 128, 1]) == []
+# ============================================================== Problem 2: pruning the tuning search space
+def test_practice_ch07_p2_prune_counts():
+    r = p.prune_tile_configs()
+    assert r["total"] == 81
+    assert r["reasons"] == {"ok": 36, "shape": 0, "threads": 12, "regs_thread": 0,
+                            "regs_block": 9, "smem": 0, "occupancy": 24}
+    assert sum(r["reasons"].values()) == 81
 
 
-def test_practice_ch07_p2_box_and_expect_tx():
-    assert p.tensor_map_violations([4096, 4096], 2, [128, 128]) == ["inner box 256 B exceeds swizzle span 128 B"]
-    assert p.tensor_map_violations([4096, 4096], 2, [64, 300]) == ["boxDim[1]=300 must be in 1..256"]
-    assert p.box_bytes([64, 128], 2) == 16_384 and p.box_bytes([64, 256], 2) == 32_768
-    assert p.box_bytes([64, 128], 2) + p.box_bytes([64, 256], 2) == 49_152
+def test_practice_ch07_p2_best_and_rejected_big_tile():
+    r = p.prune_tile_configs()
+    b = r["best"]
+    assert (b["BM"], b["BN"], b["BK"], b["TM"], b["TN"]) == (128, 128, 16, 8, 8)
+    assert (b["threads"], b["regs_block"], b["smem"], b["blocks_by_regs"]) == (256, 26624, 16384, 2)
+    assert b["ai"] == pytest.approx(64.0)
+    # The 128 x 256 tile, with AI 85.3 FLOP/B, is rejected because registers allow only 1 block per SM.
+    reason, info = p.config_reject_reason(128, 256, 16, 8, 8)
+    assert reason == "occupancy" and info == {}
 
 
-# ---------------------------------------------------------------- Problem 3
-def test_practice_ch07_p3_normal_trace():
-    rows = p.mbarrier_trace(1, [("expect_tx", 16384), ("complete_tx", 8192), ("complete_tx", 8192)])
-    assert rows == [((1, 0, 0), False), ((0, 16384, 0), False), ((0, 8192, 0), False), ((1, 0, 1), True)]
+# ============================================================== Problem 3: judging ladder steps from an ncu table
+def test_practice_ch07_p3_ladder_steps():
+    steps = p.classify_kernels()
+    assert steps == {
+        "A_smem_tiled_fp32": "blocktile_2d",
+        "B_blocktile_fp32": "double_buffer",
+        "C_coalesced_no_smem": "smem_tiling",
+        "D_blocktile_fp32_v2": "tensor_core",
+    }
 
 
-def test_practice_ch07_p3_complete_before_expect():
-    rows = p.mbarrier_trace(1, [("complete_tx", 8192), ("expect_tx", 16384), ("complete_tx", 8192)])
-    assert rows[1] == ((1, -8192, 0), False)          # tx can become negative.
-    assert rows[-1] == ((1, 0, 1), True)
+def test_practice_ch07_p3_upper_bound_tflops():
+    # Compute (SM) % x 75 TFLOP/s (B300 FP32) is an upper bound. SM % is the highest sub-unit utilization.
+    assert p.sm_pct_upper_bound_tflops(25.0) == pytest.approx(18.75)
+    assert p.sm_pct_upper_bound_tflops(62.0) == pytest.approx(46.5)
+    assert p.sm_pct_upper_bound_tflops(12.0) == pytest.approx(9.0)
+    assert p.sm_pct_upper_bound_tflops(88.0) == pytest.approx(66.0)
 
 
-def test_practice_ch07_p3_expect_too_small_pollutes_next_phase():
-    assert p.full_barrier_two_iterations(16384) == ([(16384, True), (16384, True)], (1, 0, 0))
-    assert p.full_barrier_two_iterations(8192) == ([(8192, True), (0, True)], (1, -16384, 0))
+def test_practice_ch07_p3_achieved_tflops_below_bound():
+    assert 2 * 4096 ** 3 == 137_438_953_472
+    r = p.p3_report()
+    want = {"A_smem_tiled_fp32": 10.77, "B_blocktile_fp32": 37.65,
+            "C_coalesced_no_smem": 7.20, "D_blocktile_fp32_v2": 52.86}
+    for name, v in want.items():
+        assert round(r[name]["achieved"], 2) == pytest.approx(v)
+        assert r[name]["achieved"] < r[name]["upper"]
 
 
-# ---------------------------------------------------------------- Problem 4
-def test_practice_ch07_p4_parity_table():
-    assert p.parity_table(3, 7) == [(0, 0, 1), (1, 0, 1), (2, 0, 1), (0, 1, 0), (1, 1, 0), (2, 1, 0), (0, 0, 1)]
+# ============================================================== Problem 4: output mapping bug in the 2D blocktile
+def test_practice_ch07_p4_coverage_correct():
+    c = p.coverage_counts(64, 128, 8, 4, 256, buggy=False)
+    assert c == {"once": 8192, "twice": 0, "missing": 0, "oob": 0}
 
 
-def test_practice_ch07_p4_wrong_start_phases():
-    assert p.simulate_protocol(4, 10) == ("ok", 10)
-    assert p.simulate_protocol(4, 10, prod_start_phase=0) == ("deadlock", 0, 0)
-    assert p.simulate_protocol(4, 10, cons_start_phase=1, consumer_first=True) == ("race", 0)
-    assert p.simulate_protocol(4, 10, cons_start_phase=1) == ("deadlock", 4, 0)    # If the producer runs first, it looks like a hang.
+def test_practice_ch07_p4_coverage_buggy():
+    c = p.coverage_counts(64, 128, 8, 4, 256, buggy=True)
+    assert c == {"once": 2048, "twice": 0, "missing": 6144, "oob": 6144}
 
 
-def test_practice_ch07_p4_persistent_state_reset():
-    assert p.persistent_state_reset_outcome(2, 3, 2) == dict(continuous=("ok", 6), reset=("race", 4))
-    assert p.persistent_state_reset_outcome(2, 4, 2)["reset"] == ("ok", 8)           # If k_tiles is a multiple of 2S, the bug stays hidden.
-    assert p.persistent_state_reset_outcome(2, 2, 2)["reset"] == ("race", 2)         # If k_tiles is an odd multiple of S, it is a race.
-    assert p.persistent_state_reset_outcome(4, 4, 2)["reset"] == ("race", 4)
-    assert p.persistent_state_reset_outcome(4, 5, 3)["reset"] == ("race", 6)
-    assert p.persistent_state_reset_outcome(2, 3, 1)["reset"] == ("ok", 3)           # With one tile, the bug does not show.
+# ============================================================== Problem 5: cp.async wait_group safety
+def test_practice_ch07_p5_stage_and_smem():
+    assert p.stage_bytes(128, 128, 32, 2) == 16384
+    t3 = p.check_pipeline_smem(128, 128, 32, 2, 3)
+    assert (t3["total"], t3["blocks_per_sm"]) == (49152, 4)
 
 
-# ---------------------------------------------------------------- Problem 5
-def test_practice_ch07_p5_recurrence_matches_chapter_table():
-    assert [p.pipeline_time(6, s, 8, 2) for s in range(1, 7)] == [60, 32, 24, 22, 20, 20]
-    assert p.s_min(8, 2) == 5
+def test_practice_ch07_p5_safe_wait_table():
+    T = 8
+    assert [p.safe_wait_n(3, k, T) for k in range(T)] == [2, 2, 2, 2, 2, 2, 1, 0]
+    unsafe = [k for k, N, ok in p.wait_table(lambda k: 2, 3, T) if not ok]
+    assert unsafe == [6, 7]
+    assert all(ok for _, _, ok in p.wait_table(lambda k: p.safe_wait_n(3, k, T), 3, T))
 
 
-def test_practice_ch07_p5_smem_budget_and_stage_choice():
-    assert p.SMEM_BLOCK_MAX == 232_448
-    assert p.stage_smem_bytes(128, 256, 64) == 49_152 and p.stage_smem_bytes(128, 256, 32) == 24_576
-    assert (p.max_stages_by_smem(49_152, 32_768), p.max_stages_by_smem(24_576, 32_768)) == (4, 8)
-    assert p.s_min(1800, 500) == 5 and p.s_min(1700, 250) == 8
-    assert [p.pipeline_time(64, s, 1800, 500) for s in (4, 5)] == [38_300, 33_800]
-    assert p.pipeline_time(128, 8, 1700, 250) == 33_700
-    assert p.tensor_core_utilization(64, 4, 1800, 500) == pytest.approx(0.8355, abs=1e-4)
-    assert p.tensor_core_utilization(64, 5, 1800, 500) == pytest.approx(0.9468, abs=1e-4)
+# ============================================================== Problem 6: alignment and tail tiles (K = 4100)
+def test_practice_ch07_p6_alignment_rows():
+    bad = p.misaligned_rows(4100, 4100, 2, 16)
+    assert len(bad) == 2050
+    assert bad[:5] == [1, 3, 5, 7, 9]           # Only the odd rows are misaligned from a 16-byte boundary.
+    assert p.misaligned_rows(4100, 4104, 2, 16)[:3] == []   # Padding K to 4104 gives 0 misaligned rows (8208-byte rows).
 
 
-# ---------------------------------------------------------------- Problem 6
-def test_practice_ch07_p6_register_budget():
-    assert (p.max_consumer_regs(40, 2), p.max_consumer_regs(24, 2), p.max_consumer_regs(32, 3)) == (232, 240, 160)
-    assert p.reg_total(128, 40, 256, 232) == 64_512 and p.reg_total(128, 40, 256, 256) == 70_656
-    assert p.uniform_regs_per_thread(384) == 168
+def test_practice_ch07_p6_tail_and_padding():
+    assert p.tail_plan(4100, 32) == dict(tiles=129, full=128, tail=4)
+    assert p.tail_plan(4100, 128) == dict(tiles=33, full=32, tail=4)
+    opt = p.k_padding_options(4100, 32, elem_bytes=2, align=16)
+    assert (opt["vec_elems"], opt["k_vec"]) == (8, 4104)
+    assert opt["waste_vec"] == pytest.approx(4 / 4100)
+    assert opt["k_tile"] == 4128
+    assert opt["waste_tile"] == pytest.approx(28 / 4100)
 
 
-def test_practice_ch07_p6_accumulator_pressure():
-    assert p.accum_regs_per_thread(128, 256, 2) == 128 and p.accum_regs_per_thread(128, 256, 1) == 256
-    assert p.accum_regs_per_thread(128, 256, 2) < 168 < 128 + 60                    # 128 + overhead (about 60) is more than 168.
+# ============================================================== Problem 7: an honest cuBLAS ratio
+def test_practice_ch07_p7_cublas_fraction_overlap():
+    c = p.cublas_fraction(p.P7_OURS_MS, p.P7_REF_MS, 4096, 4096, 4096)
+    assert c["ours"]["median_ms"] == pytest.approx(0.0912)
+    assert c["ref"]["median_ms"] == pytest.approx(0.0902)
+    assert c["ours"]["tflops_median"] == pytest.approx(1507.0, abs=0.05)   # 137,438,953,472 FLOP / 0.0912 ms
+    assert c["ref"]["tflops_median"] == pytest.approx(1523.7, abs=0.05)    # 137,438,953,472 FLOP / 0.0902 ms
+    assert c["fraction_pct"] == pytest.approx(98.9035, abs=0.001)          # 0.0902 / 0.0912 x 100
+    assert c["overlap"] is True
+    assert c["verdict"] == "indistinguishable (the ranges overlap)"
 
 
-# ---------------------------------------------------------------- Problem 7
-def test_practice_ch07_p7_wave_quantization():
-    assert p.tiles_and_waves(4096, 4096, 128, 256, 148) == (512, 4, pytest.approx(512 / 592))  # 86.5 % on B300
-    assert p.tiles_and_waves(1920, 4096, 128, 256, 148) == (240, 2, pytest.approx(240 / 296))  # 81.1 % on B300
+def test_practice_ch07_p7_clear_win_verdict():
+    c = p.cublas_fraction([0.10, 0.10, 0.11], [0.20, 0.21, 0.20], 4096, 4096, 4096)
+    assert c["overlap"] is False
+    assert c["fraction"] == pytest.approx(2.0)
+    assert c["verdict"] == "our kernel is faster"
 
 
-def test_practice_ch07_p7_cluster_counts_and_grid():
-    assert [p.cluster_empty_count(*a) for a in ((1, 1, 2), (2, 1, 2), (2, 2, 2), (2, 1, 1))] == [256, 4, 6, 2]
-    assert (p.persistent_grid(148, 2), p.persistent_grid(148, 4), p.persistent_grid(148, 8)) == (148, 148, 144)
+# ============================================================== Extra checks behind the chapter numbers
+def test_practice_ch07_p1_limits_and_reserve():
+    assert p.smem_over_sm(245760) == 12288                       # over the SM limit
+    assert p.check_pipeline_smem(128, 256, 64, 2, 5)["over_by"] == 13312   # over the CTA limit
+    assert p.ctas_fit_with_reserve(196608) == pytest.approx(1.18, abs=0.005)   # 4 stages + 1 KiB
+    assert p.ctas_fit_with_reserve(98304) == pytest.approx(2.35, abs=0.005)    # 2 stages + 1 KiB
+    assert p.ctas_fit_with_reserve(196608, reserve=0) == pytest.approx(1.19, abs=0.005)
 
 
-def test_practice_ch07_p3_expect_too_large_hangs():
-    rows = p.mbarrier_trace(1, [("expect_tx", 32768), ("complete_tx", 8192), ("complete_tx", 8192)])
-    assert [r[0] for r in rows] == [(1, 0, 0), (0, 32768, 0), (0, 24576, 0), (0, 16384, 0)]
-    assert not any(r[1] for r in rows)                 # parity(0) stays false to the end, so it hangs.
+def test_practice_ch07_p2_smem_worst_case_and_per_bk():
+    assert p.worst_case_smem_2stage() == 131072
+    assert [p.smem_per_bk_128(bk) for bk in (16, 32, 64)] == [16384, 32768, 65536]
 
 
-# ---------------------------------------------------------------- Consistency check: the key numbers of all 8 practices
-def test_practice_ch07_key_numbers_of_all_8_practices():
-    # Literals are the numbers printed in the chapter's practice solutions.
-    # P1: committed groups 3 + k, guaranteed with N = 2 and N = 3, and the largest safe N.
-    assert [p.guaranteed_complete(3 + k, 2) for k in range(4)] == [1, 2, 3, 4]
-    assert [p.guaranteed_complete(3 + k, 3) for k in range(4)] == [0, 1, 2, 3]
-    assert (p.safe_wait_n(4, True), p.safe_wait_n(4, False), p.safe_wait_n(2, True), p.safe_wait_n(2, False)) == (2, 3, 0, 1)
-    # P2: globalStrides of K = 4100 (8,200 B and 33,587,200 B), the fix with K = 4104, and the box checks.
-    assert p.tensor_map_strides([4100, 4096, 8], 2) == [8200, 33_587_200]
-    assert 8200 / 16 == 512.5 and 33_587_200 / 16 == 2_099_200
-    assert p.pad_inner_to_16B(4100, 2) == 4104
-    assert p.tensor_map_strides([4104, 4096, 8], 2) == [8208, 33_619_968]
-    assert p.tensor_map_violations([4104, 4096, 8], 2, [64, 128, 1]) == []
-    assert p.tensor_map_violations([4096, 4096], 2, [128, 128]) == ["inner box 256 B exceeds swizzle span 128 B"]
-    assert p.tensor_map_violations([4096, 4096], 2, [64, 300]) == ["boxDim[1]=300 must be in 1..256"]
-    assert (p.box_bytes([64, 128], 2), p.box_bytes([64, 256], 2), p.box_bytes([64, 128], 2) + p.box_bytes([64, 256], 2)) == (16_384, 32_768, 49_152)
-    # P3: version 1 ledger, version 2 late B, version 3 hang, and the A, expect, B order.
-    rows = p.mbarrier_trace(1, [("expect_tx", 16384), ("complete_tx", 8192), ("complete_tx", 8192)])
-    assert rows == [((1, 0, 0), False), ((0, 16384, 0), False), ((0, 8192, 0), False), ((1, 0, 1), True)]
-    assert p.full_barrier_two_iterations(8192) == ([(8192, True), (0, True)], (1, -16384, 0))
-    rows = p.mbarrier_trace(1, [("complete_tx", 8192), ("expect_tx", 16384), ("complete_tx", 8192)])
-    assert [r[0] for r in rows] == [(1, 0, 0), (1, -8192, 0), (0, 8192, 0), (1, 0, 1)]
-    rows = p.mbarrier_trace(1, [("expect_tx", 32768), ("complete_tx", 8192), ("complete_tx", 8192)])
-    assert rows[-1][0] == (0, 16384, 0) and not rows[-1][1]
-    # P4: parity table for S = 3, the three bug reports, and the persistent reset cases.
-    assert [p.parity_table(3, 7)[k][1:] for k in range(7)] == [(0, 1), (0, 1), (0, 1), (1, 0), (1, 0), (1, 0), (0, 1)]
-    assert p.simulate_protocol(4, 10) == ("ok", 10)
-    assert p.simulate_protocol(4, 10, prod_start_phase=0) == ("deadlock", 0, 0)
-    assert p.simulate_protocol(4, 10, cons_start_phase=1, consumer_first=True) == ("race", 0)
-    assert p.simulate_protocol(4, 10, cons_start_phase=1) == ("deadlock", 4, 0)
-    assert [p.persistent_state_reset_outcome(2, k, 2)["reset"] for k in (3, 4, 2)] == [("race", 4), ("ok", 8), ("race", 2)]
-    assert p.persistent_state_reset_outcome(4, 4, 2)["reset"] == ("race", 4)
-    # P5: stage bytes, stage counts in the budget, S_min, the total times for S = 1 to 6, and utilization.
-    assert (p.stage_smem_bytes(128, 256, 64), p.stage_smem_bytes(128, 256, 32)) == (49_152, 24_576)
-    assert p.SMEM_BLOCK_MAX - 32_768 == 199_680
-    assert round(199_680 / 49_152, 2) == 4.06 and p.max_stages_by_smem(49_152, 32_768) == 4
-    assert 5 * 49_152 == 245_760 and 5 * 49_152 > p.SMEM_BLOCK_MAX
-    assert p.s_min(1800, 500) == 5
-    assert [p.pipeline_time(64, s, 1800, 500) for s in range(1, 7)] == [147_200, 74_100, 50_600, 38_300, 33_800, 33_800]
-    assert round(p.tensor_core_utilization(64, 4, 1800, 500) * 100, 1) == 83.6
-    assert round(p.tensor_core_utilization(64, 5, 1800, 500) * 100, 1) == 94.7
-    assert round(38_300 / 33_800, 3) == 1.133
-    # bK = 32: 24,576 B per stage, 8 stages, S_min = 8, 33,700 units, and 37,300 units for S = 7.
-    assert 199_680 / 24_576 == 8.125 and p.max_stages_by_smem(24_576, 32_768) == 8     # the chapter prints 8.13 (half up)
-    assert p.s_min(1700, 250) == 8 and p.pipeline_time(128, 8, 1700, 250) == 33_700
-    assert p.pipeline_time(128, 7, 1700, 250) == 37_300
-    # P6: register budget and the spill numbers.
-    assert round(65_536 / 384, 2) == 170.67 and p.uniform_regs_per_thread(384) == 168
-    assert p.accum_regs_per_thread(128, 256, 2) == 128
-    assert (p.max_consumer_regs(40, 2), p.max_consumer_regs(24, 2), p.max_consumer_regs(32, 3)) == (232, 240, 160)
-    assert p.reg_total(128, 40, 256, 232) == 64_512 and p.reg_total(128, 24, 256, 240) == 64_512
-    assert p.reg_total(128, 40, 256, 256) == 70_656
-    assert p.reg_total(128, 32, 384, 160) == 65_536
-    assert 128 * (168 + 160 + 152) + 4_096 == 65_536                  # the redistribution 168, 160, and 152
-    assert 40 + 2 * 232 == 504 and 504 * 128 == 64_512
-    # P7: wave efficiency for two output shapes, the cluster empty count, and the grid.
-    assert p.tiles_and_waves(4096, 4096, 128, 256, 148)[:2] == (512, 4)
-    assert round(100 * p.tiles_and_waves(4096, 4096, 128, 256, 148)[2], 1) == 86.5
-    assert p.tiles_and_waves(1920, 4096, 128, 256, 148)[:2] == (240, 2)
-    assert round(100 * p.tiles_and_waves(1920, 4096, 128, 256, 148)[2], 1) == 81.1
-    assert [p.cluster_empty_count(*a) for a in ((2, 1, 2), (2, 2, 2))] == [4, 6]
-    assert [p.persistent_grid(p.B300_SMS, c) for c in (2, 4, 8)] == [148, 148, 144]
-    # P8: copy bytes, time, per-SM rate, and the STAGES sweep ratios.
-    assert p.copy_bytes(8192, 2) == 268_435_456
-    assert 128 * p.MIB == 134_217_728
-    assert round(p.copy_time_us(p.copy_bytes(), 5020.1), 1) == 53.5
-    assert round(p.per_sm_gbs(5020.1), 1) == 33.9
-    assert p.copy_time_us(p.copy_bytes(), 2056.5) == pytest.approx(130.53, abs=0.02)   # 0.1305 ms in the 1-stage log
-    assert round(p.COPY_RATES_GBS[8] / p.COPY_RATES_GBS[1], 2) == 2.44
-    assert round(p.COPY_RATES_GBS[4] / p.COPY_RATES_GBS[1], 2) == 2.03
+def test_practice_ch07_p2_tile_ai_values():
+    got = [round(p.tile_ai(bm, bn), 2) for bm, bn in [(64, 64), (64, 128), (64, 256), (128, 128), (128, 256), (256, 256)]]
+    assert got == [32.0, 42.67, 51.2, 64.0, 85.33, 128.0]
+
+
+def test_practice_ch07_p2_register_checks_for_big_tiles():
+    big = p.cta_regs(128, 256, 8, 8)
+    assert (big["threads"], big["regs_block"]) == (512, 53248)
+    assert round(big["ctas_exact"], 2) == 1.23 and big["ctas"] == 1
+    assert big["warps"] == 16 and big["warp_share_pct"] == pytest.approx(25.0)
+    assert p.cta_regs(256, 256, 8, 8)["regs_block"] == 106496
+    assert p.cta_regs(128, 128, 8, 8)["regs_block"] == 26624
+
+
+def test_practice_ch07_p2_ptxas_counts_and_rates():
+    t1 = p.cta_regs(128, 128, 8, 8, regs_thread=128)
+    t2 = p.cta_regs(64, 256, 8, 8, regs_thread=114)
+    t3 = p.cta_regs(128, 64, 8, 8, regs_thread=129)
+    assert t1["regs_block"] == 32768 and t1["ctas"] == 2           # exactly 65,536 / 2
+    assert t3["regs_block"] == 16512 and t3["ctas"] == 3
+    assert (t1["threads"], t2["threads"], t3["threads"]) == (256, 256, 128)
+    assert p.P2_MEASURED_US == {"T1": 4555.6, "T2": 4628.4, "T3": 5174.6}
+    rates = {k: round(p.tile_rate_tflops(v), 2) for k, v in p.P2_MEASURED_US.items()}
+    assert rates == {"T1": 30.17, "T2": 29.69, "T3": 26.56}
+    assert round(p.time_vs_base(4628.4, 4555.6), 2) == 1.02
+    assert round(p.time_vs_base(5174.6, 4555.6), 2) == 1.14
+
+
+def test_practice_ch07_p3_achieved_b_rounding():
+    # 137,438,953,472 FLOP / 3.65 ms = 37.6545 TFLOP/s (the chapter prints 37.66, a rounding difference of 0.005)
+    assert p.tile_rate_tflops(3650.0) == pytest.approx(37.6545, abs=1e-4)
+
+
+def test_practice_ch07_p7_peak_and_overlap_numbers():
+    assert p.peak_fraction_pct(1507.0) == pytest.approx(67.0, abs=0.05)   # 1,507.0 / 2,250
+    assert p.peak_fraction_pct(1523.7) == pytest.approx(67.7, abs=0.05)
+    assert p.spread_ms(p.P7_OURS_MS) == pytest.approx(0.0031)
+    assert p.overlap_window_ms(p.P7_OURS_MS, p.P7_REF_MS) == pytest.approx((0.0904, 0.0923))
+    assert p.best_run_ratio_pct(p.P7_OURS_MS, p.P7_REF_MS) == pytest.approx(99.2, abs=0.05)
+
+
+# ============================================================== Consistency with the chapter practice section
+def test_chapter_practice_key_numbers_match_module():
+    """Key numbers quoted in the Chapter 7 practice section (literals) against the module output."""
+    # Problem 1
+    assert p.stage_bytes(128, 256, 64, 2) == 49152                      # 48 KiB per stage
+    assert p.check_pipeline_smem(128, 256, 64, 2, 5)["total"] == 245760  # 240 KiB
+    assert p.max_stages_per_block(128, 256, 64, 2) == 4                 # 4.73 stages
+    # Problem 2
+    r = p.prune_tile_configs()
+    assert r["reasons"]["ok"] == 36 and r["reasons"]["threads"] == 12 and r["reasons"]["regs_block"] == 9
+    assert r["reasons"]["occupancy"] == 24 and r["total"] == 81
+    assert r["best"]["BK"] == 16 and r["best"]["smem"] == 16384
+    assert p.tile_ai(128, 128) == pytest.approx(64.0)
+    # Problem 3
+    rep = p.p3_report()
+    assert round(rep["A_smem_tiled_fp32"]["achieved"], 2) == 10.77
+    assert round(rep["C_coalesced_no_smem"]["achieved"], 2) == 7.20
+    assert round(rep["D_blocktile_fp32_v2"]["achieved"], 2) == 52.86
+    assert rep["B_blocktile_fp32"]["achieved"] == pytest.approx(37.66, abs=0.01)   # chapter prints 37.66 (exact 37.65)
+    assert p.sm_pct_upper_bound_tflops(62.0) == pytest.approx(46.50)
+    # Problem 4
+    assert p.coverage_counts(64, 128, 8, 4, 256, buggy=True)["once"] == 2048
+    assert p.coverage_counts(64, 128, 8, 4, 256, buggy=True)["missing"] == 6144
+    # Problem 5
+    assert [p.safe_wait_n(3, k, 8) for k in range(8)] == [2, 2, 2, 2, 2, 2, 1, 0]
+    assert p.check_pipeline_smem(128, 128, 32, 2, 3)["blocks_per_sm"] == 4
+    # Problem 6
+    assert len(p.misaligned_rows(4100, 4100, 2)) == 2050
+    assert p.tail_plan(4100, 32)["tiles"] == 129 and p.tail_plan(4100, 32)["tail"] == 4
+    assert p.k_padding_options(4100, 32)["k_vec"] == 4104
+    assert p.k_padding_options(4100, 32)["waste_vec"] == pytest.approx(0.098 / 100, abs=1e-5)
+    assert p.k_padding_options(4100, 32)["waste_tile"] == pytest.approx(0.683 / 100, abs=1e-5)
+    # Problem 7
+    c = p.cublas_fraction(p.P7_OURS_MS, p.P7_REF_MS, 4096, 4096, 4096)
+    assert round(c["ours"]["tflops_median"], 1) == 1507.0 and round(c["ref"]["tflops_median"], 1) == 1523.7
+    assert round(c["fraction_pct"], 1) == 98.9
+    assert round(p.best_run_ratio_pct(p.P7_OURS_MS, p.P7_REF_MS), 1) == 99.2

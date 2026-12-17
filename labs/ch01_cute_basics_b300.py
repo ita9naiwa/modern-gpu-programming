@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Chapter 01 CuTe Python kernels & B300 verification/benchmarks.
 
-Covers all New Ch 01 kernels using Constructs C01-C04 only:
+Covers all Chapter 1 kernels using Constructs C01-C04 only:
   1. divergence_bad / divergence_good  (Sec 2.1: SM, warp, SIMT)
   2. saxpy_tile + CUTE_DSL_KEEP=ptx    (Sec 4: Occupancy, Constexpr, range_constexpr & ptxas -v)
   3. copy_ilp                          (Practice 3: ILP K=1,2,4,8,16 at 25% & 100% occupancy)

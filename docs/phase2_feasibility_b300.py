@@ -382,7 +382,7 @@ def test_k09_tcgen05_tmem():
     fn(mo)
     torch.cuda.synchronize()
     assert out[31].item() == 31.0
-    return "alloc_tmem + retrieve_tmem_ptr + MmaF16BF16Op + dealloc_tmem OK (full GEMM verified in ch08_tcgen05_cute_dsl_b300.py)"
+    return "alloc_tmem + retrieve_tmem_ptr + MmaF16BF16Op + dealloc_tmem OK (full GEMM verified in ch09_tcgen05_cute_dsl_b300.py)"
 
 # ------------------------------------------------------------------
 # 10. Cluster launch + cluster barrier (ch07, ch08)

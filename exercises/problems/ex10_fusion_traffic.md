@@ -1,8 +1,14 @@
-# ex10: HBM traffic of fusion, expected speedup, and when fusion does not help
+# ex10 · Chapter 10 · What fusion saves in memory traffic
+
+Trace the residual sum from its first write through its last use. Mark every time it crosses the boundary between the kernel and global memory.
 
 > [Chapter 10 · Counting the traffic from a single cast in RMSNorm](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p01)
 
-Related chapter: ch10. Solution module: `exercises/solutions/ex10_fusion_traffic.py`. This exercise covers fusion, which combines several operations into one kernel so intermediate results skip round trips to HBM (high-bandwidth memory, the GPU's main memory).
+[Chapter 10](../../chapters/ch10.md) · [Core solutions](../solutions/ex10_fusion_traffic.py) · [Practice solutions](../solutions/practice_ch10.py)
+
+Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part2.py -k ex10`.
+
+This exercise covers fusion, which combines several operations into one kernel so intermediate results skip round trips to HBM (high-bandwidth memory, the GPU’s main memory).
 
 Default assumptions: BF16 data (2 B per element) on the reference B300 (SM103). Its vendor HBM bandwidth is 8 TB/s per GPU (SI decimal: 1 TB/s = 10^12 B/s, 1 GB/s = 10^9 B/s).
 
@@ -82,12 +88,14 @@ Use only the HBM traffic counters that the solution module defines (`Hbm.load` a
 
 ## Practice problems
 
-> Related chapter section: `chapters/ch10.html#ch10:practice`. Each problem has a collapsed "Show solution" section in the chapter.
-> Calculation functions: `exercises/solutions/practice_ch10.py`. Tests: `python -m pytest -q exercises/test_practice_ch10.py` from the book root.
+> Work through each problem before opening its [Chapter 10 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:practice).
+> Calculation functions: `exercises/solutions/practice_ch10.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch10.py` from the book root.
 > The constants are the chapter B300 values: HBM bandwidth 8 TB/s per GPU (vendor figure), an achieved efficiency of 0.8 (6.4 TB/s per GPU effective), and a launch overhead of 5 µs per kernel. Both the efficiency and the launch overhead are assumptions, so measure them on your own server before you rely on them.
 > The logs and profile summaries are made-up teaching examples. No GPU is needed.
 
 ### Practice 1 (★★): A 130 µs "accurate" RMSNorm: the HBM cost of one `float()` line
+
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p01)
 
 The training team wrote this reference function. It casts the values to FP32 with `.float()` for numerical safety. Its inputs `x`, `r`, `w` and its outputs `y`, `h` are BF16.
 
@@ -109,6 +117,8 @@ A profile from Nsight Systems (`nsys`, a timeline profiler) shows that this func
 
 ### Practice 2 (★★): Fusing RoPE: expand cos and sin, or keep a table?
 
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p02)
+
 Apply RoPE (rotary position embedding, which rotates pairs of values by a position-based angle) to the `q` tensor of a Llama-style model. The batch is 8, the sequence length is 2048, there are 32 heads, and the head dimension is 128. All values are BF16 (2 B per element). So M = 8 × 2048 = 16,384 tokens, and D = 32 × 128 = 4,096.
 
 The eager code `q * cos + rotate_half(q) * sin` moves 11MD elements, as in section 1.3. This count assumes that cos and sin are expanded to M × D. Compare two fused designs.
@@ -122,6 +132,8 @@ Design A has the host expand cos and sin to M × D. Its kernel reads q, cos, and
 
 ### Practice 3 (★★★): When does launch overhead stop dominating as the decode batch grows?
 
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p03)
+
 You serve an 80-layer model. Each layer has two chains of residual connection plus RMSNorm, one before attention and one before the FFN (feed-forward network). The hidden size is D = 8192, and the data is BF16 (2 B per element).
 
 Decode runs every layer once per token. Assume a launch overhead of 5 µs per kernel, an achieved efficiency of 0.8, and a B300 vendor bandwidth of 8 TB/s per GPU.
@@ -134,6 +146,8 @@ The unfused chain has 4 kernels, and the fused chain has 1 kernel. The time of o
 (d) Suppose the server uses a CUDA Graph, which cuts the launch overhead to 1 µs per kernel. That value is an assumption. How does (b) change?
 
 ### Practice 4 (★★★): Bug hunt: the kernel autotune called "fastest"
+
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p04)
 
 A teammate added autotune to the single-pass RMSNorm kernel of section 2. Autotune is the Triton decorator that times candidate configs and keeps the fastest.
 
@@ -162,6 +176,8 @@ def rmsnorm_kernel(X, W, Y, D, eps, BLOCK: tl.constexpr):
 
 ### Practice 5 (★★★): Designing shape buckets inside recompile_limit = 8
 
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p05)
+
 You serve a model compiled with `torch.compile`. Request sequence lengths run from 1 to 2048. The log repeats lines like these. The format differs by version, so treat them as an example.
 
 ```
@@ -181,6 +197,8 @@ Guards, which are runtime checks on dtype and batch, also use slots from the lim
 (c) If you know the distribution, write code that picks 6 buckets with the minimum waste. Then give the result.
 
 ### Practice 6 (★★★★): Training quietly gets worse: catch two backward bugs with gradcheck
+
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p06)
 
 A teammate took over the `FusedAddRMSNorm` of section 4 and sent a pull request. The forward test passes, but the training curve falls more slowly than the reference. The backward code was changed to this:
 
@@ -202,6 +220,8 @@ Then take the fixed input M = 2, D = 4, with x = [[1, −2, 3, −4], [0.5, 1.5,
 (d) How does the wrong return count show up?
 
 ### Practice 7 (★★★★): Coding: a two-pass kernel for when a row does not fit at D = 32768
+
+[Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p07)
 
 You need RMSNorm with a residual connection for M = 8192 and D = 32768 in BF16. If one CTA keeps the whole row in registers in FP32, the row takes 128 KiB per CTA, which exceeds the 64 KiB/CTA budget from section 1.4(b). Write a two-pass CuTe Python kernel where each CTA streams across the `D` columns of its row in $O(1)$ registers per thread.
 

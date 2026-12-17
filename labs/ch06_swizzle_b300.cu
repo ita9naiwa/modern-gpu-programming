@@ -1,7 +1,7 @@
 // ch06_swizzle_b300.cu -- real kernels: plain vs padded vs XOR-swizzled shared memory, bank conflicts measured.
 // Origin: written for this book (CuTe headers of https://github.com/NVIDIA/cutlass tag v4.6.1, commit
 //         e05f953a5b3d38adc240df2ff928e0421c2abba3, are used only for the host-side Swizzle<B,M,S> cross-check).
-// Verified on B300 (sm_103a, CUDA 13.4 nvcc): see the B300 environment box of chapter 5.
+// Verified on B300 (sm_103a, CUDA 13.4 nvcc): see the B300 measurements in Chapter 6.
 //
 // Build: nvcc -O3 -std=c++17 -arch=sm_103a --expt-relaxed-constexpr -I$CUTLASS/include ch06_swizzle_b300.cu -o ch06_b300
 //        (add -DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK if the pip nvcc and CCCL headers differ in minor version)

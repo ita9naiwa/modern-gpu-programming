@@ -1,20 +1,15 @@
-# -*- coding: utf-8 -*-
-"""Aggregator and cross-checks for the whole ex01 to ex17 set.
+"""Run all exercise checks with either command from the book root.
 
-    cd <BOOK> && python -m pytest -q exercises/test_solutions.py     # this one file runs everything (basic, practice, cross-checks)
-    cd <BOOK> && python -m pytest -q exercises                       # the whole folder (the same set of tests)
+    python -m pytest -q exercises/test_solutions.py
+    python -m pytest -q exercises
 
-This file re-exports the test modules: test_part1.py (ex01 to ex06 basic problems), test_part2.py (ex07 to ex12 basic problems),
-test_practice_ch01.py to test_practice_ch14.py (practice problems of each chapter; the ch13 and ch14 files also hold the ex13 and
-ex14 basic problems), the extra sets of ch05, ch06 and ch13, and test_b300_constants.py. So this file alone runs all tests.
+test_part1.py covers the basic problems in Chapters 1–6 and test_part2.py covers
+Chapters 7–12. Chapters 13–17 keep their checks in the chapter practice files.
+Chapters 2, 6 and 12 also have extra practice files.
 
-If you run the whole folder, the same function could be collected twice, once in its own file and once here.
-The conftest.py in this folder drops the copy that belongs to this file, so both commands run the same number of tests.
-
-Cross-checks: the files exist and import, the number of tests per set, how the part files split the sets, practice modules
-and tests (at least 8 tests per chapter), a practice section and at least 6 solutions per chapter,
-no internal test names in solution text, and that the links in exercises.html resolve.
-The exit code is 0 only when all tests pass.
+This module re-exports those tests and the B300 checks. When pytest collects
+the entire directory, conftest.py removes the duplicate copies collected here.
+The checks below verify the exercise files, coverage and rendered links.
 """
 import importlib
 import re
@@ -30,10 +25,22 @@ for p in (HERE, HERE / "solutions"):
         sys.path.insert(0, str(p))
 
 SLUGS = [
-    "ex01_roofline_occupancy", "ex02_coalescing_reduction", "ex03_ptx_proxy", "ex04_gemm_tiling",
-    "ex05_cute_layout", "ex06_swizzle_banks", "ex07_mbarrier_pipeline", "ex08_nvfp4_tmem",
-    "ex09_online_softmax", "ex10_fusion_traffic", "ex11_ncu_triage", "ex12_parallelism_sizing",
-    "ex13_cute_dsl_python", "ex14_python_native_cuda", "ex15_moe_nvfp4_grouped_gemm", "ex16_megakernels_persistent_scheduling",
+    "ex01_roofline_occupancy",
+    "ex02_cute_layout",
+    "ex03_coalescing_reduction",
+    "ex04_ptx_proxy",
+    "ex05_ncu_triage",
+    "ex06_swizzle_banks",
+    "ex07_gemm_tiling",
+    "ex08_mbarrier_pipeline",
+    "ex09_nvfp4_tmem",
+    "ex10_fusion_traffic",
+    "ex11_online_softmax",
+    "ex12_cute_dsl_python",
+    "ex13_python_native_cuda",
+    "ex14_parallelism_sizing",
+    "ex15_moe_nvfp4_grouped_gemm",
+    "ex16_megakernels_persistent_scheduling",
     "ex17_gpu_compiler_internals",
 ]
 N_CHAPTERS = 17
@@ -49,10 +56,10 @@ import test_part2  # noqa: E402
 import test_pass_d1_b300  # noqa: E402
 import test_practice_ch01  # noqa: E402
 import test_practice_ch02  # noqa: E402
+import test_practice_ch02_extra  # noqa: E402
 import test_practice_ch03  # noqa: E402
 import test_practice_ch04  # noqa: E402
 import test_practice_ch05  # noqa: E402
-import test_practice_ch05_extra  # noqa: E402
 import test_practice_ch06  # noqa: E402
 import test_practice_ch06_extra  # noqa: E402
 import test_practice_ch07  # noqa: E402
@@ -61,8 +68,8 @@ import test_practice_ch09  # noqa: E402
 import test_practice_ch10  # noqa: E402
 import test_practice_ch11  # noqa: E402
 import test_practice_ch12  # noqa: E402
+import test_practice_ch12_extra  # noqa: E402
 import test_practice_ch13  # noqa: E402
-import test_practice_ch13_extra  # noqa: E402
 import test_practice_ch14  # noqa: E402
 import test_practice_ch15  # noqa: E402
 import test_practice_ch16  # noqa: E402
@@ -70,12 +77,25 @@ import test_practice_ch17  # noqa: E402
 
 REEXPORTED = [
     test_b300_constants, test_part1, test_part2, test_pass_d1_b300,
-    test_practice_ch01, test_practice_ch02, test_practice_ch03,
-    test_practice_ch04, test_practice_ch05, test_practice_ch05_extra,
-    test_practice_ch06, test_practice_ch06_extra, test_practice_ch07,
-    test_practice_ch08, test_practice_ch09, test_practice_ch10,
-    test_practice_ch11, test_practice_ch12, test_practice_ch13,
-    test_practice_ch13_extra, test_practice_ch14, test_practice_ch15, test_practice_ch16,
+    test_practice_ch01,
+    test_practice_ch02,
+    test_practice_ch02_extra,
+    test_practice_ch03,
+    test_practice_ch04,
+    test_practice_ch05,
+    test_practice_ch06,
+    test_practice_ch06_extra,
+    test_practice_ch07,
+    test_practice_ch08,
+    test_practice_ch09,
+    test_practice_ch10,
+    test_practice_ch11,
+    test_practice_ch12,
+    test_practice_ch12_extra,
+    test_practice_ch13,
+    test_practice_ch14,
+    test_practice_ch15,
+    test_practice_ch16,
     test_practice_ch17,
 ]
 

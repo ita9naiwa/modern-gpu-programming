@@ -1,248 +1,298 @@
-"""Answer module for the chapter 9 practice problems (standard library and NumPy; no GPU run needed).
+# -*- coding: utf-8 -*-
+"""Analytical verification core for the Chapter 9 practice problems (plain Python and NumPy).
 
-The problem text is in the online softmax exercise file, in the practice section.
-The chapter 9 practice section has the same problems.
-
-Hardware constants. The module uses the B300 (SM103) values of the chapter 9 practice table:
-  - Measured HBM peak 6720.7 GB/s (6.7207 TB/s, vector add). Vendor value 8 TB/s.
-  - Measured dense BF16 rate 1770.6 TFLOP/s. Vendor dense BF16 2250 TFLOP/s per GPU.
-  - 148 SMs at the maximum clock 2.032 GHz (not a sustained clock).
-  - exp on the MUFU unit: 16 exp operations per SM per clock, so 16 x 148 x 2.032 GHz = 4.812 TFLOP/s of exp.
-  - MMA rate 7482 FLOP per SM per clock (2250 TFLOP/s / 148 / 2.032 GHz). The FlashAttention-4 paper reports 8192.
-  - Shared-memory rate 8192 per clock is the paper's cycle model. No B300 shared-memory rate is measured.
+Matches the inline drills and end-of-chapter practice problems in Chapter 9 (`chapters/ch09.md`) and `exercises/problems/ex09_nvfp4_tmem.md`; live B300 GPU counterparts run in `labs/ch09_tmem_lifecycle_cute_b300.py`, `labs/ch09_cluster_mcast_cute_b300.py`, and `labs/ch09_quant_gemm_b300.py`.
 """
 from __future__ import annotations
 
 import math
+import os
+import re
+import sys
 
 import numpy as np
 
-HBM_TBS = 6.7207                 # measured HBM peak, B300 (vendor value 8 TB/s)
-PEAK_FP16_TFLOPS = 1770.6        # measured dense BF16 GEMM rate, B300
-VENDOR_BF16_TFLOPS = 2250.0      # vendor dense BF16 per GPU, used for the peak-based times and the exp share
-SMS = 148
-CLOCK_GHZ = 2.032                # maximum SM clock, not a sustained clock
-EXP_PER_CLK = 16                 # MUFU exp results per SM per clock (CUDA C++ Best Practices Guide, Table 5)
-MMA_FLOP_PER_CLK = 7482          # 2250 TFLOP/s / 148 SMs / 2.032 GHz (paper value: 8192)
-EXP_TFLOPS = EXP_PER_CLK * SMS * CLOCK_GHZ * 1e9 / 1e12   # 4.812 TFLOP/s of exp
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ex09_nvfp4_tmem import (  # noqa: E402
+    TMEM_COLS, mxfp4_quantize_block, quantize_nvfp4_tensor, tmem_alloc_columns,
+)
+
+SMEM_BLOCK_LIMIT = 232448          # Dynamic shared memory limit per CTA with opt-in on B300: 227 KiB (232,448 B), Chapter 8 section 6.3.
 
 
-# ---------------------------------------------------------------- P1 (HBM time versus compute time in standard attention)
-def attention_hbm_report(n, d, bytes_per=2, hbm_tbs=HBM_TBS, peak_tflops=PEAK_FP16_TFLOPS):
-    """For one attention head. The standard method writes and reads S and P through HBM, which is 4 passes over N^2 elements.
-    It does 4 * N^2 * d FLOP.
+def sf_cols(n_tile: int, bk: int = 256) -> int:
+    """TMEM columns for the NVFP4 scale factors (Chapter 9, section 3.2): SFA = bk / 16, and SFB = bk / 16 for each 128 of N (rounded up)."""
+    return (bk // 16) * (1 + (n_tile + 127) // 128)
 
-    ai_fused: the ideal upper limit when Q, K, V and O are each moved only once (N / 2 FLOP per byte).
-    ai_streaming: FLOP per byte in the lab model, which reads K and V again for each Q tile (128 rows).
-    The lab uses the same formula as its hbm_bytes function.
+
+# ------------------------------------------------------------------ Practice 1: TMEM budget (accumulators and scale factors)
+def tmem_plan(n_tile: int, acc_stages: int, sf_cols: int = 0) -> dict:
+    """TMEM needed for acc_stages FP32 accumulators of size 128 x n_tile, plus sf_cols columns of scale factors.
+
+    need = n_tile * acc_stages + sf_cols.
+    alloc = the smallest power of 2 that is at least need (at least 32, at most 512). If need is too large, fits is False.
+    ctas_per_sm = 512 // alloc. This is the number of CTAs that fit on one SM, counting TMEM only.
     """
-    s_bytes = n * n * bytes_per
-    traffic = 4 * s_bytes
-    flops = 4 * n * n * d
-    qkvo = 4 * n * d * bytes_per
-    streaming = 2 * n * d * bytes_per + 2 * math.ceil(n / 128) * n * d * bytes_per
-    t_mem = traffic / (hbm_tbs * 1e12) * 1e6
-    t_cmp = flops / (peak_tflops * 1e12) * 1e6
-    return {
-        "s_bytes": s_bytes, "traffic": traffic, "qkvo": qkvo, "flops": flops,
-        "t_mem_us": t_mem, "t_cmp_us": t_cmp, "ratio": t_mem / t_cmp, "math_share": t_cmp / t_mem,
-        "ai_standard": flops / (traffic + qkvo), "ai_fused": flops / qkvo,
-        "ai_streaming": flops / streaming,
-    }
+    need = n_tile * acc_stages + sf_cols
+    if need > TMEM_COLS:
+        return {"need": need, "alloc": None, "fits": False, "wasted": None, "ctas_per_sm": 0}
+    alloc = tmem_alloc_columns(need)
+    return {"need": need, "alloc": alloc, "fits": True, "wasted": alloc - need, "ctas_per_sm": TMEM_COLS // alloc}
 
 
-# ---------------------------------------------------------------- P2 (accumulator precision: the running sum stops growing)
-def to_bf16(x):
-    """Convert float32 values to bfloat16 and return them as float32 again. Rounding is round-to-nearest-even."""
-    x = np.asarray(x, dtype=np.float32)
-    u = x.view(np.uint32)
-    rounding = ((u >> 16) & 1) + np.uint32(0x7FFF)
-    return ((u + rounding) & np.uint32(0xFFFF0000)).view(np.float32)
+def relative_ai(n_tile: int, m_tile: int = 128) -> float:
+    """Value proportional to FLOP per byte loaded into shared memory for one CTA tile. The element bytes and BK cancel out.
 
-
-def running_sum(n, dtype):
-    """Add 1.0 to a running sum n times, in order. The sum is l = sum of 1.0 over a uniform score row, where every e^(s - m) = 1.
-
-    dtype is 'fp32', 'fp16' or 'bf16'.
+    The value is 2 * m * n / (m + n).
     """
-    if dtype == "fp32":
-        l = np.float32(0.0)
-        for _ in range(n):
-            l = np.float32(l + np.float32(1.0))
-        return float(l)
-    if dtype == "fp16":
-        l = np.float16(0.0)
-        for _ in range(n):
-            l = np.float16(l + np.float16(1.0))
-        return float(l)
-    if dtype == "bf16":
-        l = np.float32(0.0)
-        for _ in range(n):
-            l = to_bf16(l + np.float32(1.0))
-        return float(l)
-    raise ValueError(dtype)
+    return 2 * m_tile * n_tile / (m_tile + n_tile)
 
 
-def output_error_factor(n, dtype):
-    """How many times too big the output is when the stored sum l stops early. The output is O / l with O exact, so the factor is n / l."""
-    return n / running_sum(n, dtype)
+def best_n_tile(acc_stages: int, alloc_target: int, bk: int = 256, step: int = 8) -> int:
+    """Largest N tile that fits in alloc_target columns, with the scale columns of sf_cols(N, bk). N is a multiple of step and at most 256."""
+    best = 0
+    for n in range(step, 257, step):
+        if n * acc_stages + sf_cols(n, bk) <= alloc_target:
+            best = n
+    return best
 
 
-def stall_point(dtype, limit=5000):
-    """First value where the running sum stops growing: adding 1 leaves it unchanged. Returns None if that does not happen within limit steps."""
-    cast = {"fp16": np.float16, "bf16": lambda v: to_bf16(np.float32(v))}[dtype]
-    l = cast(0.0)
-    for _ in range(limit):
-        nxt = cast(np.float32(l) + np.float32(1.0))
-        if float(nxt) == float(l):
-            return float(l)
-        l = nxt
-    return None
+# ------------------------------------------------------------------ Practice 2: epilogue warps and TMEM lane quadrants
+def tmem_quadrant(warp_id: int) -> int:
+    """Quadrant of TMEM lanes that a warp can access: the warp index inside the CTA, modulo 4."""
+    return warp_id % 4
 
 
-# ---------------------------------------------------------------- P3 (number of tiles in a block mask)
-def block_mask_tiles(n, tile, window_tiles=None, sink_tiles=0, causal=True):
-    """Total number of key tiles j that all query tiles i visit.
+def tmem_lane_range(warp_id: int) -> tuple:
+    """First and last lane that the warp can access. Each quadrant has 32 lanes."""
+    q = tmem_quadrant(warp_id)
+    return 32 * q, 32 * q + 31
 
-    If window_tiles is None, the mask is causal (j <= i) or dense. Otherwise each query tile visits the sink tiles
-    (j < sink_tiles) together with the window (i - w < j <= i), with j <= i.
+
+def tmem_addr(base: int, lane: int, col: int) -> int:
+    """TMEM address = base + (lane << 16) + column. The upper 16 bits hold the lane and the lower 16 bits hold the column."""
+    return base + (lane << 16) + col
+
+
+def epilogue_rows_buggy(warp_ids, base_warp: int = 4) -> list:
+    """Buggy code: it sets the lane region with w = warp_id - base_warp.
+
+    For each warp, the function returns the first lane it tries to read and whether that lane is legal for the warp.
     """
-    t = math.ceil(n / tile)
-    total = 0
-    for i in range(t):
-        if window_tiles is None:
-            total += (i + 1) if causal else t
-        else:
-            js = set(range(min(sink_tiles, i + 1)))
-            js |= set(range(max(0, i - window_tiles + 1), i + 1))
-            total += len(js)
-    return {"t": t, "tiles": total, "dense": t * t, "pct_dense": 100.0 * total / (t * t)}
+    out = []
+    for wid in warp_ids:
+        w = wid - base_warp
+        first = 32 * w
+        lo, hi = tmem_lane_range(wid)
+        out.append({"warp": wid, "w": w, "first_lane": first, "legal": lo <= first <= hi and first >= 0})
+    return out
 
 
-def window_speedup(n, tile, window_tiles, sink_tiles=1):
-    """Tile counts of a causal mask and of a window with a sink, and the ideal speed-up over causal (tile ratio, equal tile cost)."""
-    causal = block_mask_tiles(n, tile)
-    win = block_mask_tiles(n, tile, window_tiles=window_tiles, sink_tiles=sink_tiles)
-    return {"causal_tiles": causal["tiles"], "window_tiles": win["tiles"], "dense_tiles": causal["dense"],
-            "pct_causal": 100.0 * win["tiles"] / causal["tiles"], "pct_dense": win["pct_dense"],
-            "speedup_vs_causal": causal["tiles"] / win["tiles"]}
+def epilogue_rows_fixed(warp_ids) -> list:
+    """Fixed code: w = warp_id % 4, and the first lane is 32 * w.
 
-
-# ---------------------------------------------------------------- P4 (merging split-KV partitions and the log base of LSE)
-def partition_stats(s, v):
-    """For one partition: the normalized output o and the natural-log LSE (log-sum-exp) of the scores.
-
-    Steps: subtract the maximum score m for stability, take exp, normalize, and compute LSE = m + ln(sum of exp).
+    The first lanes of these warps must cover {0, 32, 64, 96}, so that all 128 rows are read.
     """
-    s = np.asarray(s, float)
-    v = np.asarray(v, float)
-    m = s.max()
-    p = np.exp(s - m)
-    return float(p @ v / p.sum()), float(m + math.log(p.sum()))
+    return [{"warp": wid, "w": wid % 4, "first_lane": 32 * (wid % 4), "legal": True} for wid in warp_ids]
 
 
-def merge_partitions(oA, sA, oB, sB, merge_base=math.e):
-    """Merge two partitions A and B.
+def tcgen05_ld_iterations(n_cols: int, reps: int) -> dict:
+    """Load n_cols columns of TMEM for one warp with tcgen05.ld.32x32b.xREPS.
 
-    o = (a * oA + b * oB) / (a + b), with a = base^(sA - m) and b = base^(sB - m), where m = max(sA, sB).
-    An empty partition (s = -inf) is skipped.
+    Returns the number of iterations, the registers per thread (equal to reps), and the bytes read by the warp.
+    Bytes per warp = 32 lanes x n_cols columns x 4 bytes per FP32 value.
     """
-    if sA == -math.inf:
-        return oB
-    if sB == -math.inf:
-        return oA
-    m = max(sA, sB)
-    a, b = merge_base ** (sA - m), merge_base ** (sB - m)
-    return (a * oA + b * oB) / (a + b)
+    return {"iters": n_cols // reps, "regs_per_thread": reps, "bytes_per_warp": 32 * n_cols * 4}
 
 
-# ---------------------------------------------------------------- P5 (bottleneck calculator: exp share and cycles)
-def exp_share(d, matmul_tflops=VENDOR_BF16_TFLOPS, exp_tflops=EXP_TFLOPS):
-    """Time for exp divided by time for matmul, per score element.
+# ------------------------------------------------------------------ Practice 3: ACCUMULATE flag
+def accumulate_flags(k_tiles: int, mmas_per_tile: int, mode: str) -> list:
+    """enable-input-d flags in MMA issue order: the K tile is the outer loop, and the MMAs inside a tile are the inner loop."""
+    flags = []
+    for t in range(k_tiles):
+        for k in range(mmas_per_tile):
+            if mode == "correct":
+                flags.append(not (t == 0 and k == 0))
+            elif mode == "per_tile":            # Bug: only looks at k inside the tile
+                flags.append(k != 0)
+            elif mode == "always_true":
+                flags.append(True)
+            elif mode == "always_false":
+                flags.append(False)
+            else:
+                raise ValueError(mode)
+    return flags
 
-    Each score element needs 4 * d FLOP of matmul and 1 exp.
+
+def emulate_mma_loop(A: np.ndarray, B: np.ndarray, bk: int, k_inst: int, mode: str, d_init: np.ndarray | None = None) -> np.ndarray:
+    """Imitate the MMA sequence along K. D (the TMEM accumulator) starts from d_init, the value left by the previous tile.
+
+    If the flag is true, D += A_k * B_k. If the flag is false, D = A_k * B_k (overwrite).
     """
-    return (1 / (exp_tflops * 1e12)) / (4 * d / (matmul_tflops * 1e12))
+    M, K = A.shape
+    N = B.shape[1]
+    D = np.zeros((M, N)) if d_init is None else d_init.copy()
+    tiles = K // bk
+    per = bk // k_inst
+    flags = accumulate_flags(tiles, per, mode)
+    i = 0
+    for t in range(tiles):
+        for k in range(per):
+            k0 = t * bk + k * k_inst
+            step = A[:, k0:k0 + k_inst] @ B[k0:k0 + k_inst, :]
+            D = D + step if flags[i] else step
+            i += 1
+    return D
 
 
-def fa4_forward_cycles(m, n, d, exp_fraction_emulated=0.0, mma_per_clk=MMA_FLOP_PER_CLK, exp_per_clk=EXP_PER_CLK):
-    """Cycle counts for one tile on one SM.
+def mma_issues_per_tile(bk: int, k_inst: int) -> int:
+    """Number of MMA instructions in one K tile: bk divided by the K size of one instruction."""
+    return bk // k_inst
 
-    T_MMA = 4 * M * N * d / mma_per_clk. T_smem = 3 * M * N * d / 8192. T_exp = M * N / exp_per_clk for the part that the hardware MUFU unit computes.
-    The fraction of exp that is emulated in software is removed from T_exp.
-    The bottleneck is the unit with the largest count. The paper rates are mma_per_clk=8192 and exp_per_clk=32.
+
+# ------------------------------------------------------------------ Practice 4: multicast mask
+def multicast_masks(cluster: tuple, rank: int, atom: tuple = (2, 1)) -> dict:
+    """Rule from Chapter 9, section 6.3. cluster = (X, Y), rank = x + X * y, and the 2-CTA atom = (2, 1).
+
+    A mask: every CTA with the same x.
+    B mask: every CTA with the same y and the same parity of x. The two CTAs of a pair each load half of B.
+    MMA mask: every CTA with the same x / atom_x, or the same y / atom_y.
+    consumer arrival = X / atom_x + Y / atom_y - 1, for one consumer warpgroup.
     """
-    mma = 4 * m * n * d / mma_per_clk
-    smem = 3 * m * n * d / 8192
-    exp = (1 - exp_fraction_emulated) * m * n / exp_per_clk
-    worst = max(("MMA", mma), ("SMEM", smem), ("EXP", exp), key=lambda kv: kv[1])
-    return {"mma": mma, "smem": smem, "exp": exp, "bottleneck": worst[0]}
+    X, Y = cluster
+    ax, ay = atom
+    x, y = rank % X, rank // X
+    a = b = c = 0
+    for yy in range(Y):
+        for xx in range(X):
+            r = xx + X * yy
+            if xx == x:
+                a |= 1 << r
+            if yy == y and xx % 2 == x % 2:
+                b |= 1 << r
+            if xx // ax == x // ax or yy // ay == y // ay:
+                c |= 1 << r
+    return {"a": a, "b": b, "mma": c, "arrival": X // ax + Y // ay - 1}
 
 
-def min_emulation_fraction(d, mma_per_clk=MMA_FLOP_PER_CLK, exp_per_clk=EXP_PER_CLK):
-    """Smallest emulated share f of exp for which the hardware exp cycles (1 - f) * M * N / exp_per_clk do not exceed the MMA cycles.
+# ------------------------------------------------------------------ Practice 5: post-mortem of block-scaled quantization
+def postmortem_tensor() -> np.ndarray:
+    """64 values in 4 blocks of 16. The blocks hold: a range of large values, one outlier, a very small range, and a normal range."""
+    base = np.array([(i - 7.5) * 0.1 for i in range(16)])        # -0.75 to 0.75
+    b0 = base.copy()
+    b1 = base.copy()
+    b1[3] = 12.0                                                  # one outlier
+    b2 = base * 0.01                                              # a very small range
+    b3 = base * 0.5
+    return np.concatenate([b0, b1, b2, b3])
 
-    For M = N = 128 this is f = 1 - T_MMA / T_exp with no emulation. The result is 0 when exp is already below MMA.
+
+def quantize_mxfp4_tensor(x: np.ndarray, block: int = 32) -> np.ndarray:
+    """Quantize x to MXFP4 one block at a time. Return the dequantized values."""
+    x = np.asarray(x, dtype=np.float64)
+    out = np.empty_like(x)
+    for i in range(0, x.size, block):
+        out[i:i + block] = mxfp4_quantize_block(x[i:i + block])[1]
+    return out
+
+
+def quant_report(x: np.ndarray, xq: np.ndarray, block: int) -> dict:
+    """For each block of `block` values: the number of values flushed to zero (nonzero in x, but 0 after quantization),
+    and the mean squared error (MSE). It also gives the overall MSE and the SQNR in dB.
+
+    SQNR = 10 * log10(mean of x^2 / mean squared error).
     """
-    base = fa4_forward_cycles(128, 128, d, mma_per_clk=mma_per_clk, exp_per_clk=exp_per_clk)
-    return max(0.0, 1.0 - base["mma"] / base["exp"])
+    zero_flush, mse = [], []
+    for i in range(0, x.size, block):
+        a, b = x[i:i + block], xq[i:i + block]
+        zero_flush.append(int(np.sum((a != 0) & (b == 0))))
+        mse.append(float(np.mean((a - b) ** 2)))
+    err = float(np.mean((x - xq) ** 2))
+    sqnr = 10 * math.log10(float(np.mean(x ** 2)) / err) if err > 0 else float("inf")
+    return {"zero_flush": zero_flush, "mse": mse, "mse_total": err, "sqnr_db": sqnr}
 
 
-# ---------------------------------------------------------------- P6 (rows of -inf: bottom-right causal mask)
-def bottom_right_causal_mask(nq, nk):
-    """True means the key can be seen. The last query sees every key: j <= i + (nk - nq)."""
-    i = np.arange(nq)[:, None]
-    j = np.arange(nk)[None, :]
-    return j <= i + (nk - nq)
+def postmortem() -> dict:
+    """Quantization report for the test tensor: MXFP4 and NVFP4, each with two block sizes (32 and 16)."""
+    x = postmortem_tensor()
+    return {"mxfp4": quant_report(x, quantize_mxfp4_tensor(x, 32), 32),
+            "nvfp4": quant_report(x, quantize_nvfp4_tensor(x, 16), 16),
+            "mxfp4_by16": quant_report(x, quantize_mxfp4_tensor(x, 32), 16),
+            "nvfp4_by32": quant_report(x, quantize_nvfp4_tensor(x, 16), 32)}
 
 
-def masked_rows(nq, nk):
-    """Query rows that see no key at all under the bottom-right causal mask."""
-    return [int(i) for i in np.where(~bottom_right_causal_mask(nq, nk).any(axis=1))[0]]
+# ------------------------------------------------------------------ Practice 6: SM100 and SM103 build matrix
+def target_runs_on(target: str, cc: tuple) -> bool:
+    """Whether a cubin built for target runs on a GPU with compute capability cc.
 
-
-def streaming_masked(S, V, tile, safe=True):
-    """Stream the scores S (nq x nk, masked entries are -inf) and the values V (nk x dv) through in column tiles of width tile.
-
-    safe=False is the buggy version. It leaves out the handling of m_safe and of empty rows.
+    sm_XXXa: only the exact same cc.
+    sm_XXXf: the same major version, and cc at least the target (the family).
+    no suffix: the same major version, and a minor version at least the target's minor version.
     """
-    nq, nk = S.shape
-    m = np.full(nq, -np.inf)
-    l = np.zeros(nq)
-    O = np.zeros((nq, V.shape[1]))
-    with np.errstate(invalid="ignore", divide="ignore"):
-        for j in range(0, nk, tile):
-            sj, vj = S[:, j:j + tile], V[j:j + tile]
-            m_new = np.maximum(m, sj.max(axis=1))
-            base = np.where(m_new == -np.inf, 0.0, m_new) if safe else m_new
-            alpha = np.exp(m - base)
-            p = np.exp(sj - base[:, None])
-            l = alpha * l + p.sum(axis=1)
-            O = alpha[:, None] * O + p @ vj
-            m = m_new
-        if safe:
-            return O / np.where(l == 0, 1.0, l)[:, None]
-        return O / l[:, None]
+    m = re.fullmatch(r"sm_(\d+)([af]?)", target)
+    t = int(m.group(1))
+    tmaj, tmin = divmod(t, 10)
+    suf = m.group(2)
+    if suf == "a":
+        return cc == (tmaj, tmin)
+    return cc[0] == tmaj and cc[1] >= tmin
 
 
-# ---------------------------------------------------------------- P7 (attention budget in one training step)
-def attention_training_budget(n, d, heads, batch, bytes_per=2, causal=True, mfu=0.5,
-                              peak_tflops=VENDOR_BF16_TFLOPS, layers=1):
-    """Storage and time for one layer, forward plus backward.
+# Feature -> the targets that can compile this feature. A model that reduces the chapter table to four targets.
+FEATURE_TARGETS = {
+    "basic_mma": ("sm_100a", "sm_100f", "sm_103a", "sm_103f"),
+    "int8_mma": ("sm_100a",),
+    "mxf4_k96": ("sm_103a",),
+    "ld_red": ("sm_103a", "sm_103f"),
+}
+GPU_CC = {"B200": (10, 0), "B300": (10, 3)}
 
-    FlashAttention backward uses 5 matmuls, which is 2.5 times the forward cost.
-    The time uses mfu (model FLOP utilization): the achieved FLOP/s is peak_tflops times mfu.
+
+def plan_images(features: list, gpus=("B200", "B300"), order=("sm_100a", "sm_100f", "sm_103f", "sm_103a")) -> dict:
+    """For each (feature, GPU) pair, the first target that runs on that GPU and supports the feature. None if there is no such target."""
+    plan = {}
+    for f in features:
+        for g in gpus:
+            pick = None
+            for t in order:
+                if t in FEATURE_TARGETS[f] and target_runs_on(t, GPU_CC[g]):
+                    pick = t
+                    break
+            plan[(f, g)] = pick
+    return plan
+
+
+def images_needed(plan: dict) -> dict:
+    """For each feature, the set of different images (targets) that it needs."""
+    need: dict = {}
+    for (f, g), t in plan.items():
+        if t:
+            need.setdefault(f, set()).add(t)
+    return need
+
+
+# ------------------------------------------------------------------ Practice 7: 2-CTA and shared-memory stages
+def cta_stage_bytes(n_tile: int, bk: int, elem_bytes: int, cta_group: int, m_tile: int = 128) -> int:
+    """Shared memory of one pipeline stage in one CTA: A (m_tile x bk) plus B ((n_tile / cta_group) x bk).
+
+    In 2-CTA mode each CTA loads half of B.
     """
-    hb = heads * batch
-    qkvo = 4 * hb * n * d * bytes_per
-    p_naive = hb * n * n * bytes_per
-    lse = hb * n * 4
-    fwd = 4 * n * n * d * hb * (0.5 if causal else 1.0)
-    bwd = 2.5 * fwd
-    t = (fwd + bwd) / (peak_tflops * 1e12 * mfu)
-    return {"qkvo": qkvo, "p_naive": p_naive, "lse": lse, "naive_total": qkvo + p_naive,
-            "flash_total": qkvo + lse, "fwd_flops": fwd, "bwd_flops": bwd,
-            "ms_per_layer": t * 1e3, "s_per_step": t * layers,
-            "qkvo_gib": qkvo / 2 ** 30, "p_naive_gib": p_naive / 2 ** 30, "naive_gib": (qkvo + p_naive) / 2 ** 30,
-            "flash_gib": (qkvo + lse) / 2 ** 30, "naive_gib_model": (qkvo + p_naive) * layers / 2 ** 30,
-            "flash_gib_model": (qkvo + lse) * layers / 2 ** 30, "mem_ratio": (qkvo + p_naive) / (qkvo + lse)}
+    return (m_tile + n_tile // cta_group) * bk * elem_bytes
+
+
+def flops_per_smem_byte(n_tile: int, bk: int, elem_bytes: int, cta_group: int, m_tile: int = 128) -> float:
+    """FLOP per CTA divided by shared-memory bytes loaded per CTA: 2 * m_tile * n_tile * bk / stage bytes.
+
+    This is the formula from Chapter 9, section 6.1.
+    """
+    return 2 * m_tile * n_tile * bk / cta_stage_bytes(n_tile, bk, elem_bytes, cta_group, m_tile)
+
+
+def stages_that_fit(stage_bytes: int, epi_bytes: int, limit: int = SMEM_BLOCK_LIMIT) -> int:
+    """Number of whole stages that fit after the epilogue takes its bytes (rounded down)."""
+    return (limit - epi_bytes) // stage_bytes
+
+
+def leader_expect_tx(stage_bytes_per_cta: int, cta_group: int) -> int:
+    """Bytes that the leader (CTA 0) declares with expect_tx for one stage in cta_group::2: the sum of the shares of both CTAs."""
+    return stage_bytes_per_cta * cta_group

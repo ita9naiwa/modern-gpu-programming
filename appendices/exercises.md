@@ -22,54 +22,54 @@ The arithmetic exercises use 75 TFLOP/s for FP32 and 2,250 TFLOP/s for dense BF1
 
 **Companion notebooks in Google Colab**
 
-[Foundations & GEMM (Ch01, 03, 04, 07)](https://colab.research.google.com/github/ita9naiwa/ita9naiwa.github.io/blob/main/public/gpu-bible/colab/01_foundations_cuda_gemm.ipynb) · [CuTe Layouts & Swizzle (Ch02, 06)](https://colab.research.google.com/github/ita9naiwa/ita9naiwa.github.io/blob/main/public/gpu-bible/colab/02_cute_layout_swizzle.ipynb) · [Async TMA & Blackwell tcgen05 (Ch08–09)](https://colab.research.google.com/github/ita9naiwa/ita9naiwa.github.io/blob/main/public/gpu-bible/colab/03_hopper_blackwell_async.ipynb) · [Fusion, Triton & FlashAttention (Ch10–11)](https://colab.research.google.com/github/ita9naiwa/ita9naiwa.github.io/blob/main/public/gpu-bible/colab/04_flash_attention_triton.ipynb) · [CuTe DSL & Python Compilers (Ch12–13)](https://colab.research.google.com/github/ita9naiwa/ita9naiwa.github.io/blob/main/public/gpu-bible/colab/06_python_native_cute_dsl_cutile.ipynb) · [Profiling & Multi-GPU (Ch05, 14)](https://colab.research.google.com/github/ita9naiwa/ita9naiwa.github.io/blob/main/public/gpu-bible/colab/05_profiling_distributed.ipynb)
+[Foundations & GEMM (Ch01, 03, 04, 07)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/01_foundations_cuda_gemm.ipynb) · [CuTe Layouts & Swizzle (Ch02, 06)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/02_cute_layout_swizzle.ipynb) · [Async TMA & Blackwell tcgen05 (Ch08–09)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/03_hopper_blackwell_async.ipynb) · [Fusion, Triton & FlashAttention (Ch10–11)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/04_flash_attention_triton.ipynb) · [CuTe DSL & Python Compilers (Ch12–13)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/06_python_native_cute_dsl_cutile.ipynb) · [Profiling & Multi-GPU (Ch05, 14)](https://colab.research.google.com/github/sizigi/modern-gpu-programming/blob/main/colab/05_profiling_distributed.ipynb)
 
 ## How to work through a set {#how-to-work-through-a-set .unnumbered}
 
 1. Open the set in `exercises/problems/`. Work out the answer before reading the solution. Keep the units in each step.
-2. Compare your result with the corresponding function in `exercises/solutions/`. To try your own implementation, keep the function signature and run its tests.
+2. Compare your result with the corresponding function in `exercises/solutions/`. The tests import that file. To test your own implementation, save a copy of the original and replace the function body, keeping its signature.
 3. When a set includes a `buggy_*` implementation, find the smallest input that exposes the error.
 
 The calculation tests run on a CPU. Install NumPy and pytest, then run the commands from the repository root.
 
 ``` {.bash title="Core & full-book sets · ex01–ex17 · from the book root"}
-python -m pytest -q exercises/test_part1.py             # ex01–ex06 core problems (55 tests)
-python -m pytest -q exercises/test_part2.py             # ex07–ex12 core problems (39 tests)
-python -m pytest -q exercises/test_practice_ch15.py exercises/test_practice_ch16.py exercises/test_practice_ch17.py
-python -m pytest -q exercises                           # full 17-chapter suite (550+ tests)
+python -m pytest -q exercises/test_part1.py              # ex01–ex06
+python -m pytest -q exercises/test_part2.py              # ex07–ex12
+python -m pytest -q exercises/test_practice_ch1[3-7].py  # Chapters 13–17
+python -m pytest -q exercises                            # all sets and extra practice
 ```
 
-For a single practice set, run `python -m pytest -q exercises/test_practice_ch01.py`, replacing `01` with the **set number**. For example, Chapter 2 uses set `ex05` and test file `test_practice_ch05.py`.
+The two digits match the chapter number. For example, in Chapter 7 the lab is `labs/ch07_gemm_ladder_dsl_b300.py`. The `ex07` problems ask you to work out the tile sizes by hand. Run `python -m pytest -q exercises/test_part2.py -k ex07` to check those calculations and `python -m pytest -q exercises/test_practice_ch07.py` for the longer practice problems.
 
 ## Map of the sets {#map-of-the-sets .unnumbered}
 
 - [ex01 · Roofline, arithmetic intensity, occupancy](#ex01-roofline-arithmetic-intensity-occupancy) (Chapter 1)
 
-- [ex05 · CuTe layout algebra](#ex05-cute-layout-algebra) (Chapter 2)
+- [ex02 · CuTe layout algebra](#ex05-cute-layout-algebra) (Chapter 2)
 
-- [ex02 · Coalescing, shuffle reduction, scan](#ex02-coalescing-shuffle-reduction-scan) (Chapter 3)
+- [ex03 · Coalescing, shuffle reduction, scan](#ex02-coalescing-shuffle-reduction-scan) (Chapter 3)
 
-- [ex03 · PTX state spaces, reading SASS, proxy fence](#ex03-ptx-state-spaces-reading-sass-proxy-fence) (Chapter 4)
+- [ex04 · PTX state spaces, reading SASS, proxy fence](#ex03-ptx-state-spaces-reading-sass-proxy-fence) (Chapter 4)
 
-- [ex11 · ncu metric triage and determinism audit](#ex11-ncu-metric-triage-and-a-determinism-audit) (Chapter 5)
+- [ex05 · ncu metric triage and determinism audit](#ex11-ncu-metric-triage-and-a-determinism-audit) (Chapter 5)
 
 - [ex06 · SMEM bank conflicts, padding vs swizzle](#ex06-smem-bank-conflicts-padding-vs-swizzle) (Chapter 6)
 
-- [ex04 · GEMM tiling: SMEM, registers, intensity](#ex04-gemm-tiling-smem-registers-ai) (Chapter 7)
+- [ex07 · GEMM tiling: SMEM, registers, intensity](#ex04-gemm-tiling-smem-registers-ai) (Chapter 7)
 
-- [ex07 · mbarrier pipelines: stage, phase, deadlock](#ex07-mbarrier-pipelines-stage-phase-deadlock) (Chapter 8)
+- [ex08 · mbarrier pipelines: stage, phase, deadlock](#ex07-mbarrier-pipelines-stage-phase-deadlock) (Chapter 8)
 
-- [ex08 · MXFP8 and NVFP4 quantization, TMEM size, WGMMA vs tcgen05](#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05) (Chapter 9)
+- [ex09 · MXFP4 and NVFP4 quantization, TMEM size, WGMMA vs tcgen05](#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05) (Chapter 9)
 
 - [ex10 · HBM traffic of kernel fusion](#ex10-hbm-traffic-of-kernel-fusion) (Chapter 10)
 
-- [ex09 · Online softmax and FlashAttention](#ex09-online-softmax-and-flashattention) (Chapter 11)
+- [ex11 · Online softmax and FlashAttention](#ex09-online-softmax-and-flashattention) (Chapter 11)
 
-- [ex13 · CuTe DSL in Python](#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget) (Chapter 12)
+- [ex12 · CuTe DSL in Python](#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget) (Chapter 12)
 
-- [ex14 · Python-native CUDA and cuTile](#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang) (Chapter 13)
+- [ex13 · Python-native CUDA and cuTile](#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang) (Chapter 13)
 
-- [ex12 · TP, PP, FSDP memory and traffic sizing, overlap](#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap) (Chapter 14)
+- [ex14 · TP, PP, ZeRO memory budgets and communication overlap](#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap) (Chapter 14)
 
 - [ex15 · MoE routing, padding bounds, dual-level NVFP4, SM103 grouped GEMM](#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm) (Chapter 15)
 
@@ -79,7 +79,7 @@ For a single practice set, run `python -m pytest -q exercises/test_practice_ch01
 
 ## Key problems and solutions, set by set {#key-problems-and-solutions-set-by-set .unnumbered}
 
-Each set gives a worked example before the problems. Stars mark difficulty. The practice links follow the numbering in the problem files, which can differ from the order in the chapters.
+The worked examples show how to check intermediate results. Stars mark difficulty. The practice links take you to the problems in each chapter. Their numbers can differ from those in the separate problem file.
 
 ## ex01 · Roofline · Arithmetic Intensity · Occupancy {#ex01-roofline-arithmetic-intensity-occupancy}
 
@@ -105,7 +105,7 @@ Worked example 2 · Which resource limits occupancy?
 Each block uses 256 threads, 128 registers per thread and 48 KiB of shared memory. How many blocks can reside on one SM? Find the occupancy and the limiting resource.
 
 ::: solution
-Threads allow $2{,}048/256=8$ blocks. The simple shared-memory model allows $\lfloor228/48\rfloor=4$. Adding the 1 KiB per-block reservation used in `ex11` gives the same count.
+Threads allow $2{,}048/256=8$ blocks. The simple shared-memory model allows $\lfloor228/48\rfloor=4$. Adding the 1 KiB per-block reservation used in `ex05` gives the same count.
 
 Each block needs $256\times128=32{,}768$ registers. Only **two blocks** fit. With eight warps apiece, they occupy $16/64=$ **25%** of the warp slots.
 
@@ -130,7 +130,16 @@ At 6,720.7 GB/s the corresponding figures are 1,984,459 bytes across the GPU and
 ::: callout
 Coding lab · `roofline_table(kernels, peak_tflops, bw_tbs)`
 
-Combine the first three problems in the table requested in Problem 8. For an extension, add shared-memory allocation rounding to `occupancy()` and find a case where it changes the answer.
+Start with a single row for SAXPY. Keep the work and byte counts per element so you can check both against the first example.
+
+``` {.python}
+from exercises.solutions.ex01_roofline_occupancy import roofline_table
+
+row, = roofline_table([("SAXPY", 2, 12)], 75, 8)
+print(row[2], round(row[3], 3))
+```
+
+You should see `memory-bound 1.333`. Change 8 to 6.72. Which entries in the row should stay the same? Use the functions from Problems 1–3 to build the full table in Problem 8. For an extension, add shared-memory allocation rounding to `occupancy()` and find a case where it changes the answer.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -251,10 +260,10 @@ The vector add uses an illustrative timing. For the last problem use the A100 li
 6.  [Find the decode batch size at the ridge point](#ch01:p06){.withpage} ★★★★
 7.  [Retune a B300 copy for an A100](#ch01:p07){.withpage} ★★★★
 
-## ex05 · CuTe layout algebra {#ex05-cute-layout-algebra}
+## ex02 · CuTe layout algebra {#ex05-cute-layout-algebra}
 
 ::: mininote
-[Chapter 2](#ch05) · `exercises/problems/ex05_cute_layout.md` · `exercises/solutions/ex05_cute_layout.py`
+[Chapter 2](#ch05) · `exercises/problems/ex02_cute_layout.md` · `exercises/solutions/ex02_cute_layout.py`
 :::
 
 :::: practicelabel
@@ -306,15 +315,27 @@ Worked example 3 · Coalescing, complement and composition
 ::: callout
 Coding lab · `composition(A, B)`, `complement(L, M)`, `logical_divide(L, T)`
 
-Implement the three operations in Python. Compare each output offset with direct evaluation. For the exact tilings below, check that the original layout paired with its complement covers each position once.
+Implement the three operations in Python. For composition, index 11 is a weak test. Both $A(B(11))$ and $A(11)$ give 42. Try index 1, where B sends you to index 3 of A. Then check the entire domain.
+
+``` {.python}
+from exercises.solutions.ex02_cute_layout import composition, layout_eval
+
+A, B = ((6, 2), (8, 2)), ((4, 3), (3, 1))
+C = composition(A, B)
+for i in range(12):
+    j = layout_eval(*B, i)
+    assert layout_eval(*C, i) == layout_eval(*A, j), (i, j)
+```
+
+If the check fails, the pair in the error gives the original index and the intermediate index. For the exact tilings below, check that the original layout paired with its complement covers each position once.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex05
+python -m pytest -q exercises/test_part1.py -k ex02
 ```
 
 ::: mininote
-**Extra practice set:** problem file `exercises/problems/ex05_extra_practice.md`, worked solutions `exercises/solutions/ex05_extra_solutions.md`, and tests `python -m pytest -q exercises/test_practice_ch05_extra.py`.
+**Extra practice set:** problem file `exercises/problems/ex02_extra_practice.md`, worked solutions `exercises/solutions/ex02_extra_solutions.md`, and tests `python -m pytest -q exercises/test_practice_ch02_extra.py`.
 :::
 
 ::: mininote
@@ -591,12 +612,12 @@ A pitch of 64, 72 or 80 elements advances by 8, 9 or 10 groups respectively. Mod
 
 ### Chapter 2 extra practice solutions {#chapter-2-extra-practice-solutions .unnumbered}
 
-Each solution follows its problem above. Check the six results with `python -m pytest -q exercises/test_practice_ch05_extra.py`.
+Each solution follows its problem above. Check the six results with `python -m pytest -q exercises/test_practice_ch02_extra.py`.
 
-## ex02 · Coalescing · Shuffle Reduction · Scan {#ex02-coalescing-shuffle-reduction-scan}
+## ex03 · Coalescing · Shuffle Reduction · Scan {#ex02-coalescing-shuffle-reduction-scan}
 
 ::: mininote
-[Chapter 3](#ch02) · `exercises/problems/ex02_coalescing_reduction.md` · `exercises/solutions/ex02_coalescing_reduction.py`
+[Chapter 3](#ch02) · `exercises/problems/ex03_coalescing_reduction.md` · `exercises/solutions/ex03_coalescing_reduction.py`
 :::
 
 ::::: practicelabel
@@ -658,11 +679,13 @@ In the separate array the same 128 useful bytes fill four sectors, giving **100%
 ::: callout
 Coding lab · `shfl_down_trace(vals), block_reduce(vals), warp_inclusive_scan(vals)`
 
-Trace all 32 lanes after each shuffle. For 256 threads, save the eight warp sums in shared memory, synchronize the CTA and let warp 0 finish. Check `block_reduce(range(256)) == 32640`. Then implement an inclusive Hillis–Steele scan.
+Trace all 32 lanes after each shuffle. Keep the input to each step intact until every lane has read its partner. This matters when you switch to an inclusive Hillis–Steele scan. If you update lanes in increasing order in place, lane 2 can read a value that lane 1 just updated in the same step.
+
+For a 256-thread reduction, save the eight warp sums in shared memory, synchronize the CTA and let warp 0 finish. Check `block_reduce(range(256)) == 32640`.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex02
+python -m pytest -q exercises/test_part1.py -k ex03
 ```
 
 ::: mininote
@@ -750,10 +773,10 @@ Treat the profiler excerpts as examples. Derive the sector counts before reading
 6.  [Compact selected elements with one atomic per warp](#ch02:p06){.withpage} ★★★★
 7.  [Explain why three sums differ by 15%](#ch02:p07){.withpage} ★★★★
 
-## ex03 · PTX State Spaces · Reading SASS · Proxy Fence {#ex03-ptx-state-spaces-reading-sass-proxy-fence}
+## ex04 · PTX State Spaces · Reading SASS · Proxy Fence {#ex03-ptx-state-spaces-reading-sass-proxy-fence}
 
 ::: mininote
-[Chapter 4](#ch03) · `exercises/problems/ex03_ptx_proxy.md` · `exercises/solutions/ex03_ptx_proxy.py`
+[Chapter 4](#ch03) · `exercises/problems/ex04_ptx_proxy.md` · `exercises/solutions/ex04_ptx_proxy.py`
 :::
 
 :::: practicelabel
@@ -797,11 +820,11 @@ Each tile contributes $128\times64\times2=16{,}384$ bytes. Register **32,768 byt
 ::: callout
 Coding lab · `find_races(seq), insert_missing_syncs(seq)`
 
-Find conflicting accesses to one shared buffer. Insert the missing waits, fences and synchronizations in the required order. The corrected sequence should give `find_races(seq) == []`.
+Label each access from the point of view of the shared buffer. A TMA store reads that buffer, so its token is `A_LD`. A TMA load writes it and gets `A_ST`. Find conflicting accesses, then insert the missing waits, fences and synchronizations in order. Check that `find_races(seq) == []` on the repaired sequence.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex03
+python -m pytest -q exercises/test_part1.py -k ex04
 ```
 
 ::: mininote
@@ -900,10 +923,10 @@ Explain in two sentences why `REQUIRED[(A_ST, G_LD)] == {MBAR_TX}`. What makes t
 6.  [Trace a stalled TMA transfer at M = 1000](#ch03:p06){.withpage} ★★★★
 7.  [Size a double-buffered epilogue](#ch03:p07){.withpage} ★★★★★
 
-## ex11 · ncu metric triage and a determinism audit {#ex11-ncu-metric-triage-and-a-determinism-audit}
+## ex05 · ncu metric triage and a determinism audit {#ex11-ncu-metric-triage-and-a-determinism-audit}
 
 ::: mininote
-[Chapter 5](#ch11) · `exercises/problems/ex11_ncu_triage.md` · `exercises/solutions/ex11_ncu_triage.py`
+[Chapter 5](#ch11) · `exercises/problems/ex05_ncu_triage.md` · `exercises/solutions/ex05_ncu_triage.py`
 :::
 
 :::: practicelabel
@@ -952,11 +975,11 @@ An odd stride shares no factor with 32, which is why padding a column to 33 word
 ::: callout
 Coding lab · `triage(t), occupancy_limiter(...), float_sum_distinct_results(...)`
 
-Classify each kernel and choose the next check. Then permute the terms of an FP32 sum and count how many distinct bit patterns the result takes.
+Classify each kernel and choose the next check. Then hold the FP32 inputs fixed and change only the order of addition. Count the distinct results. A second result demonstrates sensitivity to order. Getting just one result in thirty trials still leaves other orders untested.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex11
+python -m pytest -q exercises/test_part1.py -k ex05
 ```
 
 ::: mininote
@@ -1113,7 +1136,7 @@ Use `cute.make_swizzle(3, 3, 4)` for this software mapping. It keeps the three l
 ::: callout
 Coding lab · `make_swizzle(B,M,S)` and ldmatrix phases
 
-Implement the `apply` rule from `include/cute/swizzle.hpp`. For **64 FP16 elements per row**, verify degree 8 before swizzling and degree 1 with `make_swizzle(3,3,3)` for each chunk position.
+Implement the `apply` rule from `include/cute/swizzle.hpp` in `swizzle_offset`. Keep the offset in FP16 elements through the XOR. For example, element 64 moves to element 72, so `bank_of` must receive byte address 144. For **64 FP16 elements per row**, verify degree 8 before swizzling and degree 1 with `make_swizzle(3,3,3)` for each chunk position.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -1320,10 +1343,10 @@ The [worked example](#worked-example-one-swizzled-offset-by-hand) used `0x1A8`. 
 
 The solutions above trace each address. Compare your intermediate offsets with `exercises/solutions/ex06_extra_solutions.md`.
 
-## ex04 · GEMM tiles, shared memory and registers {#ex04-gemm-tiling-smem-registers-ai}
+## ex07 · GEMM tiles, shared memory and registers {#ex04-gemm-tiling-smem-registers-ai}
 
 ::: mininote
-[Chapter 7](#ch04) · `exercises/problems/ex04_gemm_tiling.md` · `exercises/solutions/ex04_gemm_tiling.py`
+[Chapter 7](#ch04) · `exercises/problems/ex07_gemm_tiling.md` · `exercises/solutions/ex07_gemm_tiling.py`
 :::
 
 :::: practicelabel
@@ -1376,11 +1399,23 @@ Keep the tile height at 128 and double the width to 256. The grid now has 512 bl
 ::: callout
 Coding lab · `tiled_gemm(A, B, BM, BN, BK)`
 
-Match `A @ B` even when all three dimensions have tails. Compare against `buggy_tiled_gemm` and identify the missing products.
+Start with a single dot product whose only nonzero term comes last. Change the tile size while keeping the inputs fixed.
+
+``` {.python}
+import numpy as np
+from exercises.solutions.ex07_gemm_tiling import buggy_tiled_gemm
+
+A = np.array([[0., 0., 7.]])
+B = np.ones((3, 1))
+for bk in (3, 2):
+    print(bk, buggy_tiled_gemm(A, B, 1, 1, bk).item())
+```
+
+Both calls should produce 7 if they visit all three terms. If one fails, mark the indices visited by each trip through the inner loop. Once that case works in your version, compare against `A @ B` with tails in all three dimensions.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part1.py -k ex04
+python -m pytest -q exercises/test_part2.py -k ex07
 ```
 
 ::: mininote
@@ -1460,10 +1495,10 @@ Implementation: `gemm_time_lower_bound_us`, which returns the ridge point as `ri
 6.  [Check alignment and the tail for K = 4100](#ch04:p06){.withpage} ★★★★
 7.  [Audit a comparison with cuBLAS](#ch04:p07){.withpage} ★★★★
 
-## ex07 · Pipeline stages and barrier phases {#ex07-mbarrier-pipelines-stage-phase-deadlock}
+## ex08 · Pipeline stages and barrier phases {#ex07-mbarrier-pipelines-stage-phase-deadlock}
 
 ::: mininote
-[Chapter 8](#ch07) · `exercises/problems/ex07_mbarrier_pipeline.md` · `exercises/solutions/ex07_mbarrier_pipeline.py`
+[Chapter 8](#ch07) · `exercises/problems/ex08_mbarrier_pipeline.md` · `exercises/solutions/ex08_mbarrier_pipeline.py`
 :::
 
 :::: practicelabel
@@ -1515,11 +1550,11 @@ To finish a tile every two units, keep four loads in flight during the eight-uni
 ::: callout
 Coding lab · mbarrier rules and a producer-consumer ring
 
-Track pending arrivals, outstanding bytes and parity for each barrier. Compare the default ring with a wrong producer parity, too few consumer arrivals and a wrong consumer parity.
+Track pending arrivals, outstanding bytes and parity for each barrier. Compare the default ring with a wrong producer parity, too few consumer arrivals and a wrong consumer parity. With four slots, run `simulate_pipeline(4, 4)` and then `simulate_pipeline(5, 4)` before trying the longer trace. Only the fifth tile needs a slot that has already been used.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex07
+python -m pytest -q exercises/test_part2.py -k ex08
 ```
 
 ::: mininote
@@ -1582,10 +1617,10 @@ For six tiles, calculate the end time with two stages and with eight. For 100 ti
 7.  [Size a persistent grid and its clusters](#ch07:p07){.withpage} ★★★★★
 8.  [Convert copy throughput to bytes per SM](#ch07:p08){.withpage} ★★★
 
-## ex08 · Block scales, rounding and TMEM {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
+## ex09 · Block scales, rounding and TMEM {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
 
 ::: mininote
-[Chapter 9](#ch08) · `exercises/problems/ex08_nvfp4_tmem.md` · `exercises/solutions/ex08_nvfp4_tmem.py`
+[Chapter 9](#ch08) · `exercises/problems/ex09_nvfp4_tmem.md` · `exercises/solutions/ex09_nvfp4_tmem.py`
 :::
 
 :::: practicelabel
@@ -1640,11 +1675,13 @@ At width 128, **four** buffers fit. At width 256, **two** fit. The epilogue can 
 ::: callout
 Coding lab · E2M1, E4M3, and NVFP4 quantization
 
-Implement nearest-even rounding and block quantization for groups of 16. Fix the tensor scale at one. Double every input in a block whose scale stays in the normal range. What happens to the decoded values? Then start with a maximum magnitude of 2,688. The scale already equals 448, so doubling the inputs leaves the decoded maximum at 2,688.
+Implement nearest-even rounding and block quantization for groups of 16. Fix the tensor scale at one. Start with one 6 and fifteen zeros. Double every input and compare both outputs of `nvfp4_quantize_block`, the scale and the decoded array. Does the four-bit code for the largest value have to change?
+
+Repeat with a maximum magnitude of 2,688. The scale already equals 448, so doubling the inputs leaves the decoded maximum at 2,688.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex08
+python -m pytest -q exercises/test_part2.py -k ex09
 ```
 
 ::: mininote
@@ -1759,7 +1796,7 @@ The estimate drops from about **20 µs** to **5 µs**. A single row is unlikely 
 ::: callout
 Coding lab · Instrumenting RMSNorm
 
-Compare both outputs of `rmsnorm_residual_eager` and `rmsnorm_residual_fused`. Independently check the byte counts with the `Hbm` counter.
+Compare both arrays returned by `rmsnorm_residual_eager` and `rmsnorm_residual_fused`, including the residual sum `h`. Then compare the byte counts. The `Hbm` counter charges each array’s `nbytes`. A length-$D$ weight vector loaded once costs $D$ elements even if NumPy broadcasts it across every row. Materializing the broadcast before the load changes that count.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
@@ -1830,10 +1867,10 @@ Use the stated launch overhead and efficiency for these estimates. The profiler 
 6.  [Catch two backward errors with `gradcheck`](#ch10:p06){.withpage} ★★★★
 7.  [Write a two-pass kernel for a 32,768-element row](#ch10:p07){.withpage} ★★★★
 
-## ex09 · Online softmax and FlashAttention {#ex09-online-softmax-and-flashattention}
+## ex11 · Online softmax and FlashAttention {#ex09-online-softmax-and-flashattention}
 
 ::: mininote
-[Chapter 11](#ch09) · `exercises/problems/ex09_online_softmax.md` · `exercises/solutions/ex09_online_softmax.py`
+[Chapter 11](#ch09) · `exercises/problems/ex11_online_softmax.md` · `exercises/solutions/ex11_online_softmax.py`
 :::
 
 :::: practicelabel
@@ -1881,11 +1918,24 @@ The 28 tiles strictly above the diagonal can be skipped. The eight diagonal tile
 ::: callout
 Coding lab · `streaming_attention(Q, K, V, block, causal)`
 
-Stream K and V in tiles. Compare the result with dense attention in FP64, then diagnose three versions with incorrect updates.
+You can reproduce the second example with a single query. With head dimension one, multiplying each key by the query value 1 gives the score directly.
+
+``` {.python}
+import numpy as np
+from exercises.solutions.ex11_online_softmax import streaming_attention
+
+Q = np.array([[1.]])
+K = np.array([[0.], [2.], [4.], [4.]])
+V = np.array([[1.], [2.], [3.], [4.]])
+for block in (4, 2, 3):
+    print(block, streaming_attention(Q, K, V, block).item())
+```
+
+All three should give about 3.3845. A block of four checks a single tile. Two forces a change of maximum between tiles, and three leaves just one key for the last tile. Compare larger cases with dense attention in FP64 before trying the three faulty updates.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex09
+python -m pytest -q exercises/test_part2.py -k ex11
 ```
 
 ::: mininote
@@ -1942,10 +1992,10 @@ These profiles and bug reports are teaching examples. You can work through them 
 6.  [Handle empty rows in a causal mask](#ch09:p06){.withpage} ★★★★
 7.  [Budget one training layer at 32k context](#ch09:p07){.withpage} ★★★★★
 
-## ex13 · CuTe layouts, banks and shared memory {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
+## ex12 · CuTe layouts, banks and shared memory {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
 
 ::: mininote
-[Chapter 12](#ch13) · `exercises/problems/ex13_cute_dsl_python.md` · `exercises/solutions/ex13_cute_dsl_python.py`
+[Chapter 12](#ch13) · `exercises/problems/ex12_cute_dsl_python.md` · `exercises/solutions/ex12_cute_dsl_python.py`
 :::
 
 :::: practicelabel
@@ -1993,22 +2043,23 @@ One stage holds two $128\times64$ FP16 tiles, or **32,768 bytes**. The two kerne
 ::: callout
 Coding lab · Reproducing the layout and stage counts
 
-Check the integer results in Python, including the stage count just below each capacity threshold.
+For K2a, use `stage_cap_range(6, 32768, 16384)` to find the smallest capacity that permits six stages. Pass that capacity to `auto_stages`, then reduce it by one byte. If both runs still give six, check whether you used the actual barrier allocation where the stage selection rule sets aside helper space.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_practice_ch13.py
+python -m pytest -q exercises/test_part2.py -k ex12
+python -m pytest -q exercises/test_practice_ch12.py
 ```
 
 ::: mininote
-For more problems, see `exercises/problems/ex13_extra_practice.md` and `exercises/solutions/ex13_extra_solutions.md`. Run `python -m pytest -q exercises/test_practice_ch13_extra.py`.
+For more problems, see `exercises/problems/ex12_extra_practice.md` and `exercises/solutions/ex12_extra_solutions.md`. Run `python -m pytest -q exercises/test_practice_ch12_extra.py`.
 :::
 
 ::: mininote
 Worked example · [Counting TMEM columns](#ch13:p08){.withpage}
 :::
 
-The calculations run on the CPU. The PTX excerpts and measurements come from the chapter’s B300 logs. The linked practice problems use `exercises/solutions/practice_ch13.py`.
+The calculations run on the CPU. The PTX excerpts and measurements come from the chapter’s B300 logs. The linked practice problems use `exercises/solutions/practice_ch12.py`.
 
 ### Problem 1 (easy) · Index to offset in a layout {#problem-1-easy-index-to-offset-in-a-layout .unnumbered}
 
@@ -2080,7 +2131,7 @@ Classify `NCU_K2A`, `NCU_K4` and `NCU_K6`. Treat each label as a hypothesis. Whi
 
 **Sixteen more layout and pipeline problems**
 
-The [solutions](#solution-extra-1) follow Extra 16. Run `python -m pytest -q exercises/test_practice_ch13_extra.py` to check your calculations.
+The [solutions](#solution-extra-1) follow Extra 16. Run `python -m pytest -q exercises/test_practice_ch12_extra.py` to check your calculations.
 
 ### Extra 1 · ★ Size and cosize {#extra-1-drill-make_layout-size-and-cosize-on-a-2x4-tile .unnumbered}
 
@@ -2352,13 +2403,13 @@ Each 16-byte chunk spans four banks. Without a swizzle the rows start at word $3
 Choose **`S<3,3,3>`**. All three row bits now select the chunk. The first banks are 0, 4, 8, 12, 16, 20, 24 and 28. Each thread uses four consecutive banks, so **one wavefront** serves all 128 bytes.
 :::
 
-## ex14 · Python kernels in the profiler {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
+## ex13 · Python kernels in the profiler {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
 
 ::: mininote
-[Chapter 13](#ch14) · `exercises/problems/ex14_python_native_cuda.md` · `exercises/solutions/ex14_python_native_cuda.py`
+[Chapter 13](#ch14) · `exercises/problems/ex13_python_native_cuda.md` · `exercises/solutions/ex13_python_native_cuda.py`
 :::
 
-Try these three problems before checking the solutions. The [chapter](#ch14:practice) has thirteen in all.
+The next three examples follow Problems 2–4 of the [chapter’s thirteen practice problems](#ch14:practice). Compare your answers with `practice_ch13.py`. The separate problem file starts with the byte count for one element.
 
 :::: {.practiceletter letter="2" stars="2"}
 Reading the Triton and cuTile reports
@@ -2448,14 +2499,14 @@ At $D=4096$, reducing the count from 77 to 64 adds two blocks, a **one-third inc
 ::::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_practice_ch14.py
+python -m pytest -q exercises/test_practice_ch13.py
 ```
 
 ::: mininote
 Worked example · [Counting bytes per row of a fused kernel](#ch14:p01){.withpage}
 :::
 
-Use Chapter 13’s B300 measurements and compare your calculations with `exercises/solutions/practice_ch14.py`. Report capacity in binary units and throughput in decimal units.
+For the six problems below, compare your calculations with the functions numbered b1 through b6 in `exercises/solutions/ex13_python_native_cuda.py`. Use Chapter 13’s B300 measurements. Report capacity in binary units and throughput in decimal units.
 
 ### Problem 1 (easy) · Fused RMSNorm traffic {#problem-1-easy-bytes-and-flopb-per-element-of-fused-add-rmsnorm .unnumbered}
 
@@ -2499,10 +2550,10 @@ For the tile in Problem 2, divide $2B_MB_NB_K$ FLOP by the BF16 input bytes per 
 12.  [Find the wait and read for a cuTile load](#ch14:p12){.withpage} ★★★
 13.  [Choose a programming model for Hopper](#ch14:p13){.withpage} ★★★
 
-## ex12 · Training state, communication and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
+## ex14 · Training state, communication and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
 
 ::: mininote
-[Chapter 14](#ch12) · `exercises/problems/ex12_parallelism_sizing.md` · `exercises/solutions/ex12_parallelism_sizing.py`
+[Chapter 14](#ch12) · `exercises/problems/ex14_parallelism_sizing.md` · `exercises/solutions/ex14_parallelism_sizing.py`
 :::
 
 :::: practicelabel
@@ -2563,11 +2614,11 @@ At 12 ms per transfer a queue builds up. The last bucket waits until 46 ms and f
 ::: callout
 Coding lab · Choosing a parallel configuration
 
-Implement the ZeRO budget, simulate the communication queue and enumerate the layouts that fit a 70B model on 64 GPUs.
+Implement the ZeRO budget and simulate the communication queue. Pass `[10] * 4` as the compute times to `overlap_times`. If your last bucket becomes ready at 100 ms, you have added up the timestamps in the table. The function takes the duration of each compute interval. Once the queue agrees with the table, enumerate the layouts that fit a 70B model on 64 GPUs.
 :::
 
 ``` {.bash title="Test run · this set only (from the book root)"}
-python -m pytest -q exercises/test_part2.py -k ex12
+python -m pytest -q exercises/test_practice_ch14.py -k ex14
 ```
 
 ::: mininote
@@ -2677,6 +2728,19 @@ Only these two steps set `lbo_mode = 1`. Use `sm103_circular_smem_trace` to chec
 :::
 ::::
 
+In Problem 4, try moving one assignment from the busiest expert to the idle one. The same 1,024 assignments now occupy eight experts. Will this change the padded row count, the graph reservation or both?
+
+``` {.python}
+from exercises.solutions.ex15_moe_nvfp4_grouped_gemm import moe_padding_bounds
+
+for moved in (0, 1):
+    counts = [310, moved, 45, 128, 19, 512 - moved, 3, 7]
+    rows = moe_padding_bounds(counts, 512, 2, tile_m=128)
+    print(rows["m_post_pad"], rows["m_alloc"])
+```
+
+The busy expert still needs four tiles. The newly active expert needs its first tile, so the padded count grows by 128. The graph reservation stays fixed because it already allows for any routing of the batch. Run `python -m pytest -q exercises/test_practice_ch15.py` to check this set.
+
 ## ex16 · Scheduling, cancellation and residency {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
 
 ::: mininote
@@ -2735,6 +2799,19 @@ The CTA uses $13\times16+19=$ **227 KiB**, the full opt-in allowance. The thread
 :::
 ::::
 
+For Problem 2, leave the coordinate bits intact and clear only the success bit. What work can the cluster claim now?
+
+``` {.python}
+from exercises.solutions.ex16_megakernels_persistent_scheduling import decode_clc_response_b128
+
+for flag in (1, 0):
+    words = [0x1c, 0x0003000a, flag, 0]
+    reply = decode_clc_response_b128(words, (2, 2, 1))
+    print(reply["first_ctaid"], len(reply["cluster_ctaids"]))
+```
+
+The second response must give `None` and zero CTAs. A decoder that returns the previous coordinates on failure could schedule the same tile twice. Run `python -m pytest -q exercises/test_practice_ch16.py` to check the decoder and scheduling models.
+
 ## ex17 · TMEM addresses, register limits and SASS {#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards}
 
 ::: mininote
@@ -2784,6 +2861,19 @@ The chapter’s SM103 decoder extracts bits 41 through 61 of `word1` with `(word
 :::
 ::::
 
+Before writing the linter in Problem 11, check one dependency with the same control fields you decoded in Problem 2.
+
+``` {.python}
+from exercises.solutions.ex17_gpu_compiler_internals import decode_sm103_word1
+
+producer = decode_sm103_word1(0x000e6e0000002100)
+consumer = decode_sm103_word1(0x002fda0003f26070)
+assert producer.wrtdb != 7
+assert consumer.watdb & (1 << producer.wrtdb)
+```
+
+The first check rules out the special value for an unassigned slot. The second still succeeds if the instruction waits on other slots too. Try a mask of `0x03` by hand. An equality check against `0x02` would miss the dependency. Run `python -m pytest -q exercises/test_practice_ch17.py` to check the full set.
+
 ## Self-assessment rubric {#self-assessment-rubric .unnumbered}
 
 After a set, score each row from 1 to 4. Use a result you can show, such as a test case or a trace, to choose the column.
@@ -2823,7 +2913,7 @@ Start with [GEMM tiling](#ch04), [thread layouts](#ch05) and [swizzles](#ch06). 
 #### Milestones {#milestones .unnumbered}
 
 1. **Design, one week.** Choose $B_M,B_N,B_K$ and pipeline depth. Estimate shared memory, registers, arithmetic intensity, last-wave utilization and the roofline bound.
-2. **CPU reference, one week.** Use ex05 and ex06 to map A and B into shared memory. Enumerate bank accesses for each phase of your chosen copy instructions. If you use `ldmatrix`, verify that each phase is conflict-free.
+2. **CPU reference, one week.** Use ex02 and ex06 to map A and B into shared memory. Enumerate bank accesses for each phase of your chosen copy instructions. If you use `ldmatrix`, verify that each phase is conflict-free.
 3. **Kernel, two weeks.** Load through TMA, track full and empty slots, accumulate into TMEM and write the epilogue. Publish shared stores before TMA reads them. Compare small cases with PyTorch `A @ B`.
 4. **Tuning, one week.** Sweep stage counts and try warp specialization. Optionally test cluster multicast. Profile bank conflicts, TMA waits and Tensor Core utilization.
 
@@ -2847,7 +2937,7 @@ Write an attention forward kernel in Triton or CuTe DSL. Predict its running tim
 
 #### Milestones {#milestones-1 .unnumbered}
 
-1. **Reference, three days.** Extend `streaming_attention` from ex09 to grouped-query attention, causal masking and variable lengths. Test each case.
+1. **Reference, three days.** Extend `streaming_attention` from ex11 to grouped-query attention, causal masking and variable lengths. Test each case.
 2. **Forward pass, one week.** Tune the query and key tile sizes. For causal attention, skip fully masked tiles. Inside tiles that cross the diagonal, mask only the scores for future keys. Save the logsumexp for each row.
 3. **Model, one week.** Count FLOPs and HBM transfers for Q, K, V, O and the logsumexp. Compare the larger of the compute and transfer time bounds with measured time.
 4. **Profiling, one week.** Check tensor utilization, stalls and spills. Make at least two changes, timing each separately.
@@ -2864,7 +2954,7 @@ Write an attention forward kernel in Triton or CuTe DSL. Predict its running tim
 
 - Target at least 60% of PyTorch SDPA’s flash backend throughput for BF16, head dimension 128 and sequence lengths from 4,096 to 16,384. Explain any shortfall.
 - Compare with the FP32 reference. Keep the maximum absolute error at or below `1e-2` for BF16 output and `1e-5` for an FP32 implementation.
-- On a square $t\times t$ causal grid of square tiles, verify that only $t(t+1)/2$ tiles need computation. For rectangular tiles, use [ex09](#problem-5-medium-tiles-that-a-causal-mask-skips).
+- On a square $t\times t$ causal grid of square tiles, verify that only $t(t+1)/2$ tiles need computation. For rectangular tiles, use [ex11](#problem-5-medium-tiles-that-a-causal-mask-skips).
 - Measure peak extra activation memory as sequence length grows. With other dimensions fixed, it should grow linearly. Check that the kernel never materializes the full probability matrix.
 
 ### Capstone 3 · Multi-GPU training and serving {#capstone-3-a-multi-gpu-training-and-serving-study-overlap-of-traffic-and-compute .unnumbered}
@@ -2876,7 +2966,7 @@ Use [timelines](#ch11:tools) to see which transfers delay a step. Revisit [fusio
 #### Milestones {#milestones-2 .unnumbered}
 
 1. **Budget, three days.** State link rates and efficiencies. Tabulate per-GPU memory at each ZeRO stage, TP all-reduce bytes per layer, the pipeline bubble and expert all-to-all bytes.
-2. **Search, one week.** Extend `feasible_configs` from ex12 to include context and expert parallelism. Explain which groups share ranks. Filter candidates by memory and rank the survivors by predicted step time.
+2. **Search, one week.** Extend `feasible_configs` from ex14 to include context and expert parallelism. Explain which groups share ranks. Filter candidates by memory and rank the survivors by predicted step time.
 3. **Overlap, one week.** Vary DDP bucket size or FSDP wrapping granularity. Use Nsight Systems or CUDA events to measure communication exposed after backward. For the CPU study, time Gloo collectives and simulate the schedule.
 4. **Inference, one week.** Locate decode on the [roofline](#ch01:roofline) at several batch sizes. Compare throughput and latency for tensor-parallel and replicated serving where both fit.
 

@@ -1,198 +1,229 @@
-"""Answer module for the Chapter 2 (`ch05` semantic ID: CuTe layout algebra) practice problems (standard library only).
+# -*- coding: utf-8 -*-
+"""Analytical verification core for the Chapter 5 practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 2 (`chapters/ch02.md`) and `exercises/problems/ex05_cute_layout.md`.
-
-The layout operations (coalesce, composition, complement, logical_divide) come from the layout module
-in the same folder. A layout is a (shape, stride) pair. Each shape and stride is an integer or a nested tuple.
-Every result is computed by brute force: the code lists every index i and evaluates the layout at each one.
+Matches the inline drills and end-of-chapter practice problems in Chapter 5 (`chapters/ch05.md`) and `exercises/problems/ex05_ncu_triage.md` using B300 architectural constants (148 SMs, 65,536 regs/SM, 228 KiB SMEM/SM, 2,048 threads/SM, 6,720.7 GB/s STREAM HBM peak, 2.032 GHz max SM clock); live B300 GPU profiling/sanitizer counterparts live in `labs/ch05_cute_python_b300.py`.
 """
 from __future__ import annotations
 
 import math
 import os
+import struct
 import sys
-from collections import Counter
+
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from ex05_cute_layout import (  # noqa: E402
-    coalesce, composition, cosize, flatten, idx2crd, layout_eval, layout_table, logical_divide,
-    same_function, show, size,
+from ex05_ncu_triage import (  # noqa: E402
+    _f32, determinism_audit, fixed_tree_sum, occupancy_limiter, sectors_per_request, triage,
 )
 
-SECTOR_BYTES = 32   # Smallest unit of an L2 or DRAM access to global memory (one sector, 32 bytes)
+# ------------------------------------------------------------------ Practice 1: A/B benchmark verdict
+A1 = [1.00, 1.01, 0.99, 1.02, 1.00, 1.04, 1.00, 0.99, 1.01, 1.00, 1.03, 1.00, 1.01, 0.99, 1.00, 1.05, 1.00, 1.02, 1.00, 1.01]
+B = [0.98, 0.99, 0.97, 1.00, 0.98, 1.02, 0.98, 0.97, 0.99, 0.98, 1.01, 0.98, 0.99, 0.97, 0.98, 1.03, 0.98, 1.00, 0.98, 0.99]
+A2 = [1.02, 1.03, 1.01, 1.04, 1.02, 1.06, 1.02, 1.01, 1.03, 1.02, 1.05, 1.02, 1.03, 1.01, 1.02, 1.07, 1.02, 1.04, 1.02, 1.03]
 
 
-def offsets(layout: tuple) -> list:
-    """List of offsets, from enumerating the layout for i = 0 to size - 1."""
-    return layout_table(layout[0], layout[1])
+def async_timing_ratio(cpu_ms: float, gpu_ms: float) -> float:
+    """Ratio of the real GPU completion time to the CPU timer, which measured only the enqueue."""
+    return gpu_ms / cpu_ms
 
 
-# ---------------------------------------------------------------- Practice 1 (cost of padding a shared-memory tile)
-def padded_tile_report(shape: tuple, stride: tuple, elem_bytes: int) -> dict:
-    """Size, cosize, holes and byte cost of a padded tile.
+def bench_stats(times):
+    """Same rule as the bench() function in the chapter text. After sorting: median = t[n // 2], p90 = t[int(n * 0.9)]."""
+    t = sorted(times)
+    n = len(t)
+    return {"median": t[n // 2], "p90": t[int(n * 0.9)], "min": t[0], "max": t[-1],
+            "spread": (t[int(n * 0.9)] - t[n // 2]) / t[n // 2]}
 
-    A hole is an offset inside the cosize range that no coordinate points to.
-    bytes_used = cosize * element bytes. bytes_ideal = size * element bytes.
-    overhead_pct = (cosize - size) / size * 100.
+
+def ab_verdict(a1, b, a2):
+    """Verdict of an A to B to A test.
+
+    effect = (median A1 - median B) / median A1.
+    noise floor = max(spread of A1, |median A1 - median A2| / median A1).
+    If the effect is not larger than the noise floor, the verdict is 'indistinguishable'.
     """
-    offs = offsets((shape, stride))
-    used = set(offs)
-    cs = cosize(shape, stride)
-    holes = [o for o in range(cs) if o not in used]
-    return {
-        "size": len(offs), "cosize": cs, "holes": len(holes), "hole_offsets": holes,
-        "bytes_used": cs * elem_bytes, "bytes_ideal": len(offs) * elem_bytes,
-        "overhead_pct": 100.0 * (cs - len(offs)) / len(offs),
-        "coalesced": show(coalesce((shape, stride))),
-    }
+    sa1, sb, sa2 = bench_stats(a1), bench_stats(b), bench_stats(a2)
+    effect = (sa1["median"] - sb["median"]) / sa1["median"]
+    drift = abs(sa2["median"] - sa1["median"]) / sa1["median"]
+    noise = max(sa1["spread"], drift)
+    return {"effect": effect, "spread_a1": sa1["spread"], "drift": drift, "noise": noise,
+            "verdict": "improved" if effect > noise else "indistinguishable"}
 
 
-# ---------------------------------------------------------------- Practice 2 (stores through an overlapping layout)
-def collision_report(shape: tuple, stride: tuple) -> dict:
-    """How many coordinates share the same offset.
+# ------------------------------------------------------------------ Practice 2: launch-bound step
+def step_time_us(n_kernels: int, dur_us: float, launch_us: float, graph_launch_us: float = 0.0) -> float:
+    """Simple model: the host sends kernels every launch_us, and the GPU runs each kernel for dur_us.
 
-    If the layout is not injective (each offset is used once), two stores to the same offset race.
+    The period per kernel is max(dur, launch). The last kernel takes dur more.
+    For a CUDA graph, the cost of one graph launch is added.
     """
-    offs = offsets((shape, stride))
-    cnt = Counter(offs)
-    first = {}
-    pair = None
-    for i, o in enumerate(offs):
-        if o in first and pair is None:
-            pair = (first[o], i)
-        first.setdefault(o, i)
-    return {
-        "size": len(offs), "distinct": len(cnt), "max_multiplicity": max(cnt.values()),
-        "injective": len(cnt) == len(offs), "first_collision": pair,
-    }
+    period = max(dur_us, launch_us)
+    return (n_kernels - 1) * period + dur_us + graph_launch_us
 
 
-# ---------------------------------------------------------------- Practice 3 (diagnose the vector load width)
-def vector_width_elems(shape: tuple, stride: tuple, elem_bits: int, max_bits: int = 128) -> int:
-    """Number of elements that one vector load can move, when the first mode of the coalesced layout is a
-    static, contiguous run with stride 1.
+def gpu_idle_fraction(n_kernels: int, dur_us: float, total_us: float) -> float:
+    """Fraction of the step time in which the GPU runs no kernel (the empty gaps in the nsys timeline)."""
+    return 1.0 - n_kernels * dur_us / total_us
 
-    Steps: take the gcd of three values: the run length, every other stride (how far each row or column
-    start address is shifted, in elements), and the hardware maximum width max_bits // elem_bits.
-    Round the gcd down to a power of 2. The base pointer is assumed to be 16-byte aligned.
+
+# ------------------------------------------------------------------ Practice 3: coalescing diagnosis
+def aos_stride_sectors(floats_per_elem: int) -> int:
+    """Sectors per request for a warp that reads only the first field of an AoS array (a[tid * floats_per_elem])."""
+    return sectors_per_request(floats_per_elem, 4)
+
+
+def warp_traffic_bytes(sectors_load: int, sectors_store: int, sector_bytes: int = 32) -> int:
+    """Bytes of sectors that one warp moves in one run: one load request and one store request, each counted in sectors."""
+    return (sectors_load + sectors_store) * sector_bytes
+
+
+def triage_report(sm, dram, dur_us, sectors, stalls):
+    """Triage of one kernel from its SM %, DRAM %, duration, sectors per request, and stall reasons."""
+    return triage({"sm_pct": sm, "dram_pct": dram, "duration_us": dur_us,
+                   "sectors_per_request": sectors, "stalls": stalls})
+
+
+# ------------------------------------------------------------------ Practice 4: occupancy and waves
+def blocks_per_wave(blocks_per_sm: int, sms: int) -> int:
+    """Blocks that run in one wave: blocks per SM times the number of SMs."""
+    return blocks_per_sm * sms
+
+
+def wave_quantization(grid: int, blocks_per_sm: int, sms: int):
+    """Returns (number of waves, average SM use including the last wave).
+
+    This is a simple model in which every block takes the same time.
     """
-    c = coalesce((shape, stride))
-    cs, cd = flatten(c[0]), flatten(c[1])
-    if cd[0] != 1:
-        return 1
-    g = math.gcd(cs[0], max_bits // elem_bits)
-    for d in cd[1:]:
-        g = math.gcd(g, d)
-    return 1 << (g.bit_length() - 1)
+    per_wave = blocks_per_wave(blocks_per_sm, sms)
+    waves = math.ceil(grid / per_wave)
+    return waves, grid / (waves * per_wave)
 
 
-# ---------------------------------------------------------------- Practice 4 (ownership of a TV layout)
-def tv_ownership(tv: tuple, tile_cosize: int) -> dict:
-    """Check whether the TV layout owns every cell of the tile exactly once (exact cover).
+def threads_needed_per_sm(bw_tbps: float, latency_cycles: float, clock_ghz: float, sms: int, bytes_per_thread: int) -> int:
+    """Little's law (chapter 1). Threads needed on one SM to fill the bandwidth.
 
-    owners[o] is the list of (thread, value) pairs that map to cell o.
-    Addresses outside the tile are counted separately as oob_cells.
+    Steps: bytes in flight per SM = bandwidth x latency / SMs. Then divide by the bytes in flight per thread.
+    The latency is converted from cycles to seconds by dividing by the clock.
     """
-    shape = tv[0]
-    nt, nv = size(shape[0]), size(shape[1])
-    owners: dict = {}
-    for t in range(nt):
-        for v in range(nv):
-            o = layout_eval(tv[0], tv[1], t + nt * v)
-            owners.setdefault(o, []).append((t, v))
-    dup = {o: w for o, w in owners.items() if len(w) > 1}
-    oob = sum(1 for o in owners if not 0 <= o < tile_cosize)          # addresses outside the tile
-    return {
-        "threads": nt, "values": nv, "distinct": len(owners), "duplicated_cells": len(dup),
-        "missing_cells": sum(1 for c in range(tile_cosize) if c not in owners), "oob_cells": oob,
-        "exact_cover": len(dup) == 0 and set(owners) == set(range(tile_cosize)),
-        "dup_example": next(iter(dup.items())) if dup else None,
-    }
+    latency_s = latency_cycles / (clock_ghz * 1e9)
+    in_flight_per_sm = bw_tbps * 1e12 * latency_s / sms
+    return math.ceil(in_flight_per_sm / bytes_per_thread)
 
 
-def tv_thread_offsets(data: tuple, tv: tuple, thread: int) -> list:
-    """Compose the data layout A with the TV layout. Then return the offset of each value of one thread."""
-    r = composition(data, tv)
-    nt, nv = size(tv[0][0]), size(tv[0][1])
-    return [layout_eval(r[0], r[1], thread + nt * v) for v in range(nv)]
+def occupancy_table(candidates):
+    """Map each (threads, registers, shared memory bytes) to (blocks, limiter, occupancy)."""
+    return [occupancy_limiter(t, r, s) for (t, r, s) in candidates]
 
 
-# ---------------------------------------------------------------- Practice 5 (boundary tiles)
-def boundary_report(m: int, n: int, bm: int, bn: int) -> dict:
-    """Grid, waste and valid size of the last tile, when an M x N matrix is covered by bm x bn CTA tiles.
+# ------------------------------------------------------------------ Practice 5: designing a tolerance
+U = {"fp32": 2.0 ** -24, "fp16": 2.0 ** -11, "bf16": 2.0 ** -8, "fp8_e4m3": 2.0 ** -4, "fp8_e5m2": 2.0 ** -3}
 
-    Grid = ceil(M / bm) by ceil(N / bn). Padded = grid size times tile size. Wasted = padded - M * N.
+
+def unit_roundoff(dtype: str) -> float:
+    """Unit roundoff u of a data type."""
+    return U[dtype]
+
+
+def error_bounds(n: int, dtype: str):
+    """Error bounds for a sum of n terms, in units of u: worst case (n - 1) u, typical sqrt(n) u, and pairwise ceil(log2 n) u.
+
+    The coefficients multiply sum |x_i|, which gives an absolute error bound.
+    To get a relative error, multiply by kappa = sum |x_i| / |sum x_i|.
     """
-    gm, gn = -(-m // bm), -(-n // bn)
-    padded = gm * bm * gn * bn
-    return {
-        "grid": (gm, gn), "ctas": gm * gn, "padded": padded, "real": m * n, "wasted": padded - m * n,
-        "waste_pct": 100.0 * (padded - m * n) / padded,
-        "last_valid": (m - (gm - 1) * bm, n - (gn - 1) * bn),
-        "exact": m % bm == 0 and n % bn == 0,
-    }
+    u = U[dtype]
+    return (n - 1) * u, math.sqrt(n) * u, math.ceil(math.log2(n)) * u
 
 
-def divide_1d_oob(extent: int, tile: int) -> dict:
-    """Count the cells outside the extent that the 1-D logical_divide(extent:1, tile:1) creates."""
-    d = logical_divide((extent, 1), (tile, 1))
-    offs = offsets(d)
-    return {"layout": show(d), "size": len(offs), "covered": sorted(set(offs))[-1] + 1,
-            "oob": sum(1 for o in offs if o >= extent)}
+def pick_rtol(out_dtype: str, acc_dtype: str, n: int, safety: float = 2.0) -> float:
+    """Relative tolerance = safety x (rounding unit of the output + typical accumulation error sqrt(n) x u_acc)."""
+    return safety * (U[out_dtype] + error_bounds(n, acc_dtype)[1])
 
 
-# ---------------------------------------------------------------- Practice 6 (SM80 16x8 C fragment store)
-SM80_C_TV = (((4, 8), (2, 2)), ((32, 1), (16, 8)))   # LayoutC_TV: (lane, value) -> m + 16n
+def ulp_distance_f32(a: float, b: float) -> int:
+    """ULP distance between two float32 values: an integer distance that handles the sign."""
+    def key(x):
+        i = struct.unpack("<i", struct.pack("<f", float(x)))[0]
+        return i if i >= 0 else -(i & 0x7FFFFFFF)
+    return abs(key(a) - key(b))
 
 
-def c_store_sectors(ldc: int, elem_bytes: int, instr: int) -> dict:
-    """Sectors of 32 bytes touched by one store instruction of a warp that writes the C fragment in row-major order.
+def relative_l2(actual, reference) -> float:
+    """Relative L2 error: the norm of (actual - reference) divided by the norm of reference."""
+    a = [float(t) for t in actual]
+    r = [float(t) for t in reference]
+    diff = math.sqrt(sum((x - y) ** 2 for x, y in zip(a, r)))
+    return diff / math.sqrt(sum(y * y for y in r))
 
-    One store instruction is the pair of values 2 * instr and 2 * instr + 1.
-    The row-major leading dimension is ldc elements.
-    Each lane writes two neighboring columns (n and n + 1) of one row at once.
-    With fp16x2, that is 4 bytes. The base pointer is assumed to be 32-byte aligned.
+
+# ------------------------------------------------------------------ Practice 6: determinism
+def big_plus_ones_sum(big_position: int, n_ones: int = 16) -> float:
+    """Add [1.0] * n_ones and one 2**24 in float32, from left to right. The big value comes at position big_position.
+
+    Near 2**24 the float32 spacing is 2. Adding 1.0 one at a time rounds to an even number, so the 1.0 disappears.
+    The order decides the result.
     """
-    sectors = set()
-    useful = 0
-    for lane in range(32):
-        for v in (2 * instr, 2 * instr + 1):
-            o = layout_eval(SM80_C_TV[0], SM80_C_TV[1], lane + 32 * v)
-            m, n = o % 16, o // 16
-            lo = (m * ldc + n) * elem_bytes
-            sectors.update(range(lo // SECTOR_BYTES, (lo + elem_bytes - 1) // SECTOR_BYTES + 1))
-            useful += elem_bytes
-    return {"sectors": len(sectors), "useful_bytes": useful,
-            "efficiency_pct": 100.0 * useful / (len(sectors) * SECTOR_BYTES)}
+    seq = [1.0] * n_ones
+    seq.insert(big_position, 2.0 ** 24)
+    s = 0.0
+    for v in seq:
+        s = _f32(s + v)                              # round each sum to float32
+    return float(s)
 
 
-# ---------------------------------------------------------------- Practice 7 (composition that fails silently)
-def silent_composition_scan(a: tuple, strides: tuple, domain: int) -> dict:
-    """Test A composed with (s:d) for every pair (s, d).
+def arrival_order_sweep(n_ones: int = 16):
+    """float32 sum for every case where the big value arrives at position 0 to n_ones."""
+    return [big_plus_ones_sum(k, n_ones) for k in range(n_ones + 1)]
 
-    Only the cases where the image of B lies inside the domain [0, domain) of A are checked.
-    raised: pairs (s, d) that the implementation rejects because of a divisibility violation. This is a safe failure.
-    ok: the result layout equals A(B(i)) for every i.
-    silent: the call returns a result without an error, but for some i the result differs from A(B(i)). This is a bug.
+
+def tree_sum_big_plus_ones(n_ones: int = 16) -> float:
+    """The same values summed with a fixed pairwise tree. The result has the same bits whenever the input order is the same."""
+    return fixed_tree_sum([2.0 ** 24] + [1.0] * n_ones)
+
+
+TRAIN_SCRIPT = '''import torch
+torch.backends.cudnn.benchmark = True
+model = Net().cuda()
+y = model(x) @ w
+loss = crit(y, t)
+out.index_add_(0, idx, vals)
+'''
+
+
+def audit_script(src: str):
+    """Run the determinism audit on a script's source text."""
+    return determinism_audit(src)
+
+
+# ------------------------------------------------------------------ Practice 7: sanitizer
+def tail_oob(n: int, block: int):
+    """Out-of-bounds threads of a 1-D kernel that has no guard (`if (i < n)`).
+
+    Returns (grid, number of OOB threads, first OOB threadIdx in the last block, its warp number,
+    and the number of OOB lanes in that warp).
     """
-    raised, ok, silent = [], [], []
-    for d in strides:
-        for s in range(1, domain + 1):
-            if (s - 1) * d >= domain:
-                break
-            try:
-                r = composition(a, (s, d))
-            except ValueError:
-                raised.append((s, d))
-                continue
-            good = all(layout_eval(r[0], r[1], i) == layout_eval(a[0], a[1], d * i) for i in range(s))
-            (ok if good else silent).append((s, d) if good else (s, d, show(r)))
-    return {"raised": raised, "ok": ok, "silent": silent}
+    grid = math.ceil(n / block)
+    oob = grid * block - n
+    if oob == 0:
+        return grid, 0, None, None, 0
+    first_tid_in_block = n - (grid - 1) * block
+    warp = first_tid_in_block // 32
+    lanes = 32 - (first_tid_in_block % 32) if oob else 0
+    return grid, oob, first_tid_in_block, warp, min(lanes, oob)
 
 
-if __name__ == "__main__":
-    print(padded_tile_report((128, 32), (1, 136), 2))
-    print(collision_report((4, 8), (1, 3)))
-    print(boundary_report(1000, 500, 128, 64))
-    print(silent_composition_scan(((4, 6), (6, 1)), (1, 2, 3, 4, 6), 24)["silent"])
+def ci_exit_code(app_exit: int, errors_reported: int, error_exitcode: int = 0) -> int:
+    """Model of the compute-sanitizer exit code.
+
+    If errors are reported and --error-exitcode is not 0, the function returns that value.
+    Otherwise it returns the exit code of the application.
+    """
+    if errors_reported > 0 and error_exitcode != 0:
+        return error_exitcode
+    return app_exit
+
+
+def accumulate_no_zero(buf, x):
+    """CPU imitation of a kernel that runs `buf[row] += x[row].sum()` without clearing the accumulator first (in-place update)."""
+    for i, row in enumerate(x):
+        buf[i] += sum(row)
+    return buf

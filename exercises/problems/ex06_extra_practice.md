@@ -1,8 +1,8 @@
-# Chapter 6 extra practice problems
+# Chapter 6 · Extra practice
 
-These four problems match Chapter 6 Practice problems 1, 2, 3, and 11 (`chapters/ch06.md`). The other seven problems (4 to 10) live in `problems/ex06_swizzle_banks.md`.
+These four exercises revisit problems 1, 2, 3 and 11 in Chapter 6. The [full set](ex06_swizzle_banks.md) also includes problems 4 through 10.
 
-Run the tests from the book root with `python -m pytest -q exercises/test_practice_ch06_extra.py`. Find the step-by-step solutions in `solutions/ex06_extra_solutions.md`.
+Work through the [chapter](../../chapters/ch06.md) example first, then try the problems below. Compare your reasoning with the [worked solutions](../solutions/ex06_extra_solutions.md). From the repository root, run `python3 -m pytest -q exercises/test_practice_ch06_extra.py` to check the reference calculations.
 
 Bank model: Shared memory has 32 banks, each 4 B wide (4 B/bank). A byte address gives its word number as `address ÷ 4` and its bank as `word mod 32`.
 

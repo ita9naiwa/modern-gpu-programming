@@ -9,7 +9,7 @@ Data: chapters/ch04.tex, "Step 8": 4 tiles, t_load = 1 us, t_comp = 2 us.
   serial     [load i][compute i] ...                     T = N (t_load + t_comp)                 = 12 us
   2-stage    [load 0][compute 0 + load 1] ...            T = t_load + t_comp + (N-1) max(...)    =  9 us
 Both schedules are computed from those two numbers; the totals are asserted against the text (12 and 9).
-Also renders ch04-fig01 across logged B300 4096^3 rungs (ch04_gemm_ladder_dsl_b300.log + ch04_tensor_core_ladder_b300.log).
+Also renders ch04-fig01 across logged B300 4096^3 rungs (ch07_gemm_ladder_dsl_b300.log + ch07_tensor_core_ladder_b300.log).
 Writes web/ch04-{fig01,dbuf-pipeline}.gif and figures/ch04-{fig01,dbuf-pipeline}.{png,pdf}. Deterministic.
 """
 import argparse
@@ -217,7 +217,7 @@ def rl_y(tf):
     return PY1 - PH * (math.log10(tf) - math.log10(TF_MIN)) / (math.log10(TF_MAX) - math.log10(TF_MIN))
 
 
-# Logged B300 4096^3 rungs (ch04_gemm_ladder_dsl_b300.log + ch04_tensor_core_ladder_b300.log)
+# Logged B300 4096^3 rungs (ch07_gemm_ladder_dsl_b300.log + ch07_tensor_core_ladder_b300.log)
 RUNGS = [
     {
         "tag": "1 Naive",

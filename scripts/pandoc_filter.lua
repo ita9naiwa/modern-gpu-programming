@@ -132,16 +132,85 @@ F.Span = function(sp)
   if sp.classes:includes('br') then return pandoc.LineBreak() end
 end
 
+local function escape(s)
+  return (s:gsub('&', '&amp;'):gsub('<', '&lt;'):gsub('>', '&gt;'):gsub('"', '&quot;'))
+end
+
+-- Keep the excerpt in the reading path. Only the longer companion listing
+-- goes in the native disclosure, which works offline without JavaScript.
+local function listing(block, summary, code, file, range)
+  assert(summary and summary:match('%S'), 'A code disclosure needs a title')
+  local _, breaks = code:gsub('\n', '')
+  local source = ''
+  if file then
+    local name = file:match('([^/]+)$')
+    source = '<a class="lab-file" href="web/listings/' .. escape(file) ..
+      '.txt" download="' .. escape(name) .. '">Download ' .. escape(name) .. '</a>'
+  end
+  local location = range and (' data-lines="' .. range .. '"') or ''
+  local start = '<details class="implementation"' .. location .. '><summary><span>' ..
+    escape(unesc(summary)) .. '</span><span class="line-count">' .. (breaks+1) ..
+    ' lines</span></summary><div class="code-actions">' .. source .. '</div>'
+  return {pandoc.RawBlock('html', start), block, pandoc.RawBlock('html', '</details>')}
+end
+
 F.CodeBlock = function(cb)
   local title = cb.attributes['title'] or cb.attributes['caption']
+  local full = cb.classes:includes('full-code')
+  local summary, file = cb.attributes.summary, cb.attributes.lab
+  if full then
+    cb.classes = cb.classes:filter(function(c) return c ~= 'full-code' end)
+    cb.attributes.summary, cb.attributes.lab = nil, nil
+  end
   cb.attributes['language'] = nil
+  local block = cb
   if title then
     cb.attributes['title'] = nil
     cb.attributes['caption'] = nil
-    local cap = pandoc.Para({ pandoc.Str(unesc(title)) })
-    return pandoc.Div({ pandoc.Div({ cap }, pandoc.Attr('', { 'code-title' })), cb },
-                      pandoc.Attr('', { 'code-block' }))
+    if not (is_html and full) or (summary and summary ~= title) then
+      if is_html and full and file then
+        local suffix = ' (' .. file .. ')'
+        if title:sub(-#suffix) == suffix then title = title:sub(1, -#suffix-1) end
+      end
+      local cap = pandoc.Para({ pandoc.Str(unesc(title)) })
+      block = pandoc.Div({ pandoc.Div({ cap }, pandoc.Attr('', { 'code-title' })), cb },
+                         pandoc.Attr('', { 'code-block' }))
+    end
   end
+  if is_html and full then return listing(block, summary or title, cb.text, file) end
+  return block
+end
+
+-- Extract the actual kernel, including its decorators, from the same checkout
+-- as the prose. Keep very long kernels lightweight on phones.
+local function lab_source(d)
+  local file, range, title = d.attributes.file, d.attributes.lines, d.attributes.title
+  assert(#d.content == 0 and title and file and range, 'Expected an empty, titled lab-source')
+  assert(file:match('^labs/[%w_./%-]+$') and not file:find('..', 1, true), 'Bad lab path ' .. file)
+  local start, stop = range:match('^(%d+)%-(%d+)$')
+  local first, last = tonumber(start), tonumber(stop)
+  assert(first and first >= 1 and first <= last, 'Bad source range ' .. range)
+  local rows, i = {}, 0
+  for line in io.lines(file) do
+    i = i + 1
+    if i >= first and i <= last then rows[#rows+1] = line end
+  end
+  assert(#rows == last-first+1 and rows[1]:match('%S') and rows[#rows]:match('%S'),
+    'Check the bounds of ' .. file .. ' ' .. range)
+  if not is_html then
+    local link = 'https://github.com/sizigi/modern-gpu-programming/blob/main/' .. file ..
+      '#L' .. start .. '-L' .. stop
+    return pandoc.Para({pandoc.Link({pandoc.Str(title)}, link)})
+  end
+  local code = table.concat(rows, '\n')
+  local lang = file:match('%.py$') and 'python' or 'cpp'
+  local block
+  if #rows > 120 then
+    block = pandoc.RawBlock('html', '<pre><code class="' .. lang .. '">' .. escape(code) .. '</code></pre>')
+  else
+    block = pandoc.CodeBlock(code, pandoc.Attr('', {lang}))
+  end
+  return listing(block, title, code, file, range)
 end
 
 -- The first paragraph of a titled block is its heading. It can include
@@ -159,6 +228,7 @@ local quiz_letters = 'abcdefghij'
 
 F.Div = function(d)
   local cls = d.classes[1]
+  if cls == 'lab-source' then return lab_source(d) end
   if cls == 'tablewrap' and d.attributes.widths then
     local tbl = d.content[1]
     local specs = tbl.colspecs
