@@ -892,7 +892,7 @@ def build_pages(whole):
         '<div class="landing-card">'
         '<h2>How to Read This Book</h2>'
         '<p>%s</p>'
-        '<p>Clone <a href="https://github.com/ita9naiwa/gpu-bible-labs">GPU Bible Labs</a> '
+        '<p>Clone <a href="https://github.com/ita9naiwa/gpu-bible-labs">Modern GPU Programming Labs</a> '
         'for the code, problems and tests for each chapter. The <a href="exercises.html">workbook</a> '
         'walks through one problem at a time.</p>'
         '<div class="track-list">%s</div>'

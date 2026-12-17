@@ -22,20 +22,20 @@ The arithmetic exercises use 75 TFLOP/s for FP32 and 2,250 TFLOP/s for dense BF1
 
 ## How to work through a set {#how-to-work-through-a-set .unnumbered}
 
-Choose a chapter in [GPU Bible Labs](https://github.com/ita9naiwa/gpu-bible-labs). Each directory contains a short CPU experiment, problems, reference solutions and tests. The opening experiments need only Python 3.9 or later.
+Choose a chapter in [Modern GPU Programming Labs](https://github.com/ita9naiwa/gpu-bible-labs). Each directory contains a short CPU experiment, problems, reference solutions and tests. The opening experiments need only Python 3.9 or later.
 
 Try Chapter 2. Six threads copy 24 floats. When you change the stride from two to one, does thread 3 still start at the same slot? Predict its four reads before the second run.
 
 ``` {.bash title="Run the Chapter 2 lab"}
-git clone https://github.com/ita9naiwa/gpu-bible-labs.git
-cd gpu-bible-labs
+git clone https://github.com/ita9naiwa/gpu-bible-labs.git modern-gpu-programming-labs
+cd modern-gpu-programming-labs
 python3 ch02/lab.py
 python3 ch02/lab.py --stride 1
 ```
 
 The first read moves from slot 9 to slot 12. Use the [complement](#ch05:complement) to explain why. Then open the [Chapter 2 problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/problems.md) and work out a set of starting offsets by hand.
 
-To check your own implementation, replace the body of `complement` in your copy of the [solution file](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/solutions/ex02_cute_layout.py#L175). Keep its signature. With Python 3.10 or later on Linux or macOS, install the test packages once in `gpu-bible-labs`. The first test command checks just that function. The second runs the whole chapter.
+To check your own implementation, replace the body of `complement` in your copy of the [solution file](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/solutions/ex02_cute_layout.py#L175). Keep its signature. With Python 3.10 or later on Linux or macOS, install the test packages once in `modern-gpu-programming-labs`. The first test command checks just that function. The second runs the whole chapter.
 
 ``` {.bash title="Check one problem, then the chapter"}
 python3 -m venv .venv
@@ -45,7 +45,7 @@ python3 -m pytest -q ch02/test_core_ch02.py::test_ex02_complement
 python3 -m pytest -q ch02
 ```
 
-The unedited solutions already pass the tests. For a `buggy_*` implementation, find the smallest input that exposes the error. Run the other examples and tests in this workbook from the same `gpu-bible-labs` directory.
+The unedited solutions already pass the tests. For a `buggy_*` implementation, find the smallest input that exposes the error. Run the other examples and tests in this workbook from the same `modern-gpu-programming-labs` directory.
 
 ## Map of the sets {#map-of-the-sets .unnumbered}
 

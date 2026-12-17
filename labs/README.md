@@ -2,7 +2,7 @@
 
 ## Start with a lab
 
-[GPU Bible Labs](https://github.com/ita9naiwa/gpu-bible-labs) pairs each of the 17 experiments with its problems, solutions and tests. The commands below use the filenames in this book checkout.
+[Modern GPU Programming Labs](https://github.com/ita9naiwa/gpu-bible-labs) pairs each of the 17 experiments with its problems, solutions and tests. The commands below use the filenames in this book checkout.
 
 Pick a question from the table. Open the Python file and predict the first result before running it. Each file works on its own with Python 3.9 or later and the standard library. Run these commands from the directory containing the file.
 

@@ -2,7 +2,7 @@
 
 The [workbook](https://ita9naiwa.github.io/gpu-bible/exercises.html) follows the book chapter by chapter. Chapter 7 uses `ex07` for the problems and core solutions, `practice_ch07.py` for additional solutions and `ch07_` for its lab files. You can work through the calculations on a CPU. Some labs require a GPU.
 
-For a checkout organized by chapter, use [GPU Bible Labs](https://github.com/ita9naiwa/gpu-bible-labs). The commands below use the paths in the book repository.
+For a checkout organized by chapter, use [Modern GPU Programming Labs](https://github.com/ita9naiwa/gpu-bible-labs). The commands below use the paths in the book repository.
 
 ## Try the first problem
 

@@ -11,8 +11,8 @@ One manuscript builds the offline web book, EPUB and print PDF.
 Start with the [17 chapter labs](https://github.com/ita9naiwa/gpu-bible-labs). Each needs only Python 3.9 or later. For example, run the same 24-element copy with two layouts.
 
 ```bash
-git clone https://github.com/ita9naiwa/gpu-bible-labs.git
-cd gpu-bible-labs
+git clone https://github.com/ita9naiwa/gpu-bible-labs.git modern-gpu-programming-labs
+cd modern-gpu-programming-labs
 python3 ch02/lab.py
 python3 ch02/lab.py --stride 1
 ```
