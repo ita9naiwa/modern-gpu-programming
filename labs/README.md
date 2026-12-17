@@ -1,8 +1,42 @@
 # Modern GPU Programming labs
 
-## Start on a CPU
+## Start with a lab
 
-Run the commands from the **repository root**, the directory containing `labs/` and `exercises/`. On Linux or macOS, start with Python 3.10–3.13. The first experiment needs no CUDA installation.
+Pick a question from the table. Open the Python file and predict the first result before running it. Each file works on its own with Python 3.9 or later and the standard library. Run these commands from the directory containing the file.
+
+```bash
+python3 ch02_first.py
+python3 ch02_first.py --stride 1
+python3 ch02_first.py --pitch 5
+```
+
+In the first experiment, find thread 3. Changing the stride moves its third read from slot 13 to slot 14. If you expected the starting slot to stay fixed, work out the six [complement offsets](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:complement). In the second experiment, changing the pitch fixes a [bank conflict](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:tv-banks). Check the address of lane 1 before you try a vector load.
+
+Run each file once with its defaults and once with the option shown. Follow the topic link for the calculation. The programs model the examples on a CPU. To measure a kernel or inspect machine code, follow the lab named at the top of each file.
+
+| Explanation | Python file | Change one input | What to explain |
+|---|---|---|---|
+| [01 · Roofline](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:roofline) | [`ch01_first.py`](ch01_first.py) | `--time-us 90` | Would 8.95 TB/s fit through an 8 TB/s interface? |
+| [02 · Complement and TV layouts](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:complement) | [`ch02_first.py`](ch02_first.py) | `--pitch 5` | Which bank conflict disappears, and why must the wide load stop? |
+| [03 · Coalescing](https://ita9naiwa.github.io/gpu-bible/chapters/ch03.html#ch02:transactions) | [`ch03_first.py`](ch03_first.py) | `--offset 1` | Why do ten sector requests touch only nine distinct sectors? |
+| [04 · Async copy groups](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p04) | [`ch04_first.py`](ch04_first.py) | `--skip-empty` | Why does tile 6 lose its completion guarantee? |
+| [05 · FP32 atomics](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:determinism) | [`ch05_first.py`](ch05_first.py) | `--ones 1` | How can every order give the same wrong sum? |
+| [06 · Bank conflicts](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:vector-phases) | [`ch06_first.py`](ch06_first.py) | `--xor` | Why do 32 vector wavefronts fall to four? |
+| [07 · GEMM](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:step1-2) | [`ch07_first.py`](ch07_first.py) | `--pitch 4097` | Why do packed loads of B now need five sectors? |
+| [08 · TMA and mbarrier](https://ita9naiwa.github.io/gpu-bible/chapters/ch08.html#ch07:mbarrier) | [`ch08_first.py`](ch08_first.py) | `--expect 8192` | Which of the two tiles is missing when the barrier opens? |
+| [09 · Blackwell MMA](https://ita9naiwa.github.io/gpu-bible/chapters/ch09.html#ch08:tcgen05) | [`ch09_first.py`](ch09_first.py) | `--k 64` | Why does the wrong accumulator reset now pass? |
+| [10 · Fused RMSNorm](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:triton) | [`ch10_first.py`](ch10_first.py) | `--width 8` | Why does using the tile size as the divisor now work? |
+| [11 · Online softmax](https://ita9naiwa.github.io/gpu-bible/chapters/ch11.html#ch09:by-hand-two-tiles) | [`ch11_first.py`](ch11_first.py) | `--tile 4` | How does one large tile hide a missing rescaling step? |
+| [12 · CuTe swizzles](https://ita9naiwa.github.io/gpu-bible/chapters/ch12.html#ch13:swizzle) | [`ch12_first.py`](ch12_first.py) | `--shift 6` | Why does the store move from byte 648 to byte 660? |
+| [13 · Warp reductions](https://ita9naiwa.github.io/gpu-bible/chapters/ch13.html#ch14:map) | [`ch13_first.py`](ch13_first.py) | `--layout contiguous` | Which two values now share a warp? |
+| [14 · Ring all-reduce](https://ita9naiwa.github.io/gpu-bible/chapters/ch14.html#ch12:collectives) | [`ch14_first.py`](ch14_first.py) | `--ranks 8` | Why does each rank send 3.5 GB for a 2 GB input? |
+| [15 · Expert routing](https://ita9naiwa.github.io/gpu-bible/chapters/ch15.html#ch15:histogram-scan) | [`ch15_first.py`](ch15_first.py) | `--tile 1` | Which padding slots hid an assignment for token 3? |
+| [16 · Stream-K](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:stream-k) | [`ch16_first.py`](ch16_first.py) | `--tiles 148` | What happened to the work in the last partial wave? |
+| [17 · Compiler vectorization](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:tt-divisibility) | [`ch17_first.py`](ch17_first.py) | `--div 1` | Which thread owns element 9, and how many loads does it issue? |
+
+## Run the longer experiments
+
+Run the commands from the **repository root**, the directory containing `labs/` and `exercises/`. On Linux or macOS, start with Python 3.10–3.13. The longer CPU labs use NumPy. The exercise checks use pytest.
 
 ```bash
 python3 -m venv .venv
@@ -22,13 +56,13 @@ python -m pytest -q exercises/test_part1.py -k ex01
 python -m pytest -q exercises/test_practice_ch01.py
 ```
 
-## Choose a chapter
+## Continue with the chapter labs and exercises
 
 For Chapter 7, look for `ch07` in the lab names and `ex07` in the exercises. The same convention applies to all 17 chapters. Archived logs preserve the labels printed by earlier versions. Use the directory name and the kernel name to match an old run to the current chapter.
 
-Each row gives a first command that works without a GPU. Use the chapter link for the explanation and the exercise link to try a new input. A GPU section marked `SKIP` means that section did not run.
+Each row gives a follow-up command that works without a GPU. Use the chapter link for the explanation and the exercise link to try a new input. A GPU section marked `SKIP` means that section did not run.
 
-| Chapter | First command | What to check | Exercise |
+| Chapter | From the repository root | What to check | Exercise |
 |---|---|---|---|
 | [01 · Hardware](../chapters/ch01.md) | `python labs/ch01_roofline_bench.py` | Compare GEMV and GEMM in the placement table. | [ex01](../exercises/problems/ex01_roofline_occupancy.md) |
 | [02 · CuTe layout algebra](../chapters/ch02.md) | `python labs/ch02_cute_layout_cpu.py` | Check that each element has one owner in the thread–value map. | [ex02](../exercises/problems/ex02_cute_layout.md) |
@@ -59,11 +93,12 @@ python -m pytest -q exercises/test_practice_ch07.py
 
 ### Check the full CPU path
 
-In the CPU environment above, this Bash loop runs the thirteen Python labs and prints the profiler command for Chapter 5. The two exercise suites cover the calculations behind the CUDA-only examples in Chapters 3, 4 and 7. Chapter 8 needs only the Python standard library.
+In the CPU environment above, this Bash loop runs the 17 opening experiments and the 13 longer Python labs and prints the profiler command for Chapter 5. The two exercise suites cover the calculations behind the CUDA-only examples in Chapters 3, 4 and 7. Chapter 8 needs only the Python standard library.
 
 ```bash
 (
   set -e
+  for lab in labs/ch??_first.py; do python "$lab"; done
   for lab in \
     ch01_roofline_bench ch02_cute_layout_cpu ch06_swizzle_verifier \
     ch08_mbarrier_pipeline_sim ch09_blackwell_nvfp4_tcgen05 \

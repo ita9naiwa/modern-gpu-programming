@@ -6,7 +6,16 @@ The 17 chapters and three appendices are written in [Pandoc Markdown](https://pa
 [Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.
 One manuscript builds the offline web book, EPUB and print PDF.
 
-Read a few lines in the text, then expand the implementation in the web edition. **Copy code** copies the listing. **Download** saves the lab file. The [labs](labs/README.md) and [exercises](exercises/README.md) follow the chapter numbers. For example, [Chapter 7](chapters/ch07.md) uses the [GEMM ladder](labs/ch07_gemm_ladder_dsl_b300.py) and [GEMM tiling problems](exercises/problems/ex07_gemm_tiling.md).
+## Learn through the labs
+
+Start with the [17 short experiments](labs/README.md#start-with-a-lab). Each needs only Python 3.9 or later. For example, run the same 24-element copy with two layouts.
+
+```bash
+python3 labs/ch02_first.py
+python3 labs/ch02_first.py --stride 1
+```
+
+Why did thread 3 move its first read from slot 9 to slot 12? Check the [complement calculation](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:complement), then try `--stride 3` and predict its four reads. Each chapter links the short experiment to a longer lab and [practice problems](exercises/README.md).
 
 ## Build
 

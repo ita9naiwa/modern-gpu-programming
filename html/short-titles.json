@@ -9,7 +9,7 @@
    "If you use PyTorch and can follow a matrix multiply, you have enough background to start.",
    "If you already write kernels, bring a slow one. Chapter 5 shows how to time it and choose a profiler counter that can test your explanation."
   ],
-  "how_intro": "Try a calculation before running the code. Where your estimate and the measurement disagree, check what you counted. Did the bytes cross the HBM interface, or did the next warp find them in cache?",
+  "how_intro": "Start with the first lab in any chapter. Download the Python file, run it and predict what will change when you vary one input. Follow the links beside the experiment to work through the calculation. All 17 opening labs run on a CPU with Python 3.9 or later and no extra packages.",
   "tracks": [
    {
     "name": "Chapters 1–7 · Your first matrix multiply",
@@ -100,7 +100,7 @@
   }
  ],
  "ch01": {
-  "title": "How GPUs Run Kernels",
+  "title": "GPU Execution, Occupancy and the Roofline Model",
   "part": "Part I · Foundations & CuTe Layouts",
   "part_id": "part-1",
   "badge": "01",
@@ -108,7 +108,7 @@
   "summary": "Launch a kernel and estimate its runtime from the bytes it moves and the arithmetic it does."
  },
  "ch02": {
-  "title": "CuTe Layouts and Tensor Views",
+  "title": "CuTe Layout Algebra and Tensor Views",
   "part": "Part I · Foundations & CuTe Layouts",
   "part_id": "part-1",
   "badge": "02",
@@ -116,7 +116,7 @@
   "summary": "Translate a tensor coordinate into an address. Split the tensor into tiles without copying it."
  },
  "ch03": {
-  "title": "Memory Coalescing and Warp Collectives",
+  "title": "Memory Coalescing, Warp Collectives and Atomics",
   "part": "Part I · Foundations & CuTe Layouts",
   "part_id": "part-1",
   "badge": "03",
@@ -124,7 +124,7 @@
   "summary": "Count the memory sectors a warp touches, then exchange values between its lanes."
  },
  "ch04": {
-  "title": "From CuTe Python to Machine Code",
+  "title": "CuTe Python Compilation and Asynchronous Copies",
   "part": "Part II · Compile Pipeline, ISA & Profiling",
   "part_id": "part-2",
   "badge": "04",
@@ -132,7 +132,7 @@
   "summary": "Follow a CuTe Python expression through MLIR and PTX to the instructions the GPU executes."
  },
  "ch05": {
-  "title": "Profiling and Debugging Kernels",
+  "title": "Kernel Profiling, Debugging and Determinism",
   "part": "Part II · Compile Pipeline, ISA & Profiling",
   "part_id": "part-2",
   "badge": "05",
@@ -140,7 +140,7 @@
   "summary": "Separate launch time from GPU time and use a profiler trace to test a suspected bottleneck."
  },
  "ch06": {
-  "title": "Shared Memory Banks and Swizzles",
+  "title": "Shared Memory Banks and XOR Swizzles",
   "part": "Part III · Shared Memory & the GEMM Ladder",
   "part_id": "part-3",
   "badge": "06",
@@ -148,7 +148,7 @@
   "summary": "Find which lanes compete for a shared memory bank and predict what a swizzle changes."
  },
  "ch07": {
-  "title": "Optimizing GEMM",
+  "title": "GEMM Tiling and Tensor Core Optimization",
   "part": "Part III · Shared Memory & the GEMM Ladder",
   "part_id": "part-3",
   "badge": "07",
@@ -156,7 +156,7 @@
   "summary": "Compare ten matrix multiply kernels, starting with two that differ in how threads read the inputs."
  },
  "ch08": {
-  "title": "Building Asynchronous Pipelines",
+  "title": "Asynchronous Pipelines with TMA and Warp Specialization",
   "part": "Part IV · Async Pipelines & Blackwell tcgen05",
   "part_id": "part-4",
   "badge": "08",
@@ -164,7 +164,7 @@
   "summary": "Track one buffer through a pipeline and decide when the producer can fill it again."
  },
  "ch09": {
-  "title": "Programming Blackwell Tensor Cores",
+  "title": "Blackwell Tensor Cores, TMEM and tcgen05",
   "part": "Part IV · Async Pipelines & Blackwell tcgen05",
   "part_id": "part-4",
   "badge": "09",
@@ -172,7 +172,7 @@
   "summary": "Follow a matrix tile into a Blackwell Tensor Core and find out when its accumulator in TMEM can be reused."
  },
  "ch10": {
-  "title": "Kernel Fusion with PyTorch and Triton",
+  "title": "Kernel Fusion in CuTe, Triton and PyTorch",
   "part": "Part V · Fusion, Triton & FlashAttention",
   "part_id": "part-5",
   "badge": "10",
@@ -180,7 +180,7 @@
   "summary": "Count the reads and writes that disappear when PyTorch or Triton combines operations."
  },
  "ch11": {
-  "title": "FlashAttention and Block Sparsity",
+  "title": "Online Softmax and FlashAttention",
   "part": "Part V · Fusion, Triton & FlashAttention",
   "part_id": "part-5",
   "badge": "11",
@@ -188,7 +188,7 @@
   "summary": "Update a softmax by hand when the largest score arrives in the second tile."
  },
  "ch12": {
-  "title": "Integrating CuTe Kernels with PyTorch",
+  "title": "CuTe DSL Compilation and PyTorch Integration",
   "part": "Part VI · Python-Native GPU Compilers & DSLs",
   "part_id": "part-6",
   "badge": "12",
@@ -196,7 +196,7 @@
   "summary": "Pass PyTorch tensors to a compiled kernel and test what happens when the shape or stride changes."
  },
  "ch13": {
-  "title": "GPU Programming Models in Python",
+  "title": "Python GPU Programming with Threads and Tiles",
   "part": "Part VI · Python-Native GPU Compilers & DSLs",
   "part_id": "part-6",
   "badge": "13",
@@ -204,7 +204,7 @@
   "summary": "Compare the code and timings for the same workload across Python GPU programming models."
  },
  "ch14": {
-  "title": "Multi-GPU Scaling and LLM Serving",
+  "title": "Multi-GPU Parallelism and LLM Serving",
   "part": "Part VII · Multi-GPU Serving & Mixture-of-Experts",
   "part_id": "part-7",
   "badge": "14",
@@ -212,7 +212,7 @@
   "summary": "Estimate when communication between GPUs will delay the next token."
  },
  "ch15": {
-  "title": "Grouped GEMM for Mixture-of-Experts",
+  "title": "MoE Routing and NVFP4 Grouped GEMM",
   "part": "Part VII · Multi-GPU Serving & Mixture-of-Experts",
   "part_id": "part-7",
   "badge": "15",
@@ -220,7 +220,7 @@
   "summary": "Turn a routing histogram into a count of matrix tiles for each expert."
  },
  "ch16": {
-  "title": "Scheduling Persistent Megakernels",
+  "title": "Scheduling Persistent Megakernels with CLC and Stream-K",
   "part": "Part VIII · Megakernels, Compilers & Capstones",
   "part_id": "part-8",
   "badge": "16",
@@ -228,7 +228,7 @@
   "summary": "Schedule uneven tiles on persistent workers and measure the wait for the last one."
  },
  "ch17": {
-  "title": "Inside GPU Compilers",
+  "title": "GPU Compiler Lowering from MLIR to SASS",
   "part": "Part VIII · Megakernels, Compilers & Capstones",
   "part_id": "part-8",
   "badge": "17",

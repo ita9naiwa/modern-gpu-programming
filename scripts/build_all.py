@@ -892,7 +892,7 @@ def build_pages(whole):
         '<div class="landing-card">'
         '<h2>How to Read This Book</h2>'
         '<p>%s</p>'
-        '<p>Open a code listing to see the implementation. Copy the lines shown or download the lab file. '
+        '<p>For GPU measurements, continue with the longer labs. '
         'The <a href="https://github.com/sizigi/modern-gpu-programming/tree/main/labs">lab guide</a> '
         'and <a href="exercises.html">workbook</a> use the same numbers as the chapters.</p>'
         '<div class="track-list">%s</div>'
@@ -961,9 +961,9 @@ def build_pages(whole):
 
 # Keep public chapter URLs already used in links and citations working.
 LEGACY_CHAPTERS = (
-    ("ch04_gemm_optimization_ladder.html", "ch04", "ch04:lab", "Optimizing GEMM"),
+    ("ch04_gemm_optimization_ladder.html", "ch04", "ch04:lab", "GEMM Tiling and Tensor Core Optimization"),
     ("ch07_hopper_tma_mbarrier_pipeline.html", "ch07", "ch07:lab", "Hopper pipeline simulator"),
-    ("ch13_cute_dsl_python.html", "ch13", "", "Integrating CuTe Kernels with PyTorch"),
+    ("ch13_cute_dsl_python.html", "ch13", "", "CuTe DSL Compilation and PyTorch Integration"),
 )
 
 

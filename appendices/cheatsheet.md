@@ -55,7 +55,11 @@ Ch02 · Part I · Foundations & CuTe Layouts
 
 - **Coalescing.** Adjacent modes merge when `stride[i+1] == shape[i] * stride[i]`. A unit extent can be dropped.
 
-- **Tiling.** `composition(A, B)` evaluates `A(B(x))`. Use `logical_divide` to separate a coordinate within a tile from the tile index.
+- **[Complement](#ch05:complement).** For `4:2` and 24 slots, add each start in `[0, 1, 8, 9, 16, 17]` to the four offsets `[0, 2, 4, 6]`. The 24 sums cover the row once.
+
+- **[Composition](#ch05:composition)** evaluates `A(B(x))`. [Logical divide](#ch05:divide) splits an existing layout into tiles. Logical product repeats one tile according to a second layout.
+
+- **[Thread–value layout](#ch05:tv).** Fix the thread and vary the value index to check which cells one lane owns. Apply the storage layout to those cells before checking contiguity and alignment.
 
 ### Coalescing, TiledCopy, Collectives & Scan {#coalescing-tiledcopy-collectives-scan}
 

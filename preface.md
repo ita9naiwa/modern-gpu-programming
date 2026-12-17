@@ -6,6 +6,10 @@ Pick one thread and write down the address it reads. Do the same for the other 3
 
 ## Working through an example {.unnumbered}
 
+Start with the first lab in a chapter. Run it once, change one input and predict which line of output will change. Each lab points to the calculation that explains the result. In Chapter 2, for instance, changing how far a thread steps between loads changes where the next thread must start. The [complement](#ch05:complement) gives those starting positions.
+
+The opening labs run on a CPU with Python 3.9 or later and no extra packages. The longer labs show how to test the same ideas on a GPU.
+
 You’ll need some Python, PyTorch indexing and matrix multiplication. We write kernels in CuTe Python (`cutlass.cute`) and turn to PTX and SASS when we need to see which instructions the compiler chose.
 
 Before timing a kernel, estimate how long it should take. Keep the units beside the numbers. We use KiB, MiB and GiB for capacity and GB/s and TB/s for bandwidth.
