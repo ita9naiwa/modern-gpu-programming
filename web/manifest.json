@@ -851,5 +851,585 @@
     "type": "visual",
     "file": "web/visuals/c17-width.js",
     "title": "How many BF16 values fit in a candidate load?"
+  },
+  "c00-loading-schedule": {
+    "type": "visual",
+    "file": "web/visuals/c00-loading-schedule.js",
+    "title": "How long does the multiplier wait for the next tile?"
+  },
+  "c01-copy-orders": {
+    "type": "visual",
+    "file": "web/visuals/c01-copy-orders.js",
+    "title": "Where does 17 go in memory?"
+  },
+  "c01-copy-unroll": {
+    "type": "visual",
+    "file": "web/visuals/c01-copy-unroll.js",
+    "title": "When does more unrolling stop helping?"
+  },
+  "c01-issue-slots": {
+    "type": "visual",
+    "file": "web/visuals/c01-issue-slots.js",
+    "title": "What can issue while warp A waits?"
+  },
+  "c01-lane-cycles": {
+    "type": "visual",
+    "file": "web/visuals/c01-lane-cycles.js",
+    "title": "How many lanes work on each path?"
+  },
+  "c01-saxpy-stride": {
+    "type": "visual",
+    "file": "web/visuals/c01-saxpy-stride.js",
+    "title": "Which four elements belong to one SAXPY thread?"
+  },
+  "c02-block-order": {
+    "type": "visual",
+    "file": "web/visuals/c02-block-order.js",
+    "title": "Which block contributes the next row?"
+  },
+  "c02-column-pairs": {
+    "type": "visual",
+    "file": "web/visuals/c02-column-pairs.js",
+    "title": "Splitting a column number into two coordinates"
+  },
+  "c02-input-fragments": {
+    "type": "visual",
+    "file": "web/visuals/c02-input-fragments.js",
+    "title": "Which input values belong to a lane?"
+  },
+  "c02-keep-pairs": {
+    "type": "visual",
+    "file": "web/visuals/c02-keep-pairs.js",
+    "title": "Which rows survive, and how many pairs fit?"
+  },
+  "c02-padded-columns": {
+    "type": "visual",
+    "file": "web/visuals/c02-padded-columns.js",
+    "title": "How far does the last write reach?"
+  },
+  "c02-pair-coverage": {
+    "type": "visual",
+    "file": "web/visuals/c02-pair-coverage.js",
+    "title": "Filling the gaps between pairs"
+  },
+  "c02-pair-steps": {
+    "type": "visual",
+    "file": "web/visuals/c02-pair-steps.js",
+    "title": "Two strides behind three jumps"
+  },
+  "c02-partition-slices": {
+    "type": "visual",
+    "file": "web/visuals/c02-partition-slices.js",
+    "title": "Two slices of one buffer"
+  },
+  "c02-row-sectors": {
+    "type": "visual",
+    "file": "web/visuals/c02-row-sectors.js",
+    "title": "Which rows cross a 32-byte boundary?"
+  },
+  "c02-row-split": {
+    "type": "visual",
+    "file": "web/visuals/c02-row-split.js",
+    "title": "Why a row step can go backwards"
+  },
+  "c02-storage-orders": {
+    "type": "visual",
+    "file": "web/visuals/c02-storage-orders.js",
+    "title": "Copying one cell between storage orders"
+  },
+  "c02-tile-edge": {
+    "type": "visual",
+    "file": "web/visuals/c02-tile-edge.js",
+    "title": "The last tile along each axis"
+  },
+  "c02-tile-indices": {
+    "type": "visual",
+    "file": "web/visuals/c02-tile-indices.js",
+    "title": "Logical divide with a noncontiguous input"
+  },
+  "c02-two-strides": {
+    "type": "visual",
+    "file": "web/visuals/c02-two-strides.js",
+    "title": "A row split between two images"
+  },
+  "c02-value-owners": {
+    "type": "visual",
+    "file": "web/visuals/c02-value-owners.js",
+    "title": "Four loads from a shared tile"
+  },
+  "c02-value-ranges": {
+    "type": "visual",
+    "file": "web/visuals/c02-value-ranges.js",
+    "title": "Which cells have two owners?"
+  },
+  "c02-zip-modes": {
+    "type": "visual",
+    "file": "web/visuals/c02-zip-modes.js",
+    "title": "Regrouping the coordinates of a tile"
+  },
+  "c03-block-prefix": {
+    "type": "visual",
+    "file": "web/visuals/c03-block-prefix.js",
+    "title": "How does a prefix reach the next block?"
+  },
+  "c03-fp32-steps": {
+    "type": "visual",
+    "file": "web/visuals/c03-fp32-steps.js",
+    "title": "Why can adding 0.1 increase a sum by 0.125?"
+  },
+  "c03-reduction-tail": {
+    "type": "visual",
+    "file": "web/visuals/c03-reduction-tail.js",
+    "title": "Which warps can supply a partial sum?"
+  },
+  "c03-reservations": {
+    "type": "visual",
+    "file": "web/visuals/c03-reservations.js",
+    "title": "Which warp gets the first slots?"
+  },
+  "c03-scan-slots": {
+    "type": "visual",
+    "file": "web/visuals/c03-scan-slots.js",
+    "title": "Which output positions belong to each input?"
+  },
+  "c03-sector-shift": {
+    "type": "visual",
+    "file": "web/visuals/c03-sector-shift.js",
+    "title": "When does the fifth sector disappear?"
+  },
+  "c03-word-owners": {
+    "type": "visual",
+    "file": "web/visuals/c03-word-owners.js",
+    "title": "How often does a warp request the same sector?"
+  },
+  "c04-buffer-reuse": {
+    "type": "visual",
+    "file": "web/visuals/c04-buffer-reuse.js",
+    "title": "When can the epilogue overwrite buffer 0?"
+  },
+  "c04-copy-fill": {
+    "type": "visual",
+    "file": "web/visuals/c04-copy-fill.js",
+    "title": "How does src_size change a 16 B copy?"
+  },
+  "c04-fence-order": {
+    "type": "visual",
+    "file": "web/visuals/c04-fence-order.js",
+    "title": "Can the copy engine still read 6?"
+  },
+  "c04-row-pitch": {
+    "type": "visual",
+    "file": "web/visuals/c04-row-pitch.js",
+    "title": "Which rows can start a 16 B copy?"
+  },
+  "c05-carry": {
+    "type": "visual",
+    "file": "web/visuals/c05-carry.js",
+    "title": "How does the last one change the sum?"
+  },
+  "c05-host-clock": {
+    "type": "visual",
+    "file": "web/visuals/c05-host-clock.js",
+    "title": "When does the timer stop?"
+  },
+  "c05-last-wave": {
+    "type": "visual",
+    "file": "web/visuals/c05-last-wave.js",
+    "title": "How much of the second wave is busy?"
+  },
+  "c05-particle": {
+    "type": "visual",
+    "file": "web/visuals/c05-particle.js",
+    "title": "Which sector supplies each x coordinate?"
+  },
+  "c05-scoreboard-dependency": {
+    "type": "visual",
+    "file": "web/visuals/c05-scoreboard-dependency.js",
+    "title": "Which instruction has to wait for x?"
+  },
+  "c05-tail": {
+    "type": "visual",
+    "file": "web/visuals/c05-tail.js",
+    "title": "Where does the first invalid access occur?"
+  },
+  "c06-bank-diagonal": {
+    "type": "visual",
+    "file": "web/visuals/c06-bank-diagonal.js",
+    "title": "One column of the tile, one or 32 banks"
+  },
+  "c06-chunk-pairs": {
+    "type": "visual",
+    "file": "web/visuals/c06-chunk-pairs.js",
+    "title": "Moving an entire 16 B chunk"
+  },
+  "c06-column-to-row": {
+    "type": "visual",
+    "file": "web/visuals/c06-column-to-row.js",
+    "title": "From a column to a row"
+  },
+  "c06-delivery": {
+    "type": "visual",
+    "file": "web/visuals/c06-delivery.js",
+    "title": "Which lanes supply addresses and which receive data?"
+  },
+  "c06-distinct-words": {
+    "type": "visual",
+    "file": "web/visuals/c06-distinct-words.js",
+    "title": "Eight requests in three wavefronts"
+  },
+  "c06-line-packing": {
+    "type": "visual",
+    "file": "web/visuals/c06-line-packing.js",
+    "title": "How many rows share a 128 B line?"
+  },
+  "c06-load-phases": {
+    "type": "visual",
+    "file": "web/visuals/c06-load-phases.js",
+    "title": "How many lanes fit in one 128 B phase?"
+  },
+  "c06-xor-rows": {
+    "type": "visual",
+    "file": "web/visuals/c06-xor-rows.js",
+    "title": "Where does each column go under XOR?"
+  },
+  "c07-bf16-tail": {
+    "type": "visual",
+    "file": "web/visuals/c07-bf16-tail.js",
+    "title": "Does an aligned row have room for the last tile?"
+  },
+  "c07-cta-handoff": {
+    "type": "visual",
+    "file": "web/visuals/c07-cta-handoff.js",
+    "title": "Which threads copy the two operands for thread (2, 17)?"
+  },
+  "c07-outer-update": {
+    "type": "visual",
+    "file": "web/visuals/c07-outer-update.js",
+    "title": "Which four products use these four inputs?"
+  },
+  "c07-rectangular-store": {
+    "type": "visual",
+    "file": "web/visuals/c07-rectangular-store.js",
+    "title": "Where does the output mapping wrap to the next row?"
+  },
+  "c07-sector-offsets": {
+    "type": "visual",
+    "file": "web/visuals/c07-sector-offsets.js",
+    "title": "How many sectors carry the three neighboring loads?"
+  },
+  "c07-tile-efficiency": {
+    "type": "visual",
+    "file": "web/visuals/c07-tile-efficiency.js",
+    "title": "How many of the four output tiles are full?"
+  },
+  "c07-vector-transpose": {
+    "type": "visual",
+    "file": "web/visuals/c07-vector-transpose.js",
+    "title": "How does transposing A change the reads by thread 32?"
+  },
+  "c07-wait-tail": {
+    "type": "visual",
+    "file": "web/visuals/c07-wait-tail.js",
+    "title": "Which groups can still be in flight at the multiply?"
+  },
+  "c08-box-cell": {
+    "type": "visual",
+    "file": "web/visuals/c08-box-cell.js",
+    "title": "Which input element lands at local row 1, column 2?"
+  },
+  "c08-double-buffer": {
+    "type": "visual",
+    "file": "web/visuals/c08-double-buffer.js",
+    "title": "Can the producer wait without slowing down the multiply?"
+  },
+  "c08-last-commit": {
+    "type": "visual",
+    "file": "web/visuals/c08-last-commit.js",
+    "title": "What does the last empty commit buy us?"
+  },
+  "c08-release-cursor": {
+    "type": "visual",
+    "file": "web/visuals/c08-release-cursor.js",
+    "title": "Which slot can the consumer release after a WGMMA wait?"
+  },
+  "c08-slot-handoff": {
+    "type": "visual",
+    "file": "web/visuals/c08-slot-handoff.js",
+    "title": "Who can use slot 0 now?"
+  },
+  "c08-slot-lifetimes": {
+    "type": "visual",
+    "file": "web/visuals/c08-slot-lifetimes.js",
+    "title": "Why do four overlapping loads need five slots?"
+  },
+  "c09-accumulate": {
+    "type": "visual",
+    "file": "web/visuals/c09-accumulate.js",
+    "title": "When does the running sum restart?"
+  },
+  "c09-cluster-pairs": {
+    "type": "visual",
+    "file": "web/visuals/c09-cluster-pairs.js",
+    "title": "Which CTA issues the multiply for a cluster rank?"
+  },
+  "c09-column-budget": {
+    "type": "visual",
+    "file": "web/visuals/c09-column-budget.js",
+    "title": "When do the scales double the TMEM allocation?"
+  },
+  "c09-four-products": {
+    "type": "visual",
+    "file": "web/visuals/c09-four-products.js",
+    "title": "Which products contribute to C[70, 5]?"
+  },
+  "c09-pair-tiles": {
+    "type": "visual",
+    "file": "web/visuals/c09-pair-tiles.js",
+    "title": "Which CTA supplies each operand of a paired MMA?"
+  },
+  "c09-scale-copy": {
+    "type": "visual",
+    "file": "web/visuals/c09-scale-copy.js",
+    "title": "Why do 512 bytes of scales take four TMEM columns?"
+  },
+  "c09-slot-phase": {
+    "type": "visual",
+    "file": "web/visuals/c09-slot-phase.js",
+    "title": "When does an input slot change phase?"
+  },
+  "c09-warp-rows": {
+    "type": "visual",
+    "file": "web/visuals/c09-warp-rows.js",
+    "title": "Which epilogue warp can load a given row?"
+  },
+  "c09-zero-cutoff": {
+    "type": "visual",
+    "file": "web/visuals/c09-zero-cutoff.js",
+    "title": "Which inputs round to zero?"
+  },
+  "c10-bucket-waste": {
+    "type": "visual",
+    "file": "web/visuals/c10-bucket-waste.js",
+    "title": "How much padding does each bucket add?"
+  },
+  "c10-fx-row": {
+    "type": "visual",
+    "file": "web/visuals/c10-fx-row.js",
+    "title": "Where do the two paths from h meet?"
+  },
+  "c10-residual-cache": {
+    "type": "visual",
+    "file": "web/visuals/c10-residual-cache.js",
+    "title": "Where does thread 0 keep the residual?"
+  },
+  "c10-row-rms": {
+    "type": "visual",
+    "file": "web/visuals/c10-row-rms.js",
+    "title": "Why does the last column change the first output?"
+  },
+  "c11-causal-tail": {
+    "type": "visual",
+    "file": "web/visuals/c11-causal-tail.js",
+    "title": "Why does the last CTA still visit 128 tiles?"
+  },
+  "c11-cycle-bound": {
+    "type": "visual",
+    "file": "web/visuals/c11-cycle-bound.js",
+    "title": "When does moving work off EX2 reduce the lower bound?"
+  },
+  "c11-output-entry": {
+    "type": "visual",
+    "file": "web/visuals/c11-output-entry.js",
+    "title": "Which inputs contribute to O[997, 2]?"
+  },
+  "c11-sparse-reverse": {
+    "type": "visual",
+    "file": "web/visuals/c11-sparse-reverse.js",
+    "title": "Which queries contribute to each KV gradient?"
+  },
+  "c11-tile-workers": {
+    "type": "visual",
+    "file": "web/visuals/c11-tile-workers.js",
+    "title": "Which thread loads the key for query 997?"
+  },
+  "c11-warp-split": {
+    "type": "visual",
+    "file": "web/visuals/c11-warp-split.js",
+    "title": "Which warp owns the output for query 997?"
+  },
+  "c12-k1-sectors": {
+    "type": "visual",
+    "file": "web/visuals/c12-k1-sectors.js",
+    "title": "Which words does one K1 load request?"
+  },
+  "c12-layout-offsets": {
+    "type": "visual",
+    "file": "web/visuals/c12-layout-offsets.js",
+    "title": "What changes when a 2 × 4 tile switches strides?"
+  },
+  "c12-query-rounds": {
+    "type": "visual",
+    "file": "web/visuals/c12-query-rounds.js",
+    "title": "How many query tiles fit in each round of K6?"
+  },
+  "c12-slot-phase": {
+    "type": "visual",
+    "file": "web/visuals/c12-slot-phase.js",
+    "title": "Which tile is the consumer waiting for?"
+  },
+  "c12-tv-order": {
+    "type": "visual",
+    "file": "web/visuals/c12-tv-order.js",
+    "title": "Where does one thread’s row fall in column order?"
+  },
+  "c12-view-stride": {
+    "type": "visual",
+    "file": "web/visuals/c12-view-stride.js",
+    "title": "Which elements form a row of the transpose?"
+  },
+  "c13-causal-tiles": {
+    "type": "visual",
+    "file": "web/visuals/c13-causal-tiles.js",
+    "title": "How much of the last key tile can a query use?"
+  },
+  "c13-column-owners": {
+    "type": "visual",
+    "file": "web/visuals/c13-column-owners.js",
+    "title": "Which warps read columns 32 and 257?"
+  },
+  "c13-gemm-waves": {
+    "type": "visual",
+    "file": "web/visuals/c13-gemm-waves.js",
+    "title": "How much of the fourth wave is idle?"
+  },
+  "c13-hint-gap": {
+    "type": "visual",
+    "file": "web/visuals/c13-hint-gap.js",
+    "title": "How much of the K2P timing gap remains?"
+  },
+  "c13-matmul-step": {
+    "type": "visual",
+    "file": "web/visuals/c13-matmul-step.js",
+    "title": "Which input tiles contribute to C[2,257]?"
+  },
+  "c13-warp-slots": {
+    "type": "visual",
+    "file": "web/visuals/c13-warp-slots.js",
+    "title": "When can thread 1 read all eight warp sums?"
+  },
+  "c14-bucket-sweep": {
+    "type": "visual",
+    "file": "web/visuals/c14-bucket-sweep.js",
+    "title": "When does the communication queue stop growing?"
+  },
+  "c14-dispatch": {
+    "type": "visual",
+    "file": "web/visuals/c14-dispatch.js",
+    "title": "Which tokens arrive at each expert?"
+  },
+  "c14-feature": {
+    "type": "visual",
+    "file": "web/visuals/c14-feature.js",
+    "title": "Which row of B uses this activation?"
+  },
+  "c14-hybrid": {
+    "type": "visual",
+    "file": "web/visuals/c14-hybrid.js",
+    "title": "How can eight KV heads use sixteen GPUs?"
+  },
+  "c14-offset": {
+    "type": "visual",
+    "file": "web/visuals/c14-offset.js",
+    "title": "Which physical slot holds a cached token?"
+  },
+  "c14-prefill": {
+    "type": "visual",
+    "file": "web/visuals/c14-prefill.js",
+    "title": "How long does a prompt delay the next token?"
+  },
+  "c14-step-skew": {
+    "type": "visual",
+    "file": "web/visuals/c14-step-skew.js",
+    "title": "Why does a skipped batch cause a later timeout?"
+  },
+  "c15-assignment": {
+    "type": "visual",
+    "file": "web/visuals/c15-assignment.js",
+    "title": "How does the scatter preserve the routing slot?"
+  },
+  "c15-expert-rows": {
+    "type": "visual",
+    "file": "web/visuals/c15-expert-rows.js",
+    "title": "Which two rows belong to the same token?"
+  },
+  "c15-join": {
+    "type": "visual",
+    "file": "web/visuals/c15-join.js",
+    "title": "When should the main stream wait?"
+  },
+  "c15-scale-strip": {
+    "type": "visual",
+    "file": "web/visuals/c15-scale-strip.js",
+    "title": "Where does each scale byte go?"
+  },
+  "c15-scale-words": {
+    "type": "visual",
+    "file": "web/visuals/c15-scale-words.js",
+    "title": "Where does the second scale read start?"
+  },
+  "c15-stream-time": {
+    "type": "visual",
+    "file": "web/visuals/c15-stream-time.js",
+    "title": "When does a second stream save time?"
+  },
+  "c15-swap-tile": {
+    "type": "visual",
+    "file": "web/visuals/c15-swap-tile.js",
+    "title": "What changes when the token dimension moves?"
+  },
+  "c16-clc-rank": {
+    "type": "visual",
+    "file": "web/visuals/c16-clc-rank.js",
+    "title": "How does a peer recover its tile from the CLC response?"
+  },
+  "c16-down-chunks": {
+    "type": "visual",
+    "file": "web/visuals/c16-down-chunks.js",
+    "title": "How can one output row use a finished chunk?"
+  },
+  "c16-grid-wait": {
+    "type": "visual",
+    "file": "web/visuals/c16-grid-wait.js",
+    "title": "Can the last CTA reach the grid barrier?"
+  },
+  "c16-page-lifetime": {
+    "type": "visual",
+    "file": "web/visuals/c16-page-lifetime.js",
+    "title": "When can the loader reuse pages 0 and 1?"
+  },
+  "c16-worker-split": {
+    "type": "visual",
+    "file": "web/visuals/c16-worker-split.js",
+    "title": "Which worker contributes to two output tiles?"
+  },
+  "c17-layout-inverse": {
+    "type": "visual",
+    "file": "web/visuals/c17-layout-inverse.js",
+    "title": "How does the same cell identify two hardware slots?"
+  },
+  "c17-thread-stride": {
+    "type": "visual",
+    "file": "web/visuals/c17-thread-stride.js",
+    "title": "Which thread fetches element 9?"
+  },
+  "c17-tmem-fields": {
+    "type": "visual",
+    "file": "web/visuals/c17-tmem-fields.js",
+    "title": "Why does moving one TMEM lane add 65,536?"
+  },
+  "c17-tmem-reuse": {
+    "type": "visual",
+    "file": "web/visuals/c17-tmem-reuse.js",
+    "title": "Which TMEM columns can the probabilities reuse?"
   }
 }

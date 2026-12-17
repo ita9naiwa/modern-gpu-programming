@@ -279,12 +279,11 @@ List the offsets in elements for `((2,2),3):((1,6),2)`. What is its `cosize`?
 ::: solution
 Decode index $i$ as `((i % 2, (i // 2) % 2), i // 4)`. For coordinate $((a,b),c)$ the offset is $a+6b+2c$.
 
-``` text
-idx : 0 1 2 3 4 5 6 7 8 9 10 11
-off : 0 1 6 7 2 3 8 9 4 5 10 11
-```
+| Index | 0 | 1 | 2 | 3 | 4 | 5 | **6** | 7 | 8 | 9 | 10 | 11 |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Offset | 0 | 1 | 6 | 7 | 2 | 3 | **8** | 9 | 4 | 5 | 10 | 11 |
 
-Index 6 gives `((0,1),1)` and offset $6+2=8$. The table visits every offset from 0 to 11 once. Both size and cosize are 12.
+Index 6 gives `((0,1),1)` and offset $6+2=8$. The [lower grid in Chapter 2](#worked-example-a-nested-layout-with-holes) shows why each offset from 0 to 11 occurs once. Both size and cosize are 12.
 
 For `(4,2):(2,8)`, only the even offsets from 0 to 14 occur. The eight elements span 15 positions. A buffer of eight elements would be too short.
 :::
@@ -1293,7 +1292,6 @@ For element offset `o`, the mask is `((o >> 6) & 7) << 3`. XOR that mask with `o
 | (7, 63) | 511 = 111111111 | 111 = 7 | 56 | 511 XOR 56 = **455** |
 :::
 
-
 **(b) Column-major, (8, 64):(1, 8), offset = r + 8c.**
 
 ::: tablewrap
@@ -1504,18 +1502,11 @@ A load takes eight time units and an MMA takes two. Loads can overlap without li
 ::: solution
 With eight slots all six loads start at time zero. The last MMA finishes at $8+6\times2=$ **20**.
 
-With two slots, tile 2 cannot start loading until tile 0 releases its slot at time 10. Follow the two slots down the table.
+With two slots, tile 2 cannot start loading until tile 0 releases its slot at time 10. The load takes eight units, so tile 2 first reaches the MMA unit at time 18.
 
-| Tile | Slot | Load | MMA |
-|--:|--:|:--|:--|
-| 0 | 0 | 0–8 | 8–10 |
-| 1 | 1 | 0–8 | 10–12 |
-| 2 | 0 | 10–18 | 18–20 |
-| 3 | 1 | 12–20 | 20–22 |
-| 4 | 0 | 20–28 | 28–30 |
-| 5 | 1 | 22–30 | 30–32 |
+![Slots 0 and 1 each hold a tile until its multiply ends. With two slots, the multiplier runs out of work from 12 to 18 and from 22 to 28.](figures/c00-loading-schedule.png)
 
-The MMA unit sits idle from 12 to 18 and again from 22 to 28. Those two gaps add 12 time units, pushing completion from 20 to **32**.
+The MMA unit has to wait six time units for tile 2 and another six for tile 4. The last multiply finishes at $20+6+6=$ **32**.
 
 To finish a tile every two units, keep four loads in flight during the eight-unit wait and one tile in the MMA. That takes **five slots**. With 100 tiles the last MMA finishes at $8+100\times2=$ **208**.
 :::
@@ -2556,7 +2547,7 @@ In a separate experiment, backward produces one gradient bucket every 10 ms for 
 ::: solution
 For balanced stages, filling and draining cost seven slots against 32 useful slots. The idle fraction is $7/39=$ **17.9%**. Solving $7/(m+7)\le0.05$ gives **at least 133 microbatches**.
 
-A transfer needs both its data and a free stream. For example, bucket two is ready at 20 ms. If bucket one finishes at 22 ms, bucket two must wait until then. If bucket one finishes at 16 ms, the stream waits for the data instead.
+In the [transfer schedule](#ch12:the-fifo-model), a transfer needs both its data and a free stream. For example, bucket two is ready at 20 ms. If bucket one finishes at 22 ms, bucket two must wait until then. If bucket one finishes at 16 ms, the stream waits for the data instead.
 
 | Bucket ready (ms) | Finish at 12 ms each | Finish at 6 ms each |
 |--:|--:|--:|

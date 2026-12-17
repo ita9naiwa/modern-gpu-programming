@@ -3643,5 +3643,1745 @@
       "png": "figures/c17-width.png",
       "svg": null
     }
+  },
+  "c00-loading-schedule": {
+    "chapter": "exercises",
+    "kind": "visual",
+    "caption": "Slots 0 and 1 each hold a tile until its multiply ends. With two slots, the multiplier runs out of work from 12 to 18 and from 22 to 28.",
+    "source": {
+      "file": "appendices/exercises.md",
+      "generator": "web/visuals/c00-loading-schedule.js"
+    },
+    "web": "web/visuals/c00-loading-schedule.js",
+    "static": {
+      "pdf": "figures/c00-loading-schedule.pdf",
+      "png": "figures/c00-loading-schedule.png",
+      "svg": null
+    }
+  },
+  "c01-copy-orders": {
+    "chapter": "ch01",
+    "kind": "visual",
+    "caption": "The source groups four entries per column and the destination groups three per row. The value 17 moves from offset 6 to offset 7 while staying in cell (2, 1).",
+    "source": {
+      "file": "chapters/ch01.md",
+      "generator": "web/visuals/c01-copy-orders.js"
+    },
+    "web": "web/visuals/c01-copy-orders.js",
+    "static": {
+      "pdf": "figures/c01-copy-orders.pdf",
+      "png": "figures/c01-copy-orders.png",
+      "svg": null
+    }
+  },
+  "c01-copy-unroll": {
+    "chapter": "ch01",
+    "kind": "visual",
+    "caption": "Increasing K from 4 to 8 adds 1,465 GB/s on the smaller CuTe Python grid and costs 492 GB/s on the larger one. Both copy the same array.",
+    "source": {
+      "file": "chapters/ch01.md",
+      "generator": "web/visuals/c01-copy-unroll.js"
+    },
+    "web": "web/visuals/c01-copy-unroll.js",
+    "static": {
+      "pdf": "figures/c01-copy-unroll.pdf",
+      "png": "figures/c01-copy-unroll.png",
+      "svg": null
+    }
+  },
+  "c01-issue-slots": {
+    "chapter": "ch01",
+    "kind": "visual",
+    "caption": "Warp A issues in cycles 0 and 1, waits four cycles and resumes in cycle 6. Warps B and C fill the four idle slots.",
+    "source": {
+      "file": "chapters/ch01.md",
+      "generator": "web/visuals/c01-issue-slots.js"
+    },
+    "web": "web/visuals/c01-issue-slots.js",
+    "static": {
+      "pdf": "figures/c01-issue-slots.pdf",
+      "png": "figures/c01-issue-slots.png",
+      "svg": null
+    }
+  },
+  "c01-lane-cycles": {
+    "chapter": "ch01",
+    "kind": "visual",
+    "caption": "Warp 2 covers elements 64 through 95. The even lanes run exp for 20 cycles and the odd lanes run sqrt for 10. Colored cells cover half the available lane-cycles.",
+    "source": {
+      "file": "chapters/ch01.md",
+      "generator": "web/visuals/c01-lane-cycles.js"
+    },
+    "web": "web/visuals/c01-lane-cycles.js",
+    "static": {
+      "pdf": "figures/c01-lane-cycles.pdf",
+      "png": "figures/c01-lane-cycles.png",
+      "svg": null
+    }
+  },
+  "c01-saxpy-stride": {
+    "chapter": "ch01",
+    "kind": "visual",
+    "caption": "Thread 77 can request elements 77, 333, 589 and 845 independently. At every iteration thread 78 reads the next float.",
+    "source": {
+      "file": "chapters/ch01.md",
+      "generator": "web/visuals/c01-saxpy-stride.js"
+    },
+    "web": "web/visuals/c01-saxpy-stride.js",
+    "static": {
+      "pdf": "figures/c01-saxpy-stride.pdf",
+      "png": "figures/c01-saxpy-stride.png",
+      "svg": null
+    }
+  },
+  "c02-block-order": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "In column 0 the blocked layout takes both rows of one block before changing blocks. The raked layout takes the first row of each block in turn. Each panel shows the five local columns of block column 0.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-block-order.js"
+    },
+    "web": "web/visuals/c02-block-order.js",
+    "static": {
+      "pdf": "figures/c02-block-order.pdf",
+      "png": "figures/c02-block-order.png",
+      "svg": null
+    }
+  },
+  "c02-column-pairs": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Columns 2 and 3 belong to the second pair. The position within each pair starts at zero.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-column-pairs.js"
+    },
+    "web": "web/visuals/c02-column-pairs.js",
+    "static": {
+      "pdf": "figures/c02-column-pairs.pdf",
+      "png": "figures/c02-column-pairs.png",
+      "svg": null
+    }
+  },
+  "c02-input-fragments": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Lane 0 holds values from two rows of A and one row of B at the same four positions along K. The second pair of columns starts eight columns after the first.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-input-fragments.js"
+    },
+    "web": "web/visuals/c02-input-fragments.js",
+    "static": {
+      "pdf": "figures/c02-input-fragments.pdf",
+      "png": "figures/c02-input-fragments.png",
+      "svg": null
+    }
+  },
+  "c02-keep-pairs": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Taking every third element keeps rows 0 and 3 of each column. The resulting four pairs start at offsets 0, 8, 16 and 24. A count of four keeps the first two pairs.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-keep-pairs.js"
+    },
+    "web": "web/visuals/c02-keep-pairs.js",
+    "static": {
+      "pdf": "figures/c02-keep-pairs.pdf",
+      "png": "figures/c02-keep-pairs.png",
+      "svg": null
+    }
+  },
+  "c02-padded-columns": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Four columns of two values occupy eight slots. At a stride of three, slots 2, 5 and 8 are empty and the last write reaches slot 10.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-padded-columns.js"
+    },
+    "web": "web/visuals/c02-padded-columns.js",
+    "static": {
+      "pdf": "figures/c02-padded-columns.pdf",
+      "png": "figures/c02-padded-columns.png",
+      "svg": null
+    }
+  },
+  "c02-pair-coverage": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Starting copies at 0, 2 and 4 fills both six-slot groups. Each copy reads a pair and a second pair six slots farther along.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-pair-coverage.js"
+    },
+    "web": "web/visuals/c02-pair-coverage.js",
+    "static": {
+      "pdf": "figures/c02-pair-coverage.pdf",
+      "png": "figures/c02-pair-coverage.png",
+      "svg": null
+    }
+  },
+  "c02-pair-steps": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "The four offsets advance by 3, 5 and 3. The middle jump goes back three slots within the pair and forward eight to the next column.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-pair-steps.js"
+    },
+    "web": "web/visuals/c02-pair-steps.js",
+    "static": {
+      "pdf": "figures/c02-pair-steps.pdf",
+      "png": "figures/c02-pair-steps.png",
+      "svg": null
+    }
+  },
+  "c02-partition-slices": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Fixing the right tile selects slots 4 through 7. Fixing the bottom-right position within a tile selects slots 3 and 7.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-partition-slices.js"
+    },
+    "web": "web/visuals/c02-partition-slices.js",
+    "static": {
+      "pdf": "figures/c02-partition-slices.pdf",
+      "png": "figures/c02-partition-slices.png",
+      "svg": null
+    }
+  },
+  "c02-row-sectors": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "At a pitch of 4,100 FP16 elements, rows 3 and 7 each start 24 bytes into a sector. The 16 bytes in each of these rows span two sectors.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-row-sectors.js"
+    },
+    "web": "web/visuals/c02-row-sectors.js",
+    "static": {
+      "pdf": "figures/c02-row-sectors.pdf",
+      "png": "figures/c02-row-sectors.png",
+      "svg": null
+    }
+  },
+  "c02-row-split": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Cell (2,1) selects index 7 in the second column of A. Its offset is 10. Each pair of rows in the view draws from a different column of A.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-row-split.js"
+    },
+    "web": "web/visuals/c02-row-split.js",
+    "static": {
+      "pdf": "figures/c02-row-split.pdf",
+      "png": "figures/c02-row-split.png",
+      "svg": null
+    }
+  },
+  "c02-storage-orders": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "The value 17 stays in row 2, column 1. Column 1 starts at input slot 4 and row 2 starts at output slot 6.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-storage-orders.js"
+    },
+    "web": "web/visuals/c02-storage-orders.js",
+    "static": {
+      "pdf": "figures/c02-storage-orders.pdf",
+      "png": "figures/c02-storage-orders.png",
+      "svg": null
+    }
+  },
+  "c02-tile-edge": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "The 8 by 8 grid reaches beyond 1,000 rows and 500 columns. Block (7,7) has 104 valid rows and 52 valid columns.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-tile-edge.js"
+    },
+    "web": "web/visuals/c02-tile-edge.js",
+    "static": {
+      "pdf": "figures/c02-tile-edge.pdf",
+      "png": "figures/c02-tile-edge.png",
+      "svg": null
+    }
+  },
+  "c02-tile-indices": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "The first thread selects indices 0, 2, 4 and 6. Applying A sends them to offsets 0, 4, 1 and 5.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-tile-indices.js"
+    },
+    "web": "web/visuals/c02-tile-indices.js",
+    "static": {
+      "pdf": "figures/c02-tile-indices.pdf",
+      "png": "figures/c02-tile-indices.png",
+      "svg": null
+    }
+  },
+  "c02-two-strides": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "The second pair starts four slots after the first. The jump from 1 to 4 in row 0 skips two values from row 1.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-two-strides.js"
+    },
+    "web": "web/visuals/c02-two-strides.js",
+    "static": {
+      "pdf": "figures/c02-two-strides.pdf",
+      "png": "figures/c02-two-strides.png",
+      "svg": null
+    }
+  },
+  "c02-value-owners": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Thread 0 owns four cells of row 0. In block (1,2), their parent matrix offsets are 132, 140, 164 and 172.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-value-owners.js"
+    },
+    "web": "web/visuals/c02-value-owners.js",
+    "static": {
+      "pdf": "figures/c02-value-owners.pdf",
+      "png": "figures/c02-value-owners.png",
+      "svg": null
+    }
+  },
+  "c02-value-ranges": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "With value stride 24, neighboring ranges overlap by eight cells. The last 24 cells have no owner. A stride of 32 removes both problems.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-value-ranges.js"
+    },
+    "web": "web/visuals/c02-value-ranges.js",
+    "static": {
+      "pdf": "figures/c02-value-ranges.pdf",
+      "png": "figures/c02-value-ranges.png",
+      "svg": null
+    }
+  },
+  "c02-zip-modes": {
+    "chapter": "ch02",
+    "kind": "visual",
+    "caption": "Zipping moves the local column b beside the local row a. Each coordinate keeps its stride, so the last cell still has offset 31.",
+    "source": {
+      "file": "chapters/ch02.md",
+      "generator": "web/visuals/c02-zip-modes.js"
+    },
+    "web": "web/visuals/c02-zip-modes.js",
+    "static": {
+      "pdf": "figures/c02-zip-modes.pdf",
+      "png": "figures/c02-zip-modes.png",
+      "svg": null
+    }
+  },
+  "c03-block-prefix": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "Both local scans start at zero. The exclusive scan of the saved totals gives block 1 a prefix of 11. Adding it to every local result in that block changes the sum at position 4 from 0 to 11.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-block-prefix.js"
+    },
+    "web": "web/visuals/c03-block-prefix.js",
+    "static": {
+      "pdf": "figures/c03-block-prefix.pdf",
+      "png": "figures/c03-block-prefix.png",
+      "svg": null
+    }
+  },
+  "c03-fp32-steps": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "At a sum of 524,288 the FP32 spacing is 0.0625. An increment of 0.1 lands closer to the second tick than the first, so the stored sum advances by 0.125.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-fp32-steps.js"
+    },
+    "web": "web/visuals/c03-fp32-steps.js",
+    "static": {
+      "pdf": "figures/c03-fp32-steps.pdf",
+      "png": "figures/c03-fp32-steps.png",
+      "svg": null
+    }
+  },
+  "c03-reduction-tail": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "At 1,000 inputs only eight lanes enter the branch in warp 7. Its first shuffle needs a missing source. At one million inputs six entire warps skip the branch and leave six slots unwritten.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-reduction-tail.js"
+    },
+    "web": "web/visuals/c03-reduction-tail.js",
+    "static": {
+      "pdf": "figures/c03-reduction-tail.pdf",
+      "png": "figures/c03-reduction-tail.png",
+      "svg": null
+    }
+  },
+  "c03-reservations": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "Warps A, B and C reserve five, seven and two slots. The returned counter is the left edge of each range. Changing the order moves the ranges but leaves the final count at 14.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-reservations.js"
+    },
+    "web": "web/visuals/c03-reservations.js",
+    "static": {
+      "pdf": "figures/c03-reservations.pdf",
+      "png": "figures/c03-reservations.png",
+      "svg": null
+    }
+  },
+  "c03-scan-slots": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "Lane 4 has two earlier passes. Its exclusive sum gives slot 2, and its inclusive sum gives the next free slot, 3. Lanes 5 and 6 leave that slot for lane 7.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-scan-slots.js"
+    },
+    "web": "web/visuals/c03-scan-slots.js",
+    "static": {
+      "pdf": "figures/c03-scan-slots.pdf",
+      "png": "figures/c03-scan-slots.png",
+      "svg": null
+    }
+  },
+  "c03-sector-shift": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "Shifting a warp load by one float moves one word into sector 4. After eight floats the warp leaves sector 0 entirely. Both shifted loads cross the cache line at byte 128.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-sector-shift.js"
+    },
+    "web": "web/visuals/c03-sector-shift.js",
+    "static": {
+      "pdf": "figures/c03-sector-shift.pdf",
+      "png": "figures/c03-sector-shift.png",
+      "svg": null
+    }
+  },
+  "c03-word-owners": {
+    "chapter": "ch03",
+    "kind": "visual",
+    "caption": "Lanes 0 and 1 each own four consecutive words in sector 0. Each scalar instruction reads one word per lane and requests the sector again. One vector instruction reads all eight words.",
+    "source": {
+      "file": "chapters/ch03.md",
+      "generator": "web/visuals/c03-word-owners.js"
+    },
+    "web": "web/visuals/c03-word-owners.js",
+    "static": {
+      "pdf": "figures/c03-word-owners.pdf",
+      "png": "figures/c03-word-owners.png",
+      "svg": null
+    }
+  },
+  "c04-buffer-reuse": {
+    "chapter": "ch04",
+    "kind": "visual",
+    "caption": "Before tile 2 reuses buffer 0, a read wait with N = 1 guarantees that the engine has finished reading tile 0. Tile 1 can still be in flight.",
+    "source": {
+      "file": "chapters/ch04.md",
+      "generator": "web/visuals/c04-buffer-reuse.js"
+    },
+    "web": "web/visuals/c04-buffer-reuse.js",
+    "static": {
+      "pdf": "figures/c04-buffer-reuse.pdf",
+      "png": "figures/c04-buffer-reuse.png",
+      "svg": null
+    }
+  },
+  "c04-copy-fill": {
+    "chapter": "ch04",
+    "kind": "visual",
+    "caption": "Each row occupies 16 B in shared memory. With three BF16 values left, the copy reads six bytes and fills the last ten with zeros.",
+    "source": {
+      "file": "chapters/ch04.md",
+      "generator": "web/visuals/c04-copy-fill.js"
+    },
+    "web": "web/visuals/c04-copy-fill.js",
+    "static": {
+      "pdf": "figures/c04-copy-fill.pdf",
+      "png": "figures/c04-copy-fill.png",
+      "svg": null
+    }
+  },
+  "c04-fence-order": {
+    "chapter": "ch04",
+    "kind": "visual",
+    "caption": "A barrier before the proxy fences lets thread 0 issue the bulk store before thread 77 has fenced its write. The copy engine may still read 6.",
+    "source": {
+      "file": "chapters/ch04.md",
+      "generator": "web/visuals/c04-fence-order.js"
+    },
+    "web": "web/visuals/c04-fence-order.js",
+    "static": {
+      "pdf": "figures/c04-fence-order.pdf",
+      "png": "figures/c04-fence-order.png",
+      "svg": null
+    }
+  },
+  "c04-row-pitch": {
+    "chapter": "ch04",
+    "kind": "visual",
+    "caption": "With 1,004 BF16 values per row, each new row advances by 2,008 bytes. The first 16 B copy of each odd row straddles a 16 B boundary.",
+    "source": {
+      "file": "chapters/ch04.md",
+      "generator": "web/visuals/c04-row-pitch.js"
+    },
+    "web": "web/visuals/c04-row-pitch.js",
+    "static": {
+      "pdf": "figures/c04-row-pitch.pdf",
+      "png": "figures/c04-row-pitch.png",
+      "svg": null
+    }
+  },
+  "c05-carry": {
+    "chapter": "ch05",
+    "kind": "visual",
+    "caption": "The first pair rounds down to a = 16,777,216. The unpaired one survives four levels and rounds a + 14 up to a + 16 at level 5.",
+    "source": {
+      "file": "chapters/ch05.md",
+      "generator": "web/visuals/c05-carry.js"
+    },
+    "web": "web/visuals/c05-carry.js",
+    "static": {
+      "pdf": "figures/c05-carry.pdf",
+      "png": "figures/c05-carry.png",
+      "svg": null
+    }
+  },
+  "c05-host-clock": {
+    "chapter": "ch05",
+    "kind": "visual",
+    "caption": "Python returns at 0.1 ms. Waiting for the GPU result extends the measured interval to 8 ms including dispatch.",
+    "source": {
+      "file": "chapters/ch05.md",
+      "generator": "web/visuals/c05-host-clock.js"
+    },
+    "web": "web/visuals/c05-host-clock.js",
+    "static": {
+      "pdf": "figures/c05-host-clock.pdf",
+      "png": "figures/c05-host-clock.png",
+      "svg": null
+    }
+  },
+  "c05-last-wave": {
+    "chapter": "ch05",
+    "kind": "visual",
+    "caption": "The 149th CTA adds a second 1,000-cycle wave with 147 SMs idle. Elapsed throughput falls to 40.3% even though active throughput remains at 80%.",
+    "source": {
+      "file": "chapters/ch05.md",
+      "generator": "web/visuals/c05-last-wave.js"
+    },
+    "web": "web/visuals/c05-last-wave.js",
+    "static": {
+      "pdf": "figures/c05-last-wave.pdf",
+      "png": "figures/c05-last-wave.png",
+      "svg": null
+    }
+  },
+  "c05-particle": {
+    "chapter": "ch05",
+    "kind": "visual",
+    "caption": "Eight threads read the x coordinates from three input sectors and write them to one output sector. Thread 2 copies slot 6 to slot 2.",
+    "source": {
+      "file": "chapters/ch05.md",
+      "generator": "web/visuals/c05-particle.js"
+    },
+    "web": "web/visuals/c05-particle.js",
+    "static": {
+      "pdf": "figures/c05-particle.pdf",
+      "png": "figures/c05-particle.png",
+      "svg": null
+    }
+  },
+  "c05-scoreboard-dependency": {
+    "chapter": "ch05",
+    "kind": "visual",
+    "caption": "The warp can calculate the next address while the load is in flight. The add needs x. In this example the warp reaches the add at time 2 and waits until time 6.",
+    "source": {
+      "file": "chapters/ch05.md",
+      "generator": "web/visuals/c05-scoreboard-dependency.js"
+    },
+    "web": "web/visuals/c05-scoreboard-dependency.js",
+    "static": {
+      "pdf": "figures/c05-scoreboard-dependency.pdf",
+      "png": "figures/c05-scoreboard-dependency.png",
+      "svg": null
+    }
+  },
+  "c05-tail": {
+    "chapter": "ch05",
+    "kind": "visual",
+    "caption": "In block 3, the last warp starts at thread 224. For 1,000 elements the first eight lanes are valid and the remaining 24 need a guard.",
+    "source": {
+      "file": "chapters/ch05.md",
+      "generator": "web/visuals/c05-tail.js"
+    },
+    "web": "web/visuals/c05-tail.js",
+    "static": {
+      "pdf": "figures/c05-tail.pdf",
+      "png": "figures/c05-tail.png",
+      "svg": null
+    }
+  },
+  "c06-bank-diagonal": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "The numbers are shared-memory word offsets. A stride of 32 sends all four reads to bank 0. With a stride of 33, successive reads move one bank to the right.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-bank-diagonal.js"
+    },
+    "web": "web/visuals/c06-bank-diagonal.js",
+    "static": {
+      "pdf": "figures/c06-bank-diagonal.pdf",
+      "png": "figures/c06-bank-diagonal.png",
+      "svg": null
+    }
+  },
+  "c06-chunk-pairs": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "XOR with 5 exchanges chunks 0 and 5, 1 and 4, 2 and 7, and 3 and 6. The third FP16 value of chunk 2 stays third when the chunk moves to slot 7.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-chunk-pairs.js"
+    },
+    "web": "web/visuals/c06-chunk-pairs.js",
+    "static": {
+      "pdf": "figures/c06-chunk-pairs.pdf",
+      "png": "figures/c06-chunk-pairs.png",
+      "svg": null
+    }
+  },
+  "c06-column-to-row": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "On the first pass, lanes 0–3 copy the first four entries of column 0 into row 0. Lane 2 carries the value 17 from tile[2, 0] to gOut[0, 2].",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-column-to-row.js"
+    },
+    "web": "web/visuals/c06-column-to-row.js",
+    "static": {
+      "pdf": "figures/c06-column-to-row.pdf",
+      "png": "figures/c06-column-to-row.png",
+      "svg": null
+    }
+  },
+  "c06-delivery": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "In an untransposed FP16 ldmatrix.x1 load, lane 1 supplies the address of row 1. It receives columns 2 and 3 of row 0. Lanes 4–7 receive row 1.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-delivery.js"
+    },
+    "web": "web/visuals/c06-delivery.js",
+    "static": {
+      "pdf": "figures/c06-delivery.pdf",
+      "png": "figures/c06-delivery.png",
+      "svg": null
+    }
+  },
+  "c06-distinct-words": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "A single read of word 0 serves lanes 0–3. Bank 1 supplies word 1 in the same wavefront. Of the five distinct words requested, only word 64 needs a third pass.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-distinct-words.js"
+    },
+    "web": "web/visuals/c06-distinct-words.js",
+    "static": {
+      "pdf": "figures/c06-distinct-words.pdf",
+      "png": "figures/c06-distinct-words.png",
+      "svg": null
+    }
+  },
+  "c06-line-packing": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "At 64 B per row, two rows fit on each 128 B line. Chunk 0 occupies groups 0, 4, 1, 5, 2, 6, 3 and 7 in row order. No two of these reads use the same four banks.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-line-packing.js"
+    },
+    "web": "web/visuals/c06-line-packing.js",
+    "static": {
+      "pdf": "figures/c06-line-packing.pdf",
+      "png": "figures/c06-line-packing.png",
+      "svg": null
+    }
+  },
+  "c06-load-phases": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "A 16 B load per lane divides the warp into four phases. Lanes 3 and 19 use banks 12–15 in different phases, so neither delays the other.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-load-phases.js"
+    },
+    "web": "web/visuals/c06-load-phases.js",
+    "static": {
+      "pdf": "figures/c06-load-phases.pdf",
+      "png": "figures/c06-load-phases.png",
+      "svg": null
+    }
+  },
+  "c06-xor-rows": {
+    "chapter": "ch06",
+    "kind": "visual",
+    "caption": "Each box gives the physical slot of a logical column. In row 2, flipping the bit worth 2 exchanges slots 0 and 2, 1 and 3, 4 and 6, and 5 and 7.",
+    "source": {
+      "file": "chapters/ch06.md",
+      "generator": "web/visuals/c06-xor-rows.js"
+    },
+    "web": "web/visuals/c06-xor-rows.js",
+    "static": {
+      "pdf": "figures/c06-xor-rows.pdf",
+      "png": "figures/c06-xor-rows.png",
+      "svg": null
+    }
+  },
+  "c07-bf16-tail": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "At K = 4,100 the last tile contains four data values. Padding to 4,104 completes one 16 B vector. Padding to 4,128 makes all four vectors safe to read from the row.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-bf16-tail.js"
+    },
+    "web": "web/visuals/c07-bf16-tail.js",
+    "static": {
+      "pdf": "figures/c07-bf16-tail.pdf",
+      "png": "figures/c07-bf16-tail.png",
+      "svg": null
+    }
+  },
+  "c07-cta-handoff": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "Thread (3, 17) copies the 6 and thread (2, 3) copies the 5. After the block barrier, thread (2, 17) reads both values from shared memory for its update at k = 3.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-cta-handoff.js"
+    },
+    "web": "web/visuals/c07-cta-handoff.js",
+    "static": {
+      "pdf": "figures/c07-cta-handoff.pdf",
+      "png": "figures/c07-cta-handoff.png",
+      "svg": null
+    }
+  },
+  "c07-outer-update": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "At k = 3 the same four inputs add 30, 42, 20 and 28 to four neighboring entries of C.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-outer-update.js"
+    },
+    "web": "web/visuals/c07-outer-update.js",
+    "static": {
+      "pdf": "figures/c07-outer-update.pdf",
+      "png": "figures/c07-outer-update.png",
+      "svg": null
+    }
+  },
+  "c07-rectangular-store": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "Each small rectangle covers eight rows and four columns of C. With a divisor of eight, thread 8 starts a new row of tiles too early. A divisor of 32 places its first store at row 0, column 32.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-rectangular-store.js"
+    },
+    "web": "web/visuals/c07-rectangular-store.js",
+    "static": {
+      "pdf": "figures/c07-rectangular-store.pdf",
+      "png": "figures/c07-rectangular-store.png",
+      "svg": null
+    }
+  },
+  "c07-sector-offsets": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "At k = 3, three neighboring lanes in the first kernel read A from three separate sectors. In the second kernel the three B values fit in one sector. Offsets count FP32 values from the start of each matrix.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-sector-offsets.js"
+    },
+    "web": "web/visuals/c07-sector-offsets.js",
+    "static": {
+      "pdf": "figures/c07-sector-offsets.pdf",
+      "png": "figures/c07-sector-offsets.png",
+      "svg": null
+    }
+  },
+  "c07-tile-efficiency": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "A 130 × 130 output fills one tile, two narrow strips and the four orange squares in the enlarged corner. The gray positions fall outside C.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-tile-efficiency.js"
+    },
+    "web": "web/visuals/c07-tile-efficiency.js",
+    "static": {
+      "pdf": "figures/c07-tile-efficiency.pdf",
+      "png": "figures/c07-tile-efficiency.png",
+      "svg": null
+    }
+  },
+  "c07-vector-transpose": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "Thread 32 reads eight values from rows 16 through 23 of A. At dot = 3 their offsets in shared memory are eight floats apart in step 5. In step 6 the same values occupy two aligned groups of four floats.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-vector-transpose.js"
+    },
+    "web": "web/visuals/c07-vector-transpose.js",
+    "static": {
+      "pdf": "figures/c07-vector-transpose.pdf",
+      "png": "figures/c07-vector-transpose.png",
+      "svg": null
+    }
+  },
+  "c07-wait-tail": {
+    "chapter": "ch07",
+    "kind": "visual",
+    "caption": "At iteration 5 the outlined tile is ready. In iterations 6 and 7 the outline falls on a group that may still be in flight.",
+    "source": {
+      "file": "chapters/ch07.md",
+      "generator": "web/visuals/c07-wait-tail.js"
+    },
+    "web": "web/visuals/c07-wait-tail.js",
+    "static": {
+      "pdf": "figures/c07-wait-tail.pdf",
+      "png": "figures/c07-wait-tail.png",
+      "svg": null
+    }
+  },
+  "c08-box-cell": {
+    "chapter": "ch08",
+    "kind": "visual",
+    "caption": "Box (3, 1, 2) starts at (3, 128, 128). Moving one row down and two columns right picks input (3, 129, 130), which lands at offset 66 in the plain shared layout.",
+    "source": {
+      "file": "chapters/ch08.md",
+      "generator": "web/visuals/c08-box-cell.js"
+    },
+    "web": "web/visuals/c08-box-cell.js",
+    "static": {
+      "pdf": "figures/c08-box-cell.pdf",
+      "png": "figures/c08-box-cell.png",
+      "svg": null
+    }
+  },
+  "c08-double-buffer": {
+    "chapter": "ch08",
+    "kind": "visual",
+    "caption": "The producer waits from time 600 to 800 for slot 0. Tile 1 is already in slot 1, so the next multiply starts on time.",
+    "source": {
+      "file": "chapters/ch08.md",
+      "generator": "web/visuals/c08-double-buffer.js"
+    },
+    "web": "web/visuals/c08-double-buffer.js",
+    "static": {
+      "pdf": "figures/c08-double-buffer.pdf",
+      "png": "figures/c08-double-buffer.png",
+      "svg": null
+    }
+  },
+  "c08-last-commit": {
+    "chapter": "ch08",
+    "kind": "visual",
+    "caption": "At the last wait, empty group 5 is the newest group. The wait covers all four real copies, including the one that supplies tile 3.",
+    "source": {
+      "file": "chapters/ch08.md",
+      "generator": "web/visuals/c08-last-commit.js"
+    },
+    "web": "web/visuals/c08-last-commit.js",
+    "static": {
+      "pdf": "figures/c08-last-commit.pdf",
+      "png": "figures/c08-last-commit.png",
+      "svg": null
+    }
+  },
+  "c08-release-cursor": {
+    "chapter": "ch08",
+    "kind": "visual",
+    "caption": "After tile 4 issues in slot 0, wait_group(2) covers tiles 0 through 2. The consumer can release slot 2 while tiles 3 and 4 may still be in flight.",
+    "source": {
+      "file": "chapters/ch08.md",
+      "generator": "web/visuals/c08-release-cursor.js"
+    },
+    "web": "web/visuals/c08-release-cursor.js",
+    "static": {
+      "pdf": "figures/c08-release-cursor.pdf",
+      "png": "figures/c08-release-cursor.png",
+      "svg": null
+    }
+  },
+  "c08-slot-handoff": {
+    "chapter": "ch08",
+    "kind": "visual",
+    "caption": "The full barrier lets the consumer read tile 0. Only the return signal on the empty barrier lets the producer overwrite it with tile 4.",
+    "source": {
+      "file": "chapters/ch08.md",
+      "generator": "web/visuals/c08-slot-handoff.js"
+    },
+    "web": "web/visuals/c08-slot-handoff.js",
+    "static": {
+      "pdf": "figures/c08-slot-handoff.pdf",
+      "png": "figures/c08-slot-handoff.png",
+      "svg": null
+    }
+  },
+  "c08-slot-lifetimes": {
+    "chapter": "ch08",
+    "kind": "visual",
+    "caption": "Even if each load starts at the last possible moment, five tiles occupy slots from time 8 to 10. Tile 5 can take slot 0 as soon as the first multiply ends.",
+    "source": {
+      "file": "chapters/ch08.md",
+      "generator": "web/visuals/c08-slot-lifetimes.js"
+    },
+    "web": "web/visuals/c08-slot-lifetimes.js",
+    "static": {
+      "pdf": "figures/c08-slot-lifetimes.pdf",
+      "png": "figures/c08-slot-lifetimes.png",
+      "svg": null
+    }
+  },
+  "c09-accumulate": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "The first MMA writes 17. At the start of tile 1, kblk returns to zero but accumulation stays enabled. The MMA adds 53 to the previous 17, giving 70.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-accumulate.js"
+    },
+    "web": "web/visuals/c09-accumulate.js",
+    "static": {
+      "pdf": "figures/c09-accumulate.pdf",
+      "png": "figures/c09-accumulate.png",
+      "svg": null
+    }
+  },
+  "c09-cluster-pairs": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "Each box encloses one CTA pair in a 4 × 4 cluster. Rank 5 shares a multiply with rank 4, the even-ranked leader in the same row.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-cluster-pairs.js"
+    },
+    "web": "web/visuals/c09-cluster-pairs.js",
+    "static": {
+      "pdf": "figures/c09-cluster-pairs.pdf",
+      "png": "figures/c09-cluster-pairs.png",
+      "svg": null
+    }
+  },
+  "c09-column-budget": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "Both candidates store 224 columns of sums. At width 224 the second group of B scales pushes the request past 256 columns. Two stages of width 112 fit exactly.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-column-budget.js"
+    },
+    "web": "web/visuals/c09-column-budget.js",
+    "static": {
+      "pdf": "figures/c09-column-budget.pdf",
+      "png": "figures/c09-column-budget.png",
+      "svg": null
+    }
+  },
+  "c09-four-products": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "Only four products contribute to the cell in row 70, column 5. The first tile contributes 17 and the second adds 53, giving 70 at K = 128.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-four-products.js"
+    },
+    "web": "web/visuals/c09-four-products.js",
+    "static": {
+      "pdf": "figures/c09-four-products.pdf",
+      "png": "figures/c09-four-products.png",
+      "svg": null
+    }
+  },
+  "c09-pair-tiles": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "CTA 0 loads column 5 of B for both output tiles. Row 70 of A contributes to CTA 0’s result, and row 198 contributes to CTA 1’s result at local row 70.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-pair-tiles.js"
+    },
+    "web": "web/visuals/c09-pair-tiles.js",
+    "static": {
+      "pdf": "figures/c09-pair-tiles.pdf",
+      "png": "figures/c09-pair-tiles.png",
+      "svg": null
+    }
+  },
+  "c09-scale-copy": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "The same 512 bytes of A scales go to all four TMEM quadrants. Each copy spans 32 rows and four columns. The next 64 positions along K use the next four columns.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-scale-copy.js"
+    },
+    "web": "web/visuals/c09-scale-copy.js",
+    "static": {
+      "pdf": "figures/c09-scale-copy.pdf",
+      "png": "figures/c09-scale-copy.png",
+      "svg": null
+    }
+  },
+  "c09-slot-phase": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "Tile 4 reuses slot 0 after tile 0 releases it. The phase changes from 0 to 1 on the second trip through the four slots. All eight tiles contribute to the same sum.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-slot-phase.js"
+    },
+    "web": "web/visuals/c09-slot-phase.js",
+    "static": {
+      "pdf": "figures/c09-slot-phase.pdf",
+      "png": "figures/c09-slot-phase.png",
+      "svg": null
+    }
+  },
+  "c09-warp-rows": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "Warps 2 and 6 can both read TMEM row 70. With the epilogue assigned to warps 2–5, warp 2 reads it in lane 6.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-warp-rows.js"
+    },
+    "web": "web/visuals/c09-warp-rows.js",
+    "static": {
+      "pdf": "figures/c09-warp-rows.pdf",
+      "png": "figures/c09-warp-rows.png",
+      "svg": null
+    }
+  },
+  "c09-zero-cutoff": {
+    "chapter": "ch09",
+    "kind": "visual",
+    "caption": "MXFP4 rounds 35 of the 64 inputs to zero. With separate NVFP4 scales, all of groups 0 and 2 survive. Only the nine losses in the outlier’s group remain.",
+    "source": {
+      "file": "chapters/ch09.md",
+      "generator": "web/visuals/c09-zero-cutoff.js"
+    },
+    "web": "web/visuals/c09-zero-cutoff.js",
+    "static": {
+      "pdf": "figures/c09-zero-cutoff.pdf",
+      "png": "figures/c09-zero-cutoff.png",
+      "svg": null
+    }
+  },
+  "c10-bucket-waste": {
+    "chapter": "ch10",
+    "kind": "visual",
+    "caption": "With lengths from 1 to 2,048, a step of 512 adds 24.9% padding. Six nearly equal ranges bring the overhead down to 16.6%. Short requests favor much narrower buckets at the lower end.",
+    "source": {
+      "file": "chapters/ch10.md",
+      "generator": "web/visuals/c10-bucket-waste.js"
+    },
+    "web": "web/visuals/c10-bucket-waste.js",
+    "static": {
+      "pdf": "figures/c10-bucket-waste.pdf",
+      "png": "figures/c10-bucket-waste.png",
+      "svg": null
+    }
+  },
+  "c10-fx-row": {
+    "chapter": "ch10",
+    "kind": "visual",
+    "caption": "The upper path computes one scale for the whole row. The multiply needs both that scale and the original elements of h. A graph break before weighting forces n into memory.",
+    "source": {
+      "file": "chapters/ch10.md",
+      "generator": "web/visuals/c10-fx-row.js"
+    },
+    "web": "web/visuals/c10-fx-row.js",
+    "static": {
+      "pdf": "figures/c10-fx-row.pdf",
+      "png": "figures/c10-fx-row.png",
+      "svg": null
+    }
+  },
+  "c10-residual-cache": {
+    "chapter": "ch10",
+    "kind": "visual",
+    "caption": "Thread 0 stores the rounded sum for the caller and keeps a copy in registers. Its square contributes to the row reduction before the second loop reuses the copy.",
+    "source": {
+      "file": "chapters/ch10.md",
+      "generator": "web/visuals/c10-residual-cache.js"
+    },
+    "web": "web/visuals/c10-residual-cache.js",
+    "static": {
+      "pdf": "figures/c10-residual-cache.pdf",
+      "png": "figures/c10-residual-cache.png",
+      "svg": null
+    }
+  },
+  "c10-row-rms": {
+    "chapter": "ch10",
+    "kind": "visual",
+    "caption": "All five columns share a divisor. Changing the last sum from 0 to 5 raises the mean square from 5 to 10 and reduces the first output from 1.342 to 0.949.",
+    "source": {
+      "file": "chapters/ch10.md",
+      "generator": "web/visuals/c10-row-rms.js"
+    },
+    "web": "web/visuals/c10-row-rms.js",
+    "static": {
+      "pdf": "figures/c10-row-rms.pdf",
+      "png": "figures/c10-row-rms.png",
+      "svg": null
+    }
+  },
+  "c11-causal-tail": {
+    "chapter": "ch11",
+    "kind": "visual",
+    "caption": "With 128 query CTAs and no second wave, skipping future tiles cuts total visits from 16,384 to 8,256. The last CTA still processes all 128 key tiles.",
+    "source": {
+      "file": "chapters/ch11.md",
+      "generator": "web/visuals/c11-causal-tail.js"
+    },
+    "web": "web/visuals/c11-causal-tail.js",
+    "static": {
+      "pdf": "figures/c11-causal-tail.pdf",
+      "png": "figures/c11-causal-tail.png",
+      "svg": null
+    }
+  },
+  "c11-cycle-bound": {
+    "chapter": "ch11",
+    "kind": "visual",
+    "caption": "For a 128 × 128 score tile at head width 64, moving a quarter of the exponentials off EX2 leaves 768 cycles at 16 results per cycle. At 32 results per cycle, EX2 takes 512 cycles against 561 for the multiplies at 7,482 FLOP per cycle.",
+    "source": {
+      "file": "chapters/ch11.md",
+      "generator": "web/visuals/c11-cycle-bound.js"
+    },
+    "web": "web/visuals/c11-cycle-bound.js",
+    "static": {
+      "pdf": "figures/c11-cycle-bound.pdf",
+      "png": "figures/c11-cycle-bound.png",
+      "svg": null
+    }
+  },
+  "c11-output-entry": {
+    "chapter": "ch11",
+    "kind": "visual",
+    "caption": "Query 997 and key j determine one score. Softmax uses the whole row to assign a weight to key j. Each output column pairs the same weights with a different column of V.",
+    "source": {
+      "file": "chapters/ch11.md",
+      "generator": "web/visuals/c11-output-entry.js"
+    },
+    "web": "web/visuals/c11-output-entry.js",
+    "static": {
+      "pdf": "figures/c11-output-entry.pdf",
+      "png": "figures/c11-output-entry.png",
+      "svg": null
+    }
+  },
+  "c11-sparse-reverse": {
+    "chapter": "ch11",
+    "kind": "visual",
+    "caption": "Rows give the keys selected by each query block. Reading down column K1 gives Q0 and Q2. Their IDs occupy positions 1 and 2 in the reverse list. The empty K2 column repeats offset 3.",
+    "source": {
+      "file": "chapters/ch11.md",
+      "generator": "web/visuals/c11-sparse-reverse.js"
+    },
+    "web": "web/visuals/c11-sparse-reverse.js",
+    "static": {
+      "pdf": "figures/c11-sparse-reverse.pdf",
+      "png": "figures/c11-sparse-reverse.png",
+      "svg": null
+    }
+  },
+  "c11-tile-workers": {
+    "chapter": "ch11",
+    "kind": "visual",
+    "caption": "In the final CuTe tile, thread 5 loads key and value 997. Thread 37 uses both to update query 997. Thread 45 has no valid query but must still reach both barriers.",
+    "source": {
+      "file": "chapters/ch11.md",
+      "generator": "web/visuals/c11-tile-workers.js"
+    },
+    "web": "web/visuals/c11-tile-workers.js",
+    "static": {
+      "pdf": "figures/c11-tile-workers.pdf",
+      "png": "figures/c11-tile-workers.png",
+      "svg": null
+    }
+  },
+  "c11-warp-split": {
+    "chapter": "ch11",
+    "kind": "visual",
+    "caption": "Splitting a tile by keys leaves both warps with a partial answer for query 997. Splitting by queries gives one warp all the keys for that row.",
+    "source": {
+      "file": "chapters/ch11.md",
+      "generator": "web/visuals/c11-warp-split.js"
+    },
+    "web": "web/visuals/c11-warp-split.js",
+    "static": {
+      "pdf": "figures/c11-warp-split.pdf",
+      "png": "figures/c11-warp-split.png",
+      "svg": null
+    }
+  },
+  "c12-k1-sectors": {
+    "chapter": "ch12",
+    "kind": "visual",
+    "caption": "Each sector contains two lanes’ four-word runs. One scalar instruction reads two words per sector. A vector instruction reads all eight.",
+    "source": {
+      "file": "chapters/ch12.md",
+      "generator": "web/visuals/c12-k1-sectors.js"
+    },
+    "web": "web/visuals/c12-k1-sectors.js",
+    "static": {
+      "pdf": "figures/c12-k1-sectors.pdf",
+      "png": "figures/c12-k1-sectors.png",
+      "svg": null
+    }
+  },
+  "c12-layout-offsets": {
+    "chapter": "ch12",
+    "kind": "visual",
+    "caption": "Logical index 5 selects row 1, column 2 in both layouts. That cell moves from offset 5 to offset 6 when the column stride changes from two to one.",
+    "source": {
+      "file": "chapters/ch12.md",
+      "generator": "web/visuals/c12-layout-offsets.js"
+    },
+    "web": "web/visuals/c12-layout-offsets.js",
+    "static": {
+      "pdf": "figures/c12-layout-offsets.pdf",
+      "png": "figures/c12-layout-offsets.png",
+      "svg": null
+    }
+  },
+  "c12-query-rounds": {
+    "chapter": "ch12",
+    "kind": "visual",
+    "caption": "Each segment represents four SMs, with one resident CTA per SM. At 4,096 tokens, all 148 CTAs process three query tiles apiece. Only 68 have a fourth tile.",
+    "source": {
+      "file": "chapters/ch12.md",
+      "generator": "web/visuals/c12-query-rounds.js"
+    },
+    "web": "web/visuals/c12-query-rounds.js",
+    "static": {
+      "pdf": "figures/c12-query-rounds.pdf",
+      "png": "figures/c12-query-rounds.png",
+      "svg": null
+    }
+  },
+  "c12-slot-phase": {
+    "chapter": "ch12",
+    "kind": "visual",
+    "caption": "Tile 6 reuses slot 0 in K2a. The consumer phase changes from 0 to 1, so the previous completion for tile 0 cannot satisfy this wait.",
+    "source": {
+      "file": "chapters/ch12.md",
+      "generator": "web/visuals/c12-slot-phase.js"
+    },
+    "web": "web/visuals/c12-slot-phase.js",
+    "static": {
+      "pdf": "figures/c12-slot-phase.pdf",
+      "png": "figures/c12-slot-phase.png",
+      "svg": null
+    }
+  },
+  "c12-tv-order": {
+    "chapter": "ch12",
+    "kind": "visual",
+    "caption": "Thread 1 owns the second row. Its four values have indices 1, 5, 9 and 13 because each column contains four cells.",
+    "source": {
+      "file": "chapters/ch12.md",
+      "generator": "web/visuals/c12-tv-order.js"
+    },
+    "web": "web/visuals/c12-tv-order.js",
+    "static": {
+      "pdf": "figures/c12-tv-order.pdf",
+      "png": "figures/c12-tv-order.png",
+      "svg": null
+    }
+  },
+  "c12-view-stride": {
+    "chapter": "ch12",
+    "kind": "visual",
+    "caption": "The first row of x.T uses offsets 0 and 8. The adjacent element at offset 1 belongs to the next row of the transpose.",
+    "source": {
+      "file": "chapters/ch12.md",
+      "generator": "web/visuals/c12-view-stride.js"
+    },
+    "web": "web/visuals/c12-view-stride.js",
+    "static": {
+      "pdf": "figures/c12-view-stride.pdf",
+      "png": "figures/c12-view-stride.png",
+      "svg": null
+    }
+  },
+  "c13-causal-tiles": {
+    "chapter": "ch13",
+    "kind": "visual",
+    "caption": "Query 257 uses two full key tiles and keys 256 and 257 in tile 2. Other queries in the same block use different prefixes of that tile.",
+    "source": {
+      "file": "chapters/ch13.md",
+      "generator": "web/visuals/c13-causal-tiles.js"
+    },
+    "web": "web/visuals/c13-causal-tiles.js",
+    "static": {
+      "pdf": "figures/c13-causal-tiles.pdf",
+      "png": "figures/c13-causal-tiles.png",
+      "svg": null
+    }
+  },
+  "c13-column-owners": {
+    "chapter": "ch13",
+    "kind": "visual",
+    "caption": "With 256 threads stepping through a row, thread 32 reads column 32 on pass 0 and thread 1 reads column 257 on pass 1. Their values belong to different warps.",
+    "source": {
+      "file": "chapters/ch13.md",
+      "generator": "web/visuals/c13-column-owners.js"
+    },
+    "web": "web/visuals/c13-column-owners.js",
+    "static": {
+      "pdf": "figures/c13-column-owners.pdf",
+      "png": "figures/c13-column-owners.png",
+      "svg": null
+    }
+  },
+  "c13-gemm-waves": {
+    "chapter": "ch13",
+    "kind": "visual",
+    "caption": "With equal block times, 512 blocks on 148 SMs require four waves. The last wave uses 68 SMs and leaves 80 idle, or 13.5 percent of the slots across all four waves.",
+    "source": {
+      "file": "chapters/ch13.md",
+      "generator": "web/visuals/c13-gemm-waves.js"
+    },
+    "web": "web/visuals/c13-gemm-waves.js",
+    "static": {
+      "pdf": "figures/c13-gemm-waves.pdf",
+      "png": "figures/c13-gemm-waves.png",
+      "svg": null
+    }
+  },
+  "c13-hint-gap": {
+    "chapter": "ch13",
+    "kind": "visual",
+    "caption": "In the B300 occupancy experiment, the gap between cuTile and the paired Triton call falls from 46.923 to 5.307 microseconds. Each pair uses the same 4,096-column row width.",
+    "source": {
+      "file": "chapters/ch13.md",
+      "generator": "web/visuals/c13-hint-gap.js"
+    },
+    "web": "web/visuals/c13-hint-gap.js",
+    "static": {
+      "pdf": "figures/c13-hint-gap.pdf",
+      "png": "figures/c13-hint-gap.png",
+      "svg": null
+    }
+  },
+  "c13-matmul-step": {
+    "chapter": "ch13",
+    "kind": "visual",
+    "caption": "Each strip spans 64 tiles. White lines divide the B strip into groups of eight. At step 1 the orange pair contributes products 64 through 127 to each entry of the output tile.",
+    "source": {
+      "file": "chapters/ch13.md",
+      "generator": "web/visuals/c13-matmul-step.js"
+    },
+    "web": "web/visuals/c13-matmul-step.js",
+    "static": {
+      "pdf": "figures/c13-matmul-step.pdf",
+      "png": "figures/c13-matmul-step.png",
+      "svg": null
+    }
+  },
+  "c13-warp-slots": {
+    "chapter": "ch13",
+    "kind": "visual",
+    "caption": "Lane 0 of each warp writes a shared slot. After the block barrier every thread can add all eight values, including the 9 from warp 0 and the 16 from warp 1.",
+    "source": {
+      "file": "chapters/ch13.md",
+      "generator": "web/visuals/c13-warp-slots.js"
+    },
+    "web": "web/visuals/c13-warp-slots.js",
+    "static": {
+      "pdf": "figures/c13-warp-slots.pdf",
+      "png": "figures/c13-warp-slots.png",
+      "svg": null
+    }
+  },
+  "c14-bucket-sweep": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "With 10 µs of startup per ring step, filling and sending a 1.96 MB bucket take the same time. Of the six sizes tested, 5 MB leaves the shortest tail at 0.53 ms. Both axes use logarithmic scales.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-bucket-sweep.js"
+    },
+    "web": "web/visuals/c14-bucket-sweep.js",
+    "static": {
+      "pdf": "figures/c14-bucket-sweep.pdf",
+      "png": "figures/c14-bucket-sweep.png",
+      "svg": null
+    }
+  },
+  "c14-dispatch": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "Rank 2 receives one slice from each sender. Its own slice stays local. The other three move intact across the network.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-dispatch.js"
+    },
+    "web": "web/visuals/c14-dispatch.js",
+    "static": {
+      "pdf": "figures/c14-dispatch.pdf",
+      "png": "figures/c14-dispatch.png",
+      "svg": null
+    }
+  },
+  "c14-feature": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "Column 2 of A and row 2 of B belong to GPU 0. Their shared feature has activation 1 and adds 2 to the first output and 1 to the second.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-feature.js"
+    },
+    "web": "web/visuals/c14-feature.js",
+    "static": {
+      "pdf": "figures/c14-feature.pdf",
+      "png": "figures/c14-feature.png",
+      "svg": null
+    }
+  },
+  "c14-hybrid": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "Within each half of the sequence, an all-to-all assigns one KV head to each GPU. GPUs 0 and 8 exchange the two halves of head 0 in a ring.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-hybrid.js"
+    },
+    "web": "web/visuals/c14-hybrid.js",
+    "static": {
+      "pdf": "figures/c14-hybrid.pdf",
+      "png": "figures/c14-hybrid.png",
+      "svg": null
+    }
+  },
+  "c14-offset": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "Token 37 occupies offset 5 of logical block 2. Its table entry selects physical block 91, where the offset is still 5.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-offset.js"
+    },
+    "web": "web/visuals/c14-offset.js",
+    "static": {
+      "pdf": "figures/c14-offset.pdf",
+      "png": "figures/c14-offset.png",
+      "svg": null
+    }
+  },
+  "c14-prefill": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "Splitting an 80 ms prefill into four chunks reduces the longest gap between output tokens from 90 to 30 ms. Both schedules take 120 ms.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-prefill.js"
+    },
+    "web": "web/visuals/c14-prefill.js",
+    "static": {
+      "pdf": "figures/c14-prefill.pdf",
+      "png": "figures/c14-prefill.png",
+      "svg": null
+    }
+  },
+  "c14-step-skew": {
+    "chapter": "ch14",
+    "kind": "visual",
+    "caption": "Rank 3 skips step 2. Call 9 pairs different batches even though all ranks send the same number of bytes. Call 17 has no partner on rank 3.",
+    "source": {
+      "file": "chapters/ch14.md",
+      "generator": "web/visuals/c14-step-skew.js"
+    },
+    "web": "web/visuals/c14-step-skew.js",
+    "static": {
+      "pdf": "figures/c14-step-skew.pdf",
+      "png": "figures/c14-step-skew.png",
+      "svg": null
+    }
+  },
+  "c15-assignment": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "Assignment 7 is the second route for token 3. With four rows per tile it lands in slot 10 of the padded array, in the tile for expert 4.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-assignment.js"
+    },
+    "web": "web/visuals/c15-assignment.js",
+    "static": {
+      "pdf": "figures/c15-assignment.pdf",
+      "png": "figures/c15-assignment.png",
+      "svg": null
+    }
+  },
+  "c15-expert-rows": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "The router sends token 3 to experts 1 and 4. Grouping the inputs by expert puts its two copies in rows 2 and 7 before padding.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-expert-rows.js"
+    },
+    "web": "web/visuals/c15-expert-rows.js",
+    "static": {
+      "pdf": "figures/c15-expert-rows.pdf",
+      "png": "figures/c15-expert-rows.png",
+      "svg": null
+    }
+  },
+  "c15-join": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "The fork event releases the shared MLP as soon as x is ready. Waiting for the join just before the add lets routing and the expert multiplies overlap the shared MLP.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-join.js"
+    },
+    "web": "web/visuals/c15-join.js",
+    "static": {
+      "pdf": "figures/c15-join.pdf",
+      "png": "figures/c15-join.png",
+      "svg": null
+    }
+  },
+  "c15-scale-strip": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "A lane holds four groups of four bytes. Row 33 uses the second group in lane 1, so its scale in column 2 has offset 16 + 4 + 2 = 22.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-scale-strip.js"
+    },
+    "web": "web/visuals/c15-scale-strip.js",
+    "static": {
+      "pdf": "figures/c15-scale-strip.pdf",
+      "png": "figures/c15-scale-strip.png",
+      "svg": null
+    }
+  },
+  "c15-scale-words": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "Two K = 96 instructions use twelve scale bytes. The first two bytes of word 1 go to the first instruction and the last two to the second.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-scale-words.js"
+    },
+    "web": "web/visuals/c15-scale-words.js",
+    "static": {
+      "pdf": "figures/c15-scale-words.pdf",
+      "png": "figures/c15-scale-words.png",
+      "svg": null
+    }
+  },
+  "c15-stream-time": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "In graph replay a second stream saves 14.2 µs at one token, costs 29.6 µs at 512 and saves 17.7 µs at 2,048. Each bar shows the one-stream time minus the two-stream time on B300.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-stream-time.js"
+    },
+    "web": "web/visuals/c15-stream-time.js",
+    "static": {
+      "pdf": "figures/c15-stream-time.pdf",
+      "png": "figures/c15-stream-time.png",
+      "svg": null
+    }
+  },
+  "c15-swap-tile": {
+    "chapter": "ch15",
+    "kind": "visual",
+    "caption": "With two tokens, the regular tile uses two of 128 rows. Swap-AB uses two of 16 columns for the same 128 output channels.",
+    "source": {
+      "file": "chapters/ch15.md",
+      "generator": "web/visuals/c15-swap-tile.js"
+    },
+    "web": "web/visuals/c15-swap-tile.js",
+    "static": {
+      "pdf": "figures/c15-swap-tile.pdf",
+      "png": "figures/c15-swap-tile.png",
+      "svg": null
+    }
+  },
+  "c16-clc-rank": {
+    "chapter": "ch16",
+    "kind": "visual",
+    "caption": "In this SM103 build the low bit of R6 is set. Rank 2 adds one to the y coordinate in the low half of R5, giving tile (28, 11, 3).",
+    "source": {
+      "file": "chapters/ch16.md",
+      "generator": "web/visuals/c16-clc-rank.js"
+    },
+    "web": "web/visuals/c16-clc-rank.js",
+    "static": {
+      "pdf": "figures/c16-clc-rank.pdf",
+      "png": "figures/c16-clc-rank.png",
+      "svg": null
+    }
+  },
+  "c16-down-chunks": {
+    "chapter": "ch16",
+    "kind": "visual",
+    "caption": "Once all 37 producers of chunk 0 publish, a CTA can multiply the first 3,584 columns of its output row by that chunk. It writes the result after all four contributions.",
+    "source": {
+      "file": "chapters/ch16.md",
+      "generator": "web/visuals/c16-down-chunks.js"
+    },
+    "web": "web/visuals/c16-down-chunks.js",
+    "static": {
+      "pdf": "figures/c16-down-chunks.pdf",
+      "png": "figures/c16-down-chunks.png",
+      "svg": null
+    }
+  },
+  "c16-grid-wait": {
+    "chapter": "ch16",
+    "kind": "visual",
+    "caption": "With one resident slot on each of 148 SMs, the 148th arrival takes the last free slot. The 149th CTA cannot start while the others wait for it.",
+    "source": {
+      "file": "chapters/ch16.md",
+      "generator": "web/visuals/c16-grid-wait.js"
+    },
+    "web": "web/visuals/c16-grid-wait.js",
+    "static": {
+      "pdf": "figures/c16-grid-wait.pdf",
+      "png": "figures/c16-grid-wait.png",
+      "svg": null
+    }
+  },
+  "c16-page-lifetime": {
+    "chapter": "ch16",
+    "kind": "visual",
+    "caption": "The KV store releases pages 0 and 1 after reading them. The loader can prefetch the MLP there while the store finishes writing its destination.",
+    "source": {
+      "file": "chapters/ch16.md",
+      "generator": "web/visuals/c16-page-lifetime.js"
+    },
+    "web": "web/visuals/c16-page-lifetime.js",
+    "static": {
+      "pdf": "figures/c16-page-lifetime.pdf",
+      "png": "figures/c16-page-lifetime.png",
+      "svg": null
+    }
+  },
+  "c16-worker-split": {
+    "chapter": "ch16",
+    "kind": "visual",
+    "caption": "Worker 11 gets eleven consecutive steps. Seven finish tile 148 and four start tile 149, so the worker has two partial sums.",
+    "source": {
+      "file": "chapters/ch16.md",
+      "generator": "web/visuals/c16-worker-split.js"
+    },
+    "web": "web/visuals/c16-worker-split.js",
+    "static": {
+      "pdf": "figures/c16-worker-split.pdf",
+      "png": "figures/c16-worker-split.png",
+      "svg": null
+    }
+  },
+  "c17-layout-inverse": {
+    "chapter": "ch17",
+    "kind": "visual",
+    "caption": "Thread 40 holds element 40 on its first pass. The vectorized store needs the same cell in thread 5 of warp 0. The destination layout maps that slot back to element 40.",
+    "source": {
+      "file": "chapters/ch17.md",
+      "generator": "web/visuals/c17-layout-inverse.js"
+    },
+    "web": "web/visuals/c17-layout-inverse.js",
+    "static": {
+      "pdf": "figures/c17-layout-inverse.pdf",
+      "png": "figures/c17-layout-inverse.png",
+      "svg": null
+    }
+  },
+  "c17-thread-stride": {
+    "chapter": "ch17",
+    "kind": "visual",
+    "caption": "The same BF16 array admits two assignments. Thread 1 owns element 9 in the left layout. In the right layout thread 9 owns it and reads element 137 on the next pass.",
+    "source": {
+      "file": "chapters/ch17.md",
+      "generator": "web/visuals/c17-thread-stride.js"
+    },
+    "web": "web/visuals/c17-thread-stride.js",
+    "static": {
+      "pdf": "figures/c17-thread-stride.pdf",
+      "png": "figures/c17-thread-stride.png",
+      "svg": null
+    }
+  },
+  "c17-tmem-fields": {
+    "chapter": "ch17",
+    "kind": "visual",
+    "caption": "A step from lane 36 to 37 changes the high half of the TMEM address from 0024 to 0025 in hexadecimal. The low half still holds column 96, or 0060.",
+    "source": {
+      "file": "chapters/ch17.md",
+      "generator": "web/visuals/c17-tmem-fields.js"
+    },
+    "web": "web/visuals/c17-tmem-fields.js",
+    "static": {
+      "pdf": "figures/c17-tmem-fields.pdf",
+      "png": "figures/c17-tmem-fields.png",
+      "svg": null
+    }
+  },
+  "c17-tmem-reuse": {
+    "chapter": "ch17",
+    "kind": "visual",
+    "caption": "At step 4 both scores and probabilities are live, so the probabilities occupy columns 384 through 511. Starting them one step later frees 128 columns of live storage.",
+    "source": {
+      "file": "chapters/ch17.md",
+      "generator": "web/visuals/c17-tmem-reuse.js"
+    },
+    "web": "web/visuals/c17-tmem-reuse.js",
+    "static": {
+      "pdf": "figures/c17-tmem-reuse.pdf",
+      "png": "figures/c17-tmem-reuse.png",
+      "svg": null
+    }
   }
 }

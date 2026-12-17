@@ -29,6 +29,8 @@
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0.55em plus 0.15em}
 \linespread{1.06}
+% Keep normal paragraph spacing when an illustration starts on the next page.
+\raggedbottom
 \widowpenalty=10000 \clubpenalty=10000
 
 \emergencystretch=3em
@@ -244,18 +246,27 @@
     \caption{#2}\label{#1}%
   \end{figure}}
 
+% Inside a framed exercise, allow a break at either edge of a diagram or
+% table. The two lengths cancel unless a page break falls between them.
+\newcommand{\bibblockbreak}{%
+  \par\ifinner
+    \nobreak\vskip 0pt plus 0.13\textheight
+    \penalty100\vskip 0pt plus -0.13\textheight
+  \fi}
+
 % \dualfigureunnumbered{chNN-figKK}{caption}: same as \dualfigure, but the caption has no number and the
 % figure counter is not advanced (the source gives this figure no "Figure N." label).
 \newcommand{\dualfigureunnumbered}[2]{%
-  \begin{figure}[tbp]\centering
+  % Worked examples stay in reading order, including inside a callout or solution.
+  \bibblockbreak\addvspace{0.7em}\noindent\begin{minipage}{\linewidth}\centering
     \IfFileExists{figures/#1.pdf}{%
-      \adjustbox{max width=\linewidth,max height=0.55\textheight}{\includegraphics{figures/#1.pdf}}}{%
+      \adjustbox{max width=\linewidth,max height=0.43\textheight}{\includegraphics{figures/#1.pdf}}}{%
     \IfFileExists{figures/#1.png}{%
-      \adjustbox{max width=\linewidth,max height=0.55\textheight}{\includegraphics{figures/#1.png}}}{%
+      \adjustbox{max width=\linewidth,max height=0.43\textheight}{\includegraphics{figures/#1.png}}}{%
       \fbox{\parbox{0.8\linewidth}{\centering\small\textsf{Figure #1 is pending.}}}%
       \typeout{PENDING-FIGURE #1}}}%
     \par\medskip{\centering\small #2\par}% no \caption: it would advance the figure counter
-  \end{figure}}
+  \end{minipage}\bibblockbreak\addvspace{0.7em}}
 
 % \duallab{chNN-figKK}{caption}: same, for an interactive lab; PDF/EPUB show a static view of its default state.
 \newcommand{\duallab}[2]{\dualfigure{#1}{#2 (static view of the default state; the interactive version is in the HTML edition)}}
@@ -372,7 +383,7 @@
   \expandafter\bibspec\expandafter1\expandafter{\bibspecorig}}
 \def\bibscaledbox#1{\begin{center}\begin{adjustbox}{max width=\linewidth}\usebox{#1}\end{adjustbox}\end{center}}
 \NewEnviron{tablewrap}{%
-  \par\begingroup\footnotesize\setlength{\tabcolsep}{4pt}%
+  \bibblockbreak\begingroup\footnotesize\setlength{\tabcolsep}{4pt}%
   \sbox{\bibtablebox}{\BODY}%
   \bibtableh=\dimexpr\ht\bibtablebox+\dp\bibtablebox\relax
   \ifdim\wd\bibtablebox>\linewidth \bibtableh=\dimexpr\numexpr\bibtableh*\linewidth/\wd\bibtablebox\relax sp\relax\fi
@@ -406,7 +417,7 @@
   \else
     \bibscaledbox\bibtablebox
   \fi\fi
-  \endgroup\par}
+  \endgroup\bibblockbreak}
 
 % ---------------------------------------------------------------- practice problems and solutions
 \newcounter{practice}[chapter]
