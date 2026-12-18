@@ -1,4 +1,4 @@
-"""ex02: CuTe layout algebra (pure Python solution module; it does not import from labs/).
+"""ex02: CuTe layout algebra in pure Python.
 
 Problem file: ../problems/ex02_cute_layout.md
 The meaning follows the CUTLASS file cutlass/include/cute/layout.hpp: coalesce, composition_impl, complement,

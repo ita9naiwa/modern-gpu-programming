@@ -4,7 +4,7 @@ Make one column for each buffer slot. As you move from iteration 3 to 4, record 
 
 > [Chapter 8 · Tracing missing bytes in an mbarrier wait](https://ita9naiwa.github.io/gpu-bible/chapters/ch08.html#ch07:p03)
 
-[Chapter 8](../../chapters/ch08.md) · [Core solutions](../solutions/ex08_mbarrier_pipeline.py) · [Practice solutions](../solutions/practice_ch08.py)
+[Chapter 8](../../chapters/ch08.md) · [Lab](../../labs/ch08/) · [Core solutions](../solutions/ex08_mbarrier_pipeline.py) · [Practice solutions](../solutions/practice_ch08.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part2.py -k ex08`.
 
@@ -88,13 +88,9 @@ Loading one tile takes `t_load = 8` abstract time units per tile. One matrix mul
 > The eight problems below cover the five pipeline drills and three longer problems in Chapter 8. Use the links beside the problems to compare your reasoning with the worked solutions.
 > The calculation functions are in `exercises/solutions/practice_ch08.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch08.py` from the book root (the consistency test checks the key numbers of all 8 practices).
 
-```bash
-python3 -m pytest -q exercises/test_practice_ch08.py
-```
-
 The hardware values are for the B300. The problems use 148 SMs/GPU, 65,536 32-bit registers/SM, and 227 KiB/CTA (232,448 B/CTA) of SMEM, which is the opt-in maximum.
 
-All capacities use 1 KiB = 1,024 B. The logs and reports are teaching examples, and the time values use abstract time units.
+All capacities use 1 KiB = 1,024 B. Use abstract time units unless the problem gives a rate in GB/s.
 
 ### Practice 1 (★★): A `cp.async.wait_group` value raised for more overlap: checking the numbers of a 4-stage cp.async loop
 
@@ -214,20 +210,13 @@ Answer these five parts.
 
 (e) Write the code.
 
-### Practice 6 (★★★★): Read a spill report: find a setmaxnreg value that fits the register file
+### Practice 6 (★★★★): Find a setmaxnreg value that fits the register file
 
 [Worked solution in Chapter 8](https://ita9naiwa.github.io/gpu-bible/chapters/ch08.html#ch07:p06)
 
 You launch a cooperative warp-specialized kernel with 384 threads/CTA. It has one producer warpgroup and two consumer warpgroups, where one warpgroup is 4 warps (128 threads). In a cooperative kernel, both consumer warpgroups work on one tile together.
 
-The tile is 128 × 256 with an FP32 accumulator, which is the register storage for the partial results of the matrix multiply. The build log shows spill stores. A spill store moves register values to local memory, because the registers ran out. (Example log.)
-
-```
-ptxas info : Used 168 registers  (no setmaxnreg, 384 threads/CTA)
-ptxas info : 3912 bytes spill stores, 3720 bytes spill loads
-```
-
-Answer these five parts. setmaxnreg changes how many registers each warpgroup can use while the kernel runs.
+Two consumer warpgroups share a 128 × 256 FP32 accumulator. The SM has 65,536 registers. Use `setmaxnreg` to redistribute registers between warpgroups in multiples of eight registers per thread. A register budget that cannot hold the live values can cause spills to local memory.
 
 (a) With an even split, how many registers does each thread get? How many registers does the accumulator need per thread, when the two consumer warpgroups share the tile?
 
@@ -243,7 +232,7 @@ Answer these five parts. setmaxnreg changes how many registers each warpgroup ca
 
 [Worked solution in Chapter 8](https://ita9naiwa.github.io/gpu-bible/chapters/ch08.html#ch07:p07)
 
-You review a persistent kernel for NVIDIA B300. A persistent kernel starts about one CTA per SM, and each CTA loops over many output tiles. The device has 148 SMs/GPU (measured in Chapter 1), and the output tile is 128 × 256. This is a hypothetical design document.
+You review a persistent kernel for NVIDIA B300. A persistent kernel starts about one CTA per SM, and each CTA loops over many output tiles. Assume 148 SMs and a 128 × 256 output tile.
 
 The design document says the following.
 
@@ -262,18 +251,14 @@ Answer these four parts.
 
 (d) What do you do about a shape with low efficiency?
 
-### Practice 8 (★★★): Copy speed on B300: bytes, time, and bytes per SM
+### Practice 8 (★★★): Estimate copy time and bandwidth per SM
 
 [Worked solution in Chapter 8](https://ita9naiwa.github.io/gpu-bible/chapters/ch08.html#ch07:p08)
 
-The CuTe Python STAGES sweep of section 13 (`labs/ch08_tma_pipeline_cute_b300.py`) copies an 8192 × 8192 BF16 matrix. Each copy reads 128.0 MiB and writes 128.0 MiB, and the grid has 148 CTAs/GPU (one CTA/SM).
-
-The measured rate counts the read bytes and the write bytes together. The 8-stage CuTe Python run reached 5020.1 GB/s per GPU.
-
-Answer these three parts.
+Model the copy in [the CuTe lab](../../labs/ch08/cute.py). Each of 148 SMs handles one CTA. Together they copy an 8192 × 8192 BF16 matrix. Assume an aggregate rate of 5,000 GB/s, counting reads and writes together.
 
 (a) How many bytes does one copy move? Use 1 MiB = 1,048,576 B.
 
-(b) How long does one copy take at 5020.1 GB/s per GPU? Compare the answer with the median time in the log.
+(b) How long does one copy take at 5,000 GB/s? Repeat at 2,000 GB/s and check both times with `copy_time_us`.
 
 (c) How many GB/s does each SM move on average?

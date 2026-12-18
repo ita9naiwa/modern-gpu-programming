@@ -2,8 +2,7 @@
 """Analytical verification core for the Chapter 13 practice problems (plain Python).
 
 Matches the inline drills and end-of-chapter practice problems in Chapter 13 (`chapters/ch13.md`) and `exercises/problems/ex13_python_native_cuda.md`.
-The timings, rates, and ncu values come from the B300 measurements in `labs/ch13_evidence/` and `labs/ch13_cute_twins_b300.log`.
-This module recalculates each answer from those numbers. The numbering follows the chapter.
+Durations and traffic are hypothetical inputs to the cost models.
 """
 from __future__ import annotations
 
@@ -49,7 +48,7 @@ def p1_row_kib(d: int = 4096) -> float:
     return p1_row_bytes(d) / KIB
 
 
-# ---------------------------------------------------------------- Practice 2: two ncu reports
+# ---------------------------------------------------------------- Practice 2: bandwidth and occupancy
 def p2_rate_gbs(read_mb: float, write_mb: float, duration_us: float) -> float:
     """DRAM rate in GB/s. One MB per us is 1000 GB/s, so the rate is (read + write) x 1000 / duration."""
     return (read_mb + write_mb) * 1000.0 / duration_us
@@ -90,7 +89,7 @@ def p4_blocks_and_occupancy(regs_per_thread: int, threads_per_cta: int = 128) ->
 # ---------------------------------------------------------------- Practice 5: byte model
 def p5_bytes_per_call(m: int = 4096, d: int = 4096) -> int:
     """Bytes of one call: 8 B per matrix element (x, r, h, y at 2 B each), plus w (2 B per column)
-    and rstd (4 B per row)."""
+    and rstd (4 B per row saved by the training variant)."""
     return 8 * m * d + 2 * d + 4 * m
 
 
@@ -131,9 +130,9 @@ def p7_padding_share_percent(d: int = 5000) -> float:
     return 100.0 * b5_padding(d) / b5_next_pow2(d)
 
 
-def p7_time_ratio(cutile_us: float = 96.926, triton_us: float = 70.547) -> float:
-    """Time ratio: cuTile time divided by Triton time."""
-    return cutile_us / triton_us
+def p7_time_ratio(b_us: float = 96, a_us: float = 64) -> float:
+    """Time for design B divided by time for design A."""
+    return b_us / a_us
 
 
 # ---------------------------------------------------------------- Practice 8: copy gap
@@ -150,7 +149,7 @@ def p8_rate_gbs(bytes_moved: int, time_ms: float) -> float:
     return bytes_moved / (time_ms * 1e-3) / 1e9
 
 
-def p8_time_ratio(strided_ms: float = 2.2694, coalesced_ms: float = 0.1964) -> float:
+def p8_time_ratio(strided_ms: float = 2.0, coalesced_ms: float = 0.25) -> float:
     """Time ratio: strided copy time divided by coalesced copy time."""
     return strided_ms / coalesced_ms
 
@@ -166,9 +165,9 @@ def p9_tflops(flop: int, time_us: float) -> float:
     return flop / (time_us * 1e-6) / 1e12
 
 
-def p9_share_percent(kernel_us: float = 124.408, library_us: float = 78.904) -> float:
-    """Share of the library rate that the kernel reaches, in percent: library time / kernel time x 100."""
-    return 100.0 * library_us / kernel_us
+def p9_share_percent(a_us: float = 128, b_us: float = 80) -> float:
+    """Design A's rate as a percentage of B's rate."""
+    return 100.0 * b_us / a_us
 
 
 # ---------------------------------------------------------------- Practice 10: attention FLOP
@@ -177,14 +176,14 @@ def p10_attention_flop(z: int = 4, h: int = 32, n: int = 4096, d: int = 64) -> i
     return 4 * z * h * n * n * d
 
 
-def p10_share_percent(kernel_us: float = 788.435, library_us: float = 519.901) -> float:
-    """Share of the SDPA rate that the Triton kernel reaches, in percent."""
-    return 100.0 * library_us / kernel_us
+def p10_share_percent(a_us: float = 800, b_us: float = 500) -> float:
+    """Design A's rate as a percentage of B's rate."""
+    return 100.0 * b_us / a_us
 
 
 # ---------------------------------------------------------------- Practice 11: warp sum
 def p11_shuffle_offsets(width: int = WARP_THREADS) -> list:
-    """Offsets of the __shfl_down_sync loop: 16, 8, 4, 2, 1 for a warp of 32 lanes."""
+    """Offsets of a shuffle-down reduction: 16, 8, 4, 2, 1 for a warp of 32 lanes."""
     out = []
     off = width // 2
     while off >= 1:
@@ -193,8 +192,19 @@ def p11_shuffle_offsets(width: int = WARP_THREADS) -> list:
     return out
 
 
+def p11_lane_zero_trace(width: int = WARP_THREADS) -> list[int]:
+    """Trace lane 0 as the warp reduces the integers 1 through width."""
+    lanes = list(range(1, width + 1))
+    trace = []
+    for offset in p11_shuffle_offsets(width):
+        lanes = [value + lanes[i + offset] if i + offset < width else value
+                 for i, value in enumerate(lanes)]
+        trace.append(lanes[0])
+    return trace
+
+
 def p11_atomic_adds_per_block(threads: int = 256) -> int:
-    """One atomicAdd for each warp of the block: threads / 32."""
+    """One atomic add for each warp of the block: threads / 32."""
     return threads // WARP_THREADS
 
 
@@ -208,17 +218,9 @@ def p12_lds128_passes(tile_bytes: int = 8192, threads: int = 256, per_read: int 
     return tile_bytes // (threads * per_read)
 
 
-# Panel A ratings (Table 12.1) for the Hopper input of Practice 13. Weights: GPU 3, control 3, autotuning 1, PyTorch 3, maturity 1, CUDA C++ 3.
-P13_WEIGHTS = {"gpu": 3, "ctrl": 3, "auto": 1, "torch": 3, "mature": 1, "cpp": 3}
-P13_CUDACORE_HOPPER = {"gpu": 2, "ctrl": 3, "auto": 0, "torch": 3, "mature": 3, "cpp": 3}
-P13_CUTILE_HOPPER = {"gpu": 1, "ctrl": 1, "auto": 1, "torch": 2, "mature": 2, "cpp": 1}
-
-
-def p13_score(rates: dict) -> int:
-    """Score = sum of rating x weight over the six criteria."""
-    return sum(rates[c] * P13_WEIGHTS[c] for c in P13_WEIGHTS)
-
-
-def p13_max_score() -> int:
-    """3 x (3 + the sum of the other weights) = 3 x (3 + 3 + 1 + 3 + 1 + 3) = 42."""
-    return 3 * (3 + sum(v for c, v in P13_WEIGHTS.items() if c != "gpu"))
+# ---------------------------------------------------------------- Practice 13: column ownership
+def p13_first_warp_includes(c: int) -> tuple[bool, bool]:
+    """Whether the first warp includes column c in the interleaved and contiguous layouts."""
+    if not 0 <= c < 4096:
+        raise ValueError("column must be in range(4096)")
+    return c % 256 < 32, c // 16 < 32

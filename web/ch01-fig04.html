@@ -114,12 +114,12 @@
 <script>
 
 (function () {
-  // ---------- data: bw, bf16, sms, regs, smem and clock match GPU_SPECS in labs/ch01_roofline_bench.py (fp32 and optKB are chapter-only values; see the tables of the text for the [DS]/[TG]/[EST] tags) ----------
+  // ---------- data: bw, bf16, sms, regs, smem and clock match GPU_SPECS in labs/ch01/model.py (fp32 and optKB are chapter-only values; see the tables of the text for the [DS]/[TG]/[EST] tags) ----------
   // units: bw GB/s (/GPU), fp32 and bf16 TFLOP/s (/GPU), sms count/GPU, regs count/SM, maxThr count/SM, maxBlk count/SM, smemKB KiB/SM, optKB KiB/CTA opt-in maximum (1 KiB = 1024 B), clock GHz
   const GPUS = {
     A100: { name: "A100 SXM4 80GB", bw: 2039, fp32: 19.5, bf16: 312, sms: 108, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 164, optKB: 163, clock: 1.41 },
     H100: { name: "H100 SXM5 80GB", bw: 3350, fp32: 67, bf16: 989, sms: 132, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 228, optKB: 227, clock: 1.98 },
-    B300: { name: "B300 SXM6 (148 SMs, clock = measured maximum SM clock)", bw: 8000, fp32: 75, bf16: 2250, sms: 148, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 228, optKB: 227, clock: 2.032 }
+    B300: { name: "B300 SXM6 (148 SMs, assumed SM clock 2.032 GHz)", bw: 8000, fp32: 75, bf16: 2250, sms: 148, regs: 65536, maxThr: 2048, maxBlk: 32, smemKB: 228, optKB: 227, clock: 2.032 }
   };
   const SCHED_PER_SM = 4;          // warp schedulers (sub-partitions) per SM
   const REG_ALLOC_UNIT = 256;      // register allocation unit per warp (number of registers)

@@ -2,7 +2,7 @@
 """Calculation and simulation core for Chapter 16 Practice Problems 1-12 (Python + NumPy, no GPU required).
 
 Covers Practice Problems 1-12 of Chapter 16 (Megakernels & Persistent Scheduling on Blackwell B300).
-All hardware constants follow NVIDIA B300 (148 SMs, 65,536 regs/SM, 227 KiB max CTA SMEM, 126 MiB L2, 6,720.7 GB/s measured HBM).
+The model assumes 6,400 GB/s of HBM bandwidth and 1,800 BF16 TFLOP/s per GPU.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ex16_megakernels_persistent_scheduling import (  # noqa: E402
-    BF16_PEAK_MEAS_TFLOPS,
-    HBM_BW_MEAS_GBS,
+    BF16_TFLOPS,
+    HBM_BW_GBS,
     L2_CACHE_MIB,
     MAX_CTA_SMEM_BYTES,
     NUM_SMS,
@@ -52,7 +52,7 @@ def p2_qwen_layer_l2_residency(
     H_kv: int = 4,
     d_h: int = 128,
     I: int = 18944,
-    bw_gbs: float = HBM_BW_MEAS_GBS,
+    bw_gbs: float = HBM_BW_GBS,
 ) -> Dict[str, Dict[str, object]]:
     """Compute weight MiB, cold HBM floor (us), and B300 126 MiB L2 residency across BF16, FP8, and NVFP4."""
     return {
@@ -206,9 +206,9 @@ def p10_llama8b_crossover() -> Dict[str, float]:
         t_graph_node_us=1.4,
         num_mega_syncs=8,
         t_mega_sync_us=0.15,
-        bw_gbs=HBM_BW_MEAS_GBS,
+        bw_gbs=HBM_BW_GBS,
         eta_bw=0.85,
-        f_peak_tflops=BF16_PEAK_MEAS_TFLOPS,
+        f_peak_tflops=BF16_TFLOPS,
         eta_tc_graph=0.95,
         eta_tc_mega=0.85,
     )

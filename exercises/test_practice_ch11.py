@@ -4,15 +4,12 @@ The expected values are the hand-worked values written in the practice solutions
 (the values are not copied from the output of the answer module).
 """
 import math
-import os
-import sys
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "solutions"))
-
-import practice_ch11 as p  # noqa: E402
+from exercises.solutions import practice_ch11 as p
+from labs.ch11 import model
 
 
 # ============================================================== Problem 1: HBM time versus compute time
@@ -20,9 +17,9 @@ def test_practice_ch11_p1_hbm_vs_compute():
     r = p.attention_hbm_report(16384, 128)
     assert r["s_bytes"] == 536870912 and r["traffic"] == 2147483648     # 512 MiB; 4 x 512 MiB = 2 GiB
     assert r["flops"] == 137438953472                                   # 4 N^2 d
-    assert r["t_mem_us"] == pytest.approx(319.53, abs=0.01)             # 2,147,483,648 B / 6.7207e12 B/s
-    assert r["t_cmp_us"] == pytest.approx(77.62, abs=0.01)              # 1.3744e11 FLOP / 1.7706e15 FLOP/s
-    assert r["ratio"] == pytest.approx(4.1165, abs=0.001)               # 319.53 / 77.62 = 4.12
+    assert r["t_mem_us"] == pytest.approx(335.54, abs=0.01)             # 2,147,483,648 B / 6.4e12 B/s
+    assert r["t_cmp_us"] == pytest.approx(76.35, abs=0.01)              # 1.3744e11 FLOP / 1.8e15 FLOP/s
+    assert r["ratio"] == pytest.approx(4.3945, abs=0.001)               # 335.54 / 76.35 = 4.39
 
 
 def test_practice_ch11_p1_arithmetic_intensity():
@@ -80,25 +77,26 @@ def test_practice_ch11_p4_lse_base_bug_and_empty():
 
 # ============================================================== Problem 5: bottleneck calculator
 def test_practice_ch11_p5_exp_share():
-    assert p.EXP_TFLOPS == pytest.approx(4.812, abs=0.001)               # 16 x 148 x 2.032 GHz
-    assert p.exp_share(64) == pytest.approx(1.8266, abs=1e-4)            # exp takes longer than matmul
-    assert p.exp_share(128) == pytest.approx(0.9133, abs=1e-4)
-    assert p.exp_share(256) == pytest.approx(0.4566, abs=1e-4)
+    assert p.MMA_FLOP_PER_CLK == 8192 and p.EXP_PER_CLK == 16
+    assert p.exp_share(64) == pytest.approx(2.0, abs=1e-4)            # exp takes longer than matmul
+    assert p.exp_share(128) == pytest.approx(1.0, abs=1e-4)
+    assert p.exp_share(256) == pytest.approx(0.5, abs=1e-4)
 
 
 def test_practice_ch11_p5_fa4_cycles():
     c64 = p.fa4_forward_cycles(128, 128, 64)
-    assert c64["mma"] == pytest.approx(560.6, abs=0.1) and c64["smem"] == 384 and c64["exp"] == 1024
+    assert c64["mma"] == pytest.approx(512.0, abs=0.1) and c64["smem"] == 384 and c64["exp"] == 1024
     assert c64["bottleneck"] == "EXP"
     c128 = p.fa4_forward_cycles(128, 128, 128)
-    assert c128["mma"] == pytest.approx(1121.2, abs=0.1) and c128["smem"] == 768 and c128["exp"] == 1024
-    assert c128["bottleneck"] == "MMA"
-    assert p.fa4_forward_cycles(128, 128, 256)["mma"] == pytest.approx(2242.3, abs=0.1)
+    assert c128["mma"] == pytest.approx(1024.0, abs=0.1) and c128["smem"] == 768 and c128["exp"] == 1024
+    assert c128["bottleneck"] == "MMA+EXP"
+    assert p.fa4_forward_cycles(128, 128, 256)["mma"] == pytest.approx(2048.0, abs=0.1)
     assert p.fa4_forward_cycles(128, 128, 256)["bottleneck"] == "MMA"
-    paper = [p.fa4_forward_cycles(128, 128, d, mma_per_clk=8192, exp_per_clk=32) for d in (64, 128, 256)]
-    assert [c["mma"] for c in paper] == [512, 1024, 2048] and [c["exp"] for c in paper] == [512, 512, 512]   # paper rates: d = 64 ties
+    alternate = [p.fa4_forward_cycles(128, 128, d, mma_per_clk=8192, exp_per_clk=32) for d in (64, 128, 256)]
+    assert [c["mma"] for c in alternate] == [512, 1024, 2048] and [c["exp"] for c in alternate] == [512, 512, 512]
+    assert [c["bottleneck"] for c in alternate] == ["MMA+EXP", "MMA", "MMA"]
     emu = p.fa4_forward_cycles(128, 128, 64, exp_fraction_emulated=0.25)
-    assert emu["exp"] == 768 and emu["bottleneck"] == "EXP"              # 768 > 561: with 25 % emulation, d = 64 still has exp as the bottleneck.
+    assert emu["exp"] == 768 and emu["bottleneck"] == "EXP"              # 768 > 512: with 25 % emulation, d = 64 still has exp as the bottleneck.
 
 
 # ============================================================== Problem 6: rows of -inf
@@ -135,14 +133,14 @@ def test_practice_ch11_p7_training_budget():
 
 # ============================================================== Key numbers of the chapter practice section
 def test_practice_ch11_chapter_key_numbers():
-    # Practice 1: N = 16384, d = 128, FP16, measured 6720.7 GB/s and 1770.6 TFLOP/s, then vendor 8 TB/s and 2250 TFLOP/s
+    # Practice 1: N = 16384, d = 128, FP16, assume 6400 GB/s and 1800 TFLOP/s, then vendor 8 TB/s and 2250 TFLOP/s
     r = p.attention_hbm_report(16384, 128)
     assert r["s_bytes"] / 2 ** 20 == 512.0                              # one S is 512 MiB
     assert r["traffic"] / 2 ** 30 == 2.0                                # four moves of 512 MiB are 2 GiB
-    assert r["t_mem_us"] == pytest.approx(319.5, abs=0.1)
-    assert r["t_cmp_us"] == pytest.approx(77.62, abs=0.01)
-    assert r["ratio"] == pytest.approx(4.12, abs=0.01)
-    assert r["math_share"] == pytest.approx(0.243, abs=0.001)           # 77.62 / 319.5 = 24.3 %
+    assert r["t_mem_us"] == pytest.approx(335.5, abs=0.1)
+    assert r["t_cmp_us"] == pytest.approx(76.35, abs=0.01)
+    assert r["ratio"] == pytest.approx(4.39, abs=0.01)
+    assert r["math_share"] == pytest.approx(0.228, abs=0.001)           # 76.35 / 335.5 = 22.8 %
     v = p.attention_hbm_report(16384, 128, hbm_tbs=8.0, peak_tflops=2250.0)
     assert v["t_mem_us"] == pytest.approx(268.4, abs=0.1) and v["t_cmp_us"] == pytest.approx(61.08, abs=0.01)
     assert v["ratio"] == pytest.approx(4.39, abs=0.01)
@@ -170,17 +168,17 @@ def test_practice_ch11_chapter_key_numbers():
     wrong = p.merge_partitions(oA, sA / math.log(2), oB, sB / math.log(2))
     assert wrong == pytest.approx(0.589011, abs=1e-6)
     assert (wrong - 0.498941) / 0.498941 == pytest.approx(0.1805, abs=1e-4)      # about 18 %
-    # Practice 5: exp and matmul on B300 (16 exp per clock, 7482 FLOP per clock, 2.032 GHz)
-    assert p.exp_share(64) == pytest.approx(1.83, abs=0.01)
-    assert p.exp_share(128) == pytest.approx(0.91, abs=0.01)
-    assert p.exp_share(256) == pytest.approx(0.46, abs=0.01)
+    # Practice 5: two EX2 rates at 8192 MMA FLOP per cycle
+    assert p.exp_share(64) == pytest.approx(2.0, abs=0.01)
+    assert p.exp_share(128) == pytest.approx(1.0, abs=0.01)
+    assert p.exp_share(256) == pytest.approx(0.5, abs=0.01)
     c64, c128, c256 = (p.fa4_forward_cycles(128, 128, d) for d in (64, 128, 256))
-    assert (round(c64["mma"]), c64["smem"], c64["exp"]) == (561, 384, 1024)
-    assert (round(c128["mma"]), c128["smem"]) == (1121, 768)
-    assert (round(c256["mma"]), c256["smem"]) == (2242, 1536)
-    assert round(c128["mma"]) - c128["exp"] == 97                       # slack without emulation
-    assert round(c128["mma"]) - 0.75 * c128["exp"] == pytest.approx(353)  # slack with 25 % emulation
-    assert p.min_emulation_fraction(64) == pytest.approx(0.452, abs=0.001)
+    assert (round(c64["mma"]), c64["smem"], c64["exp"]) == (512, 384, 1024)
+    assert (round(c128["mma"]), c128["smem"]) == (1024, 768)
+    assert (round(c256["mma"]), c256["smem"]) == (2048, 1536)
+    assert round(c128["mma"]) - c128["exp"] == 0                       # tie without emulation
+    assert round(c128["mma"]) - 0.75 * c128["exp"] == pytest.approx(256)  # slack with 25% emulation
+    assert p.min_emulation_fraction(64) == pytest.approx(0.5, abs=0.001)
     # Practice 6: 5 queries and 2 keys, bottom-right causal
     assert p.masked_rows(5, 2) == [0, 1, 2]
     # Practice 7: 32 layers, N = 32768, batch 2, 32 heads, d = 128, BF16
@@ -196,11 +194,10 @@ def test_practice_ch11_chapter_key_numbers():
 
 
 def test_rectangular_causal_attention():
-    from exercises.models import ch11
-    ch11.demo_rectangular_causal()
+    model.demo_rectangular_causal()
 
 
-def test_partial_query_tile_rereads_keys_and_values():
-    from exercises.models import ch11
+def test_streaming_bytes_include_last_partial_query_tile():
+    # The final query row still has to read every key and value.
     n, d = 129, 64
-    assert ch11.hbm_bytes(n, d, Br=128) == 2 * n * d * (2 + 2 * 2)
+    assert model.hbm_bytes(n, d, Br=128) == 2 * n * d * (2 + 2 * 2)

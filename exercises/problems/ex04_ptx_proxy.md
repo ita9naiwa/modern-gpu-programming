@@ -4,7 +4,7 @@ Read one PTX instruction at a time. Separate the name of the memory region from 
 
 > [Chapter 4 · Reading vectorized SAXPY in PTX](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p02)
 
-[Chapter 4](../../chapters/ch04.md) · [Core solutions](../solutions/ex04_ptx_proxy.py) · [Practice solutions](../solutions/practice_ch04.py)
+[Chapter 4](../../chapters/ch04.md) · [Lab](../../labs/ch04/) · [Core solutions](../solutions/ex04_ptx_proxy.py) · [Practice solutions](../solutions/practice_ch04.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex04`.
 
@@ -113,80 +113,43 @@ Answer format: Two sentences. The grader checks `REQUIRED[(A_ST, G_LD)] == {MBAR
 
 > Try the seven Chapter 4 problems on paper before you run the checks below.
 
-```
-# Run from the book root
-python3 -m pytest -q exercises/test_practice_ch04.py
-```
+Run `python3 -m pytest -q exercises/test_practice_ch04.py` from the book root.
 
-### Practice 1 (★★): A deployed binary fails on A100 with "no kernel image": a table of three build choices
+### Practice 1 (★★): Predict which kernel image a GPU can use
 
 [Worked solution in Chapter 4](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p01)
 
-Multi-architecture fatbin packaging (`-gencode` / `-arch`) is a CUDA driver binary-compatibility mechanism encountered when shipping precompiled extensions alongside CuTe Python's per-host `cute.compile(..., options="--gpu-arch sm_103a")`. The inference service team built a binary that contains GPU kernels and deployed it to servers with A100, RTX 4090, and H100 GPUs. One day, this error appeared in the log of the A100 server.
+An image set contains native machine code (cubins) and PTX that the driver can compile at run time. Represent each image by `(major, minor, architecture_specific)`. Assume the driver understands the embedded PTX. Check three image sets against T4, A100, RTX 4090, H100, B200 and B300, in that order.
 
+```python
+from exercises.solutions.practice_ch04 import arch_flag_images, resolve_kernel_image
+
+gpus = [(7, 5), (8, 0), (8, 9), (9, 0), (10, 0), (10, 3)]
+A = ([(8, 0, False), (9, 0, False)], [(9, 0, False)])
+B = arch_flag_images("sm_90a")
+C = arch_flag_images("sm_90")
+for images in (A, B, C):
+    print([resolve_kernel_image(cc, *images)[0] for cc in gpus])
 ```
-$ nvcc -O3 -arch=sm_90a app.cu -o app
-$ ./app        # A100 server
-CUDA error: no kernel image is available for execution on the device
-```
 
-Assume CUDA 13.0, a driver that understands the embedded PTX, and a working generic kernel path. Compare these three builds.
+(a) Predict the selected cubin, PTX fallback, or error for every pair. Why can the RTX 4090 use the first cubin in A?
 
-- A: `-gencode arch=compute_80,code=sm_80 -gencode arch=compute_90,code=sm_90 -gencode arch=compute_90,code=compute_90`
-- B: `-arch=sm_90a`
-- C: `-arch=sm_90`
+(b) Inspect B and C. Which PTX image is common to both? What happens on B300 if you keep only the architecture-specific images from B?
 
-A cubin is a binary of machine code for one specific GPU architecture. JIT (just-in-time) compilation means that the driver turns PTX into machine code when the program runs.
-
-This problem uses six GPUs: T4 (compute capability 7.5), A100 (8.0), RTX 4090 (8.9), H100 (9.0), B200 (10.0), and B300 (10.3). The B300 is the reference GPU of this book.
-
-(a) For each of the three builds, decide for each of the six GPUs whether the result is "runs from cubin," "runs by JIT," or "error."
-
-(b) Explain why the log error appears.
-
-(c) Which build covers the A100, RTX 4090, H100, B200 and B300? What happens on B300 if you package only the architecture-specific images from B?
-
-(d) H100 must run the `sm_90a`-only feature (wgmma, the Warp Group Matrix Multiply-Accumulate instruction), and the same binary must also run on A100. How do you write the build line?
+(c) Design an image set with a specialized H100 kernel and a fallback that covers all the GPUs from A100 onward. Check it with `resolve_kernel_image`.
 
 ### Practice 2 (★★): Read a 16 B vectorized SAXPY PTX listing by hand: instruction count, bytes, AI, and why `.nc` is not on y
 
 [Worked solution in Chapter 4](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p02)
 
-A teammate sent a review of a CuTe Python kernel lowered with `CUTE_DSL_KEEP=ptx`. It changes SAXPY (`y[i] = a·x[i] + y[i]`) to move 16 B four-FP32 vectors per thread (`CopyUniversalOp` with `assumed_align=16`, 16 B/vector). The PTX from the compiler is below. Assume that `n` is the number of 4-element vector groups.
+For SAXPY (`y[i] = a * x[i] + y[i]`), one thread processes four FP32 elements in a 16 B vector. Let `n` count four-element groups. Read the sample PTX as data and predict the counts before running the parser.
 
-```
-.visible .entry saxpy4(.param .u64 px, .param .u64 py, .param .f32 pa, .param .u32 pn)
-{
-  .reg .pred %p<2>;
-  .reg .f32  %f<14>;
-  .reg .b32  %r<6>;
-  .reg .b64  %rd<8>;
-  ld.param.u64 %rd1, [px];
-  ld.param.u64 %rd2, [py];
-  ld.param.f32 %f1, [pa];
-  ld.param.u32 %r1, [pn];
-  mov.u32 %r2, %ctaid.x;
-  mov.u32 %r3, %ntid.x;
-  mov.u32 %r4, %tid.x;
-  mad.lo.s32 %r5, %r2, %r3, %r4;
-  setp.ge.s32 %p1, %r5, %r1;
-  @%p1 bra EXIT;
-  mul.wide.s32 %rd3, %r5, 16;
-  add.s64 %rd4, %rd1, %rd3;
-  add.s64 %rd5, %rd2, %rd3;
-  ld.global.nc.v4.f32 {%f2, %f3, %f4, %f5}, [%rd4];
-  ld.global.v4.f32 {%f6, %f7, %f8, %f9}, [%rd5];
-  fma.rn.f32 %f10, %f1, %f2, %f6;
-  fma.rn.f32 %f11, %f1, %f3, %f7;
-  fma.rn.f32 %f12, %f1, %f4, %f8;
-  fma.rn.f32 %f13, %f1, %f5, %f9;
-  st.global.v4.f32 [%rd5], {%f10, %f11, %f12, %f13};
-EXIT:
-  ret;
-}
-```
+```python
+from exercises.solutions.practice_ch04 import SAXPY4_PTX, analyze_ptx
 
-Questions.
+print(SAXPY4_PTX)
+print(analyze_ptx(SAXPY4_PTX))
+```
 
 (a) How many instructions are there in total, and how many are there of each kind?
 
@@ -200,63 +163,41 @@ Questions.
 
 (f) For a thread with `ctaid = 3` (block index), `ntid = 256` (threads per block), and `tid = 5` (thread index in the block), what is the byte offset (B) of the element it reads from x?
 
-### Practice 3 (★★★): Find eleven bugs in an inline PTX helper
+### Practice 3 (★★★): Check operand widths and numbering in PTX
 
 [Worked solution in Chapter 4](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p03)
 
-Raw GCC-style `asm volatile` stays in CUDA C++ here because `cute.arch.inline_ptx` in `nvidia-cutlass-dsl 4.9.0` rewrites `%` to `$` and abstracts register-width constraints (`r`, `l`, `f`, `n`) and `"memory"` clobbers. A developer wrote a TMA 1D copy helper using inline PTX; the helper sometimes returns wrong values, and in some builds `ptxas` reports a label error.
+A copy instruction takes a 32-bit shared address, a 64-bit global address and a 32-bit byte count. Each register constraint describes a type. The tags `h`, `r` and `l` describe 16-, 32- and 64-bit integer registers, `f` describes FP32, and `n` requires a compile-time integer. Number outputs first, then inputs, starting at zero.
 
-Inspect the code below. Here `smem_u32` wraps `__cvta_generic_to_shared`, which converts a generic pointer to a 32-bit SMEM address.
+(a) An operand table uses `l` for the shared address, `r` for the global address and `n` for the runtime byte count. Correct all three entries. Which tag could you use if the count were fixed at 16 B?
 
+(b) A table with one output and two inputs names `%0` as its first input. Correct the mapping. What changes for a table with no outputs and three inputs?
+
+(c) Check both answers in Python. Explain why a 16-bit bit pattern and an FP32 value need different tags.
+
+```python
+from exercises.solutions.practice_ch04 import asm_operand_map, constraint_for
+
+print([constraint_for(t) for t in ("u32", "u64", "u32", "b16", "f32")])
+print(constraint_for("u32", is_immediate=True))
+print(asm_operand_map(1, 2), asm_operand_map(0, 3))
 ```
-__device__ void issue_tile(float* smem_tile, const float* gsrc, uint64_t* bar, uint32_t bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
-                 :: "l"(bar), "n"(bytes));                                    // (A)
-    asm("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
-        :: "r"(smem_tile), "l"(gsrc), "r"(bytes), "r"(bar));                  // (B)
-}
-
-__device__ void wait_phase(uint64_t* bar, uint32_t parity) {
-    asm volatile("LAB_WAIT: mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n"
-                 "@!p bra LAB_WAIT;"
-                 :: "r"(smem_u32(bar)), "r"(parity));                         // (C)
-}
-
-__device__ uint32_t lane_id() {
-    uint32_t id;
-    asm("mov.u32 %0, %laneid;" : "=r"(id));                                   // (D)
-    return id;
-}
-```
-
-Questions.
-
-(a) Find all the problems and number them. There are eleven in total.
-
-(b) Explain the symptom that each problem causes.
-
-(c) Write the fixed code.
-
-(d) After the fix, how do you verify the code?
-
 ### Practice 4 (★★★): A four-stage cp.async pipeline: track the wait_group argument and empty commits in every iteration
 
 [Worked solution in Chapter 4](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p04)
 
 A GEMM kernel reads 8 tiles (`T = 8`) through a four-stage (`STAGES = 4`) `cp.async` pipeline, which copies data asynchronously from global memory to SMEM without passing through registers. A bug report says that "only the sum of the last two tiles is sometimes wrong."
 
-A senior engineer explains the design. In the prologue (the setup stage that fills the pipeline before the main loop), the kernel issues and commits tiles 0, 1, and 2 via `cute.arch.cp_async_commit_group()`. Then, in each iteration `k`, it waits, synchronizes, issues the next tile, and computes.
+Check the two mistakes in the pipeline with `python3 labs/ch04/lab.py --wait 3` and `python3 labs/ch04/lab.py --skip-empty`. In the prologue (the setup stage that fills the pipeline before the main loop), the kernel issues and commits tiles 0, 1, and 2 via `cute.arch.cp_async_commit_group()`. Then, in each iteration `k`, it waits, synchronizes, issues the next tile, and computes.
 
 ```python
-# prologue: issue tiles 0..STAGES-2 and call cp_async_commit_group() after each (3 commits)
-for k in range(T):
-    cute.arch.cp_async_wait_group(STAGES - 1)    # (1) intended to wait until tile k arrives
-    cute.arch.sync_threads()
-    nxt = k + STAGES - 1
-    if nxt < T:
-        issue_tile(nxt)                          # issue tile nxt into slot (nxt % STAGES)
-        cute.arch.cp_async_commit_group()        # (2) commits only when a tile was issued
-    compute_tile(k)
+from exercises.solutions.practice_ch04 import async_pipeline_trace
+
+T, STAGES = 8, 4
+wait_n = STAGES - 1   # (1) argument to cute.arch.cp_async_wait_group
+commit_empty = False  # (2) commit only when there is a tile to issue
+for row in async_pipeline_trace(T, STAGES, wait_n, commit_empty):
+    print(row["k"], row["commits"], row["done"], row["need"])
 ```
 
 Questions.
@@ -277,15 +218,7 @@ Questions.
 
 A kernel copies a BF16 (2 B/element) matrix `A[M][K]` into SMEM with `cp.async.cg` in 16 B chunks. The matrix is row-major with no padding between rows, and its start address is aligned to 256 B. Each K tile holds 32 elements (64 B/row), which the kernel splits into four 16 B copies.
 
-When the data team changed `K` from 1,000 to 1,004, the kernel hit a misaligned address error (an address that does not fall on the byte boundary the instruction requires), illustrated by the diagnostic excerpt below.
-
-```
-========= Invalid __global__ read of size 16 bytes
-=========     Address 0x7f3a000007f8 is misaligned
-=========     by thread (2,0,0) in block (0,1,0)  [cp.async.cg.shared.global 16 B]
-```
-
-Questions.
+Compare row 1 at `K = 1000` and `K = 1004`. Use `row_misalign(k, 2, 1)` and `max_cp_size(k, 2)` to check which rows and copy widths satisfy the alignment requirement.
 
 (a) Why is the kernel fine with K = 1000?
 
@@ -301,17 +234,23 @@ Questions.
 
 [Worked solution in Chapter 4](https://ita9naiwa.github.io/gpu-bible/chapters/ch04.html#ch03:p06)
 
-A BF16 (2 B/element) GEMM kernel has `BM = 128` and a K tile of 64. Each stage loads an A tile (128 × 64) and a B tile (128 × 64) with TMA. The code registers the number of bytes that will arrive with `mbarrier.arrive.expect_tx`, through the helper `expect_tx` below.
+A BF16 (2 B/element) GEMM kernel has `BM = 128` and a K tile of 64. Each stage loads an A tile (128 × 64) and a B tile (128 × 64) with TMA. The producer registers the number of bytes that will arrive with `cute.arch.mbarrier_arrive_and_expect_tx`. Each TMA copy contributes the bytes in its full box, including any zero-filled rows.
 
 A recent pull request says that the last M tile contains fewer valid rows, so the `expect_tx` value should count only the valid rows. After that change, `M = 1024` and `M = 2048` still finish, but `M = 1000` hangs forever.
 
 ```python
-m_valid = min(BM, M - tile_m * BM)                       # less than BM for the last M tile
-tx_a = m_valid * BK * 2                                  # BF16 = 2 B: PR counts only valid rows
-tx_b = BN * BK * 2                                       # B box stays 128 x 64 BF16
-cute.arch.mbarrier_arrive_and_expect_tx(full_bar[stage], tx_a + tx_b)
-tma_load_a(sA[stage], tile_m, k_tile, full_bar[stage])
-tma_load_b(sB[stage], tile_n, k_tile, full_bar[stage])
+from exercises.solutions.practice_ch04 import mbarrier_trace
+
+M, BM, BN, BK = 1_000, 128, 128, 64
+tile_m = (M - 1) // BM
+m_valid = min(BM, M - tile_m * BM)
+tx_a = m_valid * BK * 2  # PR counts only valid rows of A
+tx_b = BN * BK * 2
+events = [("arrive_expect_tx", tx_a + tx_b),
+          ("complete_tx", BM * BK * 2),
+          ("complete_tx", BN * BK * 2)]
+for event in mbarrier_trace(1, events):
+    print(event)
 ```
 
 Questions.

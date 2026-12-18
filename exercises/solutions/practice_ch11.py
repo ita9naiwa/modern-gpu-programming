@@ -3,13 +3,8 @@
 The problem text is in the online softmax exercise file, in the practice section.
 The chapter 11 practice section has the same problems.
 
-Hardware constants. The module uses the B300 (SM103) values of the chapter 11 practice table:
-  - Measured HBM peak 6720.7 GB/s (6.7207 TB/s, vector add). Vendor value 8 TB/s.
-  - Measured dense BF16 rate 1770.6 TFLOP/s. Vendor dense BF16 2250 TFLOP/s per GPU.
-  - 148 SMs at the maximum clock 2.032 GHz (not a sustained clock).
-  - exp on the MUFU unit: 16 exp operations per SM per clock, so 16 x 148 x 2.032 GHz = 4.812 TFLOP/s of exp.
-  - MMA rate 7482 FLOP per SM per clock (2250 TFLOP/s / 148 / 2.032 GHz). The FlashAttention-4 paper reports 8192.
-  - Shared-memory rate 8192 per clock is the paper's cycle model. No B300 shared-memory rate is measured.
+Practice 1 assumes sustained rates of 6.4 TB/s and 1,800 TFLOP/s (80% of both peaks).
+Practice 5 uses an independent per-SM model to compare two EX2 rates.
 """
 from __future__ import annotations
 
@@ -17,14 +12,11 @@ import math
 
 import numpy as np
 
-HBM_TBS = 6.7207                 # measured HBM peak, B300 (vendor value 8 TB/s)
-PEAK_FP16_TFLOPS = 1770.6        # measured dense BF16 GEMM rate, B300
-VENDOR_BF16_TFLOPS = 2250.0      # vendor dense BF16 per GPU, used for the peak-based times and the exp share
-SMS = 148
-CLOCK_GHZ = 2.032                # maximum SM clock, not a sustained clock
-EXP_PER_CLK = 16                 # MUFU exp results per SM per clock (CUDA C++ Best Practices Guide, Table 5)
-MMA_FLOP_PER_CLK = 7482          # 2250 TFLOP/s / 148 SMs / 2.032 GHz (paper value: 8192)
-EXP_TFLOPS = EXP_PER_CLK * SMS * CLOCK_GHZ * 1e9 / 1e12   # 4.812 TFLOP/s of exp
+HBM_TBS = 6.4
+PEAK_FP16_TFLOPS = 1800.0
+VENDOR_BF16_TFLOPS = 2250.0
+EXP_PER_CLK = 16
+MMA_FLOP_PER_CLK = 8192
 
 
 # ---------------------------------------------------------------- P1 (HBM time versus compute time in standard attention)
@@ -157,12 +149,12 @@ def merge_partitions(oA, sA, oB, sB, merge_base=math.e):
 
 
 # ---------------------------------------------------------------- P5 (bottleneck calculator: exp share and cycles)
-def exp_share(d, matmul_tflops=VENDOR_BF16_TFLOPS, exp_tflops=EXP_TFLOPS):
+def exp_share(d, mma_per_clk=MMA_FLOP_PER_CLK, exp_per_clk=EXP_PER_CLK):
     """Time for exp divided by time for matmul, per score element.
 
     Each score element needs 4 * d FLOP of matmul and 1 exp.
     """
-    return (1 / (exp_tflops * 1e12)) / (4 * d / (matmul_tflops * 1e12))
+    return mma_per_clk / (4 * d * exp_per_clk)
 
 
 def fa4_forward_cycles(m, n, d, exp_fraction_emulated=0.0, mma_per_clk=MMA_FLOP_PER_CLK, exp_per_clk=EXP_PER_CLK):
@@ -170,13 +162,14 @@ def fa4_forward_cycles(m, n, d, exp_fraction_emulated=0.0, mma_per_clk=MMA_FLOP_
 
     T_MMA = 4 * M * N * d / mma_per_clk. T_smem = 3 * M * N * d / 8192. T_exp = M * N / exp_per_clk for the part that the hardware MUFU unit computes.
     The fraction of exp that is emulated in software is removed from T_exp.
-    The bottleneck is the unit with the largest count. The paper rates are mma_per_clk=8192 and exp_per_clk=32.
+    Report both units when two counts tie for the maximum.
     """
     mma = 4 * m * n * d / mma_per_clk
     smem = 3 * m * n * d / 8192
     exp = (1 - exp_fraction_emulated) * m * n / exp_per_clk
-    worst = max(("MMA", mma), ("SMEM", smem), ("EXP", exp), key=lambda kv: kv[1])
-    return {"mma": mma, "smem": smem, "exp": exp, "bottleneck": worst[0]}
+    peak = max(mma, smem, exp)
+    bottleneck = "+".join(unit for unit, t in (("MMA", mma), ("SMEM", smem), ("EXP", exp)) if t == peak)
+    return {"mma": mma, "smem": smem, "exp": exp, "bottleneck": bottleneck}
 
 
 def min_emulation_fraction(d, mma_per_clk=MMA_FLOP_PER_CLK, exp_per_clk=EXP_PER_CLK):

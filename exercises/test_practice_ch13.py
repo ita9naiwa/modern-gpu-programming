@@ -59,12 +59,13 @@ def test_practice_ch13_p1_bytes_of_one_row():
     assert p.p1_row_kib(4096) == pytest.approx(32.0)
 
 
-def test_practice_ch13_p2_two_ncu_reports():
-    assert p.p2_rate_gbs(67.13, 20.94, 28.67) == pytest.approx(3071.9, abs=0.1)
-    assert p.p2_rate_gbs(67.15, 24.84, 112.67) == pytest.approx(816.5, abs=0.1)
-    assert p.p2_duration_ratio(112.67, 28.67) == pytest.approx(3.93, abs=0.005)
-    assert p.p2_duration_ratio(112.67, 28.67) < 4.0
-    assert 24.84 - 20.94 == pytest.approx(3.90)
+def test_practice_ch13_p2_bandwidth_and_occupancy():
+    assert p.p2_rate_gbs(64, 32, 32) == pytest.approx(3000.0, abs=0.1)
+    assert p.p2_rate_gbs(64, 36, 100) == pytest.approx(1000.0, abs=0.1)
+    assert p.p2_duration_ratio(100, 32) == pytest.approx(3.125, abs=0.005)
+    traffic_ratio = (64 + 36) / (64 + 32)
+    assert p.p2_duration_ratio(100, 32) > traffic_ratio
+    assert traffic_ratio == pytest.approx(25 / 24)
     assert p.ctas_per_sm(33, 128) == 12  # 1,056 rounds to 1,280 registers per warp.
     assert p.occupancy_percent(77, 128) == pytest.approx(37.50)
     assert p.occupancy_percent(255, 256) == pytest.approx(12.50)
@@ -86,8 +87,8 @@ def test_practice_ch13_p4_register_change():
 
 def test_practice_ch13_p5_byte_model():
     assert p.p5_bytes_per_call(4096, 4096) == 134242304
-    assert p.p5_rate_gbs(p.p5_bytes_per_call(4096, 4096), 24.016) == pytest.approx(5589.7, abs=0.1)
-    assert p.p5_rate_gbs(p.p5_bytes_per_call(4096, 4096) / 2, 24.016) == pytest.approx(2794.9, abs=0.1)
+    assert p.p5_rate_gbs(p.p5_bytes_per_call(4096, 4096), 32) == pytest.approx(4195.072, abs=0.1)
+    assert p.p5_rate_gbs(4 * 4096 ** 2, 32) == pytest.approx(2097.152, abs=0.1)
 
 
 def test_practice_ch13_p6_divisor_bug():
@@ -104,7 +105,7 @@ def test_practice_ch13_p6_divisor_bug():
 def test_practice_ch13_p7_padding_and_time_ratio():
     assert p.p7_tile_cols(5000) == 8192
     assert p.p7_padding_share_percent(5000) == pytest.approx(38.96, abs=0.01)
-    assert p.p7_time_ratio(96.926, 70.547) == pytest.approx(1.374, abs=0.001)
+    assert p.p7_time_ratio(96, 64) == pytest.approx(1.5, abs=0.001)
 
 
 def test_practice_ch13_p8_copy_gap():
@@ -112,31 +113,32 @@ def test_practice_ch13_p8_copy_gap():
     assert n_bytes == 536870912
     assert n_bytes / p.MIB == pytest.approx(512.0)
     assert n_bytes / 1e6 == pytest.approx(536.87, abs=0.01)
-    assert p.p8_rate_gbs(n_bytes, 0.1964) == pytest.approx(2733.6, abs=0.1)
-    assert p.p8_rate_gbs(n_bytes, 2.2694) == pytest.approx(236.6, abs=0.05)
-    assert p.p8_time_ratio(2.2694, 0.1964) == pytest.approx(11.555, abs=0.001)
+    assert p.p8_rate_gbs(n_bytes, 0.25) == pytest.approx(2147.484, abs=0.1)
+    assert p.p8_rate_gbs(n_bytes, 2) == pytest.approx(268.435, abs=0.05)
+    assert p.p8_time_ratio(2, 0.25) == pytest.approx(8, abs=0.001)
 
 
 def test_practice_ch13_p9_gemm_tflops():
     flop = p.p9_gemm_flop(4096, 4096, 4096)
     assert flop == 137438953472
-    assert p.p9_tflops(flop, 124.408) == pytest.approx(1104.7, abs=0.1)
-    assert p.p9_tflops(flop, 78.904) == pytest.approx(1741.9, abs=0.1)
-    assert p.p9_share_percent(124.408, 78.904) == pytest.approx(63.4, abs=0.05)
+    assert p.p9_tflops(flop, 128) == pytest.approx(1073.742, abs=0.1)
+    assert p.p9_tflops(flop, 80) == pytest.approx(1717.987, abs=0.1)
+    assert p.p9_share_percent(128, 80) == pytest.approx(62.5, abs=0.05)
 
 
 def test_practice_ch13_p10_attention_flop():
     flop = p.p10_attention_flop(4, 32, 4096, 64)
     assert flop == 549755813888
     assert flop / 1e9 == pytest.approx(549.8, abs=0.05)
-    assert p.p9_tflops(flop, 788.435) == pytest.approx(697.3, abs=0.1)
-    assert p.p9_tflops(flop, 519.901) == pytest.approx(1057.4, abs=0.1)
-    assert p.p10_share_percent(788.435, 519.901) == pytest.approx(65.9, abs=0.05)
+    assert p.p9_tflops(flop, 800) == pytest.approx(687.195, abs=0.1)
+    assert p.p9_tflops(flop, 500) == pytest.approx(1099.512, abs=0.1)
+    assert p.p10_share_percent(800, 500) == pytest.approx(62.5, abs=0.05)
 
 
 def test_practice_ch13_p11_warp_sum_shuffles():
     assert p.p11_shuffle_offsets(32) == [16, 8, 4, 2, 1]
     assert len(p.p11_shuffle_offsets(32)) == 5
+    assert p.p11_lane_zero_trace() == [18, 52, 120, 256, 528]
     assert p.p11_atomic_adds_per_block(256) == 8
     assert p.p11_atomic_adds_per_block(1024) == 32
 
@@ -146,32 +148,33 @@ def test_practice_ch13_p12_tile_load_to_sass():
     assert p.p12_lds128_passes(8192, 256, 16) == 2
 
 
-def test_practice_ch13_p13_hopper_team_panel_a():
-    assert p.p13_score(p.P13_CUDACORE_HOPPER) == 36
-    assert p.p13_score(p.P13_CUTILE_HOPPER) == 18
-    assert p.p13_max_score() == 42
+def test_practice_ch13_p13_first_warp():
+    assert p.p13_first_warp_includes(511) == (False, True)
+    assert p.p13_first_warp_includes(512) == (True, False)
+    assert p.p13_first_warp_includes(513) == (True, False)
+    rows = [p.p13_first_warp_includes(c) for c in range(4096)]
+    assert tuple(map(sum, zip(*rows))) == (512, 512)
+    with pytest.raises(ValueError):
+        p.p13_first_warp_includes(4096)
 
 
 def test_practice_ch13_chapter_key_numbers():
-    # Key numbers of the chapter practice section, entered as literals and checked against the module.
-    assert p.p1_row_bytes(4096) == 32768 and p.p1_row_kib(4096) == pytest.approx(32.0)              # P1
-    assert p.p2_rate_gbs(67.13, 20.94, 28.67) == pytest.approx(3071.9, abs=0.1)                     # P2: 3.07 TB/s
-    assert p.p2_duration_ratio(112.67, 28.67) == pytest.approx(3.93, abs=0.005)                     # P2(b)
-    assert p.p3_loads_per_tensor(4096, 128) == 4 and p.p3_total_loads(3, 4096, 128) == 12           # P3
-    assert p.p4_blocks_and_occupancy(77, 128)[0] == 6 and p.p4_blocks_and_occupancy(64, 128)[0] == 8  # P4
-    assert p.p5_bytes_per_call(4096, 4096) == 134242304                                             # P5(b)
-    assert p.p5_rate_gbs(p.p5_bytes_per_call(4096, 4096), 24.016) == pytest.approx(5589.7, abs=0.1)  # P5(b), chapter prints 5589.6 from 134.24 MB
-    assert p.p6_mean_factor(4000, 4096) == pytest.approx(0.9766, abs=5e-5)                          # P6(a)
-    assert p.p6_y_error_percent(4000, 4096) == pytest.approx(1.19, abs=0.005)                       # P6(c)
-    assert p.p7_tile_cols(5000) == 8192 and p.p7_padding_share_percent(5000) == pytest.approx(38.96, abs=0.01)  # P7
-    assert p.p7_time_ratio(96.926, 70.547) == pytest.approx(1.37, abs=0.005)                        # P7(b)
-    assert p.p8_bytes_per_copy() == 536870912 and p.p8_rate_gbs(536870912, 0.1964) == pytest.approx(2733.6, abs=0.1)  # P8
-    assert p.p8_time_ratio(2.2694, 0.1964) == pytest.approx(11.55, abs=0.005)                       # P8(c)
-    assert p.p9_gemm_flop(4096, 4096, 4096) == 137438953472                                         # P9(a)
-    assert p.p9_tflops(137438953472, 124.408) == pytest.approx(1104.7, abs=0.1)                     # P9(b)
-    assert p.p9_share_percent(124.408, 78.904) == pytest.approx(63.4, abs=0.05)                     # P9(c)
-    assert p.p10_attention_flop(4, 32, 4096, 64) == 549755813888                                    # P10(a)
-    assert p.p10_share_percent(788.435, 519.901) == pytest.approx(65.9, abs=0.05)                   # P10(c)
-    assert p.p11_shuffle_offsets(32) == [16, 8, 4, 2, 1] and p.p11_atomic_adds_per_block(256) == 8  # P11
-    assert p.p12_tile_bytes(4096, 2) == 8192 and p.p12_lds128_passes(8192, 256, 16) == 2           # P12
-    assert p.p13_score(p.P13_CUDACORE_HOPPER) == 36 and p.p13_max_score() == 42                     # P13(a)
+    # Verify default inputs as well as the explicit calls in each problem.
+    assert p.p1_row_bytes() == 32_768 and p.p1_row_kib() == 32
+    assert p.p2_rate_gbs(64, 32, 32) == 3000
+    assert p.p2_duration_ratio(100, 32) == 3.125
+    assert p.p3_loads_per_tensor() == 4 and p.p3_total_loads() == 12
+    assert p.p4_blocks_and_occupancy(77)[0] == 6 and p.p4_blocks_and_occupancy(64)[0] == 8
+    assert p.p5_rate_gbs(p.p5_bytes_per_call(), 32) == pytest.approx(4195.072)
+    assert p.p6_mean_factor() == pytest.approx(0.9766, abs=5e-5)
+    assert p.p6_y_error_percent() == pytest.approx(1.19, abs=0.005)
+    assert p.p7_tile_cols() == 8192 and p.p7_padding_share_percent() == pytest.approx(38.96, abs=0.01)
+    assert p.p7_time_ratio() == 1.5 and p.p8_time_ratio() == 8
+    assert p.p8_rate_gbs(p.p8_bytes_per_copy(), 0.25) == pytest.approx(2147.483648)
+    assert p.p9_tflops(p.p9_gemm_flop(), 128) == pytest.approx(1073.741824)
+    assert p.p9_share_percent() == 62.5
+    assert p.p10_attention_flop() == 549755813888 and p.p10_share_percent() == 62.5
+    assert p.p11_shuffle_offsets() == [16, 8, 4, 2, 1] and p.p11_atomic_adds_per_block() == 8
+    assert p.p12_tile_bytes() == 8192 and p.p12_lds128_passes() == 2
+    assert p.p13_first_warp_includes(0) == (True, True)
+    assert p.p13_first_warp_includes(4095) == (False, False)

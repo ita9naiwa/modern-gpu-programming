@@ -84,14 +84,13 @@
           <h4>(B) GEMM tile budget: SMEM bytes per CTA, TMEM columns per CTA, CTAs per SM</h4>
           <div class="lab-controls">
             <div class="control-group">
-              <label for="c13-gpreset">Preset (kernels measured on B300)</label>
+              <label for="c13-gpreset">GEMM tile preset</label>
               <select class="lab-select" id="c13-gpreset">
                 <option value="">Custom input</option>
                 <option value="k2a" selected>K2a: 128×128×64 FP16, 1-CTA, TMA store</option>
                 <option value="k2b">K2b: 256×128×64 FP16, 2-CTA, TMA store</option>
                 <option value="k4">K4: 128×128×64 FP16, 2 accumulator stages, st.global</option>
                 <option value="k5b">K5b: 128×128×256 block-scaled FP4 (E8M0 scales), 2 acc stages, st.global</option>
-                <option value="k6">K6: FMHA, 512 TMEM columns, 1 CTA per SM (measured)</option>
                 <option value="big">Trap: 128×256×128 FP16, 4 stages</option>
               </select>
             </div>
@@ -140,12 +139,11 @@
           </div>
           <div id="c13-g-bar" style="display:flex;height:26px;margin-top:12px;border:1px solid var(--border);border-radius:6px;overflow:hidden"></div>
           <div class="c13-readout" id="c13-g-out">–</div>
-          <p class="c13-small">The SMEM limit per block is 232,448 B (227 KiB/CTA). One SM has 233,472 B of SMEM (228 KiB/SM, ncu "Shared Memory Configuration Size 233.47 Kbyte"). The driver reserves 1,024 B (1 KiB) per CTA (ncu "Driver Shared Memory Per Block 1.02 Kbyte").</p>
+          <p class="c13-small">The SMEM limit per block is 232,448 B (227 KiB/CTA). One SM has 233,472 B of SMEM (228 KiB/SM). The driver reserves 1,024 B (1 KiB) per CTA.</p>
           <p class="c13-small">One SM has 512 TMEM columns (256 KiB/SM). Each allocation is a power of 2 from 32 to 512 columns (PTX ISA tcgen05.alloc).</p>
-          <p class="c13-small">K2 reserves the initial C buffer and 1,024 B helper allowance twice. K4 reserves them once and can add output stages after placing the inputs. The barrier region is an estimate fitted to the measured offsets: 128 B for K2a and 256 B for K2b and K4.</p>
+          <p class="c13-small">K2 reserves the initial C buffer and 1,024 B helper allowance twice. K4 reserves them once and can add output stages after placing the inputs. The model rounds the barrier region up to a multiple of 128 B.</p>
         </div>
       </div></div>
-<script src="book.js"></script>
 <script>
 
 (function () {
@@ -401,30 +399,12 @@
     k2b: { M: 256, N: 128, K: 64, eb: "2", cg: "2", stages: "auto", epi: "tma", acc: 1 },
     k4: { M: 128, N: 128, K: 64, eb: "2", cg: "1", stages: "auto", epi: "none", acc: 2 },
     k5b: { M: 128, N: 128, K: 256, eb: "0.5", cg: "1", stages: "auto", epi: "none", acc: 2 },
-    k6: { M: 128, N: 128, K: 64, eb: "2", cg: "1", stages: "auto", epi: "none", acc: 1, fmha: true },
     big: { M: 128, N: 256, K: 128, eb: "2", cg: "1", stages: "4", epi: "tma", acc: 2 }
   };
-  var presetNow = "k2a";   // matches initial <option value="k2a" selected>; any input change clears it
 
   function renderGemm() {
     var out = $("c13-g-out");
     if (!out) { return; }
-    if (presetNow === "k6") {
-      // K6 is an FMHA kernel: show its measured B300 values, not the GEMM formula
-      $("c13-g-smem").textContent = "100,350 B";
-      $("c13-g-smem").style.color = "var(--green)";
-      $("c13-g-smem-sub").textContent = "measured (ncu Dynamic Shared Memory 100.35 Kbyte)";
-      $("c13-g-st").textContent = "–";
-      $("c13-g-st-sub").textContent = "FMHA kernel, no A/B stage count here";
-      $("c13-g-tmem").textContent = "512 / 512";
-      $("c13-g-tmem").style.color = "var(--green)";
-      $("c13-g-tmem-sub").textContent = "PTX mov.b32 512 before tcgen05.alloc (line 3815)";
-      $("c13-g-cta").textContent = "1";
-      $("c13-g-cta-sub").textContent = "512 threads × 128 registers; TMEM 512 / 512";
-      $("c13-g-bar").innerHTML = "";
-      out.textContent = "K6 FMHA, B300 measured (ncu/k6_fmha_blackwell.txt, ptx/k6_fmha_blackwell.ptx). The GEMM formula does not describe its tile, so only the measured values are shown.";
-      return;
-    }
     var p = {
       M: +$("c13-gm").value, N: +$("c13-gn").value, K: +$("c13-gk").value,
       eb: parseFloat($("c13-gdt").value), cg: +$("c13-gcg").value,
@@ -466,7 +446,7 @@
 
     lines.push("M per CTA = " + r.mCta + ", B rows per CTA = " + r.nCta + " (cta_group " + p.cg + ")");
     lines.push("one stage = A " + fmt(r.a) + " B + B " + fmt(r.b) + " B" + (r.sf ? " + scale " + fmt(r.sf) + " B" : "") + " = " + fmt(r.ab) + " B");
-    lines.push("expect_tx (bytes that one barrier waits for) = " + fmt(r.ab) + " × " + p.cg + " = " + fmt(r.expectTx) + " B");
+    lines.push("expect_tx (A and B bytes for one barrier) = " + fmt(r.a + r.b) + " × " + p.cg + " = " + fmt(r.expectTx) + " B");
     lines.push("Initial C buffer = " + (p.epi === "tma" ? "2 × " + r.mCta + " × 32 × 2 B = " : "") + fmt(r.initialC) + " B");
     lines.push("auto stage = (" + fmt(SMEM_BLOCK_MAX) + " − " + r.copies + " × (" + fmt(MBAR_HELPERS) + " + " + fmt(r.initialC) + ")) // " + fmt(r.ab) + " = " + fmt(r.available) + " // " + fmt(r.ab) + " = " + r.autoSt);
     if (r.initialC !== r.cBytes) lines.push("K4 expands C to " + fmt(r.cBytes) + " B using the space left after A and B.");
@@ -476,7 +456,6 @@
     lines.push("SMEM FLOP/B per K tile = 2 × " + r.mCta + " × " + p.N + " × " + p.K + " / " + fmt(r.ab) + " = " + (Math.round(r.flopPerB * 10) / 10));
     if (!r.fits) { lines.push("✗ This setting goes over the SMEM limit per block. Reduce the stages or the tile."); }
     if (p.eb === 0.5) { lines.push("Block-scale mode: the scale factors take " + r.sfCols + " TMEM columns (SFA " + (p.K / 16) + " + SFB " + (r.sfCols - p.K / 16) + " for K = " + p.K + " and N = " + p.N + ", 1 col per 16 K elements)."); }
-    if (presetNow === "k5b") { lines.push("Measured on B300 (K5b): 226,304 B of dynamic SMEM (ncu 226.30 Kbyte). The model is 2.1 % lower, because the scale-factor ring and helpers are not modelled."); }
     out.textContent = lines.join("\n");
   }
 
@@ -493,10 +472,10 @@
       renderLayout();
     });
     ["c13-gm", "c13-gn", "c13-gk", "c13-gdt", "c13-gcg", "c13-gst", "c13-grule", "c13-gepi", "c13-gacc"].forEach(function (id) {
-      $(id).addEventListener("change", function () { $("c13-gpreset").value = ""; presetNow = ""; renderGemm(); });
+      $(id).addEventListener("change", function () { $("c13-gpreset").value = ""; renderGemm(); });
     });
     $("c13-gpreset").addEventListener("change", function () {
-      presetNow = this.value;
+      var presetNow = this.value;
       var g = PRESETS_G[this.value];
       if (!g) { renderGemm(); return; }
       setVal("c13-gm", g.M); setVal("c13-gn", g.N); setVal("c13-gk", g.K); setVal("c13-gdt", g.eb);

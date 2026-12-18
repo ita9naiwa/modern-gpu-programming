@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""make_ch10_gifs.py -- three animated figures for chapters/ch10.tex (deterministic, Pillow only).
+"""make_ch10_gifs.py -- two animated figures for chapters/ch10.md (deterministic, Pillow only).
 
   python3 scripts/make_ch10_gifs.py [--out-dir DIR] [--sheet-dir DIR]
 
   ch10-fig02            Kernel fusion HBM traffic & B300 speedup across Add+RMSNorm, RoPE, SwiGLU, AdaLN,
                         3-op Norm+Res+SiLU, and the three §1.4 divergence regimes (launch, register spill, GEMM)
-  ch10-triton-row       one Triton program per row: X + row*D + cols for D = 8, row = 2 (elements 16..23), and the mask
-                        cols < D for D = 5, BLOCK = 8 (the two worked cases of the callout "Read the kernel one line at a time")
   ch10-compile-guards   torch.compile guards: (8, 4096) compile, (8, 4096) hit, (8, 2048) miss + recompile,
                         (8, 1024) symbolic hit; then recompile_limit and shape bucketing
 """
@@ -116,89 +114,7 @@ def fusion_hbm_panels():
     return out
 
 
-# ------------------------------------------------------------------ 1. Triton row program
-D8, ROWS = 8, 4
-
-
-def row_cells(p, row_hi=None, ptr=False, x0=118, y0=64, cs=36):
-    for r in range(ROWS):
-        y = y0 + r * (cs + 6)
-        hi = (r == row_hi)
-        p.text(x0 - 10, y + cs / 2, "row %d" % r, 15, fill=BLUE if hi else MUTED, bold=hi, anchor="rm")
-        for j in range(D8):
-            v = r * D8 + j                                        # element index = row * D + j (row-major, contiguous)
-            if row_hi is None:
-                fill = None
-            else:
-                fill = tint(BLUE, 0.55) if hi else None
-            p.rect(x0 + j * cs, y, cs, cs, fill=fill, outline=MUTED if not hi else BLUE, width=1.0 if not hi else 1.6)
-            p.text(x0 + j * cs + cs / 2, y + cs / 2, str(v), 15, fill=TEXT if (hi or row_hi is None) else MUTED, anchor="mm")
-
-
-def lanes(p, D, BLOCK, masked=False, zero=False, y=96, var_name="h"):
-    x0, w = 24, 74
-    p.text(x0 - 2, y - 56, "lane", 15, fill=MUTED)
-    for l in range(BLOCK):
-        on = l < D
-        fill = tint(GREEN, 0.55) if on else tint(MUTED, 0.18)
-        p.rect(x0 + l * w, y, w - 4, 44, fill=fill, outline=GREEN if on else MUTED, width=1.2)
-        p.text(x0 + l * w + (w - 4) / 2, y - 14, str(l), 15, fill=MUTED, anchor="mm")
-        if masked:
-            p.text(x0 + l * w + (w - 4) / 2, y + 22, "True" if on else "False", 15, bold=on, anchor="mm", fill=TEXT if on else MUTED)
-        if zero:
-            p.text(x0 + l * w + (w - 4) / 2, y + 22, "%s%d" % (var_name, l) if on else "0.0", 15, bold=on, anchor="mm", fill=TEXT if on else ROSE)
-    return x0, w
-
-
-def triton_panels():
-    D, BLOCK, row = 8, 8, 2
-    assert row * D == 16 and list(range(row * D, row * D + D)) == list(range(16, 24))            # callout: elements 16..23
-    cols5 = list(range(8)); m5 = [c < 5 for c in cols5]
-    assert m5 == [True] * 5 + [False] * 3                                                         # callout: mask for D = 5
-    out = []
-    p = Panel("One program per row (D = 8)", ["kernel[grid](…) runs one program instance per grid coordinate;",
-                                               "row = tl.program_id(0) is the row this program owns."])
-    row_cells(p)
-    p.text(430, 70, "tensor X, D = 8", 15, bold=True)
-    p.text(430, 94, "element (row, j) is at", 15, fill=MUTED)
-    p.text(430, 114, "row * D + j", 17, mono=True)
-    out.append(p)
-    p = Panel("Program 2 owns row 2", ["program_id(0) = 2: the third row, zero-indexed.",
-                                       "cols = tl.arange(0, 8) is one vector of 8 offsets."])
-    row_cells(p, 2)
-    p.text(430, 70, "row = 2", 17, mono=True, fill=BLUE)
-    p.text(430, 96, "cols =", 17, mono=True)
-    p.text(410, 118, "[0, 1, 2, 3, 4, 5, 6, 7]", 14, mono=True)
-    out.append(p)
-    p = Panel("Pointers: X + row * D + cols", ["Offsets are in elements, not bytes: row * D = 2 * 8 = 16,",
-                                               "so the program touches elements 16, 17, …, 23."])
-    row_cells(p, 2)
-    p.text(430, 70, "row * D = 16", 17, mono=True, fill=BLUE)
-    p.text(430, 96, "X + 16 + cols", 17, mono=True)
-    p.text(430, 118, "→ elements 16 … 23", 15, mono=True)
-    p.text(430, 148, "one tl.load of 8 lanes", 15, fill=BLUE)
-    out.append(p)
-    p = Panel("D = 5, BLOCK = 8: the mask", ["BLOCK is the next power of two ≥ D, so 3 lanes are past the end of the row.",
-                                             "m = cols < D keeps the first 5 lanes."])
-    lanes(p, 5, 8, masked=True)
-    p.text(24, 170, "m = cols < 5", 17, mono=True)
-    out.append(p)
-    p = Panel("Masked lanes load nothing", ["tl.load(ptrs, mask=m, other=0.0): False lanes issue no memory read",
-                                           "and give 0.0, the identity of the sum."])
-    lanes(p, 5, 8, zero=True, var_name="x")
-    p.text(24, 170, "x = tl.load(X + row * D + cols, mask=m, other=0.0)", 15, mono=True)
-    out.append(p)
-    p = Panel("The reduction divides by D, not BLOCK", ["tl.sum(h * h, axis=0) adds all 8 lanes; the 3 zeros add nothing.",
-                                                       "Divide by D = 5: mean = sum / D, then rstd = 1 / sqrt(mean + eps)."])
-    lanes(p, 5, 8, zero=True, var_name="h")
-    p.text(24, 170, "ms = tl.sum(h * h, axis=0) / D", 17, mono=True)
-    p.text(24, 204, "/ D (= 5)", 17, mono=True, fill=GREEN, bold=True)
-    p.text(250, 204, "not / BLOCK (= 8)", 17, mono=True, fill=ROSE)
-    out.append(p)
-    return out
-
-
-# ------------------------------------------------------------------ 2. torch.compile guards
+# ------------------------------------------------------------------ 1. torch.compile guards
 class Cache:
     def __init__(self):
         self.entries = []           # (name, matcher, label)
@@ -292,7 +208,6 @@ def guard_panels():
 def main():
     a = cli()
     emit(a.out_dir, "ch10-fig02", fusion_hbm_panels(), [2, 3], a.sheet_dir)
-    emit(a.out_dir, "ch10-triton-row", triton_panels(), [2, 5], a.sheet_dir)
     emit(a.out_dir, "ch10-compile-guards", guard_panels(), [2, 3], a.sheet_dir)
 
 

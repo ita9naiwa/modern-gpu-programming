@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Core reference implementations for Chapter 17: GPU Compiler Internals (MLIR / Triton / CuTe / cuTile / NVPTX / SASS).
+"""Core reference implementations for Chapter 17: GPU Compiler Internals (CuTe / NVPTX / SASS).
 
 Pure Python + NumPy (no GPU required). All hardware constants follow NVIDIA B300 (SM103):
   - 65,536 32-bit registers per SM, 256-register warp allocation granularity (8 regs/thread/warp step)
@@ -222,7 +222,7 @@ SASS_LINE_RE = re.compile(
 
 
 def parse_and_lint_sass_scoreboards(sass_text: str) -> Dict[str, object]:
-    """Parse 128-bit SM103 cuobjdump -sass lines and track live SB0..SB5 producer->consumer pairs."""
+    """Parse 128-bit SM103 instruction records and track live SB0..SB5 producer->consumer pairs."""
     insts: List[Dict[str, object]] = []
     for m in SASS_LINE_RE.finditer(sass_text):
         pc = int(m.group(1), 16)

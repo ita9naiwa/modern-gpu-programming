@@ -85,9 +85,9 @@ def test_practice_ch05_p4_occupancy_table():
 
 
 def test_practice_ch05_p4_threads_needed_and_waves():
-    # B300: 6,720.7 GB/s measured, 600 cycles, 2.032 GHz, 148 SMs
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 16) == 839
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 4) == 3353
+    # B300: 6.4 TB/s assumed, 600 cycles, 2.032 GHz, 148 SMs
+    assert p.threads_needed_per_sm(6.4, 600, 2.032, 148, 16) == 799
+    assert p.threads_needed_per_sm(6.4, 600, 2.032, 148, 4) == 3193
     assert p.threads_needed_per_sm(8.0, 600, 2.032, 148, 16) == 998     # vendor 8 TB/s peak
     assert p.wave_quantization(1200, 2, 148) == (5, pytest.approx(0.8108, abs=1e-4))
     assert p.wave_quantization(1200, 4, 148) == (3, pytest.approx(0.6757, abs=1e-4))
@@ -187,12 +187,13 @@ def test_practice_ch05_chapter_key_numbers():
     assert p.aos_stride_sectors(3) == 12 and round(4 / 12 * 100, 1) == 33.3
     assert p.warp_traffic_bytes(12, 4) == 512 and p.warp_traffic_bytes(4, 4) == 256
     assert 380 * 256 / 512 == pytest.approx(190.0)
-    assert 217.4 / 183.5 == pytest.approx(1.185, abs=1e-3)                  # measured on B300, 2^26 particles
-    assert round(2926 / 6720.7 * 100, 1) == 43.5                             # SoA useful GB/s over the measured HBM peak
+    assert p.warp_traffic_bytes(12, 4) / p.warp_traffic_bytes(4, 4) == 2
+    assert 4 * 32 / p.warp_traffic_bytes(4, 4) == 0.5  # one 128 B load and one 128 B store
     # Practice 4: need per SM and the share that each candidate supplies
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 16) == 839
-    assert p.threads_needed_per_sm(6.7207, 600, 2.032, 148, 4) == 3353
-    assert round(8192 / 13408.5 * 100) == 61 and round(16384 / 13408.5 * 100) == 122
+    assert p.threads_needed_per_sm(6.4, 600, 2.032, 148, 16) == 799
+    assert p.threads_needed_per_sm(6.4, 600, 2.032, 148, 4) == 3193
+    needed_bytes = 6.4e12 * 600 / (2.032e9 * 148)
+    assert round(8192 / needed_bytes * 100) == 64 and round(16384 / needed_bytes * 100) == 128
     assert p.threads_needed_per_sm(8.0, 600, 2.032, 148, 16) == 998
     assert round(8192 / 15961 * 100) == 51 and round(16384 / 15961 * 100) == 103
     assert p.wave_quantization(1200, 2, 148)[1] * 100 == pytest.approx(81.1, abs=0.05)

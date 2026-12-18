@@ -11,13 +11,13 @@ The table uses the B300 SXM6 in [Chapter 1](#ch01). Peak rates are per GPU. Use 
 ::: {.tablewrap widths="0,30,38"}
 | **Quantity** | **Value** | **Note** |
 |:-|:---|:---|
-| Streaming Multiprocessors | 148 SMs | Measured on reference B300 SXM6 |
+| Streaming Multiprocessors | 148 SMs | [Chapter 1](#ch01:device-limits) shows how to check the count on your GPU |
 | Max Threads / SM | 64 warps = 2,048 threads | 32 threads per warp, 4 warp schedulers/SM |
 | Registers per SM | 65,536 × 32 bits = 256 KiB | Up to 255 per thread, allocated in groups of 256 per warp |
 | Shared memory per SM | 228 KiB | Allow 1 KiB per CTA for the driver. A single CTA can opt in to 227 KiB. |
 | Tensor Memory per SM | 256 KiB | 128 rows × 512 columns × 32 bits |
 | Shared memory banks | 32 × 4 B | Consecutive 32-bit words use consecutive banks |
-| HBM3e bandwidth | 8 TB/s | The test GPU reported 275,040 MiB of memory |
+| HBM3e bandwidth | 8 TB/s | Peak bandwidth across all HBM stacks on one GPU |
 | Peak Dense BF16 | 2,250 TFLOP/s | Dense Tensor Core throughput per GPU |
 | BF16 Ridge Point | 281.25 FLOP/B | 2,250 TFLOP/s ÷ 8 TB/s |
 | NVLink 5 (Bidirectional) | 1.8 TB/s | 900 GB/s unidirectional per GPU |
@@ -89,11 +89,11 @@ Ch04 · Part II · Compile Pipeline, ISA & Profiling
 
 - **Before a TMA store.** Each writer calls `cute.arch.fence_view_async_shared()` after writing shared memory. Synchronize the writers with the issuing thread before it starts the transfer.
 
-- **Inline PTX.** In CUDA C++, `asm volatile` keeps a side-effecting operation. A `"memory"` clobber tells the compiler about hidden memory effects. Neither emits a hardware fence by itself.
+- **Ordering.** A compiler barrier can restrict the compiler’s reordering. Ordering accesses across hardware proxies requires the appropriate [proxy fence](#ch03:proxy).
 
 - **Boundaries.** A zero-filled TMA load still accounts for the entire destination box. Include the padded elements in the expected transaction bytes.
 
-- **Inspection.** Save intermediate files with `CUTE_DSL_KEEP=ir,ptx,sass`. Inspect the instructions with `cuobjdump -sass` and resource allocation with `cuobjdump -res-usage`.
+- **Inspection.** Follow the [CuTe compilation pipeline](#ch03:pipeline) from the Python source to PTX and SASS. Check instruction width and register use in the final code.
 
 ### Profiling, Debugging & Determinism {#profiling-debugging-determinism}
 
@@ -101,7 +101,7 @@ Ch04 · Part II · Compile Pipeline, ISA & Profiling
 Ch05 · Part II · Compile Pipeline, ISA & Profiling
 :::
 
-- **Scope.** Use `nsys` to locate gaps between launches and `ncu` to examine a kernel that accounts for substantial time.
+- **Scope.** Use the GPU timeline to locate gaps between launches. Check [throughput counters](#ch11:ncu) for a kernel that accounts for substantial time.
 
 - **Throughput.** Compare SM, DRAM, L2 and L1 throughput separately. High memory throughput can come from an on-chip cache. Low utilization alone does not identify the cause.
 
@@ -141,7 +141,7 @@ Ch07 · Part III · Shared Memory & the GEMM Ladder
 
 - **Two buffers.** For $n$ tiles, load time $L$ and compute time $C$, ideal overlap gives $L+C+(n-1)\max(L,C)$. The first load and last computation remain exposed.
 
-- **B300 measurements.** At $8192^3$, the two-CTA CuTe BF16 kernel reached 1,867.7 TFLOP/s. The 1,819.1 TFLOP/s [sustained run](#ch04:b300-tc-ladder) used a library GEMM at $16384^3$.
+- **BF16 throughput.** At $M=N=K=8192$, the [one-CTA and two-CTA paths](#ch04:b300-tc-ladder) both perform $2^{40}$ FLOP. At 2,250 TFLOP/s, the arithmetic time floor is about 489 µs.
 
 - **L2 reuse.** Group nearby output tiles so CTAs can reuse A or B before eviction. Check the L2 hit rate and HBM bytes.
 
@@ -179,19 +179,19 @@ Ch09 · Part IV · Asynchronous Pipelines & Blackwell tcgen05
 
 - **Allocation.** For standard non-exclusive TMEM allocation, request a power of two from 32 to 512 columns. Relinquish the permit after the last request. Free the columns after the last use.
 
-## Part V · Fusion, Triton & FlashAttention {#part-v-fusion-triton-flashattention}
+## Part V · Fusion & FlashAttention {#part-v-fusion-triton-flashattention}
 
-### Triton, Inductor & Fusion Design {#triton-inductor-fusion-design}
+### Kernel Fusion and RMSNorm in CuTe Python {#triton-inductor-fusion-design}
 
 ::: cardmeta
-Ch10 · Part V · Fusion, Triton & FlashAttention
+Ch10 · Part V · Fusion & FlashAttention
 :::
 
 - **Traffic saved.** Eliminating an intermediate of $S$ bytes can remove a store and a later load, or $2S$ logical bytes. Measure how much of that traffic reached HBM.
 
-- **Triton.** Assign one output tile to a program. Check how the compiler distributed the elements across lanes.
+- **RMSNorm.** In a [fused residual add](#ch10:cute-fusion), keep the sum available for normalization. Zero any padded entries before the sum of squares and divide by the true row width.
 
-- **PyTorch.** For an opaque `torch.library.custom_op`, register a fake implementation that returns the correct metadata. Training also needs an autograd formula.
+- **Autograd.** The backward pass needs the reciprocal RMS and the residual. Account for the bytes needed to save them if the forward pass returns both.
 
 - **Tuning.** Vary tile size, warp count and stage count. Test the tails for every candidate. A mask cannot fix a tile that leaves part of a row uncovered.
 
@@ -200,7 +200,7 @@ Ch10 · Part V · Fusion, Triton & FlashAttention
 ### FlashAttention (FA1 to FA4) & Block-Sparse {#flashattention-fa1-to-fa4-block-sparse}
 
 ::: cardmeta
-Ch11 · Part V · Fusion, Triton & FlashAttention
+Ch11 · Part V · Fusion & FlashAttention
 :::
 
 - **Online softmax.** When a finite row maximum rises from $m$ to $m'$, multiply the previous denominator and unnormalized output by $\exp(m-m')$. Handle an all-masked row separately.
@@ -225,25 +225,25 @@ Ch12 · Part VI · Python-Native GPU Compilers & DSLs
 
 - **Shared storage.** Put stages and barriers in `@cute.struct`. Count alignment gaps as well as the payload.
 
-- **PyTorch interop.** `from_dlpack` can share tensor storage. `--enable-tvm-ffi` reduces argument handling on repeated calls. Measure host dispatch separately from GPU execution.
+- **PyTorch interop.** `from_dlpack` can share tensor storage. Measure conversion and argument handling separately from GPU execution.
 
 - **Specialization.** Mark fixed tile dimensions with `cutlass.Constexpr`. Keep dimensions dynamic when a new size should reuse the compiled kernel.
 
 - **Inspection.** Check offsets for a small tile, then inspect the generated copy and MMA instructions at the production shape.
 
-### Python-Native CUDA: cuTile, cuda.core, Helion & TileLang {#python-native-cuda-cutile-cuda.core-helion-tilelang}
+### Python GPU Programming with Threads and Tiles {#python-native-cuda-cutile-cuda.core-helion-tilelang}
 
 ::: cardmeta
 Ch13 · Part VI · Python-Native GPU Compilers & DSLs
 :::
 
-- **cuTile.** Use `ct.bid` to identify the program and `ct.load` and `ct.store` to move tiles by index.
+- **Ownership.** For a row of 4,096 values split over 256 threads, each thread owns 16 columns. Write down the columns assigned to the first two lanes before counting sectors.
 
-- **cuda.core.** Compile CUDA C++ or load PTX in Python. Select the device, stream and launch configuration explicitly.
+- **Interleaving.** With column `k * 256 + t`, neighboring threads read neighboring elements. With `t * 16 + k`, one thread owns a contiguous run.
 
-- **Triton and CuTe.** Start with a block program when the main choice is what to fuse. CuTe exposes the layout, barriers and TMEM allocation when those choices matter.
+- **Reduction.** Each of the eight warps contributes a partial sum of squares. Every warp needs the same row scale, even when all the nonzero values fall in one warp.
 
-- **Helion and TileLang.** Helion tunes PyTorch-style tile loops. TileLang lets you specify a tile schedule in Python.
+- **Rounding.** Check the dtype of the residual used in the sum of squares. Rounding it to BF16 before squaring can change the normalized result.
 
 - **Comparison.** Hold the input, rounding convention and timing window fixed. Include compilation and tuning only when measuring first-call latency.
 
@@ -275,7 +275,7 @@ Ch15 · Part VII · Multi-GPU Serving & MoE
 
 - **NVFP4 storage.** Sixteen E2M1 values plus one UE4M3 scale take nine bytes. Count the tensor-wide FP32 scale and any layout padding separately.
 
-- **SM103.** Eight K=96 instructions cover a depth of 768. The [NVFP4 measurement](#ch08) reached 7,293.7 TFLOP/s on B300.
+- **SM103.** Eight K=96 instructions cover a reduction depth of 768. With one [NVFP4 block scale](#ch15:dual-scale) per 16 values, that spans 48 scales per row.
 
 - **Grouped GEMM.** For small expert batches, try computing $(AB)^\mathsf{T}=B^\mathsf{T} A^\mathsf{T}$ to move tokens from the M axis to N. Compare the padded tile counts before and after the swap.
 
@@ -297,7 +297,7 @@ Ch16 · Part VIII · Megakernels, Compilers & Capstones
 
 - **Register split.** In the 640-thread example, $128\times64+512\times104=61{,}440$ registers fit the CTA allocation. Check the initial allocation before redistributing registers.
 
-- **Batch crossover.** If a kernel saves launch time but costs more per token, divide the time saved by the extra time per token to estimate the break-even batch size. Check that estimate with measured batches.
+- **Batch crossover.** If a kernel saves launch time but costs more per token, divide the time saved by the extra time per token to estimate the break-even batch size. Test a batch on each side of the estimate.
 
 ### GPU Compiler Internals & SASS Scoreboards {#gpu-compiler-internals-sass-scoreboards}
 
@@ -305,12 +305,12 @@ Ch16 · Part VIII · Megakernels, Compilers & Capstones
 Ch17 · Part VIII · Megakernels, Compilers & Capstones
 :::
 
-- **Compiler output.** Follow a CuTe layout through MLIR, a Triton layout through TTGIR, or a cuTile program through Tile IR. Check the final SASS in each case.
+- **Compiler output.** Trace the CuTe layout through MLIR and PTX to the generated SASS. Check which lane owns element 9 before and after changing the copy width.
 
 - **Layout conversion.** For bijective layouts, $L_{\mathrm{dst}}^{-1} L_{\mathrm{src}}$ maps source ownership to destination ownership over $\mathbb F_2$. Identify the widest exchange required, from register renaming to warp shuffles to cross-warp communication.
 
-- **Address spaces.** In the [scratch loop](#ch17:addrspacecast-hazard), specializing the global store reduced 32 shared loads to one and 32 scratch stores to one. The measured speedup was $4.74\times$.
+- **Address spaces.** A [scratch loop](#ch17:addrspacecast-hazard) may repeat a shared load if the compiler cannot rule out an intervening store to the same location. Keep the destination’s global address space visible.
 
-- **Register limits.** Check the entry directives and the final register count. A fixed `.x128` load failed assembly at `.maxnreg 64`. Recompiling from Triton allowed four `.x32` loads.
+- **Register limits.** An instruction with 128 distinct destination registers per thread cannot fit a budget of 64. A narrower operation helps only if the compiler can shorten the live ranges.
 
 - **Scoreboards.** In `word1`, bits 46–48 assign a write barrier, 49–51 a read barrier and 52–57 a wait mask. If the producer finishes before the wait, the wait costs no stall cycles. Check the [producer and register](#ch17:sass-scoreboards) when tracing a stall.

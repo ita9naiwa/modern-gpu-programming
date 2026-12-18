@@ -330,7 +330,12 @@ def test_ex05_determinism():
     good = ("import os; os.environ['CUBLAS_WORKSPACE_CONFIG']=':4096:8'\ntorch.manual_seed(0)\n"
             "torch.use_deterministic_algorithms(True)\ny = x @ w")
     assert e5.determinism_audit(good) == []
-    assert "float_atomicAdd" in e5.determinism_audit("__global__ void k(float* s){ atomicAdd(&s[0], 1.0f); }")
+    reduction = "cute.arch.atomic_add(gOut.iterator, cutlass.Float32(1.0))"
+    counter = "arch.atomic_add(gCounter.iterator, cutlass.Int32(1))"
+    assert "float_atomicAdd" in e5.determinism_audit(reduction)
+    assert "float_atomicAdd" not in e5.determinism_audit(counter)
+    assert "float_atomicAdd" in e5.determinism_audit(counter + "\n" + reduction)
+    assert "float_atomicAdd" not in e5.determinism_audit("# " + reduction)
 
 
 # ============================================================== ex06

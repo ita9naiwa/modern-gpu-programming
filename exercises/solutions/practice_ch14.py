@@ -5,8 +5,7 @@ The practice problems are in the chapter 14 practice section and in the parallel
 
 The constants are the same values as in that exercise, for one B300 GPU:
 NVLink 720 GB/s per GPU in one direction (nominal 900 x 0.8), InfiniBand 40 GB/s per GPU (an assumed value, nominal 50 x 0.8),
-measured HBM 6.72 TB/s per GPU, and BF16 dense peak 2250 TFLOP/s per GPU.
-The logs and measurement tables are teaching values. The numbers that the functions print are calculated, not measured.
+HBM 6.4 TB/s per GPU (80% of nominal), and BF16 dense peak 2250 TFLOP/s per GPU.
 """
 from __future__ import annotations
 
@@ -20,13 +19,13 @@ from ex14_parallelism_sizing import (  # noqa: E402
     tp_comm_bytes_per_layer,
 )
 
-HBM_BPS = 6.72e12
+HBM_BPS = 6.4e12
 B300_PEAK = 2250e12
 
 
-# ------------------------------------------------------------------ Practice 1: reading nccl-tests logs
+# ------------------------------------------------------------------ Practice 1: comparing two all-reduces
 def bus_factor(op: str, n: int) -> float:
-    """Correction factor of nccl-tests that turns algbw into busbw, for each collective and n GPUs."""
+    """Traffic factor that turns algbw into busbw, for each collective and n GPUs."""
     if op == "allreduce":
         return 2.0 * (n - 1) / n
     if op in ("reducescatter", "allgather", "alltoall"):

@@ -1,6 +1,5 @@
 GPUFigures.add({
   id: 'c01-data-path',
-  full: 'ch01-fig02',
   title: 'How far does a load have to travel?',
   steps: ['L1 hit', 'L2 hit', 'Both miss'],
   controls: [],

@@ -186,7 +186,7 @@ end
 local function lab_source(d)
   local file, range, title = d.attributes.file, d.attributes.lines, d.attributes.title
   assert(#d.content == 0 and title and file and range, 'Expected an empty, titled lab-source')
-  assert(file:match('^labs/[%w_./%-]+$') and not file:find('..', 1, true), 'Bad lab path ' .. file)
+  assert(file:match('^labs/ch%d%d/[%w_]+%.py$') and not file:find('..', 1, true), 'Bad lab path ' .. file)
   local start, stop = range:match('^(%d+)%-(%d+)$')
   local first, last = tonumber(start), tonumber(stop)
   assert(first and first >= 1 and first <= last, 'Bad source range ' .. range)

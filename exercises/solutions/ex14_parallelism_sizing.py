@@ -5,8 +5,8 @@ Problem file: `exercises/problems/ex14_parallelism_sizing.md`.
 Source and assumptions of the constants: 16 B per parameter = 2 (bf16 weight) + 2 (bf16 grad) + 12 (fp32 master copy, m, and v).
 Source: the ZeRO paper (Rajbhandari et al.). Memory capacities and footprints are in GiB (2^30 bytes).
 The B300 HBM is 268.6 GiB per GPU (288.4 x 10^9 B). Traffic and rates use decimal GB (10^9 bytes).
-NVLink: 900 GB/s per direction (nominal, from the B300 chapter) times an achieved efficiency of 0.8 gives 720 GB/s.
-InfiniBand: 40 GB/s per GPU is an assumed value (nominal 50 GB/s times an efficiency of 0.8). It is not a B300 measurement.
+NVLink: 900 GB/s per direction (nominal, from the B300 chapter) times an assumed efficiency of 0.8 gives 720 GB/s.
+InfiniBand: 40 GB/s per GPU is an assumed value (nominal 50 GB/s times an efficiency of 0.8).
 """
 import itertools
 import math

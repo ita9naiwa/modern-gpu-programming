@@ -4,7 +4,7 @@ Trace the residual sum from its first write through its last use. Mark every tim
 
 > [Chapter 10 · Counting the traffic from a single cast in RMSNorm](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p01)
 
-[Chapter 10](../../chapters/ch10.md) · [Core solutions](../solutions/ex10_fusion_traffic.py) · [Practice solutions](../solutions/practice_ch10.py)
+[Chapter 10](../../chapters/ch10.md) · [Lab](../../labs/ch10/) · [Core solutions](../solutions/ex10_fusion_traffic.py) · [Practice solutions](../solutions/practice_ch10.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part2.py -k ex10`.
 
@@ -12,7 +12,7 @@ This exercise covers fusion, which combines several operations into one kernel s
 
 Default assumptions: BF16 data (2 B per element) on the reference B300 (SM103). Its vendor HBM bandwidth is 8 TB/s per GPU (SI decimal: 1 TB/s = 10^12 B/s, 1 GB/s = 10^9 B/s).
 
-The measured copy rate of this B300 is 6.2217 TB/s per GPU (6221.7 GB/s per GPU), which Problems 2 and 4 use for hand calculations. Problem 5 uses an achieved efficiency of 0.8, giving 6.4 TB/s per GPU (**achieved efficiency is an adjustable assumption**).
+For the sustained-rate model, assume 80% of nominal bandwidth, or 6.4 TB/s per GPU.
 
 ---
 
@@ -26,11 +26,11 @@ Run `h = x + r; ms = mean(h²); n = h·rsqrt(ms+eps); y = n·w` as four separate
 
 ## Problem 2 (easy): Expected time and speedup
 
-Use the two byte totals from Problem 1 to find the expected memory-bound time (µs) and the speedup (×) on the B300 at the measured copy rate of 6.2217 TB/s per GPU (achieved efficiency 1.0). Then find the same values at the vendor bandwidth of 8 TB/s per GPU with an achieved efficiency of 0.8.
+Use the byte totals from Problem 1 to estimate the memory-bound times (µs) and the speedup at 6.4 TB/s and 8 TB/s. Set `eff=1.0` for both rates. Check that `bw_tbps=8.0, eff=0.8` gives the same result as `bw_tbps=6.4, eff=1.0`.
 
 - Hint: `time = bytes / (eff · BW)`. When the bandwidth and efficiency are the same, the speedup equals the ratio of the bytes.
 - Implementation: `predicted_time_us(nbytes, bw_tbps, eff=0.8)` and `predicted_speedup(chain, m, d)`.
-- Self-check format: On B300 at 6.2217 TB/s per GPU, unfused ≈ 172.6 µs and speedup ≈ 2.0×.
+- Self-check at 6.4 TB/s — unfused ≈ 167.8 µs and speedup ≈ 2.0×.
 
 ## Problem 3 (medium): Three other chains
 
@@ -50,13 +50,13 @@ A BF16 (2 B per element) GEMM with `M = N = K = 8,192` does `2MNK` FLOP and move
 
 (a) Find the arithmetic intensity (FLOP/B) and the ridge point (FLOP/B). Decide whether the GEMM is compute-bound or memory-bound.
 
-(b) After the GEMM, a separate bias-add kernel reads and writes `MN` elements. Use the measured copy rate of 6.2217 TB/s per GPU for the bias add. If you fuse this bias-add into the epilogue (the final stage of the GEMM), find the percent by which the total time drops.
+(b) After the GEMM, a separate bias-add kernel reads and writes `MN` elements. Use an assumed copy rate of 6.4 TB/s per GPU for the bias add. If you fuse this bias-add into the epilogue (the final stage of the GEMM), find the percent by which the total time drops.
 
-(c) (measured roof) Repeat part (a) using the measured compute roof of chapter 1, 1,770.6 TFLOP/s per GPU, and the measured copy rate of 6,221.7 GB/s per GPU as the bandwidth. Using the same copy rate keeps the bandwidth basis consistent across parts (b) and (c). Find the new ridge point (in FLOP/B) and say whether the GEMM is still compute-bound.
+(c) Repeat part (a) assuming 80% of both peaks, or 1,800 TFLOP/s and 6.4 TB/s per GPU. Explain what happens to the ridge point and the GEMM bottleneck.
 
 - Hint: Fusion removes only the time of the separate pointwise kernel. The GEMM itself is compute-bound, so its time stays the same.
 - Implementation: `roofline_bound(flops, nbytes, peak_flops, bw)`, `kernel_time(...)`, and `epilogue_fusion_gain(m, n, k)`.
-- Self-check format: ("compute", arithmetic intensity ≈ 2731 FLOP/B, ridge ≈ 281 FLOP/B), and a saving of ≈ 8.1%. For part (c), the measured ridge is ≈ 284.6 FLOP/B, and the GEMM is still compute-bound.
+- Self-check — arithmetic intensity ≈ 2,731 FLOP/B, ridge ≈ 281 FLOP/B, saving ≈ 7.9%.
 
 ## Problem 5 (hard): Launch-bound: a small tensor
 
@@ -90,30 +90,20 @@ Use only the HBM traffic counters that the solution module defines (`Hbm.load` a
 
 > Work through each problem before opening its [Chapter 10 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:practice).
 > Calculation functions: `exercises/solutions/practice_ch10.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch10.py` from the book root.
-> The constants are the chapter B300 values: HBM bandwidth 8 TB/s per GPU (vendor figure), an achieved efficiency of 0.8 (6.4 TB/s per GPU effective), and a launch overhead of 5 µs per kernel. Both the efficiency and the launch overhead are assumptions, so measure them on your own server before you rely on them.
-> The logs and profile summaries are made-up teaching examples. No GPU is needed.
+> These exercises assume 6.4 TB/s of effective bandwidth and 5 µs of launch overhead per kernel. The calculation functions run on the CPU.
 
-### Practice 1 (★★): A 130 µs "accurate" RMSNorm: the HBM cost of one `float()` line
+### Practice 1 (★★): The HBM cost of an FP32 cast in RMSNorm
 
 [Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p01)
 
-The training team wrote this reference function. It casts the values to FP32 with `.float()` for numerical safety. Its inputs `x`, `r`, `w` and its outputs `y`, `h` are BF16.
+Suppose an eager RMSNorm takes 130 µs for `M = D = 4096`. It first adds two BF16 inputs `x` and `r` to get `h`. It casts `h` to FP32, squares it, reduces the squares to a row mean, and computes the reciprocal square root after adding epsilon. It multiplies `h` in FP32 by that scale, applies the FP32 weight vector, then casts the result `y` back to BF16. Both `h` and `y` are outputs.
 
-```python
-def add_norm_ref(x, r, w, eps=1e-6):
-    h = x + r                                          # bf16
-    hf = h.float()                                     # fp32 copy
-    n = hf * torch.rsqrt(hf.pow(2).mean(-1, keepdim=True) + eps)
-    y = (n * w.float()).to(x.dtype)                    # back to bf16
-    return y, h
-```
-
-A profile from Nsight Systems (`nsys`, a timeline profiler) shows that this function takes 130 µs on a B300. Assume M = 4096 tokens and D = 4096, which are made-up numbers. The team lead says: "Section 1.1 says fusion gives 2×, so the fused version will take 65 µs."
+A teammate predicts 65 µs for the fused version because the BF16 chain in Problem 1 moves half as many bytes after fusion. Check this prediction with `upcast_rmsnorm_report(4096, 4096)`.
 
 (a) Count the HBM bytes that each eager kernel reads and writes, with one kernel per operation. Skip the small vectors of M or D elements.
-(b) Count the bytes of one fused kernel that does the same work. Count only its inputs and outputs, because the FP32 values stay in registers. Then find its B300 time at an achieved efficiency of 0.8.
+(b) Count the bytes of one fused kernel that does the same work. Count only its inputs and outputs, because the FP32 values stay in registers. Then find its predicted time at an achieved efficiency of 0.8.
 (c) Build an unfused chain in all BF16, as in section 1.1, and compare its bytes with the reference. By what factor does the cast to FP32 raise the traffic?
-(d) Test whether the byte model explains the measured 130 µs. Then say why the team lead's 65 µs guess is wrong.
+(d) What efficiency would explain the assumed 130 µs time? Explain why halving that time gives a poor prediction.
 
 ### Practice 2 (★★): Fusing RoPE: expand cos and sin, or keep a table?
 
@@ -126,7 +116,7 @@ The eager code `q * cos + rotate_half(q) * sin` moves 11MD elements, as in secti
 Design A has the host expand cos and sin to M × D. Its kernel reads q, cos, and sin, and writes the output, which is 4MD elements. Design B keeps one table for cos and one for sin, each of size seq × head_dim. The kernel finds the table row with `pos = row % seq`, and it finds the column inside the head with `col % head_dim`.
 
 (a) Find the element count and the byte count of the three versions.
-(b) Find the B300 time at an achieved efficiency of 0.8, and the byte ratio, which is the speedup.
+(b) Find the predicted time at an achieved efficiency of 0.8, and the byte ratio, which is the speedup.
 (c) For design B, write the indices that one token row needs: the table position, the partner column for `rotate_half`, and the sign.
 (d) Can you trust the 5.48× value for design B as it is?
 
@@ -145,48 +135,36 @@ The unfused chain has 4 kernels, and the fused chain has 1 kernel. The time of o
 (c) Grow the batch (M) and make a table for M = 16, 64, 256, and 1024. Then find the M where the byte time of the fused kernel equals the launch overhead.
 (d) Suppose the server uses a CUDA Graph, which cuts the launch overhead to 1 µs per kernel. That value is an assumption. How does (b) change?
 
-### Practice 4 (★★★): Bug hunt: the kernel autotune called "fastest"
+### Practice 4 (★★★): Two bugs in a single-pass RMSNorm
 
 [Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p04)
 
-A teammate added autotune to the single-pass RMSNorm kernel of section 2. Autotune is the Triton decorator that times candidate configs and keeps the fastest.
-
-The unit test passes on a small test model with D = 1024. In production with D = 8192, the loss turns into NaN. As a quick fix, the launcher sets BLOCK = next_power_of_2(D), and the NaN is gone. But another model with D = 5000 now returns outputs that are "a bit too big".
+A tuner tries row widths of 1,024, 2,048 and 4,096 columns and keeps the fastest without checking the output. The only unit test uses `D = BLOCK = 1024`. Use the NumPy model in [practice_ch10.py](../solutions/practice_ch10.py) to explore two ways this test can miss a bug.
 
 ```python
-@triton.autotune(
-    configs=[triton.Config({"BLOCK": b}, num_warps=w) for b in (1024, 2048, 4096) for w in (4, 8)],
-    key=["D"],
-)
-@triton.jit
-def rmsnorm_kernel(X, W, Y, D, eps, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    cols = tl.arange(0, BLOCK)
-    m = cols < D
-    x = tl.load(X + row * D + cols, mask=m, other=0.0).to(tl.float32)
-    w = tl.load(W + cols, mask=m, other=0.0).to(tl.float32)
-    rstd = 1.0 / tl.sqrt(tl.sum(x * x, axis=0) / BLOCK + eps)     # one suspicious line
-    tl.store(Y + row * D + cols, (x * rstd * w).to(Y.dtype.element_ty), mask=m)
+import numpy as np
+from exercises.solutions.practice_ch10 import rmsnorm_row_sim
+
+h = np.arange(1.0, 9.0)
+w = np.ones_like(h)
+for block, denominator in [(4, 4), (4, 8), (8, 8)]:
+    y, rstd = rmsnorm_row_sim(h, w, block, denom=denominator)
+    print(block, denominator, rstd, y)
 ```
 
-(a) Find the two bugs. At D = 8192, what share of a row does each config handle?
-(b) Take a small input that you can solve by hand, with D = 8, h = 1 to 8, w = 1, eps = 0, and BLOCK = 4. Compare the rstd of the buggy kernel with the correct rstd.
-(c) After the quick fix, use D = 5000 and BLOCK = 8192. Find the scale error caused by `/ BLOCK`.
-(d) Why did the D = 1024 test pass, and why does autotune pick a wrong config? Then write the fixed code and a regression test.
+(a) A block reads at most `BLOCK` columns, zero-pads any unused lanes and writes only the columns it read. For `D = 8192`, what fraction of the row does each candidate write? The simulator marks unwritten outputs with NaN.
+
+(b) For the eight-element row above, compare the three reciprocal standard deviations by hand. Why does correcting only the denominator leave a bug?
+
+(c) For `D = 5000`, increasing `BLOCK` to 8192 covers the row. By what factor does dividing the sum of squares by `BLOCK` instead of `D` change the output when `eps = 0`?
+
+(d) Write a check that rejects incomplete or numerically incorrect candidates before ranking them. Run `python3 -m pytest -q exercises/test_practice_ch10.py -k p4` from the repository root.
 
 ### Practice 5 (★★★): Designing shape buckets inside recompile_limit = 8
 
 [Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p05)
 
-You serve a model compiled with `torch.compile`. Request sequence lengths run from 1 to 2048. The log repeats lines like these. The format differs by version, so treat them as an example.
-
-```
-Recompiling function forward in model.py:41
-    triggered by the following guard failure(s):
-    - tensor 'x' size mismatch at index 1. expected 1537, actual 1538
-...
-torch._dynamo hit config.recompile_limit (8), after which this function runs in eager mode
-```
+Suppose `torch.compile` specializes a model for each request length from 1 to 2,048. Assume a limit of eight specializations per function.
 
 You want fewer distinct shapes. So you round each length up to a shape bucket, which is an upper-bound length, and pad the input before the call. Assume that the byte count of a pointwise chain grows with the padded length. Define waste as (total padded length − total real length) ÷ total real length.
 
@@ -200,24 +178,14 @@ Guards, which are runtime checks on dtype and batch, also use slots from the lim
 
 [Worked solution in Chapter 10](https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:p06)
 
-A teammate took over the `FusedAddRMSNorm` of section 4 and sent a pull request. The forward test passes, but the training curve falls more slowly than the reference. The backward code was changed to this:
-
-```python
-def backward(ctx, gy, gh):
-    h, rstd, w = ctx.saved_tensors
-    gw_ = gy.float() * w.float()
-    dot = (gw_ * h.float()).sum(-1, keepdim=True)
-    dh = rstd[:, None] * gw_ - rstd[:, None] ** 3 * h.float() * dot        # A
-    dw = (gy.float() * h.float() * rstd[:, None]).sum(0)                    # B: gh is not added
-    return dh.to(h.dtype), dh.to(h.dtype), dw.to(w.dtype), None
-```
+The forward output of a fused Add + RMSNorm passes its checks. Investigate two mistakes in `fused_add_rmsnorm_bwd` using `gradcheck_case()` in [practice_ch10.py](../solutions/practice_ch10.py). Bug A omits division by the row length (`fix_d=False`). Bug B drops the gradient from the second output `h` (`with_gh=False`).
 
 (a) Explain how to use gradcheck with float64 NumPy and a central difference. Here gradcheck is a test that compares backward with a numerical derivative. The central difference is one way to compute that derivative, from points on both sides of the input.
 
 Then take the fixed input M = 2, D = 4, with x = [[1, −2, 3, −4], [0.5, 1.5, −1, 2]], r = [[0.5, 0.5, −1, 1], [1, −1, 0.5, 0.5]], w = [1, 2, 0.5, 1.5], gy = [[1, 0, −1, 2], [0.5, 0.5, 0.5, −1]], and gh = [[0.1, 0.2, 0.3, 0.4], [−0.1, 0, 0.1, 0.2]]. Find the error of the correct backward.
 (b) Find how much error each of bugs A and B makes. Say which bug slows training "quietly".
 (c) Compute the first element `dx[0][0]` of the correct formula by hand. Match it with the code.
-(d) How does the wrong return count show up?
+(d) A Python autograd function takes `x, r, w, eps` in its forward call. How many gradients must its backward call return, and what should the gradient for a non-tensor `eps` be?
 
 ### Practice 7 (★★★★): Coding: a two-pass kernel for when a row does not fit at D = 32768
 

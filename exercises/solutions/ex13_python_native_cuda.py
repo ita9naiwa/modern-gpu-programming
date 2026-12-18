@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""ex13: Python-native CUDA tools — Chapter 13 solution module (pure Python).
+"""ex13: Modeling GPU kernels in Python — Chapter 13 solution module (pure Python).
 
 Matches `exercises/problems/ex13_python_native_cuda.md` and Chapter 13 (`chapters/ch13.md`).
-GPU execution counterparts live in `labs/ch13_python_native_cuda.py` and `labs/ch13_cute_twins_b300.py`.
+See `labs/ch13/lab.py` and `labs/ch13/cute.py` for the corresponding implementations.
 """
 import math
 
@@ -48,7 +48,7 @@ def b4_blocks(n=50000, block=256):
 
 
 # ---------------------------------------------------------------------------------------
-# Problem 5. cuTile tile sizes must be powers of 2 (round D up)
+# Problem 5. Padding to a power-of-two tile width
 # ---------------------------------------------------------------------------------------
 def b5_next_pow2(d):
     """The smallest power of 2 that is greater than or equal to d."""

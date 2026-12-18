@@ -1,6 +1,6 @@
 """Analytical verification core for the Chapter 3 practice problems (plain Python and NumPy).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 3 (`chapters/ch03.md`) and `exercises/problems/ex03_coalescing_reduction.md`; live B300 CuTe Python kernel benchmarks live in `labs/ch03_cute_dsl_b300.py`.
+See exercises/problems/ex03_coalescing_reduction.md and the CuTe Python kernels in labs/ch03/cute.py.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ex03_coalescing_reduction import SECTOR, WARP, efficiency, lines_touched, sectors_touched  # noqa: E402
 
-HBM_TBS = 8.0  # Vendor HBM peak of the B300 in TB/s (SI decimal). Measured copy: 6.2217 TB/s (chapter 1).
+HBM_TBS = 8.0  # B300 vendor HBM peak in TB/s (SI decimal).
 
 
 def ideal_time_us(nbytes: float, bw_tbs: float = HBM_TBS, eff: float = 1.0) -> float:
@@ -25,7 +25,7 @@ def ideal_time_us(nbytes: float, bw_tbs: float = HBM_TBS, eff: float = 1.0) -> f
     return nbytes / (bw_tbs * 1e12 * eff) * 1e6
 
 
-# ------------------------------------------------------------------ Practice 1: column access log
+# ------------------------------------------------------------------ Practice 1: column access traffic
 def column_vs_row_read(width: int, elem: int = 4) -> dict:
     """Compare one warp load along a column with one warp load along a row, in a row-major matrix with width columns.
 
@@ -324,7 +324,7 @@ def per_request_efficiency(avg_sectors: float, useful_per_request: float = 128.0
 
 
 def dram_share(moved_bytes: float, duration_us: float, bw_tbs: float = HBM_TBS) -> float:
-    """Ideal time at bw_tbs divided by the measured duration in microseconds (1.0 means the peak)."""
+    """Ideal time at bw_tbs divided by the given duration in microseconds (1.0 means the peak)."""
     return ideal_time_us(moved_bytes, bw_tbs) / duration_us
 
 

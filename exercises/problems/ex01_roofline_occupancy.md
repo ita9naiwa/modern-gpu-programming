@@ -4,7 +4,7 @@ Count the reads and writes for one FP32 sum. Then replace the sum with a multipl
 
 > [Chapter 1 · Overlapping loads at 25% occupancy](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p03)
 
-[Chapter 1](../../chapters/ch01.md) · [Core solutions](../solutions/ex01_roofline_occupancy.py) · [Practice solutions](../solutions/practice_ch01.py)
+[Chapter 1](../../chapters/ch01.md) · [Lab](../../labs/ch01/) · [Core solutions](../solutions/ex01_roofline_occupancy.py) · [Practice solutions](../solutions/practice_ch01.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex01`.
 
@@ -12,7 +12,7 @@ Run the reference checks from the repository root with `python3 -m pytest -q exe
 >
 > Each SM holds **65,536 registers/SM**, **2,048 resident threads/SM**, **32 resident blocks/SM**, and **228 KiB/SM** (233,472 B/SM) of shared memory (SMEM). A warp has **32 threads/warp**.
 >
-> The maximum SM clock is **2.032 GHz** (measured on the B300), so 1 cycle at 2.032 GHz takes `1 / (2.032 × 10^9 cycle/s) ≈ 0.492 ns`. Chapter 1 also measured **6,720.7 GB/s per GPU** of bandwidth and **1,770.6 TFLOP/s per GPU** of BF16 GEMM on this device.
+> Assume an SM clock of **2.032 GHz**, so one cycle takes `1 / (2.032 × 10^9 cycle/s) ≈ 0.492 ns`.
 >
 > Units: FLOP is a count of floating-point operations, and FLOP/s is a rate (`1 TFLOP/s = 10^12 FLOP/s`). AI is arithmetic intensity in FLOP/B. Bandwidth uses SI decimal rates in TB/s (`1 TB/s = 10^12 B/s`).
 >
@@ -38,7 +38,7 @@ A kernel has an AI of 8 FLOP/B. Is it memory-bound or compute-bound under each r
 
 Hint: The units work out as (TFLOP/s) / (TB/s) = FLOP/B.
 
-Repeat the BF16 ridge calculation with the measured values from chapter 1: 1,770.6 TFLOP/s per GPU and 6,720.7 GB/s per GPU (6.7207 TB/s per GPU). Compare both ridge points: 281.25 FLOP/B from the vendor peaks, and `1,770.6 TFLOP/s ÷ 6.7207 TB/s ≈ 263.5 FLOP/B` (263.45 FLOP/B before rounding) from the measured values. Say which ridge point you would use for a kernel you measure on this GPU.
+Suppose both roofs drop to 80% of peak, or 1,800 TFLOP/s and 6.4 TB/s. Check the new ridge with `ridge_point`. Why does this change the attainable performance at AI = 270 FLOP/B while leaving the classification unchanged?
 
 Answer format: `answer = (ridge_fp32, ridge_bf16, bound_fp32, bound_bf16)`. Implementation: `ridge_point` and `classify`.
 
@@ -101,12 +101,17 @@ Answer format: `answer = (total_bytes, warps_per_sm, percent_of_64)`, where perc
 A teammate wrote the occupancy calculator below. For the first setting in Problem 5, it returns 50% instead of 25%. Which part is missing?
 
 ```python
+from math import ceil
+from exercises.solutions.ex01_roofline_occupancy import B300_SM
+
 def buggy_occupancy(threads, regs_per_thread, smem, L):
     warps_per_block = ceil(threads / 32)
     blocks = min(L["max_threads"] // threads,
                  L["smem"] // smem if smem else L["max_blocks"],
                  L["max_blocks"])
     return blocks * warps_per_block / L["max_warps"]
+
+print(buggy_occupancy(256, 128, 48 * 1024, B300_SM))
 ```
 
 Hint: How many kinds of resource limits are there? Which limit is missing from the list?
@@ -130,28 +135,28 @@ Answer format: The list described above. Implementation location: `exercises/sol
 > Work through each problem before opening its [Chapter 1 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:practice).
 > Calculation functions: `exercises/solutions/practice_ch01.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch01.py` from the book root (16 tests).
 > The constants are the B300 values above. Practice 7 uses the A100 values: 108 SMs, bandwidth 2.039 TB/s, a 1.41 GHz clock, and 164 KiB (167,936 B) of SMEM per SM. Its other per-SM limits equal the B300 limits.
-> Practice 1 numbers are illustrative, except where a problem marks a value as measured on the B300.
+> Treat all timings and sustained rates below as model inputs.
 
 ### Practice 1 (★): Is this vector add slow?
 
 [Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p01)
 
-A teammate shows one line of an `nsys` (Nsight Systems) summary: `vec_add_f32` takes 130.0 µs on average. The kernel computes `c[i] = a[i] + b[i]` for N = 2^26 float values. The colleague says the kernel uses only 0.69 % of the FP32 peak of 75 TFLOP/s, so the kernel is broken.
+Suppose an FP32 vector add takes 130.0 µs to compute `c[i] = a[i] + b[i]` for N = 2^26 elements. A colleague says the kernel uses only 0.69 % of the FP32 peak of 75 TFLOP/s, so the kernel is broken.
 
 (a) Find the bytes the kernel moves, the bandwidth it reaches, and its share of the 8 TB/s vendor bandwidth (%).
 (b) Use the time floor T ≥ max(F/Π, Q/β), where F is the FLOP count, Π is the peak FLOP/s, Q is the bytes moved, and β is the bandwidth, to find the lower bound for the time (µs). Then find how many percent slower the 130.0 µs kernel runs than that bound.
-(c) A large copy kernel on the same B300 reaches 6.22 TB/s (B300 measured). How does that change your verdict?
+(c) Assume that a large copy sustains 6.4 TB/s. What percentage of this rate does the vector add achieve? How does that change your verdict?
 (d) Explain in one sentence why the 0.69 % figure asks the wrong question.
 
-### Practice 2 (★★): Read the occupancy steps from the register count in a ptxas log
+### Practice 2 (★★): Predict occupancy from the register count
 
 [Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p02)
 
-On the B300, you dump the PTX of an aggressively unrolled CuTe Python `@cute.kernel` with 256 threads per CTA and no shared memory (`CUTE_DSL_KEEP=ptx`) and run `ptxas -arch=sm_103a -v`. The log prints `Used 168 registers, 0 bytes spill stores`.
+An unrolled CuTe Python kernel uses 256 threads per CTA, 168 registers per thread and no shared memory. Predict the occupancy, then check with `occupancy_detailed(256, 168, 0)` and `occupancy_staircase(256, [32, 40, 48, 64, 80, 96, 128, 168])`.
 
 (a) Use the occupancy formulas of section 5. Find the resident blocks per SM, the resident warps, the occupancy (%), and the limiting resource.
 (b) Which register count per thread gives 25 % occupancy, and which gives 50 %?
-(c) You lower the unroll factor `UNROLL` (or cap `ptxas --maxrregcount`) to fit 2 CTAs per SM. What register limit per thread does 2 CTAs/SM allow, and what risk does forcing a tighter register cap create?
+(c) You lower the unroll factor to fit two CTAs per SM. What register limit per thread does that allow? What happens if the kernel needs more live values than the register budget permits?
 
 ### Practice 3 (★★): 25 % occupancy because of registers: how many loads must a copy kernel overlap?
 
@@ -168,9 +173,7 @@ A copy kernel uses 128 registers per thread. Two blocks of 256 threads fit on ea
 
 [Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p04)
 
-A teammate's script (shown in Chapter 1, Practice 4) prints a time floor for RMSNorm (Root Mean Square Normalization) on a B300. The input is BF16, with 4,096 tokens and a hidden size of 8,192.
-
-The script wrongly labels the kernel compute-bound with a floor of 5.97 × 10^10 µs (about 16.6 hours). The buggy lines are marked (a), (b), and (c) in that listing.
+Use `rmsnorm_roofline(4096, 8192, fix_units=False, fix_bytes=False)` to model BF16 RMSNorm (Root Mean Square Normalization) on 4,096 tokens with a hidden size of 8,192. The function labels the kernel compute-bound with a time floor of about 16.6 hours. Trace the calculation, then use `fix_units` and `fix_bytes` to check your corrections.
 
 (a) Find and fix the unit bug in the ridge line.
 (b) Find and fix the byte count bug in the AI line.
@@ -182,11 +185,11 @@ The script wrongly labels the kernel compute-bound with a floor of 5.97 × 10^10
 
 [Worked solution in Chapter 1](https://ita9naiwa.github.io/gpu-bible/chapters/ch01.html#ch01:p05)
 
-Eager mode runs one GPU kernel for each operation. This problem uses BF16 RMSNorm with a shape of 4096 × 8192. Each intermediate tensor goes to HBM and is read back.
+For a 4096 × 8192 BF16 input, model eager RMSNorm as five kernels that square the input, take the row mean, calculate a reciprocal square root, multiply the input by the row scale, then apply the weights. Each full-size intermediate goes to HBM and is read back. Ignore the smaller vectors.
 
 (a) Count the passes through HBM and the bytes they move.
 (b) Find the time floor for the eager code, for a two-kernel version, and for a fully fused kernel. Compare them.
-(c) On the B300, the same code on a 4096 × 4096 BF16 input measured a median of 97.9 µs (B300 measured). What does the byte model explain, and what does it leave out?
+(c) Halve the hidden size to 4,096. Predict the new time for each variant and check with `rmsnorm_time_us`. What costs does the byte model leave out?
 
 ### Practice 6 (★★★★): Batch size and quantization on a decode server
 

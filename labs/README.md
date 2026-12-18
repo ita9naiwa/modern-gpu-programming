@@ -39,6 +39,8 @@ python3 -m pytest -q exercises/test_part1.py::test_ex02_complement
 python3 -m pytest -q exercises
 ```
 
+Some chapters also include a `model.py` that works through a longer calculation using the same Python environment as the exercises. Try `python3 labs/ch11/model.py` to check the online softmax.
+
 ## GPU setup
 
 The `cute.py` programs target NVIDIA B300 (SM103). Use a Linux CUDA 13 environment with CUDA-enabled PyTorch, CUDA Python bindings and the CUDA Toolkit tools on your path. Some chapters use TVM FFI for PyTorch tensors.

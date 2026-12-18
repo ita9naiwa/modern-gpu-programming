@@ -28,7 +28,7 @@ def test_practice_ch03_channel_extract_traffic():
     assert r["time_us"] == pytest.approx(75.497, abs=1e-3)      # 603,979,776 B / 8e12 B/s
     assert r["fixed_us"] == pytest.approx(16.777, abs=1e-3)     # 134,217,728 B / 8e12 B/s
     assert r["speedup"] == pytest.approx(4.5)
-    assert p.ideal_time_us(603979776, 6.2217) == pytest.approx(97.076, abs=1e-3)   # measured copy rate
+    assert p.ideal_time_us(603979776, 6.4) == pytest.approx(94.372, abs=1e-3)   # assumed copy rate
     assert p.ideal_time_us(4096 * 4096 * 4) == pytest.approx(8.389, abs=1e-3)
 
 
@@ -216,7 +216,7 @@ def test_practice_ch03_tail_warp_not_modelled():
 # ---------------------------------------------------------------- Consistency with the chapter practice section
 def test_practice_ch03_shared_helpers():
     assert p.per_request_efficiency(4.784) == pytest.approx(0.836, abs=1e-3)   # 128 B / (4.784 x 32 B)
-    assert p.dram_share(603979776, 97.0) == pytest.approx(0.778, abs=1e-3)     # 75.5 us / 97 us
+    assert p.dram_share(603979776, 94.37184) == pytest.approx(0.8, abs=1e-3)   # 6.4 TB/s out of 8 TB/s
     assert p.bytes_to_gib(12_000_000_012) == pytest.approx(11.18, abs=0.01)
     assert p.bytes_to_gib(603_979_776) == pytest.approx(0.5625)      # 576 MiB
 
@@ -232,14 +232,14 @@ def test_chapter_practice_key_numbers_match_module():
     assert r["fixed_us"] == pytest.approx(16.78, abs=0.01)
     assert r["speedup"] == pytest.approx(4.5)
     assert p.column_vs_row_read(4096)["col_eff"] == pytest.approx(0.125)
-    assert p.ideal_time_us(603979776, 6.2217) == pytest.approx(97.1, abs=0.05)
-    assert p.ideal_time_us(134217728, 6.2217) == pytest.approx(21.6, abs=0.05)
+    assert p.ideal_time_us(603979776, 6.4) == pytest.approx(94.4, abs=0.05)
+    assert p.ideal_time_us(134217728, 6.4) == pytest.approx(21.0, abs=0.05)
     # Problem 2: W = 1001, average 4.78 sectors per request, padded pitch 4096 B, 92,092 extra B
     s = p.row_start_sector_stats(1001, rows=1001)
     assert round(s["avg_sectors"], 2) == 4.78
     assert (s["total_sectors"], s["requests"]) == (153251, 32032)
-    assert round(s["avg_eff"] * 100, 1) == 81.7          # whole image with tail requests (chapter prints 83.6 %)
-    assert round(p.per_request_efficiency(s["avg_sectors"]) * 100, 1) == 83.6
+    assert round(s["avg_eff"] * 100, 1) == 81.7          # whole image including partial warps
+    assert round(p.per_request_efficiency(s["avg_sectors"]) * 100, 1) == 83.6  # assumes full warps
     assert p.round_up(1001 * 4, 128) == 4096
     assert round(p.round_up(1001 * 4, 128) / (1001 * 4) - 1, 4) == 0.0230
     assert (4096 - 4004) * 1001 == 92092
@@ -256,7 +256,7 @@ def test_chapter_practice_key_numbers_match_module():
     assert v["blocks_one_per_thread"] == 2_929_688
     assert v["moved_bytes"] == 24_000_000_024
     assert round(v["bound_ms"], 3) == 3.000 and round(v["est_ms"], 3) == 3.750
-    assert round(p.vector_copy_plan(3_000_000_003, in_ptr=256, out_ptr=512, bw_tbs=6.2217, eff=1.0)["bound_ms"], 3) == 3.857
+    assert round(p.vector_copy_plan(3_000_000_003, in_ptr=256, out_ptr=512, bw_tbs=6.4, eff=1.0)["bound_ms"], 3) == 3.750
     assert p.peel_plan(1_000_003, 260, 516) == {"head": 3, "n4": 250_000, "tail": 0}
     # Problem 5: AoS 28 B struct, 2^24 particles, 448 MiB per kernel, SoA 384 MiB and 64 MiB
     n = 2**24
@@ -268,7 +268,7 @@ def test_chapter_practice_key_numbers_match_module():
     assert round(p.ideal_time_us(p.pass_traffic_bytes(n, 28)), 1) == 58.7
     assert round(p.ideal_time_us(p.pass_traffic_bytes(n, 24)), 1) == 50.3
     assert round(p.ideal_time_us(p.pass_traffic_bytes(n, 4)), 1) == 8.4
-    assert round(p.ideal_time_us(p.pass_traffic_bytes(n, 28), 6.2217), 1) == 75.5
+    assert round(p.ideal_time_us(p.pass_traffic_bytes(n, 28), 6.4), 1) == 73.4
     assert p.field_read_stats(32, [0])["eff"] == pytest.approx(0.125)
     # Problem 6: N = 2^20, 25 % pass, 32,768 warps, ratio 8.0, mask 562, counter 100 -> 104
     a = p.compaction_atomic_counts(2**20, 0.25)

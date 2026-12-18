@@ -1,8 +1,7 @@
 """Calculations for the chapter 1 practice problems (plain Python, standard library only, no GPU needed).
 
-Every number that the practice solutions in the chapter print comes from a function in this file.
-The primary GPU is the B300 (SM103). Its values are the vendor values of the chapter's constants table:
-HBM bandwidth 8 TB/s, BF16 dense peak 2250 TFLOP/s, FP32 peak 75 TFLOP/s, 148 SMs, a maximum SM clock of
+The model assumes B300 (SM103) limits of 8 TB/s HBM bandwidth, 2250 TFLOP/s dense BF16,
+75 TFLOP/s FP32 and 148 SMs. It uses an SM clock of
 2.032 GHz, and per SM 65536 registers, 2048 threads, 32 blocks, and 228 KiB of shared memory.
 Practice 7 compares with the A100 (108 SMs, 2.039 TB/s, 1.41 GHz, 164 KiB of shared memory per SM).
 """
@@ -21,11 +20,11 @@ A100_SM = dict(B300_SM, smem=164 * KB)
 
 # Bandwidth (TB/s), BF16 dense peak (TFLOP/s), FP32 CUDA-core peak (TFLOP/s),
 # number of SMs, and clock (GHz). Rates use SI decimal units.
-B300 = dict(bw_tbs=8.0, bf16_tflops=2250.0, fp32_tflops=75.0, num_sms=148, clock_ghz=2.032)  # 2.032 GHz = maximum clock
+B300 = dict(bw_tbs=8.0, bf16_tflops=2250.0, fp32_tflops=75.0, num_sms=148, clock_ghz=2.032)  # assumed SM clock
 A100 = dict(bw_tbs=2.039, bf16_tflops=312.0, fp32_tflops=19.5, num_sms=108, clock_ghz=1.41)
 
 
-# ------------------------------------------------------------------ Practice 1: vector add log
+# ------------------------------------------------------------------ Practice 1: vector add bandwidth
 def vec_add_bytes(n: int, elem_bytes: int = 4) -> int:
     """c = a + b reads a and b, and writes c. That is 3 transfers of n elements, each elem_bytes wide.
 

@@ -16,7 +16,7 @@ GPUFigures.add({
       if (ready) svg += line(x, 179, x, 243, color, 2);
     }
     svg += rect(18, 191, 604, 37, ready ? C.teal : C.orange)
-      + text(320, 209, ready ? '__syncthreads() complete' : '__syncthreads() pending', 19, C.paper, 'middle', 650);
+      + text(320, 209, ready ? 'arch.sync_threads() complete' : 'arch.sync_threads() pending', 19, C.paper, 'middle', 650);
     if (ready) {
       svg += path('M54 243 H586', C.muted)
         + arrow(320, 243, 320, 267, C.muted)

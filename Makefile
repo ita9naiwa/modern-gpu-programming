@@ -33,7 +33,7 @@ visuals:  ## rebuild PNG and PDF snapshots of the interactive examples (Node and
 	node scripts/check_visuals.cjs
 
 figures:  ## regenerate the animated figures (Pillow, deterministic) and run the figure checker
-	@for s in scripts/make_ch01_gifs.py scripts/make_ch02_gifs.py scripts/make_ch03_gifs.py scripts/make_ch04_dbuf_gif.py scripts/make_ch04_tcgen05_fig.py scripts/make_gemm_access_gif.py scripts/make_ch05_layout_gifs.py scripts/make_ch06_bank_gifs.py scripts/make_ch06_swizzle_bits_gif.py scripts/make_ch07_gifs.py scripts/make_ch08_gifs.py scripts/make_ch09_gifs.py scripts/make_ch10_gifs.py scripts/make_ch11_gifs.py scripts/make_ch12_gifs.py scripts/make_ch13_gifs.py scripts/make_ch14_gifs.py scripts/make_ch15_gifs.py scripts/make_ch16_gifs.py scripts/make_ch17_gifs.py; do echo "== $$s"; $(PY) $$s || exit 1; done
+	@for s in scripts/make_ch01_gifs.py scripts/make_ch02_gifs.py scripts/make_ch03_gifs.py scripts/make_ch04_dbuf_gif.py scripts/make_ch04_tcgen05_fig.py scripts/make_gemm_access_gif.py scripts/make_ch05_layout_gifs.py scripts/make_ch06_bank_gifs.py scripts/make_ch06_swizzle_bits_gif.py scripts/make_ch07_gifs.py scripts/make_ch08_gifs.py scripts/make_ch09_gifs.py scripts/make_ch10_gifs.py scripts/make_ch11_gifs.py scripts/make_ch12_gifs.py scripts/make_ch13_gifs.py scripts/make_ch15_gifs.py scripts/make_ch16_gifs.py; do echo "== $$s"; $(PY) $$s || exit 1; done
 	$(PY) scripts/check_figures.py
 
 clean:  ## remove dist/ and temporary build files

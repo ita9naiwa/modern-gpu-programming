@@ -75,9 +75,9 @@ def test_ex07_time_bound():
     r = e7.gemm_time_lower_bound_us(4096, 4096, 4096, 2, 2250, 8)
     assert r["compute_us"] == pytest.approx(61.08, rel=1e-3) and r["memory_us"] == pytest.approx(12.58, rel=1e-3)
     assert r["limiter"] == "compute"
-    m = e7.gemm_time_lower_bound_us(4096, 4096, 4096, 2, 1770.6, 6.7207)     # measured roof of chapter 1 (part b)
-    assert m["compute_us"] == pytest.approx(77.62, rel=1e-4) and m["memory_us"] == pytest.approx(14.98, rel=1e-3)
-    assert m["limiter"] == "compute" and m["ridge_flop_per_b"] == pytest.approx(263.45, abs=0.01)
+    m = e7.gemm_time_lower_bound_us(4096, 4096, 4096, 2, 1800, 6.4)     # 80% of both peaks (part b)
+    assert m["compute_us"] == pytest.approx(76.35, rel=1e-4) and m["memory_us"] == pytest.approx(15.73, rel=1e-3)
+    assert m["limiter"] == "compute" and m["ridge_flop_per_b"] == pytest.approx(281.25, abs=0.01)
     assert r["ridge_flop_per_b"] == pytest.approx(281.25)
 
 
@@ -229,18 +229,19 @@ def test_ex10_speedups_and_time():
     assert s["rmsnorm"] == pytest.approx(2.0, abs=1e-3)
     assert s["rope"] == pytest.approx(2.75) and s["swiglu"] == pytest.approx(8 / 3)
     assert s["adaln"] == pytest.approx(2.5, abs=1e-3)
-    assert e10.predicted_time_us(1073790976, 6.2217, eff=1.0) == pytest.approx(172.59, abs=0.01)   # measured copy rate, 1.0738e9 B / 6.2217e12 B/s
-    assert e10.predicted_time_us(1073790976, 8.0) < e10.predicted_time_us(1073790976, 6.2217, eff=1.0)   # 167.78 us at 8 TB/s x 0.8
+    assert e10.predicted_time_us(1073790976, 6.4, eff=1.0) == pytest.approx(167.78, abs=0.01)
+    assert e10.predicted_time_us(1073790976, 8.0) == pytest.approx(e10.predicted_time_us(1073790976, 6.4, eff=1.0))
+    assert e10.predicted_time_us(1073790976, 8.0, eff=1.0) == pytest.approx(134.22, abs=0.01)
 
 
 def test_ex10_gemm_is_compute_bound():
     kind, ai, ridge = e10.roofline_bound(2 * 8192 ** 3, 3 * 8192 ** 2 * 2, 2250e12, 8e12)
     assert kind == "compute" and ai == pytest.approx(2730.67, abs=0.01) and ridge == pytest.approx(281.25, abs=0.01)
     un, fu, frac = e10.epilogue_fusion_gain(8192, 8192, 8192)
-    assert frac == pytest.approx(0.0811, abs=1e-4) and un > fu     # 43.15 / (488.67 + 43.15) = 0.08113 (B300 measured copy rate)
+    assert frac == pytest.approx(0.07905, abs=1e-5) and un > fu     # 41.94 / (488.67 + 41.94)
     assert e10.roofline_bound(8192, 3 * 8192 * 2, 2250e12, 8e12)[0] == "memory"  # elementwise
-    kind_m, ai_m, ridge_m = e10.roofline_bound(2 * 8192 ** 3, 3 * 8192 ** 2 * 2, 1770.6e12, 6.2217e12)   # part (c), measured roof
-    assert kind_m == "compute" and ai_m == pytest.approx(2730.67, abs=0.01) and ridge_m == pytest.approx(284.58, abs=0.01)
+    kind_m, ai_m, ridge_m = e10.roofline_bound(2 * 8192 ** 3, 3 * 8192 ** 2 * 2, 1800e12, 6.4e12)   # part (c), 80% of both peaks
+    assert kind_m == "compute" and ai_m == pytest.approx(2730.67, abs=0.01) and ridge_m == pytest.approx(281.25, abs=0.01)
 
 
 def test_ex10_launch_bound_decode():
@@ -289,6 +290,16 @@ def test_ex11_streaming_matches_naive():
         ref = e11.naive_attention(Q, K, V, causal)
         for block in (1, 7, 16, 48, 100):
             assert np.abs(e11.streaming_attention(Q, K, V, block, causal) - ref).max() < 1e-9
+
+
+@pytest.mark.parametrize("nq,nk,expected", [(5, 2, [0, 0, 0, 1, 1.5]), (2, 5, [2.5, 3])])
+def test_ex11_rectangular_causal(nq, nk, expected):
+    Q, K = np.zeros((nq, 1)), np.zeros((nk, 1))
+    V = np.arange(1.0, nk + 1)[:, None]
+    assert e11.naive_attention(Q, K, V, causal=True).ravel() == pytest.approx(expected)
+    for block in (1, 2, 5):
+        out = e11.streaming_attention(Q, K, V, block, causal=True)
+        assert out.ravel() == pytest.approx(expected)
 
 
 def test_ex11_hand_two_tile():
@@ -379,25 +390,26 @@ def test_ex12_tmem_alloc():
 def test_ex12_roofline():
     t = e12.kernel_table()
     assert t["K1"]["ai"] == pytest.approx(1 / 12)
-    assert round(t["K1"]["bw"] / 1e9) == 5412 and e12.pct(t["K1"]["bw"], e12.BW_MEAS) == 80.5
-    assert round(t["K1"]["t_min_mem"] * 1e6, 2) == 29.96
+    assert round(t["K1"]["bw"] / 1e9) == 5033 and e12.pct(t["K1"]["bw"], e12.BW_MODEL) == 78.6
+    assert round(t["K1"]["t_min_mem"] * 1e6, 2) == 31.46
     assert round(t["K2a"]["ai"], 1) == 1365.3
-    assert round(t["K2a"]["flops"] / 1e12, 1) == 1191.4 and e12.pct(t["K2a"]["flops"], e12.BF16_SPEC) == 53.0
-    assert e12.pct(t["K2a"]["flops"], e12.BF16_MEAS) == 67.3
-    assert round(t["K2b"]["flops"] / 1e12, 1) == 1458.2 and e12.pct(t["K2b"]["flops"], e12.BF16_MEAS) == 82.4
-    assert round(t["K5b"]["ai"], 2) == 2621.44 and e12.pct(t["K5b"]["flops"], e12.NVFP4_SPEC) == 31.0
-    assert t["K6"]["ai"] == 512 and round(t["K6"]["flops"] / 1e12, 1) == 127.5
+    assert round(t["K2a"]["flops"] / 1e12, 1) == 1145.3 and e12.pct(t["K2a"]["flops"], e12.BF16_SPEC) == 50.9
+    assert e12.pct(t["K2a"]["flops"], e12.BF16_MODEL) == 63.6
+    assert round(t["K2b"]["flops"] / 1e12, 1) == 1374.4 and e12.pct(t["K2b"]["flops"], e12.BF16_MODEL) == 76.4
+    assert round(t["K4"]["flops"] / 1e12, 1) == 687.2 and e12.pct(t["K4"]["flops"], e12.BF16_MODEL) == 38.2
+    assert round(t["K5b"]["ai"], 2) == 2621.44 and e12.pct(t["K5b"]["flops"], e12.NVFP4_SPEC) == 31.8
+    assert t["K6"]["ai"] == 512 and round(t["K6"]["flops"] / 1e12, 1) == 134.2
 
 
 def test_ex12_static_layout_model_and_overhead():
     static3 = e12.compile_static_add_one(3)
     assert static3([10, 11, 12, 13, 14]) == [11, 12, 13, 13, 14]       # The last two elements are not processed.
     assert e12.compile_dynamic_add_one()([10, 11, 12, 13, 14]) == [11, 12, 13, 14, 15]
-    assert e12.dlpack_overhead_pct(3, 2, 37.20) == 16.1 and e12.dlpack_overhead_pct(3, 3, 37.20) == 24.2
+    assert e12.dlpack_overhead_pct(3, 2, 40) == 15.0 and e12.dlpack_overhead_pct(3, 3, 40) == 22.5
 
 
 def test_ex12_ncu_triage():
-    assert e12.triage(e12.NCU_K2A) == "compute"
-    assert e12.triage(e12.NCU_K4) == "l1tex"
-    assert e12.triage(e12.NCU_K6) == "underfilled"
-    assert e12.triage({**e12.NCU_K2A, "duration_us": 3.0}) == "launch"
+    assert e12.triage(e12.CASE_K2A) == "compute"
+    assert e12.triage(e12.CASE_K4) == "l1tex"
+    assert e12.triage(e12.CASE_K6) == "underfilled"
+    assert e12.triage({**e12.CASE_K2A, "duration_us": 3.0}) == "launch"

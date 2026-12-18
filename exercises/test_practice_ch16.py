@@ -56,18 +56,18 @@ def test_ex16_layer_l2_budget():
     assert l1b["linear_params"] == 60_817_408
     assert l1b["weight_mib"] == pytest.approx(116.00)
     assert l1b["fits_in_l2"] is True
-    assert round(l1b["cold_floor_us"], 2) == 18.10
+    assert round(l1b["cold_floor_us"], 2) == 19.01
 
     assert l8b_bf16["linear_params"] == 218_103_808
     assert l8b_bf16["weight_mib"] == pytest.approx(416.00)
     assert l8b_bf16["fits_in_l2"] is False
-    assert round(l8b_bf16["cold_floor_us"], 2) == 64.91
+    assert round(l8b_bf16["cold_floor_us"], 2) == 68.16
     assert l8b_bf16["live_act_kib"] == pytest.approx(56.0)
     assert l8b_bf16["hot_arena_kib"] == pytest.approx(104.0)
 
     assert l8b_fp4["weight_mib"] == pytest.approx(117.00)
     assert l8b_fp4["fits_in_l2"] is True
-    assert round(l8b_fp4["cold_floor_us"], 2) == 18.25
+    assert round(l8b_fp4["cold_floor_us"], 2) == 19.17
 
 
 # ================================================================ Practice Problems 1..12 (`practice_ch16`)
@@ -155,7 +155,8 @@ def test_practice_ch16_p10_crossover():
     res = p.p10_llama8b_crossover()
     assert res["saved_overhead_us"] == pytest.approx(11.4)
     assert res["t_mega_b1_us"] < res["t_graph_b1_us"]
-    assert 300 <= res["crossover_batch_int"] <= 400
+    assert res["crossover_batch_B"] == pytest.approx(379.8627, abs=1e-4)
+    assert res["crossover_batch_int"] == 380
 
 
 def test_practice_ch16_p11_chunked_handoff():

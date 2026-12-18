@@ -2,7 +2,7 @@
 
 These sixteen exercises begin with a 2×4 tile and end with debugging and design problems for B300 kernels.
 
-Work through the [chapter](../../chapters/ch12.md) example first, then try the problems below. Compare your reasoning with the [worked solutions](../solutions/ex12_extra_solutions.md). From the repository root, run `python3 -m pytest -q exercises/test_practice_ch12_extra.py` to check the reference calculations.
+Work through the [chapter](../../chapters/ch12.md) example and the [lab](../../labs/ch12/) first, then try the problems below. Compare your reasoning with the [worked solutions](../solutions/ex12_extra_solutions.md). From the repository root, run `python3 -m pytest -q exercises/test_practice_ch12_extra.py` to check the reference calculations.
 
 Shorthand: `B` is one byte. `KiB` is 1,024 B. A layout `shape:stride` maps a coordinate to an offset with the inner product of the coordinate and the stride. Colex order means the first coordinate changes fastest.
 
@@ -108,14 +108,7 @@ A kernel stages a 64x8 FP16 tile in SMEM. The intended row-major layout is `cute
 
 (a) Find `size` and `cosize` of the intended layout, in elements and in bytes.
 (b) Find `size` and `cosize` of the edited layout, in elements and in bytes. What is the offset of its last element?
-(c) Write the one-line fix for the layout in the buggy sketch below.
-
-*Buggy sketch (fragment only)*
-
-```
-tile = cute.make_layout((64, 8), stride=(64, 1))         # wrong row stride
-sTile = smem.allocate_tensor(cutlass.Float16, tile, 128)
-```
+(c) Restore the compact row-major stride. Verify your result with `python3 -m pytest -q exercises/test_practice_ch12_extra.py -k p11`.
 
 ## Extra 12 · ★★★ Repair: a static tile count that drops the last tile
 
@@ -123,13 +116,7 @@ A kernel is compiled for row tiles of 64 rows. The host passes a tensor with M =
 
 (a) How many row tiles does the code launch? How many rows does it process?
 (b) How many row tiles does the data need? How many rows are in the last tile?
-(c) Tile the shape (100, 64) with the tile (64, 64). How many row tiles do you get, and which rows does the last tile hold? Fix the buggy line below with `ceil_div`, and explain how to mask rows past the end.
-
-*Buggy sketch (fragment only)*
-
-```
-num_row_tiles = M // 64                                   # drops the last partial tile
-```
+(c) Tile the shape (100, 64) with the tile (64, 64). Use `ceil_div` to fix the row count. Which rows in the last tile need a mask?
 
 ## Extra 13 · ★★★ Repair: an expect_tx byte count for an A and B stage
 
@@ -137,28 +124,11 @@ A producer loads one stage of a 128x192x64 BF16 tile with TMA. The A tile is 128
 
 (a) Find the bytes of the A tile, the B tile, and the whole stage.
 (b) The barrier completes a phase when all expected bytes have arrived. What happens when the expected count is smaller than the bytes that arrive? Explain in two sentences.
-(c) Fix the buggy byte count in the sketch below for one CTA (`atom_thr_size = 1`).
-
-*Buggy sketch (fragment only)*
-
-```
-a_copy_size = cute.size_in_bytes(self.a_dtype, a_smem_layout)
-b_copy_size = cute.size_in_bytes(self.b_dtype, b_smem_layout)
-self.num_tma_load_bytes = a_copy_size * atom_thr_size     # misses B bytes
-```
+(c) Fix the expression `a_copy_size * atom_thr_size` using the B copy size. Use `atom_thr_size = 1` for one CTA.
 
 ## Extra 14 · ★★★ Repair: a missing fence before a TMA store
 
-The C epilogue writes FP16 values from registers into an SMEM staging buffer. Then one warp starts a TMA store from that buffer. The sketch is this:
-
-*Illustrative sketch (fragment only)*
-
-```
-cute.copy(tiled_copy_r2s, tRS_rC, tRS_sC[(None, None, None, c_buffer)])
-pipeline.sync(barrier_id=1)
-if warp_idx == 0:
-    cute.copy(tma_atom_c, bSG_sC[(None, c_buffer)], bSG_gC[(None, subtile_idx)])
-```
+The C epilogue copies FP16 values from registers into a shared-memory staging buffer. After `pipeline.sync(barrier_id=1)`, one warp starts a TMA store from that buffer. Use `p4_order_ok` from [the practice solutions](../solutions/practice_ch12.py) to test the order.
 
 The output tile is 128 rows by 256 columns in FP16. Each subtile is 32 columns wide. The staging area has two C buffers.
 

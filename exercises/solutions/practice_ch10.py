@@ -5,10 +5,10 @@ The chapter 10 practice section has the same problems.
 
 Hardware constants. The module uses only the values that the chapter 10 text uses:
   - B300 (SM103): HBM bandwidth 8 TB/s (vendor). Achieved efficiency 0.8 (an assumption), so the model rate is 6.4 TB/s.
-    The measured copy rate is 6.2217 TB/s (6221.7 GB/s). It is used only as a cross-check in Practice 1.
+    Compare this with the ideal lower bound from using the full 8 TB/s.
     Kernel launch overhead 5 us (an assumption).
   - Element size: bf16 is 2 bytes, fp32 is 4 bytes.
-  - torch._dynamo.config.recompile_limit default value 8 (from the PyTorch documentation quoted in chapter 10, section 3.1).
+  - Practice 5 assumes a limit of eight specializations.
 """
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import math
 import numpy as np
 
 HBM_TBS = 8.0                    # B300 vendor HBM bandwidth, TB/s
-MEASURED_COPY_TBS = 6.2217       # B300 measured copy rate (6221.7 GB/s), used as a cross-check only
 EFF = 0.8
 LAUNCH_US = 5.0
 RECOMPILE_LIMIT = 8
@@ -67,12 +66,12 @@ def upcast_rmsnorm_report(m, d, bw_tbps=HBM_TBS, eff=EFF):
         "ratio": unfused / fused, "upcast_penalty": unfused / bf16_chain, "upcast_penalty_same_steps": unfused / bf16_same_steps,
         "t_unfused_us": _us(unfused, bw_tbps, eff), "t_fused_us": _us(fused, bw_tbps, eff),
         "t_bf16_us": _us(bf16_chain, bw_tbps, eff),
-        "t_unfused_measured_us": _us(unfused, MEASURED_COPY_TBS, 1.0),
+        "t_unfused_peak_us": _us(unfused, HBM_TBS, 1.0),
     }
 
 
 def achieved_efficiency(nbytes, t_us, bw_tbps=HBM_TBS):
-    """If nbytes were moved in the measured time t_us, how many times the nominal bandwidth that run achieved."""
+    """Return the fraction of nominal bandwidth needed to move nbytes in t_us."""
     return nbytes / (t_us * 1e-6) / (bw_tbps * 1e12)
 
 
@@ -141,13 +140,13 @@ def model_decode_overhead_us(layers, chains_per_layer, d, launch_us=LAUNCH_US, g
     return n * rmsnorm_chain_us(1, d, 4, False, lu), n * rmsnorm_chain_us(1, d, 1, True, lu)
 
 
-# ---------------------------------------------------------------- Practice 4: Triton kernel with BLOCK smaller than D, or the wrong denominator
-def triton_row_sim(h, w, block, denom=None, eps=0.0):
-    """Imitate in NumPy what one program (one row) of the single-pass RMSNorm kernel from the chapter text does.
+# ---------------------------------------------------------------- Practice 4: coverage and denominator bugs
+def rmsnorm_row_sim(h, w, block, denom=None, eps=0.0):
+    """Simulate one row of a single-pass RMSNorm in NumPy.
 
     cols = arange(0, block). mask = cols < D.
     Steps: load, then sum(h * h) / denom, then write y only at the masked positions.
-    Positions that are not written stay NaN (an uninitialized output buffer). The default denom is D, which is the correct kernel.
+    Positions that are not written stay NaN (an uninitialized output buffer). The default denom is D, which corrects the scale when the block covers the row.
     """
     d = len(h)
     cols = np.arange(block)

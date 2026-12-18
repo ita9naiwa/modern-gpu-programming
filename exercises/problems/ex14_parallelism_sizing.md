@@ -4,15 +4,15 @@ Start with one parameter. List its weight, gradient and optimizer state separate
 
 > [Chapter 14 · Choosing a ZeRO stage for a 60B model](https://ita9naiwa.github.io/gpu-bible/chapters/ch14.html#ch12:p02)
 
-[Chapter 14](../../chapters/ch14.md) · [Core solutions](../solutions/ex14_parallelism_sizing.py) · [Practice solutions](../solutions/practice_ch14.py)
+[Chapter 14](../../chapters/ch14.md) · [Lab](../../labs/ch14/) · [Core solutions](../solutions/ex14_parallelism_sizing.py) · [Practice solutions](../solutions/practice_ch14.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_practice_ch14.py`.
 
 **Constants and sources:** Model state takes 16 B/param. That breaks down into 2 B/param of BF16 weights, 2 B/param of BF16 gradients, and 12 B/param of FP32 master weights plus the first and second Adam moments m and v (from the ZeRO paper).
 
-**Link speeds and units:** Each B300 (SM103) GPU has 268.6 GiB/GPU of HBM (275,040 MiB/GPU, or 288.4 × 10^9 B/GPU). Unidirectional NVLink bandwidth is 720 GB/s per GPU, which is the nominal 900 GB/s per GPU times an achieved efficiency of 0.8.
+**Link speeds and units:** Each B300 (SM103) GPU has 268.6 GiB/GPU of HBM (275,040 MiB/GPU, or 288.4 × 10^9 B/GPU). Unidirectional NVLink bandwidth is 720 GB/s per GPU, which is the nominal 900 GB/s per GPU times an assumed efficiency of 0.8.
 
-InfiniBand (IB) bandwidth is 40 GB/s per GPU, which is an assumed value: the nominal 50 GB/s per GPU times 0.8 efficiency (not a B300 measurement). Assume each GPU owns one IB port. If k GPUs share one network interface card (NIC), multiply the IB time by k.
+InfiniBand (IB) bandwidth is 40 GB/s per GPU, which is an assumed value: the nominal 50 GB/s per GPU times 0.8 efficiency. Assume each GPU owns one IB port. If k GPUs share one network interface card (NIC), multiply the IB time by k.
 
 Units follow IEC for capacities and SI for rates: GiB = 2^30 B, while GB = 10^9 B and MB = 10^6 B (1 GiB = 1.073741824 GB). Capacities and per-GPU footprints appear in GiB, with the decimal byte count shown once in parentheses. Traffic and rates stay in B, GB/s, and TB/s.
 
@@ -94,39 +94,23 @@ Use the ZeRO-1 memory model, where `tp·pp` shards the parameters and gradients 
 
 > Work through each problem before opening its [Chapter 14 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch14.html#ch12:practice).
 > Calculation functions: `exercises/solutions/practice_ch14.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch14.py` from the book root.
-> The numbers come from one B300 GPU: 268.6 GiB of memory (288.4 × 10^9 B), 2250 TFLOP/s of BF16 dense peak, and 6.72 TB/s of measured HBM bandwidth per GPU. The NVLink speed is 720 GB/s per GPU in one direction. The InfiniBand speed of 40 GB/s per GPU is an assumed value.
-> The logs and tables are made-up teaching examples.
+Use 268.6 GiB (288.4 × 10^9 B) of memory and a 2,250 TFLOP/s BF16 peak per GPU. For HBM traffic, assume 80% of a nominal 8 TB/s, or 6.4 TB/s per GPU.
 
-### Practice 1 (★★): Reading an nccl-tests log: is a 12.5 times slowdown a fault?
+### Practice 1 (★★) · Comparing two all-reduces
 
 [Worked solution in Chapter 14](https://ita9naiwa.github.io/gpu-bible/chapters/ch14.html#ch12:p01)
 
-You run `all_reduce_perf` from nccl-tests (section 2.3) twice during acceptance testing of a new cluster. Both runs use a message size of S = 2 × 10^9 B, which is 10^9 BF16 gradients.
+Assume a ring all-reduce of 10^9 BF16 gradients (`S = 2 × 10^9 B`). Configuration A takes 10.4 ms on eight GPUs within one NVLink node. Configuration B takes 130 ms on 16 GPUs across two nodes connected by InfiniBand. Does the 12.5× time ratio by itself indicate a fault?
 
-The infrastructure team opens a ticket. It says the 16-GPU run is 12.5 times slower than the 8-GPU run, so NCCL (NVIDIA Collective Communications Library) must be broken.
+(a) For each configuration, compute algorithm bandwidth `algbw = S / time` and bus bandwidth `busbw = algbw * 2 * (N - 1) / N` for `N` GPUs.
 
-The log below is an invented example, and its `algbw` and `busbw` columns are still empty. Here `algbw` is the algorithm bandwidth (message size divided by time), and `busbw` is the bus bandwidth (the algorithm bandwidth times a factor that counts the data each link really carries).
+(b) What percentage of its link speed is each bus bandwidth?
 
-```
-#   A: 1 node  x 8 GPU  (NVLink only)
-#        size(B)      type  redop    time(us)   algbw   busbw
-    2000000000  bfloat16   sum       10400       ?       ?
-#   B: 2 nodes x 8 GPU  (nodes are linked by InfiniBand)
-    2000000000  bfloat16   sum      130000       ?       ?
-#   (the count, root, and in-place columns of the real output are left out)
-```
+(c) Compute each lower bound at zero latency. How many times larger is the assumed duration?
 
-Solve these five questions.
+(d) Which gap would you investigate first?
 
-(a) Find the algbw and the busbw of run A and run B.
-
-(b) What percent of its link speed is each busbw?
-
-(c) Find the lower-bound time of A and B with zero latency. How many times is the measured time larger than that bound?
-
-(d) Judge the claim "12.5 times slower." Which gap must you investigate?
-
-(e) In run A, suppose one GPU receives the vectors of the other seven GPUs and adds them itself. How long does that receive take?
+(e) In A, suppose one GPU receives the vectors of the other seven GPUs and adds them itself. How long does that receive take?
 
 ### Practice 2 (★★): Choose a ZeRO stage before an OOM: a 60B model on eight B300 GPUs
 
@@ -134,7 +118,7 @@ Solve these five questions.
 
 A team trains a 60B model (Ψ = 60 × 10^9 parameters) with mixed-precision Adam on one node of 8 B300 GPUs, with data parallel size dp = 8. Each GPU has 268.6 GiB of memory (288.4 × 10^9 B). With plain DDP, which keeps a full model copy on each GPU, the first step runs out of memory (OOM).
 
-After the team turns on activation checkpointing, the measured activation memory is 18 × 10^9 B per GPU (16.8 GiB/GPU). The team wiki says: "If you see OOM, always use ZeRO-3 (FSDP)."
+Assume that activation checkpointing reduces activation memory to 18 × 10^9 B per GPU (16.8 GiB/GPU). The team wiki says: "If you see OOM, always use ZeRO-3 (FSDP)."
 
 Solve these five questions.
 
@@ -212,7 +196,7 @@ Solve these five questions.
 
 (c) Find the maximum number of requests for each method, and the ratio.
 
-(d) At the maximum number of PagedAttention requests, find the lower-bound time of one decode step. Assume the HBM (high-bandwidth memory) bandwidth is 6.72 TB/s per GPU (measured), and the weights and the KV are split evenly by TP. Then find the upper limit of tokens per second.
+(d) At the maximum number of PagedAttention requests, find the lower-bound time of one decode step. Assume the HBM (high-bandwidth memory) bandwidth is 6.4 TB/s per GPU, and the weights and the KV are split evenly by TP. Then find the upper limit of tokens per second.
 
 (e) If the model had 64 KV heads (MHA, multi-head attention, where each query head has its own K and V), what is the answer to (c)?
 
@@ -220,37 +204,22 @@ Solve these five questions.
 
 [Worked solution in Chapter 14](https://ita9naiwa.github.io/gpu-bible/chapters/ch14.html#ch12:p06)
 
-A DDP smoke test (a short run that checks the basic training path) uses 4 GPUs, rank 0 to rank 3. A rank is one process that drives one GPU. The test runs five steps (step 0 to 4), then it hangs at the end.
+Model four DDP ranks running steps 0 through 4. Each backward pass makes four all-reduces of 25 × 10^6 B each. Rank 3 alone skips the backward pass at step 2 after a nonfinite loss.
 
-In each step, the backward pass makes four all-reduce calls, one for each 25 × 10^6 B bucket. The log below is an invented example.
+(a) How does NCCL pair calls across ranks?
 
-```
-[rank3] step 2: loss is nan -> skipping batch          # code: if not torch.isfinite(loss): continue
-[rank0] step 3 done  loss=2.31      [rank3] step 3 done  loss=2.29
-[rank0] step 4 ... (no output)      [rank3] step 4 done  loss=2.30   [rank3] training finished
-[rank0] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=17, OpType=ALLREDUCE, ... Timeout(ms)=600000) ran for 600001 ms
-[rank1] ... SeqNum=17 ...      [rank2] ... SeqNum=17 ...
-```
+(b) Build the list of `(operation, bytes)` pairs on each rank with `ddp_call_sequence`. At which one-based call number do the intended training steps first differ?
 
-A teammate says, "The InfiniBand link flickered. Raise the timeout to one hour." Solve these six questions to test that claim.
+(c) Why can calls for different steps still complete? Identify the gradient buckets they combine.
 
-(a) How does NCCL pair the collective calls of the ranks?
+(d) Find the first call that has no matching operation on rank 3. Convert the zero-based index to a one-based sequence number.
 
-(b) Write the call sequence of each rank, and find the first place where they differ. Use SeqNum to convert the position.
+(e) Implement `first_collective_mismatch` to identify the first differing pair or missing call. Check that changing just the operation also triggers detection.
 
-(c) Why did the job stop at step 4, and not at step 2?
-
-(d) What happened during the steps between?
-
-(e) Write a function that finds the first difference.
-
-(f) Show the correct fix as code.
-
-On a CUDA host with PyTorch, compare the last lines from these two runs. Both use four Gloo ranks and can share one GPU. The second run deliberately breaks the collective order and may time out or exit with an error.
+(f) Explain how the ranks can agree on the skip decision before any backward pass starts. Verify your reasoning with the CPU checks from the repository root.
 
 ```bash
-DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch14_desync_b300.py fixed
-DIST_BACKEND=gloo torchrun --standalone --nproc_per_node=4 labs/ch14_desync_b300.py bug
+python3 -m pytest -q exercises/test_practice_ch14.py -k p6
 ```
 
 ### Practice 7 (★★★★): 70B on 64 GPUs: step time for seven (tp, pp, dp) choices

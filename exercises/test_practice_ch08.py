@@ -192,8 +192,8 @@ def test_practice_ch08_key_numbers_of_all_8_practices():
     # P8: copy bytes, time, per-SM rate, and the STAGES sweep ratios.
     assert p.copy_bytes(8192, 2) == 268_435_456
     assert 128 * p.MIB == 134_217_728
-    assert round(p.copy_time_us(p.copy_bytes(), 5020.1), 1) == 53.5
-    assert round(p.per_sm_gbs(5020.1), 1) == 33.9
-    assert p.copy_time_us(p.copy_bytes(), 2056.5) == pytest.approx(130.53, abs=0.02)   # 0.1305 ms in the 1-stage log
-    assert round(p.COPY_RATES_GBS[8] / p.COPY_RATES_GBS[1], 2) == 2.44
-    assert round(p.COPY_RATES_GBS[4] / p.COPY_RATES_GBS[1], 2) == 2.03
+    assert round(p.copy_time_us(p.copy_bytes(), 5000), 1) == 53.7
+    assert round(p.per_sm_gbs(5000), 1) == 33.8
+    assert p.copy_time_us(p.copy_bytes(), 2000) == pytest.approx(134.22, abs=0.01)
+    assert round(p.COPY_RATES_GBS[8] / p.COPY_RATES_GBS[1], 2) == 2.50
+    assert round(p.COPY_RATES_GBS[4] / p.COPY_RATES_GBS[1], 2) == 2.00

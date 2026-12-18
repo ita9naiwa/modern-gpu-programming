@@ -66,7 +66,9 @@ def test_practice_ch17_p6_divisibility():
 
 def test_practice_ch17_p7_addrspacecast():
     res = p.p7_addrspacecast_damage()
-    assert res["speedup"] == pytest.approx(4.74)
+    assert (res["generic_cost"], res["disjoint_cost"]) == (40, 9)
+    assert res["speedup"] == pytest.approx(40 / 9)
+    assert p.p7_addrspacecast_damage(iterations=16, fixed_cost=0)["speedup"] == 16
     assert res["generic_lds"] == 32 and res["disjoint_lds"] == 1
 
 
@@ -88,11 +90,12 @@ def test_practice_ch17_p9_epilogue_ldtm_vs_tma():
     assert res["chunk_occ_pct"] == pytest.approx(75.0)
 
 
-def test_practice_ch17_p10_triage():
-    res = p.p10_anonymized_compiler_triage()
-    assert "CuTe DSL" in res["Binary_A_REG64_LDG128_22.86us"]
-    assert "Triton" in res["Binary_B_REG77_LDG128_23.52us"]
-    assert "cuTile" in res["Binary_C_REG255_UTMALDG_71.86us"]
+def test_practice_ch17_p10_register_occupancy():
+    res = p.p10_register_occupancy()
+    for name, regs, ctas, occ in (("A", 64, 8, 50.0), ("B", 80, 6, 37.5), ("C", 256, 1, 12.5)):
+        assert res[name]["alloc_regs_per_thread"] == regs
+        assert res[name]["ctas_per_sm"] == ctas
+        assert res[name]["occupancy_pct"] == pytest.approx(occ)
 
 
 def test_practice_ch17_p11_scoreboard_linter():
@@ -107,6 +110,12 @@ def test_practice_ch17_p11_scoreboard_linter():
     assert res["resolved_events"][1]["consumer_pc"] == 0x0320
 
 
-def test_practice_ch17_p12_ttgir_override():
-    res = p.p12_ttgir_override_checklist()
-    assert res["sm103_sass"] == "LDTM.STAT"
+@pytest.mark.parametrize("width", [256, 257])
+def test_practice_ch17_p12_chunked_row_max(width):
+    tile = np.random.default_rng(17).standard_normal((128, width)).astype(np.float32)
+    tile[0] = -np.abs(tile[0]) - 1
+    tile[1, -1] = 100
+    np.testing.assert_array_equal(p.p12_chunked_row_max(tile), tile.max(axis=1))
+    np.testing.assert_array_equal(p.p12_chunked_row_max(tile, 7), tile.max(axis=1))
+    with pytest.raises(ValueError):
+        p.p12_chunked_row_max(tile, 0)

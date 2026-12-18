@@ -4,7 +4,7 @@ Every number that the Chapter 8 (`chapters/ch08.md`) practice solutions print co
 The mbarrier rules follow the PTX ISA. A phase ends when pending == 0 and tx == 0. The barrier then re-arms itself.
 try_wait.parity(P) is true when the current phase bit differs from P.
 Hardware values (B300: 148 SMs, register file of 65536 registers of 32 bits, which is 256 KiB per SM,
-and 227 KiB of shared memory per CTA with opt-in) come from Chapter 8 and Chapter 1; GPU execution counterparts live in `labs/ch08_tma_pipeline_cute_b300.py`.
+and 227 KiB of shared memory per CTA with opt-in) follow Chapters 1 and 8. See `labs/ch08/cute.py` for the GPU implementation.
 """
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ import math
 KB = 1024
 SMEM_BLOCK_MAX = 227 * KB          # 232,448 bytes (227 KiB)
 REGFILE = 65536
-B300_SMS = 148                     # SM count of the B300 (chapter 1, measured)
+B300_SMS = 148                     # SM count in the exercise
 MIB = 1024 * 1024                  # 1 MiB in bytes (binary prefix, for sizes)
 
-# Measured CuTe Python copy rates of the STAGES sweep of Chapter 8, section 13 (labs/ch08_tma_pipeline_cute_b300.log, read+write, median), in GB/s (SI, 10^9 B/s).
-COPY_RATES_GBS = {1: 2056.5, 2: 3088.6, 4: 4181.8, 8: 5020.1}
+# Practice 8 assumes these aggregate read + write rates in GB/s for each stage count.
+COPY_RATES_GBS = {1: 2000, 2: 3000, 4: 4000, 8: 5000}
 
 
 # ------------------------------------------------------------------ Practice 1: cp.async wait_group arithmetic
@@ -359,7 +359,7 @@ def persistent_grid(num_sms, cluster_size):
     return num_sms - num_sms % cluster_size
 
 
-# ------------------------------------------------------------------ Practice 8: copy speed on B300
+# ------------------------------------------------------------------ Practice 8: copy time and bandwidth per SM
 def copy_bytes(side: int = 8192, elem_bytes: int = 2) -> int:
     """Bytes moved by one copy of a side x side matrix: one read and one write of the whole matrix.
 

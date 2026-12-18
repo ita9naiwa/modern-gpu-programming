@@ -2,7 +2,7 @@
 """Calculation and simulation core for Chapter 15 practice problems (Python + NumPy, no GPU required).
 
 Covers Practice Problems 1-12 of Chapter 15 (Mixture-of-Experts, NVFP4, and Grouped GEMM on B300).
-All hardware constants follow NVIDIA B300 (148 SMs, 268.6 GiB HBM3e, 6,720.7 GB/s measured / 8 TB/s vendor).
+The bandwidth model assumes 6,400 GB/s per GPU.
 """
 from __future__ import annotations
 
@@ -15,8 +15,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ex15_moe_nvfp4_grouped_gemm import (  # noqa: E402
     E2M1_POS,
-    HBM_BW_MEAS_GBS,
-    NUM_SMS,
+    HBM_BW_GBS,
     SM100_SF_ATOM_SHAPE,
     SM100_SF_ATOM_STRIDE,
     SM103_SF_ATOM_SHAPE,
@@ -44,7 +43,7 @@ def p1_storage_and_bw_floor(
     H: int = 4096,
     I: int = 2048,
     T: int = 16,
-    bw_gbs: float = HBM_BW_MEAS_GBS,
+    bw_gbs: float = HBM_BW_GBS,
 ) -> dict:
     """Weight storage (B, MiB, GiB) and ideal B300 HBM decode floor (us) across 4 formats."""
     e_act = active_experts_expected(T, K, E)
@@ -197,7 +196,7 @@ def p6_router_weight_placement_bug(alpha: float = 0.4, beta: float = 1.0) -> dic
     xu = np.array([1.2, -0.7, 0.5, 1.1], dtype=np.float64)
     correct = alpha * _swiglu(xg, xu, beta=beta)
     buggy = _swiglu(alpha * xg, alpha * xu, beta=beta)
-    measured_ratio = buggy / correct
+    computed_ratio = buggy / correct
     closed_form_ratio = (alpha**2 * (1.0 / (1.0 + np.exp(-beta * alpha * xg)))) / (
         alpha * (1.0 / (1.0 + np.exp(-beta * xg)))
     )
@@ -216,9 +215,9 @@ def p6_router_weight_placement_bug(alpha: float = 0.4, beta: float = 1.0) -> dic
         x_pre = w * x
         y_buggy += _swiglu(x_pre @ wg, x_pre @ wu, beta=beta) @ w2
     return {
-        "measured_ratio": measured_ratio,
+        "computed_ratio": computed_ratio,
         "closed_form_ratio": closed_form_ratio,
-        "ratio_matches_closed_form": bool(np.allclose(measured_ratio, closed_form_ratio, atol=1e-12)),
+        "ratio_matches_closed_form": bool(np.allclose(computed_ratio, closed_form_ratio, atol=1e-12)),
         "max_moe_abs_err": float(np.max(np.abs(y_correct - y_buggy))),
     }
 
@@ -451,25 +450,8 @@ def p11_fused_swiglu_nvfp4_quant(fc1_out: np.ndarray, valid_mask: np.ndarray) ->
     }
 
 
-# ------------------------------------------------------------------ Practice 12: Dual-Stream Overlap & CUDA-Graph Bucketing
-P12_CANDIDATE_T = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
-# Monotone calibration model (us) anchored to Experiment 5's B300 CUDAGraph crossover T* = 128
-# (exp5_e2e_overlap.log: dual-stream wins for T <= 128 on 148 SMs and loses at T >= 256 due to SM contention).
-P12_B300_TIMINGS_US = {
-    1:    {"routed": 48.0,  "shared": 18.0, "dual": 51.0},
-    2:    {"routed": 54.0,  "shared": 18.2, "dual": 56.8},
-    4:    {"routed": 68.0,  "shared": 18.5, "dual": 71.0},
-    8:    {"routed": 92.0,  "shared": 19.0, "dual": 95.5},
-    16:   {"routed": 118.0, "shared": 20.0, "dual": 122.5},
-    32:   {"routed": 136.0, "shared": 21.5, "dual": 142.0},
-    64:   {"routed": 152.0, "shared": 24.0, "dual": 161.0},
-    128:  {"routed": 175.0, "shared": 29.0, "dual": 193.0},
-    256:  {"routed": 218.0, "shared": 38.0, "dual": 261.0},
-    512:  {"routed": 295.0, "shared": 55.0, "dual": 358.0},
-    1024: {"routed": 450.0, "shared": 89.0, "dual": 551.0},
-    2048: {"routed": 770.0, "shared": 156.0, "dual": 944.0},
-    4096: {"routed": 1410.0, "shared": 290.0, "dual": 1726.0},
-}
+# ------------------------------------------------------------------ Practice 12: Graph workspace budget
+P12_BUCKETS = (2, 8, 32, 128, 256, 512, 1024, 4096)
 
 
 def p12_graph_workspace_bytes(bucket_t: int, E: int = 64, K: int = 8, H: int = 4096, I: int = 1536, tile_m: int = 128) -> int:
@@ -482,60 +464,18 @@ def p12_graph_workspace_bytes(bucket_t: int, E: int = 64, K: int = 8, H: int = 4
     return fc1_in + fc1_out + fc2_in + fc2_out
 
 
-def p12_cudagraph_stream_overlap_design(
-    max_graphs: int = 8,
-    workspace_limit_gib: float = 2.0,
+def p12_graph_workspace_budget(
+    buckets: tuple[int, ...] = P12_BUCKETS, workspace_limit_gib: float = 2.0,
 ) -> dict:
-    """Choose SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD and <= max_graphs CUDA-Graph buckets within memory budget."""
-    seq_us = {t: v["routed"] + v["shared"] for t, v in P12_B300_TIMINGS_US.items()}
-    dual_us = {t: v["dual"] for t, v in P12_B300_TIMINGS_US.items()}
-    best_mode_us = {t: min(seq_us[t], dual_us[t]) for t in P12_CANDIDATE_T}
-
-    # Largest T where dual-stream strictly beats sequential
-    overlap_wins = [t for t in P12_CANDIDATE_T if dual_us[t] < seq_us[t]]
-    stream_threshold = max(overlap_wins)  # 128
-
-    # Dynamic programming to pick <= max_graphs buckets (ending at 4096) minimizing mean relative padding latency
-    n = len(P12_CANDIDATE_T)
-    ws_bytes = [p12_graph_workspace_bytes(t) for t in P12_CANDIDATE_T]
-    limit_bytes = int(workspace_limit_gib * (1024**3))
-
-    # Segment cost if queries in (prev_idx, b_idx] pad up to bucket b_idx
-    def seg_cost(prev_idx: int, b_idx: int) -> float:
-        bt = P12_CANDIDATE_T[b_idx]
-        return sum(best_mode_us[bt] / best_mode_us[P12_CANDIDATE_T[j]] for j in range(prev_idx + 1, b_idx + 1))
-
-    dp: dict[tuple[int, int], tuple[float, int, tuple[int, ...]]] = {(-1, 0): (0.0, 0, ())}
-    for g in range(1, max_graphs + 1):
-        for b_idx in range(n):
-            for prev_idx in range(-1, b_idx):
-                if (prev_idx, g - 1) not in dp:
-                    continue
-                prev_cost, prev_ws, prev_path = dp[(prev_idx, g - 1)]
-                new_ws = prev_ws + ws_bytes[b_idx]
-                if new_ws > limit_bytes:
-                    continue
-                new_cost = prev_cost + seg_cost(prev_idx, b_idx)
-                key = (b_idx, g)
-                if key not in dp or new_cost < dp[key][0]:
-                    dp[key] = (new_cost, new_ws, prev_path + (P12_CANDIDATE_T[b_idx],))
-
-    best_solution = min(
-        (dp[(n - 1, g)] for g in range(1, max_graphs + 1) if (n - 1, g) in dp),
-        key=lambda item: item[0],
-    )
-    _, total_ws, buckets = best_solution
-    p99_us = best_mode_us[next(b for b in buckets if b >= 2048)]  # 99th-percentile query T <= 2048
+    """Compare independent allocation with one buffer set shared by serial replays."""
+    sizes = [p12_graph_workspace_bytes(t) for t in buckets]
+    limit_bytes = int(workspace_limit_gib * 1024**3)
+    total_bytes = sum(sizes)
+    shared_bytes = max(sizes)
     return {
-        "num_sms": NUM_SMS,
-        "shared_experts_stream_token_threshold": stream_threshold,
-        "seq_us_at_threshold": seq_us[stream_threshold],
-        "dual_us_at_threshold": dual_us[stream_threshold],
-        "seq_us_above_threshold": seq_us[256],
-        "dual_us_above_threshold": dual_us[256],
-        "buckets": list(buckets),
-        "num_graphs": len(buckets),
-        "total_workspace_gib": total_ws / (1024.0**3),
-        "fits_budget": total_ws <= limit_bytes,
-        "p99_bucket_latency_us": p99_us,
+        "num_graphs": len(sizes),
+        "total_bytes": total_bytes,
+        "shared_bytes": shared_bytes,
+        "fits_budget": total_bytes <= limit_bytes,
+        "shared_fits_budget": shared_bytes <= limit_bytes,
     }

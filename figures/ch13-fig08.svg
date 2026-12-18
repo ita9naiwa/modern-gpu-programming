@@ -118,5 +118,5 @@
   <rect x="750" y="324" width="66" height="24" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="3 3"/>
   <text x="783" y="340" text-anchor="middle" font-size="9.5" fill="#4b5563">free 19 KiB</text>
 
-  <text x="420" y="368" text-anchor="middle" font-size="11" fill="#4b5563">Total = 128 B barrier + 16,384 B C + 6 × 32,768 B (A+B) = 213,120 B (matches ncu 213.12 Kbyte on B300)</text>
+  <text x="420" y="368" text-anchor="middle" font-size="11" fill="#4b5563">Total = 128 B barrier + 16,384 B C + 6 × 32,768 B (A+B) = 213,120 B</text>
 </svg>

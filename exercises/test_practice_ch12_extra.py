@@ -1,10 +1,8 @@
 """Check Chapter 12 layouts, swizzles and tile budgets with the Python models."""
 
-import pytest
-
-from exercises.models import ch02 as c2
-from exercises.models import ch06 as c6
-from exercises.models import ch12 as c12
+from labs.ch02 import model as c2
+from labs.ch06 import model as c6
+from labs.ch12 import model as c12
 
 
 # ---- Extra 1: make_layout, size, cosize on a 2x4 tile

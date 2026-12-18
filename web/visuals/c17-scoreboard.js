@@ -1,5 +1,5 @@
 GPUFigures.add({
-  id:'c17-scoreboard',full:'ch17-fig04',
+  id:'c17-scoreboard',
   title:'Which scoreboard bit does the consumer wait on?',
   printCaption:'A producer tagged with scoreboard 2 is matched by bit 2 of a consumer wait mask. With just that dependency the six-bit mask is 000100.',
   controls:[{label:'Scoreboard',min:0,max:5,initial:2}],steps:['Produce','Wait','Release'],printStep:1,height:240,

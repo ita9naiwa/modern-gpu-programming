@@ -1,5 +1,5 @@
 GPUFigures.add({
-  id:'c10-capture',full:'ch10-fig03',
+  id:'c10-capture',
   title:'Where did compilation leave the fast path?',
   printCaption:'Dynamo captures a graph before AOTAutograd and Inductor run. Unsupported Python can split capture. An unmatched guard on a later call can trigger another compilation.',
   controls:[{label:'Path',options:['Capture','Graph break','Guard miss'],initial:0}],height:195,

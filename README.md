@@ -1,6 +1,6 @@
 # Modern GPU Programming
 
-Two kernels multiply the same matrices. Why does one take twelve times as long on a B300? We start with the addresses read by a single warp, then work through matrix multiplication, attention, inference and the compiler in CuTe Python.
+Two kernels multiply the same matrices. One warp reads 32 values of A from 32 sectors. After we swap the thread indices, the warp gets what it needs from one sector. Which values do the lanes now share? Start with a single thread and trace the address it reads. By Chapter 7 you can predict the memory requests of the whole warp. Later we follow the same data through an attention layer and across GPUs.
 
 The 17 chapters and three appendices are written in [Pandoc Markdown](https://pandoc.org/MANUAL.html#pandocs-markdown).
 [Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.

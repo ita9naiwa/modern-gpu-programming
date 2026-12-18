@@ -16,13 +16,16 @@ import practice_ch06 as p  # noqa: E402
 
 
 # ---------------------------------------------------------------- Practice 4
-def test_practice_ch06_p4_profile_numbers():
-    # B300 plain unswizzled transpose counters (Chapter 6 Practice 4): ideal = actual - excess = 524,288 requests.
-    assert 16_902_669 - 16_378_381 == 524_288 == 4096 * 4096 // 32
-    assert p.avg_ways(524_288, 16_902_669) == pytest.approx(32.24, abs=0.01)
-    assert p.excessive_wavefronts(16_902_669, 524_288) == 16_378_381
-    assert round(100 * 16_378_381 / 16_902_669, 1) == 96.9
-    assert 31 / 32 == pytest.approx(0.969, abs=0.001)            # second method: 31 extra of 32 wavefronts
+def test_practice_ch06_p4_transpose_wavefronts():
+    requests = 4096 * 4096 // 32
+    ways = p.phase_ways([4 * 32 * lane for lane in range(32)])
+    wavefronts = requests * ways
+    assert requests == 524_288 and wavefronts == 16_777_216
+    assert p.avg_ways(requests, wavefronts) == 32
+    excess = p.excessive_wavefronts(wavefronts, requests)
+    assert excess == 16_252_928
+    assert 100 * excess / wavefronts == 96.875
+    assert p.avg_ways(4, 5) == 1.25  # A mix of conflict degrees can give a fractional average.
 
 
 def test_practice_ch06_p4_strides_with_8way():
@@ -89,9 +92,9 @@ def test_practice_ch06_p7_time_model_b300():
     assert p.B300_SMS == 148 and p.B300_MAX_CLOCK_GHZ == 2.032
     assert p.smem_time_us(1056, tiles) == pytest.approx(230.12, abs=0.01)
     assert p.smem_time_us(64, tiles) == pytest.approx(13.95, abs=0.01)
-    assert p.transpose_hbm_us(8192) == pytest.approx(79.88, abs=0.01)                       # measured 6720.7 GB/s
+    assert p.transpose_hbm_us(8192) == pytest.approx(83.89, abs=0.01)                       # assumed 6.4 TB/s
     assert p.transpose_hbm_us(8192, bw_tbs=p.B300_HBM_VENDOR_TBS) == pytest.approx(67.11, abs=0.01)
-    assert p.smem_time_us(1056, tiles) / p.transpose_hbm_us(8192) == pytest.approx(2.88, abs=0.01)
+    assert p.smem_time_us(1056, tiles) / p.transpose_hbm_us(8192) == pytest.approx(2.74, abs=0.01)
 
 
 # ---------------------------------------------------------------- Practice 8
@@ -190,11 +193,11 @@ def test_practice_ch06_key_numbers_of_all_11_practices():
     assert [p.bank_group_of(p.toy_swizzle(o)) for o in (8, 10, 12, 14)] == [1, 0, 3, 2]
     assert [p.bank_group_of(o) for o in (2, 10)] == [1, 1]
     assert [p.toy_swizzle(o) for o in (2, 10)] == [2, 8]
-    # P4: profile numbers, stride rule, and the mixed phase.
-    assert 16_902_669 - 16_378_381 == 524_288
-    assert round(p.avg_ways(524_288, 16_902_669), 2) == 32.24
-    assert p.excessive_wavefronts(16_902_669, 524_288) == 16_378_381
-    assert round(100 * 16_378_381 / 16_902_669, 1) == 96.9
+    # P4: one 32-way conflict per column request, stride rule, and the mixed phase.
+    assert 16_777_216 - 16_252_928 == 524_288
+    assert p.avg_ways(524_288, 16_777_216) == 32
+    assert p.excessive_wavefronts(16_777_216, 524_288) == 16_252_928
+    assert round(100 * 16_252_928 / 16_777_216, 1) == 96.9
     assert p.strides_with_ways(8) == [8, 24, 40, 56]
     assert p.phase_ways([4 * w for w in (0, 0, 0, 0, 32, 64, 1, 33)]) == 3
     # P5: ldmatrix padding, stage bytes, and stage count in 227 KiB.
@@ -213,9 +216,9 @@ def test_practice_ch06_key_numbers_of_all_11_practices():
     assert (8192 // 32) ** 2 == 65_536 and 1056 * 65_536 == 69_206_016
     assert round(p.smem_time_us(1056, 65_536), 2) == 230.12
     assert round(p.smem_time_us(64, 65_536), 2) == 13.95
-    assert round(p.transpose_hbm_us(8192), 2) == 79.88
+    assert round(p.transpose_hbm_us(8192), 2) == 83.89
     assert round(p.transpose_hbm_us(8192, bw_tbs=p.B300_HBM_VENDOR_TBS), 2) == 67.11
-    assert round(p.smem_time_us(1056, 65_536) / p.transpose_hbm_us(8192), 2) == 2.88
+    assert round(p.smem_time_us(1056, 65_536) / p.transpose_hbm_us(8192), 2) == 2.74
     # P8: correct and buggy swizzles.
     assert (p.swz_bug_shift_left(64), p.swz_bug_shift_left(448)) == (576, 4032)
     assert [p.fp16_ldmatrix_ways(f, bu) for f, bu in ((p.swz_correct, False), (p.swz_bug_shift_left, False),

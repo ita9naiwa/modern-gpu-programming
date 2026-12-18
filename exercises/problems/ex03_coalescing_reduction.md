@@ -6,7 +6,7 @@ Write the byte addresses for lanes 0 through 7. Circle each group of addresses i
 
 For help interpreting sector counts in a profiler report, see [Chapter 5](../../chapters/ch05.md).
 
-[Chapter 3](../../chapters/ch03.md) · [Core solutions](../solutions/ex03_coalescing_reduction.py) · [Practice solutions](../solutions/practice_ch03.py)
+[Chapter 3](../../chapters/ch03.md) · [Lab](../../labs/ch03/) · [Core solutions](../solutions/ex03_coalescing_reduction.py) · [Practice solutions](../solutions/practice_ch03.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex03`.
 
@@ -37,11 +37,11 @@ Answer format: `answer = (eff_a, eff_b, eff_c)`. Implementation: `efficiency`.
 
 ## Problem 3: Hand calculation of the AoS trap (★★)
 
-An array of structures (AoS) stores each element as one struct. Here, `struct P { float x, y, z; }; P p[N];`. Each struct is 12 B. Lane `t` reads only `p[t].x`.
+An array of structures (AoS) stores each particle in a row of three FP32 values `(x, y, z)`. Each row takes 12 B. Lane `t` reads only `p[t, 0]`.
 
 What is the number of sectors (sectors/warp) and the bandwidth efficiency (%) for this layout?
 
-Then change the layout to a structure of arrays (SoA), with `float x[N], y[N], z[N]`. In SoA, each field has its own array. How do the sectors (sectors/warp) and the efficiency (%) change?
+Then change the layout to a structure of arrays (SoA) with a separate FP32 array for each field. How do the sectors (sectors/warp) and the efficiency (%) change?
 
 Hint: The start byte address of lane `t` is `12 B × t`. So the last lane (`t = 31`) reads byte offsets 372 to 375.
 
@@ -75,15 +75,14 @@ Answer format: A state list and a list of length 32. Implementation: `shfl_down_
 
 ## Problem 6: Find the bug and code a block reduction (★★★)
 
-The kernel below sums the values inside a warp and writes the result. With the input `[1, 2, …, 32]`, the expected sum is 528. But the kernel returns a wrong value.
+One warp reduces the integers 1 through 32 using `arch.shuffle_sync_down` with offsets 16, 8, 4, 2 and 1. Only lane 31 writes to the output. Trace the values and predict what that lane will write. The expected sum is 528.
 
 ```python
-tidx, _, _ = arch.thread_idx()
-v = gX[tidx]
-for off in (16, 8, 4, 2, 1):
-    v = v + arch.shuffle_sync_down(v, off)
-if tidx == 31:
-    gOut[0] = v      # ← ???
+from exercises.solutions.ex03_coalescing_reduction import shfl_down_trace
+
+states = shfl_down_trace(list(range(1, 33)))
+for row in states:
+    print(row[0], row[31])
 ```
 
 (a) Find the error. Compare the value from `buggy_warp_result` with the value from `warp_reduce_sum`.
@@ -121,12 +120,9 @@ Answer format: `answer = ms`, with three digits after the point. Implementation:
 ## Practice problems
 
 > Each link below opens the matching drill or practice problem in Chapter 3. The reference calculations use Python and NumPy.
-> All problems use the B300 (SM103) as the reference GPU, with 148 SMs/GPU and 8 TB/s per GPU of peak HBM bandwidth (vendor value). The BF16 vector copy in chapter 1 measured 6,221.7 GB/s per GPU, which is 77.8 % of the vendor peak. The profiler logs in these problems are illustrative values.
+> Use a B300 (SM103) with 148 SMs and 8 TB/s peak HBM bandwidth. For Practice 1 assume the kernel sustains 80% of peak, or 6.4 TB/s.
 
-```
-# Run from the book root. No GPU is needed.
-python3 -m pytest -q exercises/test_practice_ch03.py
-```
+Run `python3 -m pytest -q exercises/test_practice_ch03.py` from the book root.
 
 ### Practice 1 (★★): Why is a kernel that extracts one channel from an NHWC tensor so slow?
 
@@ -134,27 +130,13 @@ python3 -m pytest -q exercises/test_practice_ch03.py
 
 A vision team builds a mask map from a float tensor `x` in NHWC (batch, height, width, channel) layout, where all 64 channels of one pixel sit next to each other in memory. The image has 4,096 × 4,096 pixels and `C = 64` channels.
 
-The kernel copies only channel 0 in a single line of work. The profiler summary below is illustrative.
+In [`extract_ch0_kernel`](../../labs/ch03/cute.py), each lane copies channel 0 of one pixel. Assume aligned input and output and one thread per pixel. Check your sector counts and timing model in Python.
 
 ```python
-@cute.kernel
-def extract_ch0_kernel(gX: cute.Tensor, gOut: cute.Tensor, npix: cutlass.Int32):
-    tidx, _, _ = arch.thread_idx()
-    bidx, _, _ = arch.block_idx()
-    bdim, _, _ = arch.block_dim()
-    p = bidx * bdim + tidx                              # pixel index
-    if p < npix:
-        gOut[p] = gX[cutlass.Int64(p) * 64 + 0]         # channel 0 of pixel p
-```
+from exercises.solutions.practice_ch03 import channel_extract_traffic
 
+print(channel_extract_traffic(4096, 4096, 64, bw_tbs=6.4))
 ```
-Kernel extract_ch0   Grid 65536 x 256   Duration 97 us
-L1/TEX Global Load : requests 524,288   sectors 16,777,216   sectors/request 32.0
-L1/TEX Global Store: requests 524,288   sectors  2,097,152   sectors/request  4.0
-DRAM Throughput    : 77.8 % of peak (8 TB/s)
-```
-
-Questions.
 
 (a) Explain, using addresses, why the load shows 32 sectors per request. Then compute the efficiency.
 
@@ -170,59 +152,34 @@ Questions.
 
 An image service runs a filter on a grayscale float image with width `W = 1001` and 1,001 rows. For each row, one warp reads 32 pixels at a time.
 
-One contiguous GPU allocation (`torch.empty((1001, 1001), device="cuda", dtype=torch.float32)`) holds the image, starting on a 256 B boundary with no gap between rows. The profiler output below is illustrative.
-
-```
-L1/TEX Global Load: sectors/request  avg 4.78   (W = 1001, tail requests included; the same filter on a W = 1000 image measured 3.906 on B300, 97,125 sectors / 24,864 requests)
-```
-
-Questions.
+Assume contiguous FP32 rows starting at a 256 B aligned base address. Include the last partial warp of each row. Check your calculation with `row_start_sector_stats(1001, rows=1001)` and compare with `row_start_sector_stats(1000, rows=1000)`.
 
 (a) Show, row by row, how the average of 4.78 comes out.
 
-(b) What is the efficiency?
+(b) What fraction of all requested sector bytes contain image pixels used by the filter? Compare the exact result with an estimate that counts 128 useful bytes even in the last request of each row.
 
 (c) If you round the row pitch (the byte stride from the start of one row to the start of the next) up to a multiple of 128 B, what is the pitch in B/row? By what percentage does memory usage grow?
 
-(d) Write the CuTe Python / `torch.as_strided` pitched-row indexing code (noting how the underlying CUDA Runtime `cudaMallocPitch` pads row strides to hardware alignment).
+(d) Write the pitched-row indexing in CuTe Python or `torch.as_strided`. Compare the stride with [`filt_pitched_kernel`](../../labs/ch03/cute.py).
 
 ### Practice 3 (★★★): A reduction that hangs only at n = 1000: hunt the tail-warp bug
 
 [Worked solution in Chapter 3](https://ita9naiwa.github.io/gpu-bible/chapters/ch03.html#ch02:p03)
 
-A colleague ships a sum kernel. The report says that `n = 1,000,000` passes 100 runs in a row, while the unit test with `n = 1000` fails from time to time. The kernel launches 256 threads per block (CTA, Cooperative Thread Array), with one thread per element.
+Read [`sum_bug_kernel`](../../labs/ch03/cute.py). It assigns 256 threads per block and one thread per element. The condition `if i < n:` guards the input load, all shuffles, the write to `warp_part[wid]` and the CTA barrier. Predict which threads reach each operation in the last block. Use the CPU trace to check your prediction safely.
 
 ```python
-@cute.kernel
-def sum_bug_kernel(gX: cute.Tensor, gPartial: cute.Tensor, n: cutlass.Int32):
-    smem = cutlass.utils.SmemAllocator()
-    sWarp = smem.allocate_tensor(cutlass.Float32, cute.make_layout(8), 16)
-    tidx, _, _ = arch.thread_idx()
-    bidx, _, _ = arch.block_idx()
-    bdim, _, _ = arch.block_dim()
-    i = bidx * bdim + tidx
-    if i < n:                                             # (A) divergent guard skips tail threads!
-        v = gX[i]
-        for off in (16, 8, 4, 2, 1):
-            v = v + arch.shuffle_sync_down(v, off)        # (B)
-        lane = arch.lane_idx()
-        wid = arch.warp_idx()
-        if lane == 0:
-            sWarp[wid] = v
-        arch.sync_threads()                               # (C) barrier inside divergent branch!
-        if wid == 0:
-            v = sWarp[lane] if lane < 8 else cutlass.Float32(0.0)
-            for off in (16, 8, 4, 2, 1):
-                v = v + arch.shuffle_sync_down(v, off)
-            if lane == 0:
-                gPartial[bidx] = v
+from exercises.solutions.practice_ch03 import tail_warp_report
+
+for n in (1_000_000, 1000):
+    print(n, tail_warp_report(n))
 ```
 
 Questions.
 
 (a1) `shuffle_sync_down` uses the full 32-lane mask (`0xffffffff`), while lanes 8 to 31 of some warp skipped the `if i < n:` body. Which warp is that? What does the last CTA look like for n = 1000 and for n = 1,000,000?
 
-(a2) How many entries of `sWarp` remain unwritten? How does `arch.sync_threads()` inside `if i < n:` fail for n = 1,000,000 and for n = 1000?
+(a2) How many entries of `warp_part` remain unwritten? How does `arch.sync_threads()` inside `if i < n:` fail for n = 1,000,000 and for n = 1000?
 
 (b) Why does n = 1,000,000 look fine? Is it really fine?
 
@@ -252,7 +209,7 @@ The code review proposes a grid-stride loop (where each thread steps through the
 
 [Worked solution in Chapter 3](https://ita9naiwa.github.io/gpu-bible/chapters/ch03.html#ch02:p05)
 
-A particle simulator stores one particle as `struct P { float x, y, z, vx, vy, vz, m; };`, which is 7 floats or 28 B/particle. The simulation holds `2^24 = 16,777,216` particles in total.
+A particle simulator stores one particle as a row of seven FP32 fields `(x, y, z, vx, vy, vz, m)`, or 28 B/particle. The simulation holds `2^24 = 16,777,216` particles in total.
 
 Each step runs two kernels where lane `t` handles `p[t]`. The `integrate` kernel reads six fields (`x, y, z, vx, vy, vz`), and `mass_hist` reads only `m`.
 
@@ -288,13 +245,14 @@ A recommender post-processing step must copy the elements with `gX[i] > thr` int
 
 [Worked solution in Chapter 3](https://ita9naiwa.github.io/gpu-bible/chapters/ch03.html#ch02:p07)
 
-A CI job turned red. It compares the sum of 2^24 = 16,777,216 FP32 values, all equal to `0.1f`, from three implementations. The FP32 value `0.1f` is exactly 0.10000000149011612, the closest float32 value to 0.1.
+Compare three FP32 reductions of 2^24 identical values. A adds values in sequence. B uses one atomic add per value, so any arrival order gives the same sequence of operands as A. C uses a fixed binary tree. Use the FP64 sum of the FP32 inputs as the reference.
 
-```
-A  single-thread sequential loop (float32 accumulator) : 1935089.0
-B  arch.atomic_add per thread (float32)                 : 1935089.0 (same as A)
-C  fixed binary tree (float32)                          : 1677721.625
-R  float64 reference                                    : 1677721.625
+```python
+import numpy as np
+from exercises.solutions.practice_ch03 import exact_sum, sequential_sum_f32, tree_sum_f32
+
+values = np.full(2**24, 0.1, dtype=np.float32)
+print(sequential_sum_f32(values), tree_sum_f32(values), exact_sum(values))
 ```
 
 (a) What is the exact sum, and by what percent is A wrong?

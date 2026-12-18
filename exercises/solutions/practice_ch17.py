@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ex17_gpu_compiler_internals import (  # noqa: E402
     B300_MAX_SMEM_CTA,
+    B300_REGS_PER_SM,
+    B300_REG_WARP_GRAN,
     B300_TMEM_COLS,
     NVPTX_ADDRSPACES,
     classify_convert_layout_gf2,
@@ -76,11 +78,13 @@ def p3_gf2_tier_classification() -> Dict[str, Dict[str, object]]:
 
 
 def p4_maxnreg_for_3_ctas_per_sm(threads_per_cta: int = 256) -> Dict[str, object]:
-    """Practice 4: Target 3 CTAs/SM for a 256-thread CTA on B300 using .maxnreg."""
-    # 65536 / (3 * 256) = 85.33 -> rounded down to multiple of 8 regs/thread = 80 regs/thread
+    """Practice 4: Derive the register budget for three resident CTAs."""
+    warps = (threads_per_cta + 31) // 32
+    units_per_warp = B300_REGS_PER_SM // (3 * warps * B300_REG_WARP_GRAN)
+    target = min(255, units_per_warp * B300_REG_WARP_GRAN // 32)
     occ_80 = compute_b300_occupancy(80, threads_per_cta)
     occ_88 = compute_b300_occupancy(88, threads_per_cta)
-    return {"target_maxnreg": 80, "occ_at_80": occ_80, "occ_at_88": occ_88}
+    return {"target_maxnreg": target, "occ_at_80": occ_80, "occ_at_88": occ_88}
 
 
 def p5_cute_tmem_address(lane: int = 95, col: int = 192) -> Dict[str, object]:
@@ -91,22 +95,22 @@ def p5_cute_tmem_address(lane: int = 95, col: int = 192) -> Dict[str, object]:
 
 
 def p6_divisibility_vector_width(divisibility_elems: int, elem_bytes: int = 2) -> Dict[str, object]:
-    """Practice 6: Compute max contiguous load bytes & SASS instruction from tt.divisibility."""
+    """Practice 6: Compute max contiguous load bytes & SASS instruction for a given alignment."""
     max_bytes = min(16, divisibility_elems * elem_bytes)
     size_per_thread = max_bytes // elem_bytes
     sass = "LDG.E.128" if max_bytes == 16 else (f"LDG.E.U{max_bytes * 8}" if max_bytes < 4 else f"LDG.E.{max_bytes * 8}")
     return {"max_bytes": max_bytes, "size_per_thread": size_per_thread, "sass": sass}
 
 
-def p7_addrspacecast_damage() -> Dict[str, object]:
-    """Practice 7: Summary of measured Exp 4 addrspacecast vs disjoint static spaces."""
-    generic_us = 436.00
-    disjoint_us = 92.02
+def p7_addrspacecast_damage(iterations: int = 32, fixed_cost: float = 8, load_cost: float = 1) -> Dict[str, object]:
+    """Compare a repeated load with a single hoisted load in arbitrary cost units."""
+    generic = fixed_cost + iterations * load_cost
+    disjoint = fixed_cost + load_cost
     return {
-        "generic_us": generic_us,
-        "disjoint_us": disjoint_us,
-        "speedup": round(generic_us / disjoint_us, 2),
-        "generic_lds": 32,
+        "generic_cost": generic,
+        "disjoint_cost": disjoint,
+        "speedup": generic / disjoint,
+        "generic_lds": iterations,
         "disjoint_lds": 1,
     }
 
@@ -152,17 +156,14 @@ def p9_epilogue_ldtm_vs_tma() -> Dict[str, object]:
     }
 
 
-def p10_anonymized_compiler_triage() -> Dict[str, str]:
-    """Practice 10: Match anonymized B300 RMSNorm profiles to Triton, CuTe DSL, and cuTile."""
-    return {
-        "Binary_A_REG64_LDG128_22.86us": "CuTe DSL (128-bit CopyAtom, 50.0% occ)",
-        "Binary_B_REG77_LDG128_23.52us": "Triton (Coalesce sizePerThread=[8], 37.5% occ)",
-        "Binary_C_REG255_UTMALDG_71.86us": "cuTile default (tileiras 255 regs -> 12.5% occ, 50.0% register limit at occupancy=4)",
-    }
+def p10_register_occupancy() -> Dict[str, Dict[str, object]]:
+    """Estimate residency from each design's register and thread counts."""
+    designs = {"A": (64, 128), "B": (77, 128), "C": (255, 256)}
+    return {name: compute_b300_occupancy(*pair) for name, pair in designs.items()}
 
 
 def p11_scoreboard_linter_demo() -> Dict[str, object]:
-    """Practice 11: Run the SM103 SASS scoreboard linter on a real 4-instruction snippet."""
+    """Practice 11: Run the SM103 SASS scoreboard linter on four example instructions."""
     snippet = """
         /*0010*/                   S2R R0, SR_TID.X ;                                 /* 0x0000000000007919 */
                                                                                       /* 0x000e6e0000002100 */
@@ -176,11 +177,12 @@ def p11_scoreboard_linter_demo() -> Dict[str, object]:
     return parse_and_lint_sass_scoreboards(snippet)
 
 
-def p12_ttgir_override_checklist() -> Dict[str, object]:
-    """Practice 12: Verify TTGIR override invariant (redOp=#ttng.redOp<max> eliminates separate tt.reduce)."""
-    return {
-        "before_op": "ttng.tmem_load + tt.reduce(max)",
-        "after_op": "ttng.tmem_load {redOp = #ttng.redOp<max>}",
-        "sm103_sass": "LDTM.STAT",
-        "override_hook": "CUDAOptions(ir_override=...)",
-    }
+def p12_chunked_row_max(tile: np.ndarray, chunk_cols: int = 32) -> np.ndarray:
+    """Keep one running maximum per row, including a final partial slice."""
+    if tile.ndim != 2 or tile.shape[1] == 0 or chunk_cols <= 0:
+        raise ValueError("expected a matrix with columns and a positive chunk size")
+    maxima = np.full(tile.shape[0], -np.inf, dtype=tile.dtype)
+    for start in range(0, tile.shape[1], chunk_cols):
+        chunk = tile[:, start : start + chunk_cols]
+        np.maximum(maxima, chunk.max(axis=1), out=maxima)
+    return maxima

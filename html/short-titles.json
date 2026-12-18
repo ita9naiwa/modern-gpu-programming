@@ -2,14 +2,14 @@
  "_landing": {
   "subtitle": "Writing and measuring GPU kernels in CuTe Python on NVIDIA Blackwell B300",
   "what": [
-   "Two matrix multiplies do the same arithmetic. On our B300, one takes about twelve times as long as the other. To see why, pick a warp and write down the addresses its 32 threads read.",
-   "We start with a few lines of CuTe Python. By Chapter 7 you can account for the gap between the two kernels. Later we follow the same data through an attention layer and across GPUs."
+   "Two kernels multiply the same matrices. One warp reads 32 values of A from 32 sectors. After we swap the thread indices, the warp gets what it needs from one sector. Which values do the lanes now share?",
+   "Start with a single thread and trace the address it reads. By Chapter 7 you can predict the memory requests of the whole warp. Later we follow the same data through an attention layer and across GPUs."
   ],
   "who": [
    "If you use PyTorch and can follow a matrix multiply, you have enough background to start.",
    "If you already write kernels, bring a slow one. Chapter 5 shows how to time it and choose a profiler counter that can test your explanation."
   ],
-  "how_intro": "Start with the first lab in any chapter. Run it once, then predict what will change when you vary one input. Follow the links beside the experiment to work through the calculation. All 17 opening labs run on a CPU with Python 3.9 or later and no extra packages.",
+  "how_intro": "Run lab.py in any chapter, change one input and predict the next result. All 17 opening labs use only the Python standard library. On a B300, run the paired cute.py to check the kernel.",
   "tracks": [
    {
     "name": "Chapters 1–7 · Your first matrix multiply",
@@ -65,8 +65,8 @@
   {
    "id": "part-5",
    "roman": "Part V",
-   "title": "Fusion, Triton & FlashAttention",
-   "label": "Part V · Fusion, Triton & FlashAttention",
+   "title": "Fusion & FlashAttention",
+   "label": "Part V · Fusion & FlashAttention",
    "file": "parts/part-5.html",
    "constructs": "C21",
    "lead": "Writing an intermediate result to memory can cost more than computing it. See which intermediates can disappear, first in a chain of pointwise operations and then in attention."
@@ -78,7 +78,7 @@
    "label": "Part VI · Python-Native GPU Compilers & DSLs",
    "file": "parts/part-6.html",
    "constructs": "C22",
-   "lead": "Real inputs arrive with different sizes and strides. Work out which changes require a new kernel, then compare how several Python libraries express the same computation."
+   "lead": "Real inputs arrive with different sizes and strides. Find out when a compiled kernel can handle the next input, then divide the work of normalizing a row among several warps."
   },
   {
    "id": "part-7",
@@ -172,16 +172,16 @@
   "summary": "Follow a matrix tile into a Blackwell Tensor Core and find out when its accumulator in TMEM can be reused."
  },
  "ch10": {
-  "title": "Kernel Fusion in CuTe, Triton and PyTorch",
-  "part": "Part V · Fusion, Triton & FlashAttention",
+  "title": "Kernel Fusion and RMSNorm in CuTe Python",
+  "part": "Part V · Fusion & FlashAttention",
   "part_id": "part-5",
   "badge": "10",
   "constructs": "C21",
-  "summary": "Count the reads and writes that disappear when PyTorch or Triton combines operations."
+  "summary": "Count the reads and writes saved by fusing a residual addition with RMSNorm."
  },
  "ch11": {
   "title": "Online Softmax and FlashAttention",
-  "part": "Part V · Fusion, Triton & FlashAttention",
+  "part": "Part V · Fusion & FlashAttention",
   "part_id": "part-5",
   "badge": "11",
   "constructs": "Synthesis",
@@ -200,8 +200,8 @@
   "part": "Part VI · Python-Native GPU Compilers & DSLs",
   "part_id": "part-6",
   "badge": "13",
-  "constructs": "Ecosystem",
-  "summary": "Compare the code and timings for the same workload across Python GPU programming models."
+  "constructs": "Warp reductions",
+  "summary": "Divide an RMSNorm row among warps and combine the partial sums to get a single scale."
  },
  "ch14": {
   "title": "Multi-GPU Parallelism and LLM Serving",

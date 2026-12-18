@@ -4,7 +4,7 @@ Keep a running maximum and a sum of weights for the first three scores. Before a
 
 > [Chapter 11 · Finding a log-base error in split-KV attention](https://ita9naiwa.github.io/gpu-bible/chapters/ch11.html#ch09:p04)
 
-[Chapter 11](../../chapters/ch11.md) · [Core solutions](../solutions/ex11_online_softmax.py) · [Practice solutions](../solutions/practice_ch11.py)
+[Chapter 11](../../chapters/ch11.md) · [Lab](../../labs/ch11/) · [Core solutions](../solutions/ex11_online_softmax.py) · [Practice solutions](../solutions/practice_ch11.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part2.py -k ex11`.
 
@@ -26,7 +26,7 @@ Check that the final `(m, l)` matches computing the maximum and `Σexp(x − max
 
 Stream the K and V matrices in blocks of `block` rows, updating `m`, `l`, and `O` as you go. Check that the maximum absolute error against standard attention (which stores the full intermediate matrices S and P) is below `1e-9` in float64.
 
-Also support a causal mask option, which hides keys that come after the current query position.
+For causal attention, align the last query with the last key. Row `i` can see columns `j <= i + Nk - Nq`. Return a zero vector if no key is visible. Check the rectangular cases in Practice 6.
 
 - Hint: If a row has not seen any valid value yet, `m = -inf`. Then `(-inf) − (-inf)` gives NaN. Use a safe value, `m_safe`, to avoid this. Do the final division only once, after the loop.
 - Implementation: `streaming_attention(Q, K, V, block=16, causal=False)`. Reference: `naive_attention(Q, K, V, causal)`.
@@ -86,21 +86,20 @@ Show with code that if the forward pass saves only one value per row, `L = m + l
 
 > Work through each problem before opening its [Chapter 11 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch11.html#ch09:practice).
 > Calculation functions: `exercises/solutions/practice_ch11.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch11.py` from the book root.
-> The constants are the B300 values in the chapter table: 148 SMs/GPU, a 2.032 GHz maximum SM clock, 6720.7 GB/s per GPU measured HBM peak (vendor value 8 TB/s per GPU), 1770.6 TFLOP/s per GPU measured dense BF16 rate (vendor value 2250 TFLOP/s per GPU), 16 exp results per clock per SM, and 7482 FLOP per clock per SM.
-> The profiles and bug reports are made-up teaching examples. No GPU is needed.
+> Use 6.4 TB/s and 1,800 TFLOP/s for the sustained-rate example. These are 80% of the reference peaks of 8 TB/s and 2,250 TFLOP/s. Practice 5 models each SM separately.
 
-### Practice 1 (★★): One ncu summary: DRAM at 93 %, SM at 21 %, and what it means
+### Practice 1 (★★): Does attention spend more time moving data or multiplying matrices?
 
 [Worked solution in Chapter 11](https://ita9naiwa.github.io/gpu-bible/chapters/ch11.html#ch09:p01)
 
-A profile of a standard attention kernel group ran on one B300 SXM6. Standard attention writes the full score matrix to HBM (the main memory of the GPU). The sequence length is N = 16,384, the head dimension is d = 128, the data type is FP16 (2 B per element), and there is 1 head.
+Model one head of standard attention with `N = 16,384`, `d = 128` and FP16 data (2 B per element).
 
-The profile shows the kernels `qk_matmul`, `softmax`, and `pv_matmul`. The DRAM throughput is 93 % of peak, and the SM throughput is 21 % of peak. The DRAM traffic for S and P is 2.0 GiB (about 2.15 × 10^9 B).
+The first matrix product writes scores `S` to HBM. Softmax reads `S` and writes probabilities `P`. The final matrix product reads `P` and multiplies it by `V`.
 
 (a) Find the size of one S matrix, and the bytes moved for S and P.
-(b) Find the memory time and the math time using the measured HBM peak of 6720.7 GB/s per GPU and the measured dense BF16 rate of 1770.6 TFLOP/s per GPU. Then give the ratio of the two times.
+(b) Compare the time for those four transfers with the time to perform `4N²d` FLOP at the assumed sustained rates. Calculate the ratio of these times and repeat at peak rates.
 (c) Find the arithmetic intensity (AI, in FLOP/B) of the standard method. Then compare it with the case where S is never written to HBM.
-(d) Check whether the two percentages in the profile agree with your numbers from (b). Then explain why a faster matmul does not help in this log.
+(d) Suppose DRAM throughput is 93% of peak and SM throughput is 21% of peak. Are these hypothetical values consistent with the limiting resource in (b)? Which transfer could you eliminate first?
 
 ### Practice 2 (★★★): The output is 2 times or 16 times too big on long sequences: accumulator precision
 
@@ -150,40 +149,34 @@ FlashAttention-3 targets Hopper GPUs such as H100. Its ping-pong scheduling over
 
 Someone claims that polynomial exp2 emulation on 10 to 25 % of the softmax row is enough. Polynomial exp2 emulation computes some exponential values with fused multiply-add (FMA) instructions instead of the MUFU exp hardware.
 
-For B300, use these constants. The exp rate is 16 operations/clock/SM × 148 SMs/GPU × 2.032 GHz (the maximum SM clock) = 4.812 × 10¹² exp/s per GPU.
+Use an idealized SM with 8,192 MMA FLOP and 16 EX2 results per cycle. The shared-memory term below accounts for operand reuse. EX2 evaluates a base-2 exponential. Assume these pipelines can overlap and ignore the extra FMA cost of emulation.
 
-The dense BF16 peak is 2250 TFLOP/s per GPU, which gives a tensor rate of 7482 FLOP/clock/SM. The FlashAttention-4 paper also reports 8192 FLOP/clock/SM and 32 exp results/clock/SM.
-
-For a tile with M = N = 128, the cycle formulas are `T_MMA = 4·M·N·d ÷ 7482` (with 7482 FLOP/clock/SM), `T_smem = 3·M·N·d ÷ 8192`, and `T_exp = M·N ÷ 16` (with 16 exp results/clock/SM). No B300 shared-memory rate is measured, so 8192 elements/clock/SM in `T_smem` is a model estimate.
+For a tile with `M = N = 128`, use `T_MMA = 4·M·N·d ÷ 8192`, `T_smem = 3·M·N·d ÷ 8192`, and `T_exp = M·N ÷ 16`. Report ties when two times are equal.
 
 (a) For d = 64, 128, and 256, find the ratio (exp time) ÷ (matmul time).
 (b) For the tile M = N = 128 with d = 64, 128, and 256, find the three cycle counts and the bottleneck.
 (c) For d = 64 with 25 % of the exp work emulated, find the bottleneck. Let f be the emulated share of exp. How large must f be so that exp does not exceed MMA?
 (d) For d = 128 with 25 % of the exp work emulated, what changes?
-(e) Repeat (b) with the paper rates, 8192 FLOP/clock/SM and 32 exp results/clock/SM. Which d is exp-bound now?
+(e) Repeat (b) with 32 EX2 results per cycle and the same MMA and shared-memory rates. Where do the bottlenecks change?
 
 ### Practice 6 (★★★★): NaN appears only in the first three rows: empty rows in bottom-right causal
 
 [Worked solution in Chapter 11](https://ita9naiwa.github.io/gpu-bible/chapters/ch11.html#ch09:p06)
 
-This is KV-cache decoding with bottom-right causal masking, where n_q = 5 and n_k = 2. The mask lines up with the bottom-right corner of the score matrix, so the last query sees every key. A test reports that only the first 3 of the 5 output rows are NaN. The streaming loop below uses K tiles of size 1.
+Use five queries and two keys. The bottom-right causal mask aligns the last query with the last key. Compare these runs with one key per tile.
 
-```
-m = -inf
-l = 0
-O = 0
-for each K tile:
-    m_new = max(m, rowmax(S_tile))
-    alpha = exp(m - m_new)        # in a row whose first tile is all -inf: (-inf) - (-inf)
-    p = exp(S_tile - m_new)
-    l = alpha * l + sum(p)
-    O = alpha * O + p @ V_tile
-    m = m_new
-return O / l                      # in a row where l is 0
+```python
+import numpy as np
+from exercises.solutions.practice_ch11 import bottom_right_causal_mask, streaming_masked
+
+scores = np.where(bottom_right_causal_mask(5, 2), 0.0, -np.inf)
+values = np.array([[1.0], [2.0]])
+for safe in (False, True):
+    print(streaming_masked(scores, values, tile=1, safe=safe).ravel())
 ```
 
 (a) Write a formula for the empty rows.
-(b) Explain why only the first 3 rows are NaN and the last 2 rows are correct. Follow the values one step at a time.
+(b) In the unsafe version, trace the running maximum, normalization sum and output. Which subtraction and which division can produce NaN?
 (c) Write the fixed code, and define the output rule for empty rows.
 (d) Which test prevents this bug for good?
 

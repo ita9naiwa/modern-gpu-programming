@@ -4,7 +4,7 @@ Convert each byte address to a word number first. Keep the word number beside th
 
 > [Chapter 6 · Finding the bank index in an address](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p01)
 
-[Chapter 6](../../chapters/ch06.md) · [Core solutions](../solutions/ex06_swizzle_banks.py) · [Practice solutions](../solutions/practice_ch06.py)
+[Chapter 6](../../chapters/ch06.md) · [Lab](../../labs/ch06/) · [Core solutions](../solutions/ex06_swizzle_banks.py) · [Practice solutions](../solutions/practice_ch06.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex06`.
 
@@ -87,13 +87,9 @@ Answer format: `answer = (2, "…")`. Fix hint: keep `M` at 3 (a 16 B chunk), an
 
 > These eleven problems follow Chapter 6 in order. The [extra set](ex06_extra_practice.md) revisits problems 1, 2, 3 and 11.
 
-```bash
-python3 -m pytest -q exercises/test_practice_ch06.py
-```
+Run `python3 -m pytest -q exercises/test_practice_ch06.py` from the book root.
 
-The hardware constants match the B300 (SM103): 148 SMs/GPU, a maximum SM clock of 2.032 GHz, and a measured High Bandwidth Memory (HBM, the GPU's main off-chip memory) peak of 6,720.7 GB/s per GPU. The vendor peak is 8 TB/s per GPU.
-
-Practice 4 uses real B300 Nsight Compute counters, and the other logs and profiler excerpts are teaching examples.
+Assume a B300 (SM103) with 148 SMs and a 2.032 GHz SM clock. For the time model use a sustained HBM rate of 6.4 TB/s, or 80% of the 8 TB/s peak.
 
 ### Practice 1 (★): Read the bank of each address from its bits
 
@@ -139,19 +135,13 @@ The swizzle is `make_swizzle(1, 1, 2)`. It XORs bit 3 (the row bit) into bit 1 (
 
 (c) Column k = 1, rows 0 and 1. What is the conflict degree before and after?
 
-### Practice 4 (★★): The Nsight report says 8.0: read the average conflict degree and fix the stride
+### Practice 4 (★★): Predict the wavefronts of a column read and fix the stride
 
 [Worked solution in Chapter 6](https://ita9naiwa.github.io/gpu-bible/chapters/ch06.html#ch06:p04)
 
-A teammate profiled the plain unswizzled transpose from section 13 (`mode="plain"` on a 4096 × 4096 element FP32 matrix, 32 × 32 `SmemAllocator` tiles, and a 32 × 8 thread block on B300). Each column read uses a stride of 32 words. The Nsight Compute counters for the shared memory loads appear below.
+Consider a plain transpose of a 4096 × 4096 FP32 matrix with 32 × 32 shared tiles and 32 × 8 thread blocks. A warp reads one column of 32 distinct words at a stride of 32 words. Assume one wavefront for a conflict-free 32-lane read.
 
-```
-ncu excerpt · B300 · plain transpose · shared load counters
-l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum      : 16,902,669
-l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum  : 16,378,381
-(ideal: a 4 B access takes 1 wavefront per request)
-```
-
+Find the number of requests, then predict the total wavefronts. Check with `avg_ways(requests, wavefronts)` and `excessive_wavefronts(wavefronts, requests)`.
 (a) Find the average conflict degree, the number of excessive wavefronts, and the share of all wavefronts that is wasted.
 
 (b) If the stride is a whole number of words, which strides of 64 words or less cause a conflict degree of 8?
@@ -204,9 +194,7 @@ A CuTe Python kernel transposes an 8192 × 8192 `Float32` matrix in 32 × 32 `Sm
 
 Compare three layouts: row pitch 32 elements (plain), row pitch 33 elements (padded), and `make_swizzle(5, 0, 5)` composed via `make_composed_layout`.
 
-This problem uses a simple performance model, not a B300 measurement. Assume 148 SMs/GPU on B300, a maximum SM clock of 2.032 GHz, and 1 wavefront/cycle/SM for shared memory.
-
-Use the measured HBM peak of 6,720.7 GB/s per GPU from Chapter 1 (vendor peak: 8 TB/s per GPU). The transpose reads `8,192²` elements × 4 B/element and writes the same amount.
+Assume one shared-memory wavefront per cycle per SM. Compare the HBM time at 6.4 TB/s and at the 8 TB/s peak. The transpose reads `8,192²` elements × 4 B/element and writes the same amount.
 
 (a) What is the sum of wavefronts per tile for each of the three layouts?
 
@@ -225,6 +213,8 @@ Use the measured HBM peak of 6,720.7 GB/s per GPU from Chapter 1 (vendor peak: 8
 For an FP16 tile with 128 B rows (8 rows × 64 elements), the correct function is `offset ^ ((offset & 0x1C0) >> 3)`, which is `make_swizzle(3, 3, 3)`. The review found three implementations.
 
 ```python
+from exercises.solutions.practice_ch06 import swizzle
+
 def A(o): return o ^ ((o & 0x1C0) << 3)                # direction?
 def B(o): return o ^ ((o & 0x038) >> 3)                # mask?
 def C(byte_addr): return swizzle(byte_addr, 3, 3, 3)   # unit? (make_swizzle(3, 3, 3))

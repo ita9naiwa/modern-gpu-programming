@@ -4,23 +4,23 @@ For each numbered address space, record the memory region, the pointer width and
 
 > [Chapter 17 · NVPTX address spaces](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac1)
 
-The [practice module](../solutions/practice_ch17.py) contains the twelve functions named below. The [core module](../solutions/ex17_gpu_compiler_internals.py) supplies the shared routines. Both run on the CPU with Python and NumPy. Run the checks from the repository root.
+[Chapter 17](../../chapters/ch17.md) · [Lab](../../labs/ch17/) · [Core solutions](../solutions/ex17_gpu_compiler_internals.py) · [Practice solutions](../solutions/practice_ch17.py)
 
-```bash
-python3 -m pytest -q exercises/test_practice_ch17.py
-```
+Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_practice_ch17.py`.
+
+Use Python and NumPy to model each compiler decision. The instruction words, register counts and costs are inputs to the exercises. The practice module contains the twelve functions, and the core module supplies their shared routines.
 
 ## Problem 1: NVPTX Address Spaces & Pointer Widths (★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac1)
 
-Implement function `p1_nvptx_addrspaces()` to classify `addrspace(0)` through `addrspace(7)` under SM103 `shortptr` by PTX state space, pointer width, and SASS load instruction.
+Implement function `p1_nvptx_addrspaces()` to classify address spaces 0, 1 and 3 through 7 under SM103 `shortptr` by PTX state space, pointer width, and SASS load instruction.
 
 ## Problem 2: Decoding SM103 SASS Control Words by Hand (★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac2)
 
-Implement function `p2_decode_four_word1()` to extract `stall`, `!yield`, `wrtdb`, `readb`, `watdb`, and `reuse` from 64-bit `word1` hex values in `cuobjdump -sass`.
+Implement function `p2_decode_four_word1()` to extract `stall`, `!yield`, `wrtdb`, `readb`, `watdb`, and `reuse` from 64-bit `word1` hex values supplied in `practice_ch17.py`.
 
 ## Problem 3: GF(2) Linear Layout Tier Classification (★★)
 
@@ -28,11 +28,11 @@ Implement function `p2_decode_four_word1()` to extract `stall`, `!yield`, `wrtdb
 
 Implement function `p3_gf2_tier_classification()` to compute $C = L_{\text{dst}}^{-1} L_{\text{src}} \pmod 2$ on a `16 x 16` (`4`-warp) tile and classify into Tier 0/1, Tier 2 (`SHFL.BFLY`), or Tier 3 (`STS.128 -> BAR.SYNC -> LDSM`).
 
-## Problem 4: Why `-maxrregcount` Was Ignored (★★)
+## Problem 4: A register budget for three CTAs (★★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac4)
 
-Implement function `p4_maxnreg_for_3_ctas_per_sm(threads_per_cta)` to identify `.reqntid` precedence over `ptxas -maxrregcount` and choose `.maxnreg` for 3 CTAs/SM (`256` threads/CTA) on B300.
+Implement function `p4_maxnreg_for_3_ctas_per_sm(threads_per_cta)` to find the largest register allocation per thread that fits three 256-thread CTAs on one SM. Assume 65,536 registers per SM and 256-register allocation units per warp. Compare occupancy at 80 and 88 registers per thread.
 
 ## Problem 5: CuTe TMEM Layout Stride Derivation (★★)
 
@@ -44,13 +44,13 @@ Implement function `p5_cute_tmem_address(lane, col)` to evaluate `!cute.memref<f
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac6)
 
-Implement function `p6_divisibility_vector_width(divisibility_elems, elem_bytes)` to compute vector width and SASS load instruction when `tt.divisibility` drops from `16` to `1` on BF16 tensors.
+Implement function `p6_divisibility_vector_width(divisibility_elems, elem_bytes)` to model contiguous BF16 loads when the guaranteed alignment drops from 16 elements to 1. Cap the load width at 16 B. How many elements can each thread load, and which instruction would match the width?
 
-## Problem 7: Tracing `addrspacecast` Optimization Damage in `opt -O3` (★★★)
+## Problem 7: Moving a load out of a loop (★★★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac7)
 
-Implement function `p7_addrspacecast_damage()` to diagnose why merging `.global` and `.shared` pointers blocks LICM and emits `cvta` + `LD.E`/`ST.E`.
+In a loop of 32 iterations, a generic pointer may alias the destination, forcing one load per iteration. With disjoint address spaces the load can move outside the loop. Implement `p7_addrspacecast_damage(iterations=32, fixed_cost=8, load_cost=1)` to count loads, compute both costs and find their ratio. How does the fixed cost affect the speedup?
 
 ## Problem 8: Accounting for 2D Shared & Tensor Memory Allocation (★★★)
 
@@ -64,20 +64,20 @@ Implement function `p8_2d_smem_tmem_packing()` to pack four SMEM intervals (`<= 
 
 Implement function `p9_epilogue_ldtm_vs_tma()` to compare monolithic `128 x 256` `LDTM.x128` + Tier-3 `convert_layout` (`4` passes of `16 KiB`, `170` GPRs) against chunked `LDTM.x32` + `UTMASTG` (`39` GPRs).
 
-## Problem 10: Comparing Triton, CuTe DSL, and cuTile from `cuobjdump -res-usage` (★★★)
+## Problem 10: Comparing register pressure across three designs (★★★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac10)
 
-Implement function `p10_anonymized_compiler_triage()` to match three anonymized B300 RMSNorm binaries to their compiler stacks and identify the limiting pass.
+Three RMSNorm designs use these pairs of (registers per thread, threads per CTA) — A (64, 128), B (77, 128), C (255, 256). Use the register budget from Problem 4 with up to 64 resident warps and 32 CTAs per SM. Assume shared memory fits. Implement `p10_register_occupancy()` to report rounded register counts, resident CTAs and theoretical occupancy for each design. What else would you need to predict latency?
 
 ## Problem 11: Coding: SM103 SASS Scoreboard & Hazard Linter (★★★★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac11)
 
-Implement function `p11_scoreboard_linter_demo()` to parse `cuobjdump -sass` 128-bit instructions and resolve `SB0..SB5` producer-consumer wait events.
+Implement function `p11_scoreboard_linter_demo()` to parse the four 128-bit instruction records in `practice_ch17.py` and resolve `SB0..SB5` producer-consumer wait events.
 
-## Problem 12: Surgical TTGIR Override Lab (★★★★)
+## Problem 12: A running row maximum (★★★★)
 
 [Problem details and worked solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch17.html#ch17:prac12)
 
-Implement function `p12_ttgir_override_checklist()` to replace unfused `ttng.tmem_load + tt.reduce(max)` with `ttng.tmem_load {redOp = #ttng.redOp<max>}` via `CUDAOptions(ir_override=...)` to emit SM103 `LDTM.STAT`.
+Implement `p12_chunked_row_max(tile, chunk_cols=32)` in Python with NumPy. Read a finite 2D FP32 tile in column slices and combine their per-row maxima as you go. Compare with `tile.max(axis=1)` for shapes `(128, 256)` and `(128, 257)`. Include an all-negative row and put a maximum in the final column. Which test catches an accumulator initialized to zero? Which catches a dropped final slice?

@@ -1,28 +1,28 @@
 # -*- coding: utf-8 -*-
-"""ex12: CuTe DSL (Python): hand-calculated layouts, swizzle banks, SMEM and TMEM budgets, Roofline, and ncu triage (solution module, pure Python).
+"""ex12: CuTe DSL (Python): hand-calculated layouts, swizzle banks, SMEM and TMEM budgets, Roofline, and kernel classification (solution module, pure Python).
 
 Problem file: `exercises/problems/ex12_cute_dsl_python.md`. It covers only the numeric rules, on the CPU (no GPU is used).
-The expected values come from Chapter 12 (`chapters/ch12.md`) and its B300 measurement logs (`labs/ch12_evidence/`).
+Times and utilization percentages are inputs to the Chapter 12 model.
 """
 from __future__ import annotations
 
 import math
 
 # ---------------------------------------------------------------------------------------
-# Constants (sources: the Chapter 8 table, section 3 of Chapter 9, the B300 ncu report, the Chapter 1 B300 measurements, and official NVIDIA pages)
+# Resource limits and assumptions for the exercise
 # ---------------------------------------------------------------------------------------
 SMEM_BLOCK_MAX = 232_448   # B per block (227 KiB)
-SMEM_SM = 233_472          # B per SM (228 KiB). ncu reports "Shared Memory Configuration Size 233.47 Kbyte"
-DRIVER_RESERVE = 1_024     # B per CTA. ncu reports "Driver Shared Memory Per Block 1.02 Kbyte"
-MBAR_HELPERS = 1_024       # B. From the official dense_gemm.py example
+SMEM_SM = 233_472          # B per SM (228 KiB)
+DRIVER_RESERVE = 1_024     # B per CTA
+MBAR_HELPERS = 1_024       # B for barrier helpers
 TMEM_COLS = 512            # columns per SM
-NUM_SMS = 148              # number of SMs on B300 (ncu reports "# SMs 148")
+NUM_SMS = 148
 REGS_PER_SM = 65_536       # 32-bit registers per SM (Chapter 1)
 MAX_WARPS_PER_SM = 64
-BW_MEAS = 6720.7e9         # B/s (6720.7 GB/s), measured on B300 (Chapter 1)
-BF16_MEAS = 1770.6e12      # FLOP/s (1770.6 TFLOP/s), measured on B300 (Chapter 1)
+BW_MODEL = 6.4e12          # assumed sustained bandwidth in B/s
+BF16_MODEL = 1800e12       # assumed FP16/BF16 throughput in FLOP/s
 BF16_SPEC = 2250e12        # FLOP/s (2250 TFLOP/s), HGX B300 dense FP16/BF16 (spec)
-NVFP4_SPEC = 13500e12      # FLOP/s (13500 TFLOP/s), dense FP4 Tensor Core peak from the HGX spec page. The blog's 15000 is also reported.
+NVFP4_SPEC = 13500e12      # dense FP4 Tensor Core peak, FLOP/s
 MIB = 1024 * 1024
 
 
@@ -152,7 +152,7 @@ def persistent_stages(ab_bytes: int, c_bytes: int, cap: int = SMEM_BLOCK_MAX, oc
 
 
 def auto_stages(ab_bytes: int, c_bytes: int, cap: int = SMEM_BLOCK_MAX, occupancy: int = 1) -> int:
-    """Stage formula of the official example: (cap − (occ + 1) · (1,024 + c_bytes)) // ab_bytes.
+    """Stage formula of Problem 4: (cap − (occ + 1) · (1,024 + c_bytes)) // ab_bytes.
 
     Solution, K2a: (232,448 − 2 · 17,408) // 32,768 = 197,632 // 32,768 = 6.
     """
@@ -190,24 +190,24 @@ def smem_flop_per_byte(M_cta: int, N: int, K: int, ab_bytes: int) -> float:
 # Problem 6. Roofline
 # ---------------------------------------------------------------------------------------
 def roofline_point(flop: float, bytes_: float, seconds: float) -> dict:
-    """AI (arithmetic intensity), achieved FLOP/s, achieved B/s, and the bound under the memory roof (measured bandwidth)."""
+    """Compute intensity, throughput and memory bounds for a hypothetical duration."""
     ai = flop / bytes_
     return {"ai": ai, "flops": flop / seconds, "bw": bytes_ / seconds,
-            "mem_roof_flops": BW_MEAS * ai, "t_min_mem": bytes_ / BW_MEAS}
+            "mem_roof_flops": BW_MODEL * ai, "t_min_mem": bytes_ / BW_MODEL}
 
 
 def kernel_table() -> dict:
-    """Numbers from the Roofline table in Chapter 12, section 8.5. The steps for each row are in the comment on that row."""
+    """Use the example durations from Problem 6."""
     gemm_flop = 2 * 4096 ** 3                       # 1.374e11
     gemm_bytes = 3 * 32 * MIB                        # A, B, and C are each 4096 × 4096 × 2 B = 32 MiB
     fmha_flop = 4 * 4 * 8 * 1024 ** 2 * 64           # 4·B·H·S²·D
     return {
-        "K1": roofline_point(4096 * 4096, 3 * 64 * MIB, 37.20e-6),
-        "K2a": roofline_point(gemm_flop, gemm_bytes, 115.36e-6),
-        "K2b": roofline_point(gemm_flop, gemm_bytes, 94.25e-6),
-        "K4": roofline_point(gemm_flop, gemm_bytes, 207.81e-6),
-        "K5b": roofline_point(gemm_flop, (8 + 8 + 32 + 2) * MIB, 32.80e-6),
-        "K6": roofline_point(fmha_flop, 16 * MIB, 67.38e-6),
+        "K1": roofline_point(4096 * 4096, 3 * 64 * MIB, 40e-6),
+        "K2a": roofline_point(gemm_flop, gemm_bytes, 120e-6),
+        "K2b": roofline_point(gemm_flop, gemm_bytes, 100e-6),
+        "K4": roofline_point(gemm_flop, gemm_bytes, 200e-6),
+        "K5b": roofline_point(gemm_flop, (8 + 8 + 32 + 2) * MIB, 32e-6),
+        "K6": roofline_point(fmha_flop, 16 * MIB, 64e-6),
     }
 
 
@@ -243,7 +243,7 @@ def dlpack_overhead_pct(n_tensors: int, us_per_call: float, kernel_us: float) ->
 
 
 # ---------------------------------------------------------------------------------------
-# Problem 8. ncu triage (simplified model of the four steps in Chapter 5)
+# Problem 8. kernel classification (simplified model of the four steps in Chapter 5)
 # ---------------------------------------------------------------------------------------
 def triage(r: dict) -> str:
     """r: duration_us, sm_pct, mem_pct, dram_pct, l1_pct, grid, and num_sms (optional).
@@ -252,11 +252,8 @@ def triage(r: dict) -> str:
     2. grid < number of SMs, and SM and memory are both below 40% → "underfilled".
     3. If the memory SOL is more than 5 points above the SM SOL: "dram" when DRAM is at least as high as L1, otherwise "l1tex".
     4. Anything else → "compute".
-    Solution:
-      K2a (SM 71.07%, memory 71.82%). The difference is 0.75 percentage points, which is ≤ 5, so "compute".
-      This matches the Tensor pipe at 67.6%.
-      K4 (SM 34.40%, memory 85.17%, DRAM 2.93%, L1 89.13%). It is on the memory side, and DRAM < L1, so "l1tex".
-      K6 (SM 29.34%, memory 9.92%, grid 128 < 148) → "underfilled".
+    K2a reaches the compute branch because SM utilization exceeds memory utilization.
+    K4 has higher L1 than DRAM utilization. K6 has fewer blocks than SMs and low utilization.
     """
     if r["duration_us"] < 5:
         return "launch"
@@ -267,6 +264,6 @@ def triage(r: dict) -> str:
     return "compute"
 
 
-NCU_K2A = {"duration_us": 160.99, "sm_pct": 71.07, "mem_pct": 71.82, "dram_pct": 6.98, "l1_pct": 78.55, "grid": 1024}
-NCU_K4 = {"duration_us": 371.46, "sm_pct": 34.40, "mem_pct": 85.17, "dram_pct": 2.93, "l1_pct": 89.13, "grid": 148}
-NCU_K6 = {"duration_us": 26.78, "sm_pct": 29.34, "mem_pct": 9.92, "dram_pct": 6.16, "l1_pct": 27.54, "grid": 128}
+CASE_K2A = {"duration_us": 120, "sm_pct": 75, "mem_pct": 70, "dram_pct": 7, "l1_pct": 78, "grid": 1024}
+CASE_K4 = {"duration_us": 200, "sm_pct": 35, "mem_pct": 85, "dram_pct": 3, "l1_pct": 90, "grid": 148}
+CASE_K6 = {"duration_us": 64, "sm_pct": 30, "mem_pct": 10, "dram_pct": 6, "l1_pct": 28, "grid": 128}

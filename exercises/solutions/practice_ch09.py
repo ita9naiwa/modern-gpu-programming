@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 9 practice problems (plain Python and NumPy).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 9 (`chapters/ch09.md`) and `exercises/problems/ex09_nvfp4_tmem.md`; live B300 GPU counterparts run in `labs/ch09_tmem_lifecycle_cute_b300.py`, `labs/ch09_cluster_mcast_cute_b300.py`, and `labs/ch09_quant_gemm_b300.py`.
+Matches the inline drills and end-of-chapter practice problems in Chapter 9 (`chapters/ch09.md`) and `exercises/problems/ex09_nvfp4_tmem.md`. See `labs/ch09/cute.py` for a full TMEM allocation and GEMM example.
 """
 from __future__ import annotations
 

@@ -33,7 +33,7 @@ def test_practice_ch10_p1_times_and_efficiency():
     assert r["t_unfused_us"] == pytest.approx(120.59, abs=0.01)         # 771,751,936 B / 6.4e12 B/s
     assert r["t_bf16_us"] == pytest.approx(41.94, abs=0.01)             # 268,435,456 B / 6.4e12 B/s
     assert r["t_fused_us"] == pytest.approx(20.97, abs=0.01)            # 134,217,728 B / 6.4e12 B/s
-    assert r["t_unfused_measured_us"] == pytest.approx(124.04, abs=0.01)  # 771,751,936 B / 6.2217e12 B/s (measured copy rate)
+    assert r["t_unfused_peak_us"] == pytest.approx(96.47, abs=0.01)       # 771,751,936 B / 8e12 B/s
     assert p.achieved_efficiency(r["unfused"], 130.0) == pytest.approx(0.742, abs=0.001)   # 771,751,936 B / (130 us x 8e12 B/s)
 
 
@@ -78,14 +78,14 @@ def test_practice_ch10_p3_crossover_and_model():
 # ============================================================== Problem 4: BLOCK and denominator bugs
 def test_practice_ch10_p4_block_smaller_than_d():
     h = np.arange(1, 9, dtype=np.float64)
-    out, rstd = p.triton_row_sim(h, np.ones(8), block=4)
+    out, rstd = p.rmsnorm_row_sim(h, np.ones(8), block=4)
     assert rstd == pytest.approx(1 / math.sqrt(30 / 8), rel=1e-12)           # only the first 4 values were seen, so the sum of squares is 30
     assert np.isnan(out[4:]).all() and not np.isnan(out[:4]).any()           # the last 4 columns were not written
-    good, rstd_ok = p.triton_row_sim(h, np.ones(8), block=8)
+    good, rstd_ok = p.rmsnorm_row_sim(h, np.ones(8), block=8)
     assert rstd_ok == pytest.approx(1 / math.sqrt(204 / 8), rel=1e-12)       # correct value 0.19803
     assert rstd / rstd_ok == pytest.approx(2.6077, abs=1e-4)
-    # The printed kernel as it is, with denominator BLOCK = 4: 30 / 4 = 7.5
-    _, rstd_print = p.triton_row_sim(h, np.ones(8), block=4, denom=4)
+    # The first example, with denominator BLOCK = 4: 30 / 4 = 7.5
+    _, rstd_print = p.rmsnorm_row_sim(h, np.ones(8), block=4, denom=4)
     assert rstd_print == pytest.approx(1 / math.sqrt(7.5), rel=1e-12)       # 0.36515
     assert rstd_print / rstd_ok == pytest.approx(1.8439, abs=1e-4)
     assert p.row_coverage(8192, 2048) == 0.25
@@ -94,8 +94,8 @@ def test_practice_ch10_p4_block_smaller_than_d():
 def test_practice_ch10_p4_denominator_bug():
     assert p.rstd_scale_error(5000, 8192) == pytest.approx(1.28, abs=1e-12)
     h = np.full(5000, 2.0)
-    _, ok = p.triton_row_sim(h, np.ones(5000), block=8192)
-    _, bad = p.triton_row_sim(h, np.ones(5000), block=8192, denom=8192)
+    _, ok = p.rmsnorm_row_sim(h, np.ones(5000), block=8192)
+    _, bad = p.rmsnorm_row_sim(h, np.ones(5000), block=8192, denom=8192)
     assert ok == pytest.approx(0.5) and bad / ok == pytest.approx(1.28, abs=1e-12)
 
 
@@ -183,7 +183,7 @@ def test_practice_ch10_chapter_key_numbers():
     assert r["t_unfused_us"] == pytest.approx(120.59, abs=0.01) and r["t_fused_us"] == pytest.approx(20.97, abs=0.01)
     assert r["t_bf16_us"] == pytest.approx(41.94, abs=0.01)
     assert r["unfused"] / 1e9 == pytest.approx(0.772, abs=0.001)                      # GB
-    assert r["unfused"] / (130e-6) / 1e12 == pytest.approx(5.94, abs=0.01)           # TB/s measured in 130 us
+    assert r["unfused"] / (130e-6) / 1e12 == pytest.approx(5.94, abs=0.01)           # TB/s implied by 130 us
     assert p.achieved_efficiency(r["unfused"], 130.0) == pytest.approx(0.742, abs=0.001)
     assert r["t_unfused_us"] + 7 * 5.0 == pytest.approx(155.6, abs=0.1)              # adding seven launches in series
     assert 130.0 / r["t_fused_us"] == pytest.approx(6.2, abs=0.05)

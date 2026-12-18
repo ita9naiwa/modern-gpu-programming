@@ -1,5 +1,5 @@
 GPUFigures.add({
-  id:'c12-smem',full:'ch13-fig06',
+  id:'c12-smem',
   title:'Which stage does a TMA offset point to?',
   printCaption:'After the first 16,512 bytes, six A stages precede six B stages. Stage 0 begins at byte 16,512 for A and 114,816 for B.',
   controls:[{label:'Stage',min:0,max:5,initial:0}],height:225,

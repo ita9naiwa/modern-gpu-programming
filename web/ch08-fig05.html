@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>(C) MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer</title>
+<title>MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer</title>
 <link rel="stylesheet" href="book.css">
 <style>
 /* ch08 page-local styles (only what book.css lacks) */
@@ -21,7 +21,7 @@
 </head>
 <body>
 <div id="ch08-fig05"><div class="lab-box">
-        <div class="lab-header"><span class="lab-title">(C) MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer</span></div>
+        <div class="lab-header"><span class="lab-title">MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer</span></div>
         <div class="lab-controls">
           <div class="control-group">
             <label for="c8-q-preset">Input preset</label>
@@ -168,51 +168,6 @@
     return { mse: se / x.length, sqnr: se === 0 ? Infinity : 10 * Math.log10(sx / se), maxErr: mx, zeroed: zeroed };
   }
 
-  // ---- Comparator formulas (sections 1, 3, 5) ----
-  var DTYPES = {
-    bf16: { bytes: 2, kInst: 16, kind: ".kind::f16" },
-    fp8:  { bytes: 1, kInst: 32, kind: ".kind::f8f6f4" },
-    fp4:  { bytes: 0.5, kInst: 64, kind: ".kind::mxf4nvf4.block_scale.block16", sfRule: true },
-    fp4u: { bytes: 0.5, kInst: 96, kind: ".kind::mxf4nvf4.block_scale.block16 (K=96, sm_103a)", sfRule: true }
-  };
-  // NVFP4 scale factor TMEM columns (section 3.2): SFA = BK / 16, SFB = ceil(BN / 128) * BK / 16. 128 x 128 x 256 gives 16 + 16 = 32.
-  function sfColsNvfp4(BN, BK) { return (BK / 16) * (1 + Math.ceil(BN / 128)); }
-  function nextPow2Cols(c) { var n = 32; while (n < c) n *= 2; return n; }
-  function hopperModel(BN, dtype) {    // wgmma m64nBNk16: the 128 threads of a warpgroup hold 64×BN FP32 values between them
-    var fp4 = (dtype === "fp4" || dtype === "fp4u");   // Hopper has no FP4 wgmma
-    return { regsPerThread: 64 * BN / 128, issuers: 128, regLimit: 255, supported: !fp4,
-             kInst: dtype === "fp8" ? 32 : 16, instr: dtype === "fp8" ? "wgmma m64n" + BN + "k32 (e4m3)" : "wgmma m64n" + BN + "k16" };
-  }
-  function blackwellModel(p) {         // p: {cg, BN, BK, dtype, stages}
-    var dt = DTYPES[p.dtype];
-    var sfCols = dt.sfRule ? sfColsNvfp4(p.BN, p.BK) : 0;       // block scale factor columns (section 3.2)
-    var usedCols = p.BN * p.stages + sfCols;    // 128×BN FP32 accumulator = BN columns (128 lanes per CTA) + SF columns
-    var allocCols = nextPow2Cols(usedCols);
-    var smemA = 128 * p.BK * dt.bytes; // A per CTA: 128 rows
-    var smemB = (p.BN / p.cg) * p.BK * dt.bytes;  // with 2-CTA, each CTA loads half of B
-    var flopsCta = 2 * 128 * p.BN * p.BK;
-    return {
-      usedCols: usedCols, allocCols: allocCols, fits: allocCols <= 512, sfCols: sfCols,
-      maxStages: Math.floor((512 - sfCols) / p.BN),
-      smemA: smemA, smemB: smemB, smemStage: smemA + smemB,
-      flopsCta: flopsCta, ai: flopsCta / (smemA + smemB),
-      mmaPerKTile: p.BK / dt.kInst, kInst: dt.kInst, kind: dt.kind, bytes: dt.bytes,
-      mInst: 128 * p.cg, issuers: 1
-    };
-  }
-  // ---- Multicast (§5.3): rank = x + cx*y ----
-  function multicastMasks(cx, cy, atomX, rank) {
-    var x = rank % cx, y = Math.floor(rank / cx), mA = 0, mB = 0, mC = 0;
-    for (var yy = 0; yy < cy; yy++) mA |= 1 << (x + cx * yy);                       // same x column
-    for (var xx = 0; xx < cx; xx++) {
-      if (atomX === 1 || (xx % 2) === (x % 2)) mB |= 1 << (xx + cx * y);           // same y row (2SM: same half)
-    }
-    for (var X = 0; X < cx; X++) for (var Y = 0; Y < cy; Y++) {
-      if (Math.floor(X / atomX) === Math.floor(x / atomX) || Y === y) mC |= 1 << (X + cx * Y);
-    }
-    return { x: x, y: y, maskA: mA, maskB: mB, maskC: mC, arrivals: cx / atomX + cy - 1 };
-  }
-
   // ---- Input generation (fixed seed) ----
   function mulberry32(seed) {
     return function () {
@@ -261,8 +216,7 @@
   var core = {
     E2M1_POS: E2M1_POS, E4M3_POS: E4M3_POS, roundToGrid: roundToGrid, floorLog2: floorLog2,
     mxScaleExp: mxScaleExp, quantizeMX: quantizeMX, quantizeNVFP4: quantizeNVFP4, quantize: quantize,
-    metrics: metrics, hopperModel: hopperModel, blackwellModel: blackwellModel, nextPow2Cols: nextPow2Cols,
-    multicastMasks: multicastMasks, presetVector: presetVector, gaussian: gaussian
+    metrics: metrics, presetVector: presetVector, gaussian: gaussian
   };
   if (typeof document === "undefined") { globalThis.CH08_LAB_CORE = core; return; }
 
@@ -278,8 +232,6 @@
     return e;
   }
   function clear(svg) { while (svg.firstChild) svg.removeChild(svg.firstChild); }
-  function kib(b) { return (b / 1024).toFixed(b % 1024 === 0 ? 0 : 1) + " KiB"; }
-  function hex16(m) { return "0x" + ("0000" + (m >>> 0).toString(16)).slice(-4); }
   function fmtNum(v) {
     if (v === 0) return "0";
     var a = Math.abs(v);
@@ -287,7 +239,7 @@
     return String(Math.round(v * 1e6) / 1e6);
   }
 
-  // ---------- (C) Quantization ----------
+  // ---------- Quantization ----------
   var FMT_NAMES = { mxfp8: "MXFP8", mxfp4: "MXFP4", nvfp4: "NVFP4", nvfp4n: "NVFP4(s_enc=1)" };
   function renderQuant() {
     var mul = Math.pow(10, Number($("c8-q-scale").value));

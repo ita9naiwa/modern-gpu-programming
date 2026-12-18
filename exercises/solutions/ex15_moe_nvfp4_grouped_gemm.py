@@ -2,7 +2,7 @@
 """ex15: Mixture-of-Experts (MoE), Dual-Level NVFP4, and SM103 Grouped GEMM on B300 (Python + NumPy).
 
 Problem file: `exercises/problems/ex15_moe_nvfp4_grouped_gemm.md`.
-All hardware constants follow NVIDIA Blackwell Ultra B300 (EN-CONVENTIONS C9).
+The bandwidth model uses 80% of nominal HBM bandwidth.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ NUM_SMS = 148
 BOOST_CLOCK_GHZ = 2.032
 HBM_CAPACITY_GIB = 268.6
 HBM_BW_VENDOR_GBS = 8000.0
-HBM_BW_MEAS_GBS = 6720.7
+HBM_BW_GBS = HBM_BW_VENDOR_GBS * 0.8
 L2_MIB = 126
 SMEM_BYTES_PER_SM = 233_472
 SMEM_MAX_PER_CTA = 232_448
@@ -23,9 +23,7 @@ TMEM_LANES = 128
 TMEM_COLS = 512
 TMEM_CELL_BYTES = 4
 BF16_VENDOR_TFLOPS = 2250.0
-BF16_MEAS_TFLOPS = 1770.6
 NVFP4_VENDOR_TFLOPS = 13500.0
-NVFP4_K5B_MEAS_TFLOPS = 4190.2
 
 E2M1_POS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 FORMAT_BITS_PER_ELEM = {
@@ -107,7 +105,7 @@ def moe_roofline_stats(
     I: int,
     active_experts: float | None = None,
     fmt: str = "nvfp4",
-    bw_gbs: float = HBM_BW_MEAS_GBS,
+    bw_gbs: float = HBM_BW_GBS,
 ) -> dict:
     """Compute MoE weight traffic, ideal B300 HBM floor, weight-only AI, and full-GEMM AI."""
     key = fmt.lower()

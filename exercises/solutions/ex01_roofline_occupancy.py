@@ -3,7 +3,7 @@
 Pure Python. Problem file: ../problems/ex01_roofline_occupancy.md
 The hardware numbers in this file are for the B300 (SM103) GPU: HBM bandwidth 8 TB/s (vendor), FP32 75 TFLOP/s
 (vendor), BF16 dense 2250 TFLOP/s (vendor), 148 SMs, 65536 registers per SM, 2048 threads per SM, 32 blocks per SM,
-228 KiB SMEM per SM, and a maximum SM clock of 2.032 GHz (measured). The exercise treats them as given values.
+228 KiB SMEM per SM, and an assumed SM clock of 2.032 GHz.
 """
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def gemm_ai(M: int, N: int, K: int, elem_bytes: int) -> float:
 
     FLOP = 2MNK. Bytes = (MK + KN + MN) * b, where b is the number of bytes per element.
     M = N = K = 4096, fp16 (b = 2 bytes): 2 * 4096^3 / (3 * 4096^2 * 2) = 4096/3 = 1365.33 FLOP/B.
-    That is far above the ridge point of 295 FLOP/B, so the kernel can be compute-bound.
+    That is far above the ridge point of 281.25 FLOP/B, so the kernel can be compute-bound.
     GEMV (matrix-vector multiply, M = 1, N = K = 8192, fp16): 2 * 8192 * 8192 / ((8192 + 8192*8192 + 8192) * 2) ≈ 0.99977 FLOP/B.
     That kernel is fully memory-bound.
     """

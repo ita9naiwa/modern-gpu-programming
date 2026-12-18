@@ -6,10 +6,9 @@ Practice numbers follow the chapter. All 11 practices of the chapter use this mo
 Bank model: 32 banks, each 4 bytes wide. Two threads that read the same 4-byte word are served together (broadcast).
 Two different words in the same bank are served one after another (serialized).
 A wide access is split into phases of 128 bytes each. A 4-byte access has 32 lanes per phase. A 16-byte access has 8 lanes per phase.
-This phase split is the common model that Chapter 3 and Chapter 6 describe. It is a model, not a measurement on a chip.
-
-B300 values (Chapter 1 and the EN conventions, section C): 148 SMs, a maximum SM clock of 2.032 GHz,
-HBM 6720.7 GB/s measured (8 TB/s vendor), and 227 KiB of shared memory per CTA with opt-in.
+This phase split follows the model in Chapters 3 and 6.
+The time model assumes 148 SMs, a 2.032 GHz SM clock, a sustained HBM rate of 6.4 TB/s
+and 227 KiB of shared memory per CTA with opt-in.
 """
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ NUM_BANKS, BANK_BYTES = 32, 4
 # B300 constants used by the practice 7 time model.
 B300_SMS = 148
 B300_MAX_CLOCK_GHZ = 2.032          # maximum SM clock (not a sustained rate)
-B300_HBM_MEASURED_TBS = 6.7207      # measured peak, 6720.7 GB/s
+B300_HBM_MODEL_TBS = 6.4            # 80% of peak for the exercise
 B300_HBM_VENDOR_TBS = 8.0           # vendor value, 8 TB/s per GPU
 
 
@@ -101,7 +100,7 @@ def avg_ways(requests: int, wavefronts: int) -> float:
 
 
 def excessive_wavefronts(wavefronts: int, ideal: int) -> int:
-    """Extra wavefronts above the ideal count: the measured wavefronts minus the ideal count."""
+    """Extra wavefronts above the ideal count: the predicted wavefronts minus the ideal count."""
     return wavefronts - ideal
 
 
@@ -208,11 +207,11 @@ def smem_time_us(wavefronts_per_tile: int, tiles: int, num_sms: int = B300_SMS, 
     return cycles / (clock_ghz * 1e9) * 1e6
 
 
-def transpose_hbm_us(n: int, elem_bytes: int = 4, bw_tbs: float = B300_HBM_MEASURED_TBS) -> float:
+def transpose_hbm_us(n: int, elem_bytes: int = 4, bw_tbs: float = B300_HBM_MODEL_TBS) -> float:
     """HBM time in microseconds for the transpose: one read and one write of the n x n matrix.
 
     Bytes = 2 * n * n * elem_bytes. Time = bytes / (bw_tbs x 1e12 B per second), then times 1e6.
-    The default is the measured peak of 6720.7 GB/s. Pass B300_HBM_VENDOR_TBS for the vendor value.
+    The default is 80% of peak. Pass B300_HBM_VENDOR_TBS for the vendor value.
     """
     return 2 * n * n * elem_bytes / (bw_tbs * 1e12) * 1e6
 

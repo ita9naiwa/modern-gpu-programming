@@ -4,7 +4,7 @@ Draw four rows and three columns. Number the cells down the first column before 
 
 > [Chapter 2 · Four layout operations on a 4×2 tile](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:p03)
 
-[Chapter 2](../../chapters/ch02.md) · [Core solutions](../solutions/ex02_cute_layout.py) · [Practice solutions](../solutions/practice_ch02.py)
+[Chapter 2](../../chapters/ch02.md) · [Lab](../../labs/ch02/) · [Core solutions](../solutions/ex02_cute_layout.py) · [Practice solutions](../solutions/practice_ch02.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex02`.
 
@@ -86,8 +86,11 @@ The function below takes shape `(4,3)` and index 5. It returns `(1,2)`. But the 
 def idx2crd(idx, shape):
     out = []
     for s in reversed(shape):           # ← ?
-        out.append(idx % s); idx //= s
+        out.append(idx % s)
+        idx //= s
     return tuple(reversed(out))
+
+print(idx2crd(5, (4, 3)))
 ```
 
 Hint: Check which mode changes fastest. This function follows the row-major order of a C array, where the rightmost mode changes first.
@@ -101,13 +104,13 @@ Answer format: One sentence, plus an example where `buggy_idx2crd_rowmajor((…)
 > [Chapter 2](../../chapters/ch02.md) contains the same problems with step-by-step solutions.
 > The seven practice problems below correspond to Chapter 2 problems 4, 5, 7, 9, 10, 11 and 12. The [extra set](ex02_extra_practice.md) covers the other six. Check the standard-library calculations with `python3 -m pytest -q exercises/test_practice_ch02.py` from the repository root.
 
-### Practice 1 (★★): The 8,688 B in a shared memory log: how much memory does a padded tile really use?
+### Practice 1 (★★): How much memory does a padded tile really use?
 
 [Worked solution in Chapter 2](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:p04)
 
 Allocate a shared memory tile `(128,32):(1,136)`. Each FP16 element takes 2 B, and each column has 8 elements of padding.
 
-The pipeline has 3 stages. The design document predicts 8,192 B per stage, but the build log reports 8,688 B per stage.
+The pipeline has 3 stages. Compare 8,192 B of data with the 8,688 B footprint per stage. Check your arithmetic with `padded_tile_report((128, 32), (1, 136), 2)`.
 
 (a) Find the size and the cosize. Explain where 8,688 B per stage comes from.
 

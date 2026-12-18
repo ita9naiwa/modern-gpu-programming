@@ -2,7 +2,7 @@
 """ex16: Megakernels, Cluster Launch Control (CLC), Stream-K, and Persistent Scheduling on B300.
 
 Problem file: `exercises/problems/ex16_megakernels_persistent_scheduling.md`.
-All hardware constants follow NVIDIA Blackwell Ultra B300 (SM103, 148 SMs, 126 MiB L2, 6,720.7 GB/s measured HBM).
+The model assumes 6,400 GB/s of HBM bandwidth and 1,800 BF16 TFLOP/s per GPU.
 """
 from __future__ import annotations
 
@@ -21,9 +21,8 @@ SMEM_PER_SM_BYTES = 228 * 1024        # 233,472 B
 MAX_CTA_SMEM_BYTES = 227 * 1024       # 232,448 B (1 KiB driver reservation)
 TMEM_PER_SM_BYTES = 256 * 1024        # 262,144 B (128 lanes x 512 cols x 4 B)
 L2_CACHE_MIB = 126.0
-HBM_BW_MEAS_GBS = 6720.7
-BF16_PEAK_MEAS_TFLOPS = 1770.6
-BF16_VENDOR_TFLOPS = 2250.0
+HBM_BW_GBS = 8000.0 * 0.8
+BF16_TFLOPS = 2250.0 * 0.8
 
 FORMAT_BYTES_PER_ELEM = {
     "bf16": 2.0,
@@ -255,7 +254,7 @@ def transformer_layer_l2_budget(
     B: int = 1,
     fmt: str = "bf16",
     barrier_kib: float = 48.0,
-    bw_gbs: float = HBM_BW_MEAS_GBS,
+    bw_gbs: float = HBM_BW_GBS,
 ) -> Dict[str, object]:
     """Compute weight MiB, cold HBM floor, live activation KiB, and L2 sweeps on B300."""
     key = fmt.lower()
@@ -352,9 +351,9 @@ def megakernel_cudagraph_crossover(
     t_graph_node_us: float = 1.4,
     num_mega_syncs: int = 8,
     t_mega_sync_us: float = 0.15,
-    bw_gbs: float = HBM_BW_MEAS_GBS,
+    bw_gbs: float = HBM_BW_GBS,
     eta_bw: float = 0.85,
-    f_peak_tflops: float = BF16_PEAK_MEAS_TFLOPS,
+    f_peak_tflops: float = BF16_TFLOPS,
     eta_tc_graph: float = 0.95,
     eta_tc_mega: float = 0.85,
 ) -> Dict[str, float]:

@@ -77,7 +77,7 @@ def test_ex14_config_search():
     assert all(a * b * c == 64 for a, b, c in feas)
 
 
-# ============================================================== Practice problem 1: nccl-tests log
+# ============================================================== Practice problem 1: modeled all-reduce bandwidth
 def test_practice_ch14_p1_bandwidths():
     alg, bus = p.algbw_busbw(2e9, 0.0104, 8)
     assert alg / GB == pytest.approx(192.3077, abs=1e-3)
@@ -176,13 +176,13 @@ def test_practice_ch14_p5_kv_capacity():
 def test_practice_ch14_p5_decode_floor():
     kv = 3929 * 1500 * 327_680                                       # HBM traffic covers the 1500 valid tokens. The 4 empty slots are not read.
     assert kv == 1_931_182_080_000
-    ms = p.decode_floor_ms_multi(140e9, kv, 8)                       # 6.72 TB/s measured HBM per GPU
-    assert ms == pytest.approx(38.526, abs=1e-3)
-    assert 3929 / (ms / 1e3) == pytest.approx(101_982, abs=1)
+    ms = p.decode_floor_ms_multi(140e9, kv, 8)                       # 6.4 TB/s assumed HBM per GPU
+    assert ms == pytest.approx(40.453, abs=1e-3)
+    assert 3929 / (ms / 1e3) == pytest.approx(97126, abs=1)
     compute_ms = p.decode_compute_ms(3929, 70e9, 8)                 # compute lower bound at 2250 TFLOP/s per GPU (efficiency 1)
     assert compute_ms == pytest.approx(30.56, abs=1e-2)
     assert p.decode_compute_ms(3929, 70e9, 8, eff=0.4) == pytest.approx(76.4, abs=1e-1)
-    assert compute_ms / ms == pytest.approx(0.79, abs=0.01)         # compute is 79 % of the HBM time
+    assert compute_ms / ms == pytest.approx(0.756, abs=0.001)         # compute is about 76 % of the HBM time
 
 
 # ============================================================== Problem 6: mismatched order of collective calls
@@ -301,7 +301,7 @@ def test_practice_ch14_chapter_key_numbers():
     assert p.alltoall_time_ms(p.ep_alltoall_split(8192, 4096, 2, 16)) == pytest.approx(1.678, abs=1e-3)      # P4(b)
     assert p.max_requests(1936.48e9, 4096, p.kv_bytes_per_token(80, 8, 128)) == 1442                        # P5(c)
     assert p.max_requests(1936.48e9, 1504, p.kv_bytes_per_token(80, 8, 128)) == 3929                        # P5(c)
-    assert p.decode_floor_ms_multi(140e9, 3929 * 1500 * 327_680, 8) == pytest.approx(38.5, abs=0.05)        # P5(d)
+    assert p.decode_floor_ms_multi(140e9, 3929 * 1500 * 327_680, 8) == pytest.approx(40.5, abs=0.05)        # P5(d)
     ok = p.ddp_call_sequence(5, 4, 25_000_000)
     bad = p.ddp_call_sequence(5, 4, 25_000_000, skip_backward_at=(2,))
     assert p.first_collective_mismatch({0: ok, 1: ok, 2: ok, 3: bad})[0] + 1 == 17        # P6(b): SeqNum 17

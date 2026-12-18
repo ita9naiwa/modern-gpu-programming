@@ -22,7 +22,7 @@ def test_practice_ch01_p1_vec_add_bandwidth():
     assert p.memory_floor_us(b, 8.0) == pytest.approx(100.66, abs=0.01)
     assert p.achieved_bw_tbs(b, 130.0) == pytest.approx(6.1947, abs=1e-4)
     assert p.bw_percent(b, 130.0, 8.0) == pytest.approx(77.43, abs=0.01)
-    assert p.bw_percent(b, 130.0, 6.2217) == pytest.approx(99.56, abs=0.01)
+    assert p.bw_percent(b, 130.0, 6.4) == pytest.approx(96.79, abs=0.01)
 
 
 def test_practice_ch01_p1_flops_percent_is_misleading():

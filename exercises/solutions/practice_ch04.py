@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 4 practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 4 (`chapters/ch04.md`) and `exercises/problems/ex04_ptx_proxy.md`; GPU execution counterparts live in `labs/ch04_vec_add_cute_b300.py` and `labs/ch04_ptx_inline_fence.cu`.
+See exercises/problems/ex04_ptx_proxy.md and the CuTe Python kernels in labs/ch04/cute.py.
 """
 from __future__ import annotations
 
@@ -48,16 +48,12 @@ def resolve_kernel_image(gpu_cc: tuple, cubins: list, ptxs: list) -> tuple:
 
 
 def arch_flag_images(flag: str) -> tuple:
-    """Return the (cubins, ptxs) that one -arch=sm_XY or -arch=sm_XYa flag puts into the fat binary.
-
-    For example, -arch=sm_90 gives one cubin for sm_90 and one PTX for compute_90.
-    """
+    """Return the (cubins, ptxs) in the image set for an sm_XY or sm_XYa target."""
     m = re.fullmatch(r"sm_(\d+)(a?)", flag)
     cc = int(m.group(1))
     a = bool(m.group(2))
     major, minor = cc // 10, cc % 10
-    # nvcc -arch=sm_90a includes ordinary compute_90 PTX as well.
-    # https://docs.nvidia.com/cuda/archive/13.0.0/cuda-compiler-driver-nvcc/index.html#gpu-architecture-arch
+    # An sm_90a image set includes ordinary compute_90 PTX as well.
     ptxs = [(major, minor, False)]
     if a:
         ptxs.append((major, minor, True))
@@ -186,7 +182,7 @@ def async_pipeline_trace(tiles: int, stages: int, wait_n: int | None = None, com
     ok: whether tile k is guaranteed. in_flight: number of groups still in flight after the wait.
 
     Loop: the prologue issues tiles 0 to stages - 2 and commits each one (stages - 1 commits).
-    Iteration k: wait_group(wait_n), then __syncthreads(). Then issue tile k + stages - 1 (if it exists).
+    Iteration k: wait_group(wait_n), then cute.arch.sync_threads(). Then issue tile k + stages - 1 (if it exists).
     Then commit, which makes an empty group when commit_empty is True. Then compute tile k.
     The default wait_n is stages - 2, which is the correct value.
     """

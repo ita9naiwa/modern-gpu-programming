@@ -2,7 +2,7 @@
 
 import pytest
 
-from exercises.models.ch02 import (
+from labs.ch02.model import (
     L,
     Layout,
     ceil_div,

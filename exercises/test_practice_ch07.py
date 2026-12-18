@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "sol
 import practice_ch07 as p  # noqa: E402
 
 
-# ============================================================== Problem 1: log diagnosis, pipeline SMEM
+# ============================================================== Problem 1: resource limits, pipeline SMEM
 def test_practice_ch07_p1_smem_stages():
     assert p.stage_bytes(128, 256, 64, 2) == 49152
     five = p.check_pipeline_smem(128, 256, 64, 2, 5)
@@ -70,8 +70,8 @@ def test_practice_ch07_p3_upper_bound_tflops():
 def test_practice_ch07_p3_achieved_tflops_below_bound():
     assert 2 * 4096 ** 3 == 137_438_953_472
     r = p.p3_report()
-    want = {"A_smem_tiled_fp32": 10.77, "B_blocktile_fp32": 37.65,
-            "C_coalesced_no_smem": 7.20, "D_blocktile_fp32_v2": 52.86}
+    want = {"A_smem_tiled_fp32": 10.57, "B_blocktile_fp32": 37.15,
+            "C_coalesced_no_smem": 7.23, "D_blocktile_fp32_v2": 52.86}
     for name, v in want.items():
         assert round(r[name]["achieved"], 2) == pytest.approx(v)
         assert r[name]["achieved"] < r[name]["upper"]
@@ -124,11 +124,11 @@ def test_practice_ch07_p6_tail_and_padding():
 # ============================================================== Problem 7: an honest cuBLAS ratio
 def test_practice_ch07_p7_cublas_fraction_overlap():
     c = p.cublas_fraction(p.P7_OURS_MS, p.P7_REF_MS, 4096, 4096, 4096)
-    assert c["ours"]["median_ms"] == pytest.approx(0.0912)
-    assert c["ref"]["median_ms"] == pytest.approx(0.0902)
-    assert c["ours"]["tflops_median"] == pytest.approx(1507.0, abs=0.05)   # 137,438,953,472 FLOP / 0.0912 ms
-    assert c["ref"]["tflops_median"] == pytest.approx(1523.7, abs=0.05)    # 137,438,953,472 FLOP / 0.0902 ms
-    assert c["fraction_pct"] == pytest.approx(98.9035, abs=0.001)          # 0.0902 / 0.0912 x 100
+    assert c["ours"]["median_ms"] == pytest.approx(0.092)
+    assert c["ref"]["median_ms"] == pytest.approx(0.090)
+    assert c["ours"]["tflops_median"] == pytest.approx(1493.9, abs=0.05)   # 137,438,953,472 FLOP / 0.092 ms
+    assert c["ref"]["tflops_median"] == pytest.approx(1527.1, abs=0.05)    # 137,438,953,472 FLOP / 0.090 ms
+    assert c["fraction_pct"] == pytest.approx(97.8261, abs=0.001)          # 0.090 / 0.092 x 100
     assert c["overlap"] is True
     assert c["verdict"] == "indistinguishable (the ranges overlap)"
 
@@ -175,24 +175,24 @@ def test_practice_ch07_p2_ptxas_counts_and_rates():
     assert t1["regs_block"] == 32768 and t1["ctas"] == 2           # exactly 65,536 / 2
     assert t3["regs_block"] == 16512 and t3["ctas"] == 3
     assert (t1["threads"], t2["threads"], t3["threads"]) == (256, 256, 128)
-    assert p.P2_MEASURED_US == {"T1": 4555.6, "T2": 4628.4, "T3": 5174.6}
-    rates = {k: round(p.tile_rate_tflops(v), 2) for k, v in p.P2_MEASURED_US.items()}
-    assert rates == {"T1": 30.17, "T2": 29.69, "T3": 26.56}
-    assert round(p.time_vs_base(4628.4, 4555.6), 2) == 1.02
-    assert round(p.time_vs_base(5174.6, 4555.6), 2) == 1.14
+    assert p.P2_SAMPLE_US == {"T1": 4500, "T2": 4600, "T3": 5100}
+    rates = {k: round(p.tile_rate_tflops(v), 2) for k, v in p.P2_SAMPLE_US.items()}
+    assert rates == {"T1": 30.54, "T2": 29.88, "T3": 26.95}
+    assert round(p.time_vs_base(4600, 4500), 2) == 1.02
+    assert round(p.time_vs_base(5100, 4500), 2) == 1.13
 
 
 def test_practice_ch07_p3_achieved_b_rounding():
-    # 137,438,953,472 FLOP / 3.65 ms = 37.6545 TFLOP/s (the chapter prints 37.66, a rounding difference of 0.005)
-    assert p.tile_rate_tflops(3650.0) == pytest.approx(37.6545, abs=1e-4)
+    # 137,438,953,472 FLOP in 3.7 ms
+    assert p.tile_rate_tflops(3700.0) == pytest.approx(37.1457, abs=1e-4)
 
 
 def test_practice_ch07_p7_peak_and_overlap_numbers():
-    assert p.peak_fraction_pct(1507.0) == pytest.approx(67.0, abs=0.05)   # 1,507.0 / 2,250
-    assert p.peak_fraction_pct(1523.7) == pytest.approx(67.7, abs=0.05)
-    assert p.spread_ms(p.P7_OURS_MS) == pytest.approx(0.0031)
-    assert p.overlap_window_ms(p.P7_OURS_MS, p.P7_REF_MS) == pytest.approx((0.0904, 0.0923))
-    assert p.best_run_ratio_pct(p.P7_OURS_MS, p.P7_REF_MS) == pytest.approx(99.2, abs=0.05)
+    assert p.peak_fraction_pct(1493.9) == pytest.approx(66.4, abs=0.05)   # 1,493.9 / 2,250
+    assert p.peak_fraction_pct(1527.1) == pytest.approx(67.9, abs=0.05)
+    assert p.spread_ms(p.P7_OURS_MS) == pytest.approx(0.004)
+    assert p.overlap_window_ms(p.P7_OURS_MS, p.P7_REF_MS) == pytest.approx((0.090, 0.092))
+    assert p.best_run_ratio_pct(p.P7_OURS_MS, p.P7_REF_MS) == pytest.approx(98.9, abs=0.05)
 
 
 # ============================================================== Consistency with the chapter practice section
@@ -210,10 +210,10 @@ def test_chapter_practice_key_numbers_match_module():
     assert p.tile_ai(128, 128) == pytest.approx(64.0)
     # Problem 3
     rep = p.p3_report()
-    assert round(rep["A_smem_tiled_fp32"]["achieved"], 2) == 10.77
-    assert round(rep["C_coalesced_no_smem"]["achieved"], 2) == 7.20
+    assert round(rep["A_smem_tiled_fp32"]["achieved"], 2) == 10.57
+    assert round(rep["C_coalesced_no_smem"]["achieved"], 2) == 7.23
     assert round(rep["D_blocktile_fp32_v2"]["achieved"], 2) == 52.86
-    assert rep["B_blocktile_fp32"]["achieved"] == pytest.approx(37.66, abs=0.01)   # chapter prints 37.66 (exact 37.65)
+    assert rep["B_blocktile_fp32"]["achieved"] == pytest.approx(37.15, abs=0.01)
     assert p.sm_pct_upper_bound_tflops(62.0) == pytest.approx(46.50)
     # Problem 4
     assert p.coverage_counts(64, 128, 8, 4, 256, buggy=True)["once"] == 2048
@@ -229,6 +229,6 @@ def test_chapter_practice_key_numbers_match_module():
     assert p.k_padding_options(4100, 32)["waste_tile"] == pytest.approx(0.683 / 100, abs=1e-5)
     # Problem 7
     c = p.cublas_fraction(p.P7_OURS_MS, p.P7_REF_MS, 4096, 4096, 4096)
-    assert round(c["ours"]["tflops_median"], 1) == 1507.0 and round(c["ref"]["tflops_median"], 1) == 1523.7
-    assert round(c["fraction_pct"], 1) == 98.9
-    assert round(p.best_run_ratio_pct(p.P7_OURS_MS, p.P7_REF_MS), 1) == 99.2
+    assert round(c["ours"]["tflops_median"], 1) == 1493.9 and round(c["ref"]["tflops_median"], 1) == 1527.1
+    assert round(c["fraction_pct"], 1) == 97.8
+    assert round(p.best_run_ratio_pct(p.P7_OURS_MS, p.P7_REF_MS), 1) == 98.9

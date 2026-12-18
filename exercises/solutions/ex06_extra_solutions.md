@@ -112,15 +112,16 @@ Column-major offsets before the swizzle: 1, 19, 149, and 511. After the swizzle:
 
 **(c)** In row-major, the row sits in bits 6 to 8, because the row pitch is 64. So the XOR mask comes from the row number mod 8. In column-major, the row sits in bits 0 to 2, and the column sits in bits 3 and up. Then bits 6 to 8 hold column bits, so the XOR mask comes from the column. The same swizzle gives different results because the layout put the row in different bits.
 
-In CuTe Python (`cutlass.cute`), both layouts compose cleanly with the same swizzle object:
+Check the two orders in Python, then compare the composed layouts with [the CuTe Python lab](../../labs/ch06/cute.py).
 
 ```python
-import cutlass.cute as cute
+from exercises.solutions.practice_ch06 import (
+    row_major_offset, col_major_offset, compose_swizzle,
+)
 
-sw = cute.make_swizzle(3, 3, 3)
-row_comp = cute.make_composed_layout(sw, 0, cute.make_layout((8, 64), stride=(64, 1)))
-col_comp = cute.make_composed_layout(sw, 0, cute.make_layout((8, 64), stride=(1, 8)))
-# Inside a @cute.kernel: phys_off = cute.crd2idx((r, c), row_comp)
+coords = ((1, 0), (3, 2), (5, 18), (7, 63))
+for layout in (row_major_offset, col_major_offset):
+    print([compose_swizzle(layout(r, c)) for r, c in coords])
 ```
 
-**Common mistake.** Some readers apply the swizzle to the coordinate instead of the offset. `make_swizzle(B, M, S)` takes a 1D offset, so `make_composed_layout` evaluates the outer layout first.
+**Common mistake.** A swizzle takes a one-dimensional offset. In `cute.make_composed_layout(sw, 0, layout)`, the inner layout maps the coordinate to an offset first. Then `sw = cute.make_swizzle(3, 3, 3)` maps that offset to the physical location.

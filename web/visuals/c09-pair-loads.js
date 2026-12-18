@@ -1,5 +1,5 @@
 GPUFigures.add({
-  id:'c09-pair-loads',full:'ch08-fig03',
+  id:'c09-pair-loads',
   title:'Which operand is loaded twice?',
   printCaption:'For the same 256 × 256 output and K step of 64, sharing B reduces the total BF16 operand load from 96 to 64 KiB across the two CTAs.',
   steps:['Separate CTAs','Share B','Count bytes'], printStep:2, controls:[],height:222,

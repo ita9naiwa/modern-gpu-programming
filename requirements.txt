@@ -6,3 +6,4 @@ numpy==2.2.6         # labs/ and exercises/ CPU parts
 pytest==9.2.0        # exercises/
 # Only for scripts/make_figures.py (needs libcairo.so.2):
 cairosvg==2.9.1
+matplotlib>=3.8,<4   # scripts/make_ch15_figures.py and make_ch16_figures.py

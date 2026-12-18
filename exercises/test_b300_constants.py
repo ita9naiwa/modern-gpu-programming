@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE / "solutions"))
 
 # Values from EN-CONVENTIONS section C9 (H100 or A100 values that must not appear as B300 values).
 BAD_PATTERNS = [
-    r"3\.35\s?TB/s",          # H100 HBM bandwidth (use 8 TB/s vendor or 6,720.7 GB/s measured)
+    r"3\.35\s?TB/s",          # H100 HBM bandwidth (use 8 TB/s peak or the exercise assumption of 6.4 TB/s)
     r"\b3,?350\s?GB/s",       # the same value in GB/s
     r"\b989\b",               # H100 BF16 dense TFLOP/s (use 2,250)
     r"\b990\b",               # H100 BF16 value used in an earlier GEMM exercise
@@ -25,7 +25,7 @@ BAD_PATTERNS = [
     r"\b1\.98\s?GHz",         # H100 boost clock (use 2.032 GHz maximum)
     r"\b1,979\b",             # H100 FP16 sparse or FP8 dense TFLOP/s
     r"\b450\s?GB/s",          # NVLink per direction, H100 NVLink 4 (use 1.8 TB/s bidirectional)
-    r"\b700\s?W\b",           # H100 TGP (use 1,100 W measured limit)
+    r"\b700\s?W\b",           # H100 TGP (use the stated B300 power budget)
     r"\b6[67]\s?TFLOP",       # H100 FP32 CUDA-core peak (use 75 TFLOP/s)
     r"\b50\s?MiB\b",          # H100 L2 (use 126 MiB)
     r"\b80\s?GB\b",           # H100 HBM per GPU (use 268.6 GiB)

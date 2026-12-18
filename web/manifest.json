@@ -1,8 +1,4 @@
 {
-  "ch01-fig03": {
-    "type": "gif",
-    "file": "web/ch01-fig03.gif"
-  },
   "ch01-fig04": {
     "type": "lab",
     "file": "web/ch01-fig04.html",
@@ -25,10 +21,6 @@
     "type": "lab",
     "file": "web/ch03-fig05.html",
     "height": 1250
-  },
-  "ch04-fig01": {
-    "type": "gif",
-    "file": "web/ch04-fig01.gif"
   },
   "ch04-fig06": {
     "type": "lab",
@@ -76,11 +68,6 @@
     "type": "gif",
     "file": "web/ch08-fig03.gif"
   },
-  "ch08-fig04": {
-    "type": "lab",
-    "file": "web/ch08-fig04.html",
-    "height": 1250
-  },
   "ch08-fig05": {
     "type": "lab",
     "file": "web/ch08-fig05.html",
@@ -126,10 +113,6 @@
     "type": "lab",
     "file": "web/ch13-fig08.html",
     "height": 1250
-  },
-  "ch14-fig03": {
-    "type": "gif",
-    "file": "web/ch14-fig03.gif"
   },
   "ch14-fig08": {
     "type": "lab",
@@ -180,10 +163,6 @@
   "ch06-ldmatrix-phases": {
     "type": "gif",
     "file": "web/ch06-ldmatrix-phases.gif"
-  },
-  "ch01-divergence": {
-    "type": "gif",
-    "file": "web/ch01-divergence.gif"
   },
   "ch01-latency-hiding": {
     "type": "gif",
@@ -241,10 +220,6 @@
     "type": "gif",
     "file": "web/ch09-loop-order.gif"
   },
-  "ch10-triton-row": {
-    "type": "gif",
-    "file": "web/ch10-triton-row.gif"
-  },
   "ch10-compile-guards": {
     "type": "gif",
     "file": "web/ch10-compile-guards.gif"
@@ -281,25 +256,9 @@
     "type": "gif",
     "file": "web/ch12-fifo-overlap.gif"
   },
-  "ch13-2cta": {
-    "type": "gif",
-    "file": "web/ch13-2cta.gif"
-  },
   "ch13-k4-pipeline": {
     "type": "gif",
     "file": "web/ch13-k4-pipeline.gif"
-  },
-  "ch13-swizzle": {
-    "type": "gif",
-    "file": "web/ch13-swizzle.gif"
-  },
-  "ch14-tile-add": {
-    "type": "gif",
-    "file": "web/ch14-tile-add.gif"
-  },
-  "ch14-load-paths": {
-    "type": "gif",
-    "file": "web/ch14-load-paths.gif"
   },
   "ch16-fig02": {
     "type": "gif",
@@ -309,10 +268,6 @@
     "type": "lab",
     "file": "web/ch16-fig06.html",
     "height": 980
-  },
-  "ch17-fig02": {
-    "type": "gif",
-    "file": "web/ch17-fig02.gif"
   },
   "ch17-fig06": {
     "type": "lab",
@@ -326,18 +281,6 @@
   "ch15-grouped-tiles": {
     "type": "gif",
     "file": "web/ch15-grouped-tiles.gif"
-  },
-  "ch16-wave-streamk": {
-    "type": "gif",
-    "file": "web/ch16-wave-streamk.gif"
-  },
-  "ch17-triton-stages": {
-    "type": "gif",
-    "file": "web/ch17-triton-stages.gif"
-  },
-  "ch17-cli-lowering": {
-    "type": "gif",
-    "file": "web/ch17-cli-lowering.gif"
   },
   "ch06-swizzle-bits": {
     "type": "gif",
@@ -622,11 +565,6 @@
     "file": "web/visuals/c10-sweeps.js",
     "title": "Which four tensor passes disappear?"
   },
-  "c10-triton-mask": {
-    "type": "visual",
-    "file": "web/visuals/c10-triton-mask.js",
-    "title": "Can one Triton program write into the next row?"
-  },
   "c11-alias": {
     "type": "visual",
     "file": "web/visuals/c11-alias.js",
@@ -712,45 +650,10 @@
     "file": "web/visuals/c12-warp-roles.js",
     "title": "Which warp takes the next handoff in K4?"
   },
-  "c13-cutile-k-tail": {
-    "type": "visual",
-    "file": "web/visuals/c13-cutile-k-tail.js",
-    "title": "What does cuTile load when K ends inside a tile?"
-  },
-  "c13-dumps": {
-    "type": "visual",
-    "file": "web/visuals/c13-dumps.js",
-    "title": "Did these two kernels use the same copy path?"
-  },
-  "c13-helion-smem": {
-    "type": "visual",
-    "file": "web/visuals/c13-helion-smem.js",
-    "title": "How many Helion stages fit in shared memory?"
-  },
-  "c13-jit-crossover": {
-    "type": "visual",
-    "file": "web/visuals/c13-jit-crossover.js",
-    "title": "How many K2 calls repay a one-time compile cost?"
-  },
-  "c13-launch": {
-    "type": "visual",
-    "file": "web/visuals/c13-launch.js",
-    "title": "Which parts of cuda.core run once?"
-  },
   "c13-rms-padding": {
     "type": "visual",
     "file": "web/visuals/c13-rms-padding.js",
     "title": "How does padding change an RMSNorm output?"
-  },
-  "c13-row": {
-    "type": "visual",
-    "file": "web/visuals/c13-row.js",
-    "title": "How do three programs name the same row?"
-  },
-  "c13-stack": {
-    "type": "visual",
-    "file": "web/visuals/c13-stack.js",
-    "title": "Which intermediate files should I look for?"
   },
   "c14-draft-prefix": {
     "type": "visual",
@@ -861,11 +764,6 @@
     "type": "visual",
     "file": "web/visuals/c01-copy-orders.js",
     "title": "Where does 17 go in memory?"
-  },
-  "c01-copy-unroll": {
-    "type": "visual",
-    "file": "web/visuals/c01-copy-unroll.js",
-    "title": "When does more unrolling stop helping?"
   },
   "c01-issue-slots": {
     "type": "visual",
@@ -1302,11 +1200,6 @@
     "file": "web/visuals/c13-gemm-waves.js",
     "title": "How much of the fourth wave is idle?"
   },
-  "c13-hint-gap": {
-    "type": "visual",
-    "file": "web/visuals/c13-hint-gap.js",
-    "title": "How much of the K2P timing gap remains?"
-  },
   "c13-matmul-step": {
     "type": "visual",
     "file": "web/visuals/c13-matmul-step.js",
@@ -1376,11 +1269,6 @@
     "type": "visual",
     "file": "web/visuals/c15-scale-words.js",
     "title": "Where does the second scale read start?"
-  },
-  "c15-stream-time": {
-    "type": "visual",
-    "file": "web/visuals/c15-stream-time.js",
-    "title": "When does a second stream save time?"
   },
   "c15-swap-tile": {
     "type": "visual",

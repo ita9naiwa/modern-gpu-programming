@@ -35,15 +35,18 @@ def online_stats(scores, tile):
 def naive_attention(Q, K, V, causal=False):
     S = Q @ K.T / math.sqrt(Q.shape[1])
     if causal:
-        S = np.where(np.tril(np.ones_like(S, dtype=bool)), S, -np.inf)
-    S = S - S.max(axis=1, keepdims=True)
-    P = np.exp(S)
-    return (P / P.sum(axis=1, keepdims=True)) @ V
+        visible = np.tril(np.ones_like(S, dtype=bool), k=K.shape[0] - Q.shape[0])
+        S = np.where(visible, S, -np.inf)
+    row_max = S.max(axis=1, keepdims=True)
+    P = np.exp(S - np.where(np.isfinite(row_max), row_max, 0.0))
+    denom = P.sum(axis=1, keepdims=True)
+    return (P / np.where(denom > 0, denom, 1.0)) @ V
 
 
 def streaming_attention(Q, K, V, block=16, causal=False, bug=None, scale=None):
     """Online softmax attention that streams K and V in blocks of `block` rows. Q is used in full at once (simplified).
 
+    Causal rows align at the bottom right. Empty rows have zero output.
     bug: None (correct), "no_rescale_O", "no_rescale_l", or "no_max".
       no_rescale_O: does not multiply the running O by exp(m_old − m_new). The reference point changes from tile to tile, so the values mix.
       no_rescale_l: skips rescaling l only. The denominator is wrong, so the row sums are not 1.
@@ -58,7 +61,7 @@ def streaming_attention(Q, K, V, block=16, causal=False, bug=None, scale=None):
         S = (Q @ K[k0:k0 + block].T) * scale
         if causal:
             rows, cols = np.arange(Nq)[:, None], np.arange(k0, k0 + S.shape[1])[None, :]
-            S = np.where(cols <= rows, S, -np.inf)
+            S = np.where(cols <= rows + (K.shape[0] - Nq), S, -np.inf)
         if bug == "no_max":
             with np.errstate(over="ignore", invalid="ignore"):
                 P = np.exp(S)
@@ -73,7 +76,7 @@ def streaming_attention(Q, K, V, block=16, causal=False, bug=None, scale=None):
         O = (O if bug == "no_rescale_O" else alpha[:, None] * O) + P @ V[k0:k0 + block]
         m = m_new
     with np.errstate(invalid="ignore", divide="ignore"):  # the no_max variant can give inf/inf = nan
-        return O / l[:, None]
+        return O / np.where(l == 0, 1.0, l)[:, None]
 
 
 # ---------------------------------------------------------------------------------------

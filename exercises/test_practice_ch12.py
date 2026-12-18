@@ -21,18 +21,18 @@ def test_practice_ch12_p1_k1_loads():
 
 def test_practice_ch12_p2_wrong_kernel():
     assert p.K1_EXPECTED == {"block": 128, "grid": 8192}
-    assert p.p2_is_same_kernel(p.K1_NCU_REPORT) is False
-    assert p.p2_filter_matches("elementwise", p.K1_NCU_REPORT["kernel"]) is True
-    assert p.p2_filter_matches("elementwise_add_kernel", p.K1_NCU_REPORT["kernel"]) is False
-    assert p.p2_filter_matches("elementwise_add_kernel", p.K1_PTX_ENTRY) is True
+    assert p.p2_is_same_kernel(p.K1_CANDIDATE) is False
+    assert p.p2_filter_matches("elementwise", p.K1_CANDIDATE["kernel"]) is True
+    assert p.p2_filter_matches("elementwise_add_kernel", p.K1_CANDIDATE["kernel"]) is False
+    assert p.p2_filter_matches("elementwise_add_kernel", p.K1_NAME) is True
 
 
 def test_practice_ch12_p3_smem_map():
     r = p.p3_smem_map()
     assert (r["a_stage"], r["b_stage"], r["stages"]) == (16384, 16384, 6)
-    assert (r["b_start"], r["end"]) == (114816, 213120) and r["ncu_kbyte"] == pytest.approx(213.12)
+    assert (r["b_start"], r["end"]) == (114816, 213120) and r["decimal_kb"] == pytest.approx(213.12)
     assert (r["cap_lo"], r["cap_hi"]) == (231424, 264192)
-    assert r["stages_at_b300"] == 6 and r["remainder"] == 1024
+    assert r["stages_at_capacity"] == 6 and r["remainder"] == 1024
 
 
 def test_practice_ch12_p4_proxy_fence():
@@ -55,7 +55,7 @@ def test_practice_ch12_p5_two_cta():
 def test_practice_ch12_p6_k4_triage():
     r = p.p6_k4()
     assert r["launch_bound"] is False and r["side"] == "memory" and r["layer"] == "L1TEX"
-    assert round(r["stall_share"], 3) == 0.805
+    assert round(r["stall_share"], 3) == 0.800
     assert r["suspect_count"] == 128 and r["stages_without"] == 7 and r["stages_with_tma_store"] == 6
 
 
@@ -81,4 +81,5 @@ def test_practice_ch12_p9_k7_swizzle():
 
 
 def test_practice_ch12_p10_overhead():
-    assert p.p10_overhead() == {"lo_us": 6.0, "hi_us": 9.0, "lo_pct": 16.1, "hi_pct": 24.2}
+    assert p.p10_overhead() == {"lo_us": 6.0, "hi_us": 9.0, "lo_pct": 15.0, "hi_pct": 22.5}
+    assert p.p10_overhead(200) == {"lo_us": 6.0, "hi_us": 9.0, "lo_pct": 3.0, "hi_pct": 4.5}

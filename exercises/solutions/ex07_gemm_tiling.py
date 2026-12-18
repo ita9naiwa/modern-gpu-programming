@@ -132,10 +132,10 @@ def gemm_time_lower_bound_us(M: int, N: int, K: int, elem_bytes: int, peak_tflop
     Compute: 2 × 4096³ / 2.25e15 = 61.08 us. Memory: 3 × 4096² × 2 B / 8e12 = 12.58 us.
     So the kernel is compute-bound, and the lower bound is 61.08 us.
 
-    Part (b), measured values of Chapter 1: 1,770.6 TFLOP/s and 6.7207 TB/s (6,720.7 GB/s).
-    Compute: 2 × 4096³ / 1.7706e15 = 137,438,953,472 / 1.7706e15 = 77.62 us.
-    Memory: 100,663,296 B / 6.7207e12 B/s = 14.98 us.
-    Ridge point: 1,770.6 / 6.7207 = 263.45, which is 263.5 FLOP/B.
+    Part (b) assumes sustained rates of 1,800 TFLOP/s and 6.4 TB/s (6,400 GB/s).
+    Compute: 2 × 4096³ / 1.8e15 = 137,438,953,472 / 1.8e15 = 76.35 us.
+    Memory: 100,663,296 B / 6.4e12 B/s = 15.73 us.
+    Ridge point: 1,800 / 6.4 = 281.25 FLOP/B.
     The compute bound is still larger, so the kernel is still compute-bound.
     """
     t_c = 2 * M * N * K / (peak_tflops * 1e12) * 1e6

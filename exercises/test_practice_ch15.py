@@ -34,10 +34,10 @@ def test_ex15_active_experts_and_roofline():
     dec_bf16 = ex.moe_roofline_stats(16, 8, 128, 4096, 1536, active_experts=80, fmt="bf16")
     dec_nvfp4 = ex.moe_roofline_stats(16, 8, 128, 4096, 1536, active_experts=80, fmt="nvfp4")
     assert round(dec_bf16["weight_mib"], 1) == 2880.0
-    assert round(dec_bf16["decode_floor_us"], 1) == 449.3
+    assert round(dec_bf16["decode_floor_us"], 1) == 471.9
     assert round(dec_bf16["ai_weight_only"], 2) == 1.60
     assert round(dec_nvfp4["weight_mib"], 1) == 810.0
-    assert round(dec_nvfp4["decode_floor_us"], 1) == 126.4
+    assert round(dec_nvfp4["decode_floor_us"], 1) == 132.7
     assert round(dec_nvfp4["ai_weight_only"], 2) == 5.69
 
     pre_bf16 = ex.moe_roofline_stats(8192, 8, 128, 4096, 1536, active_experts=128, fmt="bf16")
@@ -107,8 +107,8 @@ def test_practice_ch15_p1_storage_and_bw_floor():
     assert r["mxfp4"]["mib"] == pytest.approx(816.0)
     assert r["nvfp4"]["global_scale_bytes"] == 512
     assert r["nvfp4"]["bytes"] == 905_970_176
-    assert round(r["bf16"]["all_experts_floor_us"], 2) == 479.30
-    assert round(r["nvfp4"]["all_experts_floor_us"], 2) == 134.80
+    assert round(r["bf16"]["all_experts_floor_us"], 2) == 503.32
+    assert round(r["nvfp4"]["all_experts_floor_us"], 2) == 141.56
 
 
 def test_practice_ch15_p2_hand_quantize_nvfp4():
@@ -210,14 +210,17 @@ def test_practice_ch15_p11_fused_swiglu_nvfp4_quant():
     assert r["swizzled_scales"][off_77_9] == r["scales_2d"][77, 9]
 
 
-def test_practice_ch15_p12_cudagraph_stream_overlap_design():
-    r = p.p12_cudagraph_stream_overlap_design(max_graphs=8, workspace_limit_gib=2.0)
-    assert r["num_sms"] == 148
-    assert r["shared_experts_stream_token_threshold"] == 128
-    assert r["dual_us_at_threshold"] < r["seq_us_at_threshold"]
-    assert r["dual_us_above_threshold"] > r["seq_us_above_threshold"]
-    assert 1 <= r["num_graphs"] <= 8 and r["buckets"][-1] == 4096
-    assert r["fits_budget"] is True
+def test_practice_ch15_p12_graph_workspace_budget():
+    r = p.p12_graph_workspace_budget()
+    assert r["num_graphs"] == 8
+    assert p.p12_graph_workspace_bytes(2) == 142_552_576
+    assert r["total_bytes"] == 1_986_493_952
+    assert r["shared_bytes"] == 715_843_584
+    assert r["fits_budget"] and r["shared_fits_budget"]
+    reduced = p.p12_graph_workspace_budget(workspace_limit_gib=1)
+    assert not reduced["fits_budget"] and reduced["shared_fits_budget"]
+    small = p.p12_graph_workspace_budget(workspace_limit_gib=0.5)
+    assert not small["fits_budget"] and not small["shared_fits_budget"]
 
 
 def test_e2m1_exact_tie_and_sign():

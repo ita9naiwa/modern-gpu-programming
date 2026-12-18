@@ -3,14 +3,12 @@
 
 Count every byte as elements × bytes per element. Also count the small vectors (weights, row statistics).
 
-Bandwidth basis (B300, SM103). The vendor HBM bandwidth is 8 TB/s. The measured copy rate is 6.2217 TB/s (6221.7 GB/s).
-Use the measured rate with efficiency 1.0 for the hand calculations of Problems 2 and 4. Use 8 TB/s with efficiency 0.8
-(6.4 TB/s model) for the decode model of Problem 5.
+Use 8 TB/s for peak HBM bandwidth and 6.4 TB/s for the sustained-rate model (80% of peak).
 """
 import numpy as np
 
 VENDOR_TBS = 8.0          # B300 HBM, vendor figure
-MEASURED_COPY_TBS = 6.2217  # B300 measured copy rate (6221.7 GB/s)
+COPY_TBS = VENDOR_TBS * 0.8  # assumed sustained copy bandwidth
 VENDOR_BF16_TFLOPS = 2250.0  # B300 dense BF16 per GPU, vendor
 
 # ---------------------------------------------------------------------------------------
@@ -60,8 +58,8 @@ def chain_bytes(chain, m, d, bpe=2):
 def predicted_time_us(nbytes, bw_tbps, eff=0.8):
     """Time of a memory-bound kernel, in µs = bytes / (efficiency × BW).
 
-    Example: B300 with the measured copy rate 6.2217 TB/s and eff = 1.0. RMSNorm on 8192 × 8192 bf16, unfused, moves 1.074 × 10^9 B.
-    The time is 1.074 × 10^9 B ÷ 6.2217 × 10^12 B/s = 172.6 µs. With the vendor 8 TB/s and eff = 0.8 the time is 167.8 µs.
+    Unfused RMSNorm on 8192 × 8192 BF16 moves 1,073,790,976 bytes.
+    At 8 TB/s and efficiency 0.8 this takes 167.8 µs, the same as 6.4 TB/s at efficiency 1.0.
     """
     return nbytes / (bw_tbps * 1e12 * eff) * 1e6
 
@@ -83,9 +81,8 @@ def roofline_bound(flops, nbytes, peak_flops, bw):
     """Return ('compute' or 'memory', arithmetic intensity, ridge point).
 
     Arithmetic intensity = flops / bytes. Ridge point = peak / bw.
-    Part (c), measured roof: 1770.6 TFLOP/s and 6.2217 TB/s (copy rate).
-    Ridge = 1770.6 / 6.2217 = 284.58 FLOP/B. AI = 2 × 8192³ / (3 × 8192² × 2) = 8192 / 3 = 2730.67 FLOP/B.
-    2730.67 > 284.58, so the GEMM is still compute-bound.
+    Part (c) scales both rates by 0.8, so the ridge stays at 1800 / 6.4 = 281.25 FLOP/B.
+    The GEMM's arithmetic intensity of 8192 / 3 = 2730.67 FLOP/B still puts it on the compute side.
     """
     ai, ridge = flops / nbytes, peak_flops / bw
     return ("compute" if ai >= ridge else "memory"), ai, ridge
@@ -96,14 +93,14 @@ def kernel_time(flops, nbytes, peak_flops, bw):
     return max(flops / peak_flops, nbytes / bw)
 
 
-def epilogue_fusion_gain(m, n, k, bpe=2, peak_flops=VENDOR_BF16_TFLOPS * 1e12, bw=MEASURED_COPY_TBS * 1e12):
+def epilogue_fusion_gain(m, n, k, bpe=2, peak_flops=VENDOR_BF16_TFLOPS * 1e12, bw=COPY_TBS * 1e12):
     """Compare a GEMM plus a separate bias-add or activation kernel with fusing that work into the epilogue.
 
     GEMM: flops = 2mnk, bytes = (mk + kn + mn) · bpe.
     Separate elementwise kernel: read mn values and write mn values = 2mn · bpe.
     Fusion removes the elementwise kernel time. The GEMM time (compute-bound) stays the same.
-    8192³ bf16 on B300: GEMM = 2 × 8192³ FLOP ÷ 2250 TFLOP/s = 488.7 µs (compute dominates). Elementwise bias add = 268,435,456 B ÷ 6.2217 TB/s = 43.2 µs.
-    So the saving is 43.2 ÷ (488.7 + 43.2) = 8.1 %, not 2×.
+    With 2250 TFLOP/s, compute dominates the 8192³ BF16 GEMM at 488.7 µs.
+    The bias add takes 268,435,456 B ÷ 6.4 TB/s = 41.94 µs, or 7.9% of total time.
     Returns (unfused time in s, fused time in s, saving ratio).
     """
     g_time = kernel_time(2 * m * n * k, (m * k + k * n + m * n) * bpe, peak_flops, bw)

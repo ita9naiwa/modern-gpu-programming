@@ -1,15 +1,14 @@
 GPUFigures.add({
   id: 'c11-cycle-bound',
   title: 'When does moving work off EX2 reduce the lower bound?',
-  printCaption: 'For a 128 × 128 score tile at head width 64, moving a quarter of the exponentials off EX2 leaves 768 cycles at 16 results per cycle. At 32 results per cycle, EX2 takes 512 cycles against 561 for the multiplies at 7,482 FLOP per cycle.',
+  printCaption: 'For a 128 × 128 score tile at head width 64, moving a quarter of the exponentials off EX2 leaves 768 cycles at 16 results per cycle. At 32 results per cycle, EX2 and the multiplies each take 512 cycles at 8,192 FLOP per cycle.',
   controls: [
     {label:'Head width',options:['64','128','256'],initial:0},
-    {label:'EX2 per cycle',options:['16','32'],initial:0},
-    {label:'Matrix FLOP per cycle',options:['7,482','8,192'],initial:0}
+    {label:'EX2 per cycle',options:['16','32'],initial:0}
   ],
   height: 306,
-  render([d,r,m],{rect,text,line,C}) {
-    const width=64*2**d, rate=16*2**r, mmaRate=m?8192:7482;
+  render([d,r],{rect,text,line,C}) {
+    const width=64*2**d, rate=16*2**r, mmaRate=8192;
     const mma=4*128*128*width/mmaRate, smem=3*128*128*width/8192;
     const exp=128*128/rate, after=exp*.75;
     const beforeBound=Math.max(mma,smem,exp), finalBound=Math.max(mma,smem,after);

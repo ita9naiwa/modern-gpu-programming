@@ -8,6 +8,7 @@
 <style>
   body { padding: 0; margin: 0; background: #ffffff; }
   #ch16-fig06 .lab-box { margin: 8px; padding: 16px 18px; border-top: 2px solid #111111; }
+  #ch16-fig06 .lab-header > div, #c16-preset { min-width: 0; max-width: 100%; }
   .c16-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; margin-bottom: 14px; }
   .c16-controls .control-group { min-width: 0; }
   .c16-controls label { font-size: 11.5px; color: #374151; display: block; margin-bottom: 3px; }
@@ -18,7 +19,7 @@
   .c16-cards .stat-value { font-size: 17px; font-weight: 700; line-height: 1.25; color: #111111; margin-top: 2px; }
   .c16-cards .stat-sub { font-size: 11.5px; color: #4b5563; line-height: 1.35; margin-top: 4px; }
   .c16-charts { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-bottom: 12px; }
-  .c16-panel { border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px; background: #ffffff; }
+  .c16-panel { min-width: 0; border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px; background: #ffffff; }
   .c16-sec-hdr { font-size: 12.5px; font-weight: 700; color: #111111; margin-bottom: 6px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
   .c16-panel svg { width: 100%; height: auto; display: block; }
   .c16-banner { font-family: var(--font-mono, monospace); font-size: 12px; padding: 8px 11px; border: 1px solid #cbd5e1; border-left: 3px solid #111111; background: #f8fafc; margin-bottom: 12px; color: #111111; }
@@ -103,36 +104,38 @@
     <div class="c16-panel">
       <div class="c16-sec-hdr">
         <span>Megakernel vs CUDA Graph Latency vs Batch B</span>
-        <span style="font-weight:400;color:#4b5563">Analytical B300 model</span>
+        <span style="font-weight:400;color:#4b5563">Model at 6,400 GB/s, BF16 1,800 or NVFP4 6,400 TFLOP/s</span>
       </div>
       <svg id="c16-svg-xover" viewBox="0 0 460 230" role="img" aria-label="Megakernel vs CUDA Graph crossover"></svg>
     </div>
   </div>
 
-  <table>
-    <thead>
-      <tr>
-        <th>Scheduler</th>
-        <th>Makespan (tile units)</th>
-        <th>SM Utilization</th>
-        <th>Preemption-Safe?</th>
-        <th>Primary Mechanism</th>
-      </tr>
-    </thead>
-    <tbody id="c16-tbody"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Scheduler</th>
+          <th>Makespan (tile units)</th>
+          <th>SM Utilization</th>
+          <th>Preemption-Safe?</th>
+          <th>Primary Mechanism</th>
+        </tr>
+      </thead>
+      <tbody id="c16-tbody"></tbody>
+    </table>
+  </div>
 </div></div>
 
 <script>
 (function() {
   const NUM_SMS = 148;
   const L2_MIB = 126.0;
-  const HBM_GBS = 6720.7;
+  const HBM_GBS = 6400;
 
   const MODELS = {
-    "1b_bf16": { name: "Llama-3.2-1B BF16", w_mib: 116.0, flops_per_tok: 2 * 60817408, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 1770.6 },
-    "8b_bf16": { name: "Llama-3.1-8B BF16", w_mib: 416.0, flops_per_tok: 2 * 218103808, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 1770.6 },
-    "8b_fp4":  { name: "Llama-3.1-8B NVFP4", w_mib: 117.0, flops_per_tok: 2 * 218103808, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 7293.7 }
+    "1b_bf16": { name: "Llama-3.2-1B BF16", w_mib: 116.0, flops_per_tok: 2 * 60817408, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 1800 },
+    "8b_bf16": { name: "Llama-3.1-8B BF16", w_mib: 416.0, flops_per_tok: 2 * 218103808, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 1800 },
+    "8b_fp4":  { name: "Llama-3.1-8B NVFP4", w_mib: 117.0, flops_per_tok: 2 * 218103808, b_graph_nodes: 9, t_graph_node: 1.4, b_mk_bars: 8, t_mk_bar: 0.15, peak_tflops: 6400 }
   };
 
   const PRESETS = {
@@ -299,7 +302,7 @@
       banner.textContent = `${m.name} (${m.w_mib.toFixed(1)} MiB) exceeds B300's 126 MiB L2 (${l2Pct.toFixed(0)}%): apply TMA EVICT_FIRST on weights + persisting L2 window on live activations (85% HBM floor = ${x.hbmFloorUs.toFixed(2)} µs).`;
     } else {
       banner.className = "c16-banner";
-      banner.textContent = `${m.name} (${m.w_mib.toFixed(1)} MiB) fits inside B300's 126 MiB L2 (${l2Pct.toFixed(1)}%); 85% cold HBM floor = ${x.hbmFloorUs.toFixed(2)} µs at 6,720.7 GB/s.`;
+      banner.textContent = `${m.name} (${m.w_mib.toFixed(1)} MiB) fits inside B300's 126 MiB L2 (${l2Pct.toFixed(1)}%); 85% cold HBM floor = ${x.hbmFloorUs.toFixed(2)} µs at 6,400 GB/s.`;
     }
 
     el("c16-tbody").innerHTML = [

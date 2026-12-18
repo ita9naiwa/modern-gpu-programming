@@ -45,7 +45,7 @@ def efficiency(addrs: list, access_bytes: int = 4) -> float:
 
 # ---------------------------------------------------------------- Problem 3
 def aos_field_addresses(struct_bytes: int = 12, lanes: int = WARP) -> list:
-    """Address that lane t reads for `p[t].x` in an AoS (array of structs) `struct{float x,y,z;}`. It is 12 * t.
+    """Address of `p[t, 0]` in a packed FP32 array of (x, y, z) triples. It is 12 * t.
 
     Bytes 0..375 fall in sectors 0..11, so the warp uses 12 sectors (384 B moved).
     Useful bytes are 128 B, so efficiency = 128 / 384 = 33.3%.

@@ -2,11 +2,9 @@
   "ch01-fig01": {
     "chapter": "ch01",
     "kind": "svg",
-    "caption": "The hierarchy is on the left, and the inside of one SM is on the right. On B300, the register file is 256 KiB/SM, and L1 and shared memory share one 256 KiB/SM array. Shared memory reaches up to 228 KiB/SM, and L2 holds 126 MiB/GPU. The tags show each size's source: for the CUDA Programming Guide, for a vendor peak, and B300 measured for our run.",
+    "caption": "The hierarchy is on the left, and the inside of one SM is on the right. On B300, the register file is 256 KiB/SM, and L1 and shared memory share one 256 KiB/SM array. Shared memory reaches up to 228 KiB/SM, and L2 holds 126 MiB/GPU.",
     "source": {
-      "file": "chapters/ch01_gpu_hardware_roofline.html",
-      "line": 128,
-      "anchor": "figure > svg[aria-label=\"GPU execution hierarchy and the inside of one SM\"]"
+      "file": "chapters/ch01.md"
     },
     "web": null,
     "static": {
@@ -15,48 +13,12 @@
       "svg": "figures/ch01-fig01.svg"
     }
   },
-  "ch01-fig02": {
-    "chapter": "ch01",
-    "kind": "svg",
-    "caption": "Wider levels hold more data and run slower. The cycle order is conceptual, and exact latency varies by GPU generation. PCIe links the CPU and GPU, and NVLink links NVIDIA GPUs at high speed (ch12).",
-    "source": {
-      "file": "chapters/ch01_gpu_hardware_roofline.html",
-      "line": 321,
-      "anchor": "figure > svg[aria-label=\"Memory hierarchy pyramid\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch01-fig02.pdf",
-      "png": "figures/ch01-fig02.png",
-      "svg": "figures/ch01-fig02.svg"
-    }
-  },
-  "ch01-fig03": {
-    "chapter": "ch01",
-    "kind": "gif",
-    "caption": "Roofline animation of the GEMM optimization steps climbing toward the roof. The ridge points are 281.25 FLOP/B at vendor peaks and 263.5 FLOP/B at measured peaks.",
-    "source": {
-      "file": "chapters/ch01_gpu_hardware_roofline.html",
-      "line": 664,
-      "anchor": "figure > img[src=\"../assets/gifs/03_roofline_gemm_ladder.gif\"]",
-      "asset": "assets/gifs/03_roofline_gemm_ladder.gif"
-    },
-    "frame": 37,
-    "web": "web/ch01-fig03.gif",
-    "static": {
-      "pdf": "figures/ch01-fig03.pdf",
-      "png": "figures/ch01-fig03.png",
-      "svg": null
-    }
-  },
   "ch01-fig04": {
     "chapter": "ch01",
     "kind": "lab",
     "caption": "Interactive lab: Roofline · Occupancy · Latency-Hiding simulator",
     "source": {
-      "file": "chapters/ch01_gpu_hardware_roofline.html",
-      "line": 792,
-      "anchor": "div.lab-box \"Roofline · Occupancy · Latency-Hiding simulator\""
+      "file": "chapters/ch01.md"
     },
     "web": "web/ch01-fig04.html",
     "static_note": "static stand-in of the lab default state (ch01_make_figures.py)",
@@ -87,9 +49,7 @@
     "kind": "svg",
     "caption": "The structure of sectors and lines (top) and two address patterns of the same warp (below). The upper pattern fills 4 sectors completely. The lower pattern uses only 4 B of each of 32 sectors.",
     "source": {
-      "file": "chapters/ch02_cuda_core_patterns.html",
-      "line": 179,
-      "anchor": "figure > svg[aria-label=\"Diagram: one 128 B cache line split into four 32 B sectors, and how the lanes of a warp map to the sectors\"]"
+      "file": "chapters/ch03.md"
     },
     "web": null,
     "static": {
@@ -103,9 +63,7 @@
     "kind": "lab",
     "caption": "Interactive lab: Warp memory access simulator (runs in your browser, not on a GPU · address arithmetic model)",
     "source": {
-      "file": "chapters/ch02_cuda_core_patterns.html",
-      "line": 602,
-      "anchor": "div.lab-box \"Warp memory access simulator (runs in your browser, not on a GPU · address arithmetic model)\""
+      "file": "chapters/ch03.md"
     },
     "web": "web/ch02-fig04.html",
     "static_note": "placeholder: the lab has no static default state in SRC",
@@ -113,21 +71,6 @@
       "pdf": "figures/ch02-fig04.pdf",
       "png": "figures/ch02-fig04.png",
       "svg": "figures/ch02-fig04.svg"
-    }
-  },
-  "ch03-fig01": {
-    "chapter": "ch03",
-    "kind": "svg",
-    "caption": "The 5-stage CuTe Python lowering pipeline (@cute.kernel -> MLIR -> NVVM IR -> PTX -> ptxas -> sm_103a SASS), with CUTE_DSL_KEEP=ir,ptx,sass artifact dumps and secondary .cu entry.",
-    "source": {
-      "file": "chapters/ch04.md",
-      "generator": "web/color/ch03-fig01.svg"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch03-fig01.pdf",
-      "png": "figures/ch03-fig01.png",
-      "svg": "figures/ch03-fig01.svg"
     }
   },
   "ch03-fig02": {
@@ -192,37 +135,6 @@
       "svg": "figures/ch03-fig05.svg"
     }
   },
-  "ch04-fig01": {
-    "chapter": "ch04",
-    "kind": "gif",
-    "caption": "Measured NVIDIA B300 (sm_103a) GEMM optimization trajectory at 4096^3 plotted on the B300 FP32 SIMT (75 TFLOP/s, ridge 9.38 FLOP/B) and BF16 Tensor Core (2,250 TFLOP/s, ridge 281.25 FLOP/B) Rooflines: CuTe Python FP32 rungs 1-6 climb from 0.57 to 38.71 TFLOP/s (cuBLAS FP32 65.43 TFLOP/s), and BF16 Tensor Core rungs 9-10 leap to 207.2 and 1,520.8 TFLOP/s (cuBLASLt 1,953.4 TFLOP/s; 2,243.1 TFLOP/s at 8192^3).",
-    "source": {
-      "file": "chapters/ch07.md",
-      "generator": "scripts/make_ch04_dbuf_gif.py"
-    },
-    "frame": "settled final frame showing complete B300 4096^3 trajectory",
-    "web": "web/ch04-fig01.gif",
-    "static": {
-      "pdf": "figures/ch04-fig01.pdf",
-      "png": "figures/ch04-fig01.png",
-      "svg": null
-    }
-  },
-  "ch04-fig02": {
-    "chapter": "ch04",
-    "kind": "svg",
-    "caption": "Measured NVIDIA B300 (sm_103a) GEMM optimization ladder at M = N = K = 4096: (a) CuTe Python FP32 SIMT rungs 1-6 & 8 against cuBLAS FP32 (65.43 TFLOP/s = 100%); (b) BF16 Tensor Core rungs 9 (warp MMA + make_swizzle(3, 3, 3), 207.2 TFLOP/s) and 10 (2-CTA TMA + tcgen05 + TMEM, 1,520.8 TFLOP/s) against autotuned cuBLASLt (1,953.4 TFLOP/s).",
-    "source": {
-      "file": "chapters/ch07.md",
-      "generator": "scripts/color_figures.py"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch04-fig02.pdf",
-      "png": "figures/ch04-fig02.png",
-      "svg": "figures/ch04-fig02.svg"
-    }
-  },
   "ch04-fig03": {
     "chapter": "ch04",
     "kind": "svg",
@@ -258,9 +170,7 @@
     "kind": "svg",
     "caption": "The C/D fragment of m16n8k16 is a grid of 16 rows and 8 columns. Each cell shows the number of the lane that holds it. The color marks the group g = lane/4.",
     "source": {
-      "file": "chapters/ch04_gemm_optimization_ladder.html",
-      "line": 1100,
-      "anchor": "figure > svg[aria-label=\"mma.sync m16n8k16 C fragment lane layout\"]"
+      "file": "chapters/ch07.md"
     },
     "web": null,
     "static": {
@@ -304,9 +214,7 @@
     "kind": "svg",
     "caption": "The same 3×4 logical grid with different strides. The large number in each cell is the offset. The small i is the colex index. The strip below shows the reverse direction: for each memory cell, which coordinate (m,n) sits there. With column-major, i and the offset are equal. With row-major, i rises by 1 within one column, and the offset jumps by 4.",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 274,
-      "anchor": "figure > svg[aria-label=\"The (3,4) coordinate grid laid out in 1-D memory as a column-major and a row-major layout\"]"
+      "file": "chapters/ch02.md"
     },
     "web": null,
     "static": {
@@ -320,10 +228,7 @@
     "kind": "gif",
     "caption": "1-D index → colex coordinate → Σ(coordinate × stride) → offset. The first part is the flat (4,2):(2,8) (size 8, cosize 15: the holes show in the memory strip below). The second part is the hierarchical ((2,2),3):((1,6),2) (size 12, cosize 12). For example, index 7 unpacks to ((1,1),1), and its offset is 1·1 + 1·6 + 1·2 = 9. The lab below lets you run the same calculation with sliders.",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 501,
-      "anchor": "figure > img[src=\"../assets/gifs/04_cute_layout_mapping.gif\"]",
-      "asset": "assets/gifs/04_cute_layout_mapping.gif"
+      "file": "chapters/ch02.md"
     },
     "frame": 43,
     "web": "web/ch05-fig02.gif",
@@ -338,9 +243,7 @@
     "kind": "svg",
     "caption": "Composition is a function pipeline. A coordinate goes through B to become a 1-D index j. Then A sends j to an offset. The shape of the result comes from B. The offset values come from A.",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 648,
-      "anchor": "figure > svg[aria-label=\"Composition 20:2 ∘ (5,4):(4,1) as a function pipeline\"]"
+      "file": "chapters/ch02.md"
     },
     "web": null,
     "static": {
@@ -354,9 +257,7 @@
     "kind": "svg",
     "caption": "complement(4:2, 24) = (2,3):(1,8). Four cells of one color form one copy of A. Six copies of different colors cover [0, 24) exactly once. The complement lists the start of each copy.",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 862,
-      "anchor": "figure > svg[aria-label=\"complement(4:2, 24) = (2,3):(1,8): six copies of 4:2 fill [0,24)\"]"
+      "file": "chapters/ch02.md"
     },
     "web": null,
     "static": {
@@ -370,9 +271,7 @@
     "kind": "svg",
     "caption": "An 8x24 column-major matrix cut into 4x8 tiles with zipped_divide. Each color is one tile. The number in each cell is the original memory offset. Cell (3,7) of tile (1,2) is the same memory cell as cell (7,23) of the original matrix. Divide moves no data. It only renames the coordinates.",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 1110,
-      "anchor": "figure > svg[aria-label=\"8x24 column-major matrix cut into 4x8 tiles by zipped_divide\"]"
+      "file": "chapters/ch02.md"
     },
     "web": null,
     "static": {
@@ -386,9 +285,7 @@
     "kind": "svg",
     "caption": "TV layout of the C accumulator of SM80_16x8x16. Each cell shows the lane (T) and the value number (V) that hold that element. Every number comes from evaluating LayoutC_TV directly. Columns of the same color share lane % 4. Each lane holds columns 2·(lane%4) and 2·(lane%4)+1 in rows ⌊lane/4⌋ and ⌊lane/4⌋+8.",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 1680,
-      "anchor": "figure > svg[aria-label=\"TV layout of the C accumulator of the SM80 16x8x16 MMA. It shows which lane and which value number own each cell of the 16x8 tile\"]"
+      "file": "chapters/ch02.md"
     },
     "web": null,
     "static": {
@@ -402,9 +299,7 @@
     "kind": "lab",
     "caption": "Interactive lab: CuTe Layout Playground: colex, offset, coalesce, composition, complement, divide, product, TV",
     "source": {
-      "file": "chapters/ch05_cute_layout_algebra.html",
-      "line": 2165,
-      "anchor": "div.lab-box \"CuTe Layout Playground: colex, offset, coalesce, composition, complement, divide, product, TV\""
+      "file": "chapters/ch02.md"
     },
     "web": "web/ch05-fig07.html",
     "static_note": "placeholder: the lab has no static default state in SRC",
@@ -419,9 +314,7 @@
     "kind": "svg",
     "caption": "Shared memory organized as 128 B lines across 32 four-byte banks: reading across one 128 B line accesses all 32 banks in parallel in 1 wavefront, while reading down one bank column serializes 32 distinct words into 32 wavefronts.",
     "source": {
-      "file": "chapters/ch06_smem_banks_swizzling.html",
-      "line": 89,
-      "anchor": "figure > svg[aria-label=\"Diagram of 32 banks in 128-byte lines, comparing row access and column access\"]"
+      "file": "chapters/ch06.md"
     },
     "web": null,
     "static": {
@@ -435,9 +328,7 @@
     "kind": "svg",
     "caption": "Lane-to-row-address mapping for ldmatrix.x4 (PTX ISA): lanes 0-7, 8-15, 16-23, and 24-31 pass 16 B row coordinates row (r, c) for Matrices 0-3; each 8-row phase reads 128 B and is conflict-free iff all 8 rows hit distinct 4-bank groups.",
     "source": {
-      "file": "chapters/ch06_smem_banks_swizzling.html",
-      "line": 313,
-      "anchor": "figure > svg[aria-label=\"Lane-to-row-address mapping for ldmatrix x4 on a 16x16 FP16 tile\"]"
+      "file": "chapters/ch06.md"
     },
     "web": null,
     "static": {
@@ -451,9 +342,7 @@
     "kind": "svg",
     "caption": "Bit layout of make_swizzle(3, 3, 3) on a 9-bit FP16 element offset: YYY = yyy_msk 0x1C0 (bits 8-6) shifts right by 3 and XORs into ZZZ = zzz_msk 0x038 (bits 5-3), keeping M = 3 low bits unchanged.",
     "source": {
-      "file": "chapters/ch06_smem_banks_swizzling.html",
-      "line": 566,
-      "anchor": "figure > svg[aria-label=\"9-bit diagram of Swizzle 3,3,3: YYY bits 8 to 6 are XORed into ZZZ bits 5 to 3\"]"
+      "file": "chapters/ch06.md"
     },
     "web": null,
     "static": {
@@ -634,7 +523,7 @@
   "ch08-fig03": {
     "chapter": "ch08",
     "kind": "gif",
-    "caption": "1-CTA (CtaGroup.ONE, 128x256, bK=64: 48 KiB/CTA SMEM, 85.3 FLOP/B) vs 2-CTA Pair-UMMA (CtaGroup.TWO, 256x256: 32 KiB/CTA SMEM, 128 FLOP/B, 256/512 TMEM columns/SM), lifting B300 8192^3 BF16 DenseGemmKernel throughput from 1,200.2 to 1,823.2 TFLOP/s.",
+    "caption": "1-CTA (CtaGroup.ONE, 128x256, bK=64: 48 KiB/CTA SMEM, 85.3 FLOP/B) vs 2-CTA Pair-UMMA (CtaGroup.TWO, 256x256: 32 KiB/CTA SMEM, 128 FLOP/B, 256/512 TMEM columns/SM).",
     "source": {
       "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
@@ -647,26 +536,10 @@
       "svg": null
     }
   },
-  "ch08-fig04": {
-    "chapter": "ch08",
-    "kind": "lab",
-    "caption": "Interactive lab: (A) WGMMA vs tcgen05/TMEM Comparator & (B) 4x4 2-CTA Multicast Mask Calculator",
-    "source": {
-      "file": "chapters/ch09.md",
-      "generator": "scripts/make_ch08_gifs.py"
-    },
-    "web": "web/ch08-fig04.html",
-    "static_note": "static default-state view of BF16 128x256 TMEM comparator and 4x4 CtaGroup.TWO multicast masks for PDF/EPUB",
-    "static": {
-      "pdf": "figures/ch08-fig04.pdf",
-      "png": "figures/ch08-fig04.png",
-      "svg": "figures/ch08-fig04.svg"
-    }
-  },
   "ch08-fig05": {
     "chapter": "ch08",
     "kind": "lab",
-    "caption": "Interactive lab: (C) MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer",
+    "caption": "Interactive microscaling and quantization for MXFP8, MXFP4 and NVFP4.",
     "source": {
       "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
@@ -684,9 +557,7 @@
     "kind": "svg",
     "caption": "The cost of standard attention is the traffic of the intermediate matrices S and P between HBM and the chip. FlashAttention keeps these two matrices inside SRAM (shared memory and registers).",
     "source": {
-      "file": "chapters/ch09_flash_attention_sparse.html",
-      "line": 109,
-      "anchor": "figure > svg[aria-label=\"Bar comparison: 512 MiB of HBM traffic for standard attention against 8 MiB for FlashAttention\"]"
+      "file": "chapters/ch11.md"
     },
     "web": null,
     "static": {
@@ -732,9 +603,7 @@
     "kind": "svg",
     "caption": "FlashAttention-4 TMEM column map (512 cols x 128 lanes x 4 B = 256 KiB/SM, allocated by 1 CTA at d = 128). BF16 P0 (cols 64-127) and P1 (cols 192-255) alias the right half of S0 and S1 in place with zero extra TMEM columns.",
     "source": {
-      "file": "chapters/ch09_flash_attention_sparse.html",
-      "line": 559,
-      "anchor": "figure > svg[aria-label=\"TMEM map of one CTA in the forward pass: 512 columns, S0 at columns 0 to 127, S1 at 128 to 255, O0 at 256 to 383, O1 at 384 to 511, and P over the right half of S0 and S1\"]"
+      "file": "chapters/ch11.md"
     },
     "web": null,
     "static": {
@@ -764,9 +633,7 @@
     "kind": "lab",
     "caption": "Interactive lab: Online softmax step tracer (same formulas as NumPy, computed in the browser)",
     "source": {
-      "file": "chapters/ch09_flash_attention_sparse.html",
-      "line": 908,
-      "anchor": "div.lab-box \"Online softmax step tracer (same formulas as NumPy, computed in the browser)\""
+      "file": "chapters/ch11.md"
     },
     "web": "web/ch09-fig06.html",
     "static_note": "static default-state view of s=[1,3,2,5], v=[2,-1,4,0.5], tile=2 trace for PDF/EPUB",
@@ -781,9 +648,7 @@
     "kind": "svg",
     "caption": "Unfused four-kernel Add + RMSNorm vs single-CTA-per-row fusion at M = D = 8192 BF16 (2.0x fewer HBM bytes, 167.8 -> 83.9 us on B300).",
     "source": {
-      "file": "chapters/ch10_triton_inductor_fusion.html",
-      "line": 140,
-      "anchor": "figure > svg[aria-label=\"HBM round trips of the unfused and the fused version\"]"
+      "file": "chapters/ch10.md"
     },
     "web": null,
     "static": {
@@ -808,49 +673,15 @@
       "svg": null
     }
   },
-  "ch10-fig03": {
-    "chapter": "ch10",
-    "kind": "svg",
-    "caption": "The torch.compile stack: TorchDynamo, AOTAutograd, TorchInductor, and the graph-break and guard-miss recompile paths branching from TorchDynamo.",
-    "source": {
-      "file": "chapters/ch10_triton_inductor_fusion.html",
-      "line": 493,
-      "anchor": "figure > svg[aria-label=\"The torch.compile stack\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch10-fig03.pdf",
-      "png": "figures/ch10-fig03.png",
-      "svg": "figures/ch10-fig03.svg"
-    }
-  },
-  "ch10-fig04": {
-    "chapter": "ch10",
-    "kind": "svg",
-    "caption": "Evidence-driven framework selection ladder on Blackwell, with CuTe Python (CuTe DSL, rung 4) as the primary full-hardware-control rung.",
-    "source": {
-      "file": "chapters/ch10_triton_inductor_fusion.html",
-      "line": 816,
-      "anchor": "figure > svg[aria-label=\"Order of choosing a framework\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch10-fig04.pdf",
-      "png": "figures/ch10-fig04.png",
-      "svg": "figures/ch10-fig04.svg"
-    }
-  },
   "ch10-fig05": {
     "chapter": "ch10",
     "kind": "lab",
-    "caption": "Interactive lab: Fusion HBM traffic calculator · Framework selection matrix",
+    "caption": "Calculate HBM traffic and estimated speedup for fused kernels.",
     "source": {
-      "file": "chapters/ch10_triton_inductor_fusion.html",
-      "line": 878,
-      "anchor": "div.lab-box \"Fusion HBM traffic calculator · Framework selection matrix\""
+      "file": "chapters/ch10.md"
     },
     "web": "web/ch10-fig05.html",
-    "static_note": "static default-state view of RMSNorm+Residual calculator and framework ranking matrix for PDF/EPUB",
+    "static_note": "Default BF16 Add + RMSNorm with 8,192 rows and 8,192 columns.",
     "static": {
       "pdf": "figures/ch10-fig05.pdf",
       "png": "figures/ch10-fig05.png",
@@ -877,9 +708,7 @@
     "kind": "svg",
     "caption": "Kernels A to E from the triage exercise, placed on the (SM %, DRAM %) plane. A (8%, 91%) is memory-bound, B (35%, 30%) is latency-bound, and C (12%, 18%, 3.2 µs) is a launch-bound candidate, separated from B by its duration. D (20%, 78%) is memory-bound with poor coalescing, and E (88%, 25%) is compute-bound.",
     "source": {
-      "file": "chapters/ch11_profiling_debugging_determinism.html",
-      "line": 298,
-      "anchor": "figure > svg[aria-label=\"Positions of kernels A to E on the SM throughput versus DRAM throughput plane\"]"
+      "file": "chapters/ch05.md"
     },
     "web": null,
     "static": {
@@ -925,9 +754,7 @@
     "kind": "svg",
     "caption": "A 4-GPU ring, where every link carries one piece in every step. The amount sent is 2(N−1)/N · S, which barely depends on N.",
     "source": {
-      "file": "chapters/ch12_distributed_systems_capstone.html",
-      "line": 182,
-      "anchor": "figure > svg[aria-label=\"Ring algorithm diagram for all-reduce: four GPUs in a ring, each sending one piece to its right neighbor\"]"
+      "file": "chapters/ch14.md"
     },
     "web": null,
     "static": {
@@ -957,9 +784,7 @@
     "kind": "svg",
     "caption": "The block table of PagedAttention. The logically contiguous KV cache sits in physically scattered blocks. The block table plays the same role as the page table of an operating system.",
     "source": {
-      "file": "chapters/ch12_distributed_systems_capstone.html",
-      "line": 713,
-      "anchor": "figure > svg[aria-label=\"Diagram of the PagedAttention block table mapping logical blocks to non-contiguous physical blocks\"]"
+      "file": "chapters/ch14.md"
     },
     "web": null,
     "static": {
@@ -983,78 +808,12 @@
       "svg": "figures/ch12-fig04.svg"
     }
   },
-  "ch13-fig01": {
-    "chapter": "ch13",
-    "kind": "svg",
-    "caption": "Every correspondence block in this chapter fills the four top boxes in the same order. The bottom row lists the kernels in reading order and the earlier chapter that each one reuses.",
-    "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 137,
-      "anchor": "figure > svg[aria-label=\"Reading order of this chapter: from the hardware model to the Python line, PTX, SASS, and measurement, and the order of the seven kernels\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch13-fig01.pdf",
-      "png": "figures/ch13-fig01.png",
-      "svg": "figures/ch13-fig01.svg"
-    }
-  },
-  "ch13-fig02": {
-    "chapter": "ch13",
-    "kind": "svg",
-    "caption": "The CuTe DSL compile path, with the dump that each stage can produce. The box shows one SMEM write line of K7 as it goes down to MLIR (mlir/k7_layout_swizzle_swz.mlir:27), PTX (ptx/…swz.ptx:43-47), and SASS (sass/…swz.sass:77-80). The 15 in .loc is the line number in the original harness file. The saved file has the same line on line 16.",
-    "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 559,
-      "anchor": "figure > svg[aria-label=\"CuTe DSL compile path: Python source, AST preprocessing, meta-stage tracing, MLIR cute dialect, NVVM and PTX, ptxas and SASS cubin, driver load and launch, and the dump that each stage can produce\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch13-fig02.pdf",
-      "png": "figures/ch13-fig02.png",
-      "svg": "figures/ch13-fig02.svg"
-    }
-  },
-  "ch13-fig03": {
-    "chapter": "ch13",
-    "kind": "svg",
-    "caption": "Lane to bank mapping for the column read. Left, with no swizzle, all 32 lanes land in bank 0. Right, S<5,0,5> XORs the row number into the column number, so lane i goes to bank i. For any c, bank = c ⊕ lane still gives 32 different banks.",
-    "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 913,
-      "anchor": "figure > svg[aria-label=\"Column read without swizzle puts all 32 lanes in bank 0. Swizzle 5,0,5 spreads lane i into bank i\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch13-fig03.pdf",
-      "png": "figures/ch13-fig03.png",
-      "svg": "figures/ch13-fig03.svg"
-    }
-  },
-  "ch13-fig04": {
-    "chapter": "ch13",
-    "kind": "svg",
-    "caption": "The warp roles in K4. The TMA warp feeds the MMA warp through the mbarriers of the SMEM stage ring. The MMA warp hands results to the epilogue warps through 2 TMEM accumulator stages. With 2 accumulator stages, the epilogue writes tile i while the MMA warp accumulates tile i+1.",
-    "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 1199,
-      "anchor": "figure > svg[aria-label=\"One CTA of the K4 persistent GEMM: warp 5 is TMA, warp 4 is MMA, warps 0-3 are the epilogue. The SMEM stage ring and the 2 TMEM accumulator stages are linked by mbarriers\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch13-fig04.pdf",
-      "png": "figures/ch13-fig04.png",
-      "svg": "figures/ch13-fig04.svg"
-    }
-  },
   "ch13-fig06": {
     "chapter": "ch13",
     "kind": "svg",
     "caption": "SMEM layout of K2a. The offsets 16,512 and 114,816 are the TMA destinations at PTX lines 231 and 239 ([%r14+16512], […+114816]). The stage size and swizzle come from the SMEM types at MLIR lines 10 and 11. The figure is drawn to approximate scale.",
     "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 1897,
-      "anchor": "figure > svg[aria-label=\"K2a CTA SMEM map: bytes 0 to 128 hold the barrier and TMEM address slots, 128 to 16,512 hold the C epilogue with 2 stages, 16,512 to 114,816 hold A with 6 stages, 114,816 to 213,120 hold B with 6 stages\"]"
+      "file": "chapters/ch12.md"
     },
     "web": null,
     "static": {
@@ -1063,30 +822,12 @@
       "svg": "figures/ch13-fig06.svg"
     }
   },
-  "ch13-fig07": {
-    "chapter": "ch13",
-    "kind": "svg",
-    "caption": "Measured points on the B300 Roofline (B300 measured, median of 5 runs), with K1 at 80.5 % of the memory roof. K2a, K2b and K4 share one AI but sit at different heights, which ncu must explain. K6 has an AI of 512 FLOP/B, right of the 263.5 FLOP/B ridge, yet it sits far below its roof.",
-    "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 2005,
-      "anchor": "figure > svg[aria-label=\"B300 log-log Roofline: memory roof 6,720.7 GB/s, measured BF16 compute roof 1,770.6 TFLOP/s, official 2,250 and FP4 13,500 TFLOP/s. K1 sits near the memory roof at AI 0.083. K2a, K2b and K4 sit at AI 1,365 under the compute roof. K5b sits at AI 2,621 under the FP4 roof. K6 sits far below its roof at AI 512\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch13-fig07.pdf",
-      "png": "figures/ch13-fig07.png",
-      "svg": "figures/ch13-fig07.svg"
-    }
-  },
   "ch13-fig08": {
     "chapter": "ch13",
     "kind": "lab",
-    "caption": "Interactive lab: (A) Layout Explorer: shape:stride -> CuTe Python, MLIR !cute.layout, offset table",
+    "caption": "Map CuTe layouts to offsets and estimate the SMEM and TMEM budgets of a GEMM tile.",
     "source": {
-      "file": "chapters/ch13_cute_dsl_python.html",
-      "line": 2336,
-      "anchor": "div.lab-box \"(A) Layout Explorer: shape:stride → Python, C++, offset table\""
+      "file": "chapters/ch12.md"
     },
     "web": "web/ch13-fig08.html",
     "static": {
@@ -1095,110 +836,12 @@
       "svg": "figures/ch13-fig08.svg"
     }
   },
-  "ch14-fig01": {
-    "chapter": "ch14",
-    "kind": "svg",
-    "caption": "The stack from the GPU up to cuTile. Each layer compiles to or launches through the layer below it. The right column names who chooses the threads, the shared memory and the Tensor Core instructions.",
-    "source": {
-      "file": "chapters/ch14_python_native_cuda_cutile.html",
-      "line": 91,
-      "anchor": "figure > svg[aria-label=\"Five layers from cuTile at the top to the B300 GPU at the bottom. Each layer names who decides threads, shared memory and Tensor Core instructions.\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch14-fig01.pdf",
-      "png": "figures/ch14-fig01.png",
-      "svg": "figures/ch14-fig01.svg"
-    }
-  },
-  "ch14-fig02": {
-    "chapter": "ch14",
-    "kind": "svg",
-    "caption": "The compile path of each tool, as the B300 evidence of this book shows it. Helion generates Triton code first, so it follows the Triton row. The cuda.core row compiles a CUDA C++ string. Chapter 3 explains PTX and SASS.",
-    "source": {
-      "file": "chapters/ch14_python_native_cuda_cutile.html",
-      "line": 177,
-      "anchor": "figure > svg[aria-label=\"The compile paths from a Python line to SASS for Triton and Helion, cuTile, TileLang and cuda.core. cuTile has no PTX step.\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch14-fig02.pdf",
-      "png": "figures/ch14-fig02.png",
-      "svg": "figures/ch14-fig02.svg"
-    }
-  },
-  "ch14-fig03": {
-    "chapter": "ch14",
-    "kind": "gif",
-    "caption": "Single-pass HBM fusion vs unfused PyTorch eager on B300 at M = D = 4096 BF16.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "scripts/make_ch14_gifs.py"
-    },
-    "frame": 3,
-    "web": "web/ch14-fig03.gif",
-    "static": {
-      "pdf": "figures/ch14-fig03.pdf",
-      "png": "figures/ch14-fig03.png",
-      "svg": null
-    }
-  },
-  "ch14-fig04": {
-    "chapter": "ch14",
-    "kind": "svg",
-    "caption": "HBM traffic of the fused add and RMSNorm kernel per element. Both the Triton kernel and the cuTile port read x and r once and write y and h once, so both move 8 B/element.",
-    "source": {
-      "file": "chapters/ch14_python_native_cuda_cutile.html",
-      "line": 1150,
-      "anchor": "figure > svg[aria-label=\"HBM traffic of the fused add and RMSNorm kernel: x and r are read, y and h are written, 2 bytes each per element, 8 bytes per element in total.\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch14-fig04.pdf",
-      "png": "figures/ch14-fig04.png",
-      "svg": "figures/ch14-fig04.svg"
-    }
-  },
-  "ch14-fig06": {
-    "chapter": "ch14",
-    "kind": "svg",
-    "caption": "The measured kernels on the B300 roofline, with both axes on a log scale. The memory roof uses the measured 6720.7 GB/s peak, and the compute roof uses the measured 1770.6 TFLOP/s peak. K1 copy has no FLOP, so it is not on this chart. The other K2 tools (Helion, cuda.core and TileLang) fall between the Triton and cuTile points.",
-    "source": {
-      "file": "chapters/ch14_python_native_cuda_cutile.html",
-      "line": 1854,
-      "anchor": "figure > svg[aria-label=\"Roofline plot of the measured B300 kernels: memory roof, compute roof, and one point per tool and kernel\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch14-fig06.pdf",
-      "png": "figures/ch14-fig06.png",
-      "svg": "figures/ch14-fig06.svg"
-    }
-  },
-  "ch14-fig07": {
-    "chapter": "ch14",
-    "kind": "svg",
-    "caption": "A decision tree for choosing a tool. Start at the top question and answer each one in order. The first yes answer gives the tool, and the last box covers the case where every answer is no.",
-    "source": {
-      "file": "chapters/ch14_python_native_cuda_cutile.html",
-      "line": 2053,
-      "anchor": "figure > svg[aria-label=\"Decision tree: five questions, each with a tool for the yes answer, and Triton for the last no answer\"]"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch14-fig07.pdf",
-      "png": "figures/ch14-fig07.png",
-      "svg": "figures/ch14-fig07.svg"
-    }
-  },
   "ch14-fig08": {
     "chapter": "ch14",
     "kind": "lab",
-    "caption": "Interactive lab: Python-native Framework Chooser & Translator",
+    "caption": "Compare warp and block reductions for RMSNorm over 4,096 columns.",
     "source": {
-      "file": "chapters/ch14_python_native_cuda_cutile.html",
-      "line": 2358,
-      "anchor": "div.lab-box \"Python-native Framework Chooser & Translator\""
+      "file": "chapters/ch13.md"
     },
     "web": "web/ch14-fig08.html",
     "static": {
@@ -1212,7 +855,8 @@
     "kind": "pdf",
     "caption": "End-to-end single-GPU Mixture-of-Experts dataflow on Blackwell B300: input fork to the shared expert on aux_stream and routed Top-K path through histogram/scan, padded gather, FC1 NVFP4 grouped GEMM, fused SwiGLU + NVFP4 re-quantization, and FC2 grouped GEMM + weighted unpermute.",
     "source": {
-      "file": "chapters/ch15.md"
+      "file": "chapters/ch15.md",
+      "generator": "scripts/make_ch15_figures.py"
     },
     "web": null,
     "static": {
@@ -1225,7 +869,8 @@
     "kind": "gif",
     "caption": "Token permutation, sentinel padding, and Swap-AB tile utilization under skewed expert routing: tile_M = 128 pads 1,024 routed tokens to 1,536 slots (50.0% overhead), whereas Swap-AB MMA_N = 16 cuts M_post_pad to 1,072 slots (4.7% overhead).",
     "source": {
-      "file": "chapters/ch15.md"
+      "file": "chapters/ch15.md",
+      "generator": "scripts/make_ch15_figures.py"
     },
     "web": "web/ch15-fig02.gif",
     "static": {
@@ -1238,7 +883,8 @@
     "kind": "pdf",
     "caption": "Dual-level NVFP4 quantization (E2M1 data + UE4M3 micro-scale per 16 elements + FP32 global scale) and the 512-byte 128x4 scale-factor atom (SWIZZLE_32_4_4) broadcast into the four TMEM warp quadrants via tcgen05.cp...32x128b.warpx4.",
     "source": {
-      "file": "chapters/ch15.md"
+      "file": "chapters/ch15.md",
+      "generator": "scripts/make_ch15_figures.py"
     },
     "web": null,
     "static": {
@@ -1251,7 +897,8 @@
     "kind": "pdf",
     "caption": "SM103 FP4 Ultra K = 96 circular shared-memory descriptor wrap across TileK = 768 (three 128 B swizzled SMEM buffers = 384 B consumed by eight 48 B UTCOMMA.BLOCK16 instructions, with MMA2 and MMA5 straddling buffer boundaries via lbo_mode = 1).",
     "source": {
-      "file": "chapters/ch15.md"
+      "file": "chapters/ch15.md",
+      "generator": "scripts/make_ch15_figures.py"
     },
     "web": null,
     "static": {
@@ -1259,25 +906,13 @@
       "png": "figures/ch15-fig04.png"
     }
   },
-  "ch15-fig05": {
-    "chapter": "ch15",
-    "kind": "pdf",
-    "caption": "Measured NVIDIA B300 MoE roofline and decode-to-prefill crossover across batch sizes T = 1 to 8,192 comparing BF16 F.grouped_mm against CuTe DSL NVFP4 regular (tile_M = 128) and Swap-AB (MMA_N = 16).",
-    "source": {
-      "file": "chapters/ch15.md"
-    },
-    "web": null,
-    "static": {
-      "pdf": "figures/ch15-fig05.pdf",
-      "png": "figures/ch15-fig05.png"
-    }
-  },
   "ch15-fig06": {
     "chapter": "ch15",
     "kind": "lab",
     "caption": "Interactive MoE Routing, Tile-Padding, TMEM Scale Budget & B300 Roofline Explorer",
     "source": {
-      "file": "chapters/ch15.md"
+      "file": "chapters/ch15.md",
+      "generator": "scripts/make_ch15_figures.py"
     },
     "web": "web/ch15-fig06.html",
     "static": {
@@ -1339,10 +974,10 @@
     "caption": "Interactive lab: the six (4,8) layouts of Cecka, Figure 3, with click-to-inspect hierarchical coordinates",
     "source": {
       "file": "chapters/ch02.md",
-      "anchor": "section 5 (ch05:hierarchy): widget web/ch05-hierarchy-lab.html, oracle labs/ch02_hierarchy_oracle.py"
+      "anchor": "section 5 (ch05:hierarchy): widget web/ch05-hierarchy-lab.html, oracle scripts/ch02_hierarchy_oracle.py"
     },
     "web": "web/ch05-hierarchy-lab.html",
-    "static_note": "generated by scripts/make_ch05_hierarchy_fig.py from labs/ch02_hierarchy_oracle.json",
+    "static_note": "generated by scripts/make_ch05_hierarchy_fig.py from scripts/ch02_hierarchy_oracle.json",
     "static": {
       "pdf": "figures/ch05-hierarchy.pdf",
       "png": "figures/ch05-hierarchy.png",
@@ -1426,21 +1061,6 @@
     "static": {
       "pdf": "figures/ch06-ldmatrix-phases.pdf",
       "png": "figures/ch06-ldmatrix-phases.png",
-      "svg": null
-    }
-  },
-  "ch01-divergence": {
-    "chapter": "ch01",
-    "kind": "gif",
-    "caption": "Warp divergence, kernel bad: the even lanes run expf (20 cycles) while the odd lanes are masked, then the odd lanes run sqrtf (10 cycles): 30 cycles and 50% efficiency. Kernel good keeps each warp on one path.",
-    "source": {
-      "file": "chapters/ch01.md",
-      "anchor": "T204 visual-richness: scripts/make_ch01_gifs.py"
-    },
-    "web": "web/ch01-divergence.gif",
-    "static": {
-      "pdf": "figures/ch01-divergence.pdf",
-      "png": "figures/ch01-divergence.png",
       "svg": null
     }
   },
@@ -1632,7 +1252,7 @@
   "ch08-tmem-lifecycle": {
     "chapter": "ch08",
     "kind": "gif",
-    "caption": "Order of events in the five-step CuTe Python TMEM lifecycle (labs/ch09_tmem_lifecycle_cute_b300.py): mbarrier_init(mma_mbar, 1) + mbarrier_init_fence(), TmemAllocator.allocate(256), four cute.gemm slices, tcgen05.commit(mma_mbar), warps 0..3 reading quadrants q = warp_id % 4 via make_tmem_copy, and tmem.free(tmem_ptr).",
+    "caption": "Order of events in the five-step CuTe Python TMEM lifecycle (labs/ch09/cute.py): mbarrier_init(mma_mbar, 1) + mbarrier_init_fence(), TmemAllocator.allocate(256), four cute.gemm slices, tcgen05.commit(mma_mbar), warps 0..3 reading quadrants q = warp_id % 4 via make_tmem_copy, and tmem.free(tmem_ptr).",
     "source": {
       "file": "chapters/ch09.md",
       "generator": "scripts/make_ch08_gifs.py"
@@ -1658,22 +1278,6 @@
     "static": {
       "pdf": "figures/ch09-loop-order.pdf",
       "png": "figures/ch09-loop-order.png",
-      "svg": null
-    }
-  },
-  "ch10-triton-row": {
-    "chapter": "ch10",
-    "kind": "gif",
-    "caption": "One Triton program per row. For D = 8 the program with row = 2 touches elements 16 to 23 (X + row * D + cols). For D = 5 and BLOCK = 8 the mask cols < D keeps 5 lanes; the 3 masked lanes issue no load, read as 0.0, and the mean divides by D, not BLOCK. The HTML edition steps through it; the print edition shows the pointer and the reduction frames.",
-    "source": {
-      "file": "chapters/ch10.md",
-      "generator": "scripts/make_ch10_gifs.py"
-    },
-    "frame": "two stacked key frames of the GIF",
-    "web": "web/ch10-triton-row.gif",
-    "static": {
-      "pdf": "figures/ch10-triton-row.pdf",
-      "png": "figures/ch10-triton-row.png",
       "svg": null
     }
   },
@@ -1789,22 +1393,6 @@
       "svg": null
     }
   },
-  "ch13-2cta": {
-    "chapter": "ch13",
-    "kind": "gif",
-    "caption": "K2b pairs two CTAs under cta_group::2. Each stages 128 rows of A and half of B (24,576 B per stage); the leader's barrier expects 49,152 B; each CTA holds a 128 x 128 half of the 256 x 128 accumulator in 128 TMEM columns. The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch12.md",
-      "generator": "scripts/make_ch13_gifs.py"
-    },
-    "frame": "key frames: per-CTA stage bytes, one MMA for the pair, 8 stages and the measured throughput",
-    "web": "web/ch13-2cta.gif",
-    "static": {
-      "pdf": "figures/ch13-2cta.pdf",
-      "png": "figures/ch13-2cta.png",
-      "svg": null
-    }
-  },
   "ch13-k4-pipeline": {
     "chapter": "ch13",
     "kind": "gif",
@@ -1821,61 +1409,13 @@
       "svg": null
     }
   },
-  "ch13-swizzle": {
-    "chapter": "ch13",
-    "kind": "gif",
-    "caption": "Swizzle<2,0,2> on a 4 x 4 tile, then Swizzle<5,0,5> on the 32-lane column read of K7: element (r, c) goes to bank c xor r, so column 0 moves from bank 0 to 32 distinct banks and the ncu bank conflicts fall from 224 to 0. The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch12.md",
-      "generator": "scripts/make_ch13_gifs.py"
-    },
-    "frame": "key frames: 4x4 swizzle, 32 lanes with swizzle, ncu counters",
-    "web": "web/ch13-swizzle.gif",
-    "static": {
-      "pdf": "figures/ch13-swizzle.pdf",
-      "png": "figures/ch13-swizzle.png",
-      "svg": null
-    }
-  },
-  "ch14-tile-add": {
-    "chapter": "ch14",
-    "kind": "gif",
-    "caption": "One CTA of the cuTile vector add: the CTA with pid = 2 loads tile 2 of a and of b (elements from 2 * tile_size), adds the tiles and stores tile 2 of c. The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "scripts/make_ch14_gifs.py"
-    },
-    "frame": "key frames: load a_tile, add, store",
-    "web": "web/ch14-tile-add.gif",
-    "static": {
-      "pdf": "figures/ch14-tile-add.pdf",
-      "png": "figures/ch14-tile-add.png",
-      "svg": null
-    }
-  },
-  "ch14-load-paths": {
-    "chapter": "ch14",
-    "kind": "gif",
-    "caption": "Two load paths for one row of x. Triton loads 16 B per thread straight into registers (LDG.E.128); cuTile copies the tile to shared memory with UTMALDG.2D and reads it with LDS.128. The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "scripts/make_ch14_gifs.py"
-    },
-    "frame": "key frames: Triton path, cuTile TMA + SMEM, both paths",
-    "web": "web/ch14-load-paths.gif",
-    "static": {
-      "pdf": "figures/ch14-load-paths.pdf",
-      "png": "figures/ch14-load-paths.png",
-      "svg": null
-    }
-  },
   "ch16-fig01": {
     "chapter": "ch16",
     "kind": "static",
     "caption": "Timeline comparison across 148 B300 SMs: eager launches, CUDA Graph + PDL, and Persistent Megakernel.",
     "source": {
       "file": "chapters/ch16.md",
-      "generator": "labs/ch16/make_ch16_figures.py"
+      "generator": "scripts/make_ch16_figures.py"
     },
     "frame": "3-row timeline Gantt",
     "web": null,
@@ -1891,7 +1431,7 @@
     "caption": "Blackwell Cluster Launch Control (CLC) work-stealing pipeline and preemption flow on SM103.",
     "source": {
       "file": "chapters/ch16.md",
-      "generator": "labs/ch16/make_ch16_figures.py"
+      "generator": "scripts/make_ch16_figures.py"
     },
     "frame": "Step 2/4: UGETNEXTWORKID.BROADCAST stealing pending cluster #4",
     "web": "web/ch16-fig02.gif",
@@ -1907,7 +1447,7 @@
     "caption": "Orthogonal load balancing on 148 B300 SMs: whole-tile CLC vs two-phase Stream-K at T=160, K=128.",
     "source": {
       "file": "chapters/ch16.md",
-      "generator": "labs/ch16/make_ch16_figures.py"
+      "generator": "scripts/make_ch16_figures.py"
     },
     "frame": "side-by-side 148-SM K-iteration histograms",
     "web": null,
@@ -1923,7 +1463,7 @@
     "caption": "Inside a 640-thread warp-specialized Transformer Megakernel CTA on B300.",
     "source": {
       "file": "chapters/ch16.md",
-      "generator": "labs/ch16/make_ch16_figures.py"
+      "generator": "scripts/make_ch16_figures.py"
     },
     "frame": "CTA warp groups, 13x16 KiB paged SMEM, 256 KiB TMEM, 126 MiB L2",
     "web": null,
@@ -1933,31 +1473,15 @@
       "svg": null
     }
   },
-  "ch16-fig05": {
-    "chapter": "ch16",
-    "kind": "static",
-    "caption": "Measured B300 single-layer GQA decode latency across batch sizes B=1..64 from exp4_layer_megakernel.log.",
-    "source": {
-      "file": "chapters/ch16.md",
-      "generator": "labs/ch16/make_ch16_figures.py"
-    },
-    "frame": "Llama-3.2-1B and Llama-3.1-8B measured latency curves",
-    "web": null,
-    "static": {
-      "pdf": "figures/ch16-fig05.pdf",
-      "png": "figures/ch16-fig05.png",
-      "svg": null
-    }
-  },
   "ch16-fig06": {
     "chapter": "ch16",
     "kind": "lab",
     "caption": "Interactive CLC, Stream-K & Transformer Megakernel Schedule Explorer.",
     "source": {
       "file": "chapters/ch16.md",
-      "generator": "labs/ch16/make_ch16_figures.py"
+      "generator": "scripts/make_ch16_figures.py"
     },
-    "frame": "Busy-SM skew makespan and analytical 8B BF16 crossover",
+    "frame": "Wave quantization and the analytical 8B BF16 crossover.",
     "web": "web/ch16-fig06.html",
     "static": {
       "pdf": "figures/ch16-fig06.pdf",
@@ -1997,54 +1521,6 @@
       "svg": null
     }
   },
-  "ch16-wave-streamk": {
-    "chapter": "ch16",
-    "kind": "gif",
-    "caption": "Wave quantization for T = 160 tiles on 148 SMs with K_{iters} = 128: whole-tile scheduling needs two waves and leaves 136 SMs idle in wave 2 (54.05%), while two-phase Stream-K splits the 1,536 remaining K-slices over all SMs (138 or 139 iterations each, 99.55%). The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch16.md",
-      "generator": "scripts/make_ch16_gifs.py"
-    },
-    "frame": "key frame: Stream-K phase 2",
-    "web": "web/ch16-wave-streamk.gif",
-    "static": {
-      "pdf": "figures/ch16-wave-streamk.pdf",
-      "png": "figures/ch16-wave-streamk.png",
-      "svg": null
-    }
-  },
-  "ch17-triton-stages": {
-    "chapter": "ch17",
-    "kind": "gif",
-    "caption": "The Triton lowering chain Python AST, TTIR, TTGIR, LLIR, PTX, SASS and the cc.asm key that dumps each stage. The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "scripts/make_ch17_gifs.py"
-    },
-    "frame": "key frame: TTGIR",
-    "web": "web/ch17-triton-stages.gif",
-    "static": {
-      "pdf": "figures/ch17-triton-stages.pdf",
-      "png": "figures/ch17-triton-stages.png",
-      "svg": null
-    }
-  },
-  "ch17-cli-lowering": {
-    "chapter": "ch17",
-    "kind": "gif",
-    "caption": "Experiment 3: one 29-line scale-bias MLIR kernel lowered by hand through mlir-opt (35 lines), mlir-translate (58), opt -O3 (57), llc (56) and ptxas (40 SASS instructions, 18 registers), against 144 instructions and 30 registers at -O0. The HTML edition animates the steps.",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "scripts/make_ch17_gifs.py"
-    },
-    "frame": "key frame: ptxas with the -O0 comparison",
-    "web": "web/ch17-cli-lowering.gif",
-    "static": {
-      "pdf": "figures/ch17-cli-lowering.pdf",
-      "png": "figures/ch17-cli-lowering.png",
-      "svg": null
-    }
-  },
   "ch06-swizzle-bits": {
     "chapter": "ch06",
     "kind": "gif",
@@ -2061,71 +1537,15 @@
       "svg": null
     }
   },
-  "ch17-fig01": {
-    "caption": "Architecture of the three B300 (SM103) GPU compiler stacks—CuTe DSL 4.9.0 (primary), Triton 3.7.1, and cuTile 1.7.0—from Python AST through intermediate representations to 128-bit SM103 SASS CUBIN.",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "labs/ch17/make_ch17_figures.py"
-    },
-    "static": {
-      "pdf": "figures/ch17-fig01.pdf",
-      "png": "figures/ch17-fig01.png"
-    }
-  },
-  "ch17-fig02": {
-    "caption": "GF(2) linear layout change-of-basis matrix C = L_dst^-1 L_src (mod 2) and measured B300 latency of the four ttg.convert_layout cost tiers on a 128 x 256 BF16 tile (64 iterations, Experiment 2).",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "labs/ch17/make_ch17_figures.py"
-    },
-    "static": {
-      "pdf": "figures/ch17-fig02.pdf",
-      "png": "figures/ch17-fig02.png"
-    },
-    "web": "web/ch17-fig02.gif"
-  },
-  "ch17-fig03": {
-    "caption": "Live-register profiles (nvdisasm -plr, Experiment 1): CuTe DSL 1-CTA GEMM (REG=39, 1,190.5 TFLOP/s) vs Triton pointer-epilogue GEMM (REG=170, 1,133.8 TFLOP/s).",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "labs/ch17/make_ch17_figures.py"
-    },
-    "static": {
-      "pdf": "figures/ch17-fig03.pdf",
-      "png": "figures/ch17-fig03.png"
-    }
-  },
-  "ch17-fig04": {
-    "caption": "Bit-level map of the 23-bit SM103 SASS hardware control word in word1[63:41] paired with a real 5-instruction producer-consumer scoreboard trace decoded from Experiment 5.",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "labs/ch17/make_ch17_figures.py"
-    },
-    "static": {
-      "pdf": "figures/ch17-fig04.pdf",
-      "png": "figures/ch17-fig04.png"
-    }
-  },
-  "ch17-fig05": {
-    "caption": "Measured B300 latency, theoretical occupancy, and .local spill cliff across .maxnreg in {255, 128, 80, 64, 48, 32, 24} on 4096 x 4096 BF16 Fused Add + RMSNorm (Experiment 5).",
-    "source": {
-      "file": "chapters/ch17.md",
-      "generator": "labs/ch17/make_ch17_figures.py"
-    },
-    "static": {
-      "pdf": "figures/ch17-fig05.pdf",
-      "png": "figures/ch17-fig05.png"
-    }
-  },
   "ch17-fig06": {
-    "caption": "Interactive CuTe Python & Triton to MLIR, LLVM, PTX, and SM103 SASS Inspector & Scoreboard Decoder.",
+    "caption": "Trace CuTe Python through MLIR, LLVM, PTX and SASS, decode a scoreboard word and estimate occupancy.",
     "source": {
-      "file": "chapters/ch17.md",
-      "generator": "labs/ch17/make_ch17_figures.py"
+      "file": "chapters/ch17.md"
     },
     "static": {
       "pdf": "figures/ch17-fig06.pdf",
-      "png": "figures/ch17-fig06.png"
+      "png": "figures/ch17-fig06.png",
+      "svg": "figures/ch17-fig06.svg"
     },
     "web": "web/ch17-fig06.html"
   },
@@ -2954,21 +2374,6 @@
       "svg": null
     }
   },
-  "c10-triton-mask": {
-    "chapter": "ch10",
-    "kind": "visual",
-    "caption": "With D = 5, program 1 owns H offsets 5 through 9. Without a store mask its three padded zeros also target offsets 10 through 12 in row 2.",
-    "source": {
-      "file": "chapters/ch10.md",
-      "generator": "web/visuals/c10-triton-mask.js"
-    },
-    "web": "web/visuals/c10-triton-mask.js",
-    "static": {
-      "pdf": "figures/c10-triton-mask.pdf",
-      "png": "figures/c10-triton-mask.png",
-      "svg": null
-    }
-  },
   "c11-alias": {
     "chapter": "ch11",
     "kind": "visual",
@@ -3224,81 +2629,6 @@
       "svg": null
     }
   },
-  "c13-cutile-k-tail": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "At K = 4000, the last step uses 32 columns of A and 32 rows of B. Zero padding supplies the other 32 positions on each side of the product.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-cutile-k-tail.js"
-    },
-    "web": "web/visuals/c13-cutile-k-tail.js",
-    "static": {
-      "pdf": "figures/c13-cutile-k-tail.pdf",
-      "png": "figures/c13-cutile-k-tail.png",
-      "svg": null
-    }
-  },
-  "c13-dumps": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "In the chapter dumps, Triton K3 uses cp.async while Triton K4 uses TMA. Static opcode counts describe the compiled examples and do not measure runtime.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-dumps.js"
-    },
-    "web": "web/visuals/c13-dumps.js",
-    "static": {
-      "pdf": "figures/c13-dumps.pdf",
-      "png": "figures/c13-dumps.png",
-      "svg": null
-    }
-  },
-  "c13-helion-smem": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "For a 256 by 256 BF16 output tile and K chunks of 32, each A and B pair uses 32 KiB. Five stages reserve 160 KiB before barriers and alignment.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-helion-smem.js"
-    },
-    "web": "web/visuals/c13-helion-smem.js",
-    "static": {
-      "pdf": "figures/c13-helion-smem.pdf",
-      "png": "figures/c13-helion-smem.png",
-      "svg": null
-    }
-  },
-  "c13-jit-crossover": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "For K2 at M = D = 4096 on B300, Triton saves 10.328 microseconds per call over Torch add plus RMSNorm. An assumed 500 ms setup cost pays off after 48,413 calls.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-jit-crossover.js"
-    },
-    "web": "web/visuals/c13-jit-crossover.js",
-    "static": {
-      "pdf": "figures/c13-jit-crossover.pdf",
-      "png": "figures/c13-jit-crossover.png",
-      "svg": null
-    }
-  },
-  "c13-launch": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "Compile the CUDA C++ program and keep the kernel handle. Subsequent launches supply the stream, geometry and arguments again.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-launch.js"
-    },
-    "web": "web/visuals/c13-launch.js",
-    "static": {
-      "pdf": "figures/c13-launch.pdf",
-      "png": "figures/c13-launch.png",
-      "svg": null
-    }
-  },
   "c13-rms-padding": {
     "chapter": "ch13",
     "kind": "visual",
@@ -3311,36 +2641,6 @@
     "static": {
       "pdf": "figures/c13-rms-padding.pdf",
       "png": "figures/c13-rms-padding.png",
-      "svg": null
-    }
-  },
-  "c13-row": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "A CuTe thread selects individual columns of row 2. Triton names a vector of column indices while cuTile loads the row as a single tile in this example.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-row.js"
-    },
-    "web": "web/visuals/c13-row.js",
-    "static": {
-      "pdf": "figures/c13-row.pdf",
-      "png": "figures/c13-row.png",
-      "svg": null
-    }
-  },
-  "c13-stack": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "In the cuTile example, Tile IR reaches a cubin via tileiras. Other paths can expose PTX along the way. The useful dump depends on the tool.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-stack.js"
-    },
-    "web": "web/visuals/c13-stack.js",
-    "static": {
-      "pdf": "figures/c13-stack.pdf",
-      "png": "figures/c13-stack.png",
       "svg": null
     }
   },
@@ -3671,21 +2971,6 @@
     "static": {
       "pdf": "figures/c01-copy-orders.pdf",
       "png": "figures/c01-copy-orders.png",
-      "svg": null
-    }
-  },
-  "c01-copy-unroll": {
-    "chapter": "ch01",
-    "kind": "visual",
-    "caption": "Increasing K from 4 to 8 adds 1,465 GB/s on the smaller CuTe Python grid and costs 492 GB/s on the larger one. Both copy the same array.",
-    "source": {
-      "file": "chapters/ch01.md",
-      "generator": "web/visuals/c01-copy-unroll.js"
-    },
-    "web": "web/visuals/c01-copy-unroll.js",
-    "static": {
-      "pdf": "figures/c01-copy-unroll.pdf",
-      "png": "figures/c01-copy-unroll.png",
       "svg": null
     }
   },
@@ -4787,7 +4072,7 @@
   "c11-cycle-bound": {
     "chapter": "ch11",
     "kind": "visual",
-    "caption": "For a 128 × 128 score tile at head width 64, moving a quarter of the exponentials off EX2 leaves 768 cycles at 16 results per cycle. At 32 results per cycle, EX2 takes 512 cycles against 561 for the multiplies at 7,482 FLOP per cycle.",
+    "caption": "For a 128 × 128 score tile at head width 64, moving a quarter of the exponentials off EX2 leaves 768 cycles at 16 results per cycle. At 32 results per cycle, EX2 and the multiplies each take 512 cycles at 8,192 FLOP per cycle.",
     "source": {
       "file": "chapters/ch11.md",
       "generator": "web/visuals/c11-cycle-bound.js"
@@ -4991,21 +4276,6 @@
     "static": {
       "pdf": "figures/c13-gemm-waves.pdf",
       "png": "figures/c13-gemm-waves.png",
-      "svg": null
-    }
-  },
-  "c13-hint-gap": {
-    "chapter": "ch13",
-    "kind": "visual",
-    "caption": "In the B300 occupancy experiment, the gap between cuTile and the paired Triton call falls from 46.923 to 5.307 microseconds. Each pair uses the same 4,096-column row width.",
-    "source": {
-      "file": "chapters/ch13.md",
-      "generator": "web/visuals/c13-hint-gap.js"
-    },
-    "web": "web/visuals/c13-hint-gap.js",
-    "static": {
-      "pdf": "figures/c13-hint-gap.pdf",
-      "png": "figures/c13-hint-gap.png",
       "svg": null
     }
   },
@@ -5216,21 +4486,6 @@
     "static": {
       "pdf": "figures/c15-scale-words.pdf",
       "png": "figures/c15-scale-words.png",
-      "svg": null
-    }
-  },
-  "c15-stream-time": {
-    "chapter": "ch15",
-    "kind": "visual",
-    "caption": "In graph replay a second stream saves 14.2 µs at one token, costs 29.6 µs at 512 and saves 17.7 µs at 2,048. Each bar shows the one-stream time minus the two-stream time on B300.",
-    "source": {
-      "file": "chapters/ch15.md",
-      "generator": "web/visuals/c15-stream-time.js"
-    },
-    "web": "web/visuals/c15-stream-time.js",
-    "static": {
-      "pdf": "figures/c15-stream-time.pdf",
-      "png": "figures/c15-stream-time.png",
       "svg": null
     }
   },

@@ -4,7 +4,7 @@ Write the eight nonnegative E2M1 codes in order. Keep the codes beside their val
 
 > [Chapter 9 · Fitting NVFP4 scales and accumulators into TMEM](https://ita9naiwa.github.io/gpu-bible/chapters/ch09.html#ch08:p01)
 
-[Chapter 9](../../chapters/ch09.md) · [Core solutions](../solutions/ex09_nvfp4_tmem.py) · [Practice solutions](../solutions/practice_ch09.py)
+[Chapter 9](../../chapters/ch09.md) · [Lab](../../labs/ch09/) · [Core solutions](../solutions/ex09_nvfp4_tmem.py) · [Practice solutions](../solutions/practice_ch09.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part2.py -k ex09`.
 
@@ -124,19 +124,13 @@ The accumulator is 128 × N FP32. The `nCols` argument of `tcgen05.alloc` must b
 
 In the Blackwell GEMM kernel, the warp roles were originally: warp 0 is TMA (the Tensor Memory Accelerator, the hardware tile-copy engine), warp 1 is MMA, and warps 4 to 7 are the epilogue. A recent pull request moved the roles to reduce register pressure: warp 0 is TMA, warp 1 is MMA, and warps 2 to 5 are the epilogue.
 
-Since then, the test fails. Some output rows contain garbage values or NaN, and other rows are empty. The epilogue code is below.
+The epilogue still computes the quadrant as `w = warp_id - 4`. It tries to read a 128 × 256 FP32 accumulator in groups of eight columns with `tcgen05.ld.32x32b.x8`. Each lane reads row `32 * w + lane_id`. Trace the requested rows and the ranges that each warp can legally read.
 
 ```python
-# Roles: warp 0 = TMA, warp 1 = MMA, warps 2..5 = epilogue (before: 4..7)
-copy_atom = cute.make_copy_atom(tcgen05.Ld32x32bOp(tcgen05.Repetition.x8), cutlass.Float32)
-if warp_id >= 2 and warp_id <= 5:
-    w = warp_id - 4                                          # <- copied from the old code
-    for col in cutlass.range(0, 256, 8):
-        # Low-level TMEM lane address: upper 16 bits = 32*w (uint32), lower 16 bits = col
-        taddr = tmem_d + (cutlass.Uint32(32 * w) << 16) + col
-        cute.copy(copy_atom, tmem_slice_at(taddr), r_frag)   # lowers to tcgen05.ld.32x32b.x8
-        cute.arch.fence_view_async_tmem_load()               # lowers to tcgen05.wait::ld
-        store_row_chunk(32 * w + lane_id, col, r_frag)       # row number = 32*w + lane
+from exercises.solutions.practice_ch09 import epilogue_rows_buggy, tmem_lane_range
+
+for row in epilogue_rows_buggy(range(2, 6)):
+    print(row, tmem_lane_range(row["warp"]))
 ```
 
 Questions.
@@ -155,19 +149,17 @@ Questions.
 
 This kernel extends the teaching skeleton from section 4 into a K loop. It uses BF16, a K tile depth of `bK = 64`, and `K_inst = 16` elements per MMA instruction, so `K = 4,096` gives 64 K tiles.
 
-The test passes with one K tile (`K = 64`), but with `K = 4,096` the output differs from the CPU reference. The code is below.
+With one K tile (`K = 64`), the result agrees with the reference. With `K = 4,096`, it differs. In the [CuTe Python kernel](../../labs/ch09/cute.py), inspect the two ways of setting `tcgen05.Field.ACCUMULATE`. The following model sets it using only the index in the current tile.
 
 ```python
-for tile in cutlass.range(k_tiles):                          # k_tiles = 64
-    cute.arch.mbarrier_wait(full_bar[stage], phase)          # the A/B stage is full
-    for k in cutlass.range(4, unroll_full=True):             # BK / K_inst = 4 times
-        tiled_mma.set(tcgen05.Field.ACCUMULATE, k != 0)      # <- (A)
-        cute.gemm(tiled_mma, tCtAcc, tCrA[None, None, k, stage], tCrB[None, None, k, stage], tCtAcc)
-    with cute.arch.elect_one():
-        tcgen05.commit(empty_bar[stage])                     # release the stage
-    stage = (stage + 1) % STAGES
-    if stage == 0:
-        phase ^= 1
+from exercises.solutions.practice_ch09 import accumulate_flags
+
+flags = []
+for tile in range(64):
+    for k in range(4):
+        flags.append(k != 0)  # (A)
+assert flags == accumulate_flags(64, 4, "per_tile")
+print(len(flags), flags.count(False))
 ```
 
 Questions.
@@ -240,7 +232,7 @@ An `a` (architecture-specific) cubin (compiled GPU binary) runs only on the exac
 
 (b) For each of the four kernels on each of the two GPUs, find the usable targets. If there is none, write "none."
 
-(c) The deployment log shows "no kernel image" on B300. Why does this happen when the build used only `sm_100a`?
+(c) Suppose a Python package ships only an `sm_100a` image. Why would B300 report “no kernel image”?
 
 (d) Which images do you put in one Python wheel (`.whl` package), and how does the runtime choose among them? How do you handle a combination that has no matching image?
 

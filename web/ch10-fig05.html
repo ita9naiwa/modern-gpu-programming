@@ -3,22 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fusion HBM traffic calculator · Framework selection matrix</title>
+<title>Fusion HBM traffic calculator</title>
 <link rel="stylesheet" href="book.css">
 <style>
 .mini-note { font-size: 13px; color: var(--muted); }
  .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
- .lab-sub { margin: 18px 0 6px; font-weight: 700; color: var(--text-strong); }
- .lab-box.lab-input { width: 100%; }
- .scroll-x { overflow-x: auto; }
- .chk { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 4px 0; }
+ .lab-box .lab-input { width: 100%; }
 </style>
 </head>
 <body>
 <div id="ch10-fig05"><div class="lab-box">
-        <div class="lab-header"><span class="lab-title">Fusion HBM traffic calculator · Framework selection matrix</span></div>
+        <div class="lab-header"><span class="lab-title">Fusion HBM traffic calculator</span></div>
 
-        <div class="lab-sub">(A) Fusion HBM traffic and speedup</div>
         <div class="lab-controls">
           <button type="button" class="lab-btn" data-f-preset="rms">RMSNorm+Residual</button>
           <button type="button" class="lab-btn" data-f-preset="rope">RoPE</button>
@@ -28,7 +24,6 @@
           <button type="button" class="lab-btn" data-f-preset="longrow">D=32768</button>
         </div>
         <div class="mini-note" id="f-preset-note"></div>
-        <input type="hidden" id="f-preset-cur" value="rms">
         <div class="lab-controls">
           <div class="control-group"><label for="f-kind">Chain</label>
             <select class="lab-select" id="f-kind">
@@ -60,47 +55,12 @@
           <div class="stat-card"><div class="stat-value" id="f-speed">–</div><div class="stat-label">expected speedup</div></div>
         </div>
         <p class="mini-note" id="f-note"></p>
-
-        <div class="lab-sub">(B) Framework selection matrix</div>
-        <div class="lab-controls">
-          <button type="button" class="lab-btn" data-w-preset="proto">Quick prototype</button>
-          <button type="button" class="lab-btn" data-w-preset="elementwise">Memory-bound fusion</button>
-          <button type="button" class="lab-btn" data-w-preset="peakgemm">Peak GEMM/attention</button>
-          <button type="button" class="lab-btn" data-w-preset="train">Training + custom backward</button>
-          <button type="button" class="lab-btn" data-w-preset="portable">Portability first</button>
-        </div>
-        <div class="lab-controls">
-          <div class="control-group"><label for="w-0">Performance ceiling (<span id="wv-0">3</span>)</label><input class="lab-input" type="range" id="w-0" min="0" max="5" value="3"></div>
-          <div class="control-group"><label for="w-1">Development speed (<span id="wv-1">3</span>)</label><input class="lab-input" type="range" id="w-1" min="0" max="5" value="3"></div>
-          <div class="control-group"><label for="w-2">Memory/pipeline control (<span id="wv-2">3</span>)</label><input class="lab-input" type="range" id="w-2" min="0" max="5" value="3"></div>
-          <div class="control-group"><label for="w-3">autograd/compile integration (<span id="wv-3">3</span>)</label><input class="lab-input" type="range" id="w-3" min="0" max="5" value="3"></div>
-          <div class="control-group"><label for="w-4">Portability (<span id="wv-4">3</span>)</label><input class="lab-input" type="range" id="w-4" min="0" max="5" value="3"></div>
-          <div class="control-group"><label for="w-5">Debugging and maintenance (<span id="wv-5">3</span>)</label><input class="lab-input" type="range" id="w-5" min="0" max="5" value="3"></div>
-          <div class="control-group"><label for="w-min">Minimum performance ceiling you need (<span id="wv-min">0</span>)</label><input class="lab-input" type="range" id="w-min" min="0" max="5" value="0"></div>
-        </div>
-        <div id="m-bars"></div>
-        <div id="m-table" class="table-wrap scroll-x"></div>
-
-        <div class="lab-sub">Answer the questions to get a recommendation on the tool ladder</div>
-        <div class="mini-note">Which bottleneck does your profile show? (pick one)</div>
-        <label class="chk"><input type="radio" name="q-bound" value="memory" checked> memory-bound (a chain of pointwise or reduction operators)</label>
-        <label class="chk"><input type="radio" name="q-bound" value="compute"> compute-bound (for example, a large GEMM)</label>
-        <label class="chk"><input type="radio" name="q-bound" value="launch"> launch-bound (tiny tensors and far too many kernels)</label>
-        <label class="chk"><input type="radio" name="q-bound" value=""> I have not profiled yet</label>
-        <label class="chk"><input type="checkbox" id="q-lib"> A library kernel that is fast enough already exists</label>
-        <label class="chk"><input type="checkbox" id="q-fuses"> torch.compile (Inductor) already makes the fusion I want</label>
-        <label class="chk"><input type="checkbox" id="q-bwd"> I train the model, so I also need the backward pass</label>
-        <label class="chk"><input type="checkbox" id="q-peak"> The kernel is compute-bound and needs control at the TMA and tcgen05 level</label>
-        <label class="chk"><input type="checkbox" id="q-port"> Portability across GPU generations or vendors matters</label>
-        <label class="chk"><input type="checkbox" id="q-cpp"> Needs an unwrapped C++ driver ABI or special-register inline PTX</label>
-        <div id="q-out"></div>
       </div></div>
-<script src="book.js"></script>
 <script>
 
 (function () {
   // ======================= Pure logic (one to one with the formulas in the text, no DOM) =======================
-  // The chain model is the same as in labs/ch10_fused_rmsnorm_triton.py: each op = (buffers it reads, buffers it writes).
+  // The chain model is the same as in labs/ch10/model.py: each op = (buffers it reads, buffers it writes).
   //   unfused = count (reads + writes) of every op as HBM accesses.
   //   fused   = read each input that comes from outside the chain once, and write only the outputs that leave the chain (intermediates stay in registers).
   function chainDef(kind, M, N) {           // N = hidden D (RoPE/RMSNorm/AdaLN/ReLU chain) or ffn F (SwiGLU)
@@ -165,82 +125,7 @@
     return { ai: ai, ridge: ridge, bound: ai >= ridge ? "compute" : "memory", gemmBytes: gbytes, biasBytes: biasBytes, tGemm: tGemm, tBias: tBias, tUnfused: tUnf, tFused: tFus, saving: (tUnf - tFus) / tUnf };
   }
 
-  // ---------- Framework selection matrix (the scores are the editors' judgment in this book, not measurements) ----------
-  const CRITERIA = ["Performance ceiling", "Development speed", "Memory/pipeline control", "Easy autograd/compile integration", "Portability (architecture, vendor)", "Debugging and maintenance"];
-  const TOOLS = ["PyTorch eager", "torch.compile", "Triton", "CuTe Python (CuTe DSL)", "C++ / inline PTX"];
-  const SCORES = [          // tool × criterion (1–5)
-    [2, 5, 1, 5, 5, 5],
-    [3, 4, 1, 4, 4, 3],
-    [4, 4, 3, 3, 3, 3],
-    [5, 3, 5, 3, 3, 3],
-    [5, 1, 5, 2, 2, 2]
-  ];
-  // Weighted mean score = Σ w_j·s_ij / Σ w_j.  The 'required performance ceiling' (minPerf) is a hard constraint: a tool whose performance score is lower goes to the back of the ranking.
-  function rankTools(weights, minPerf) {
-    const wsum = weights.reduce(function (a, b) { return a + b; }, 0), need = minPerf || 0;
-    return TOOLS.map(function (t, i) {
-      const s = wsum ? SCORES[i].reduce(function (a, v, j) { return a + v * weights[j]; }, 0) / wsum : 0;
-      return { tool: t, score: s, meets: SCORES[i][0] >= need };
-    }).sort(function (a, b) { return (b.meets - a.meets) || (b.score - a.score); });
-  }
-  const WEIGHT_PRESETS = {
-    proto: { w: [2, 5, 1, 4, 3, 4], min: 2 }, elementwise: { w: [3, 4, 1, 4, 3, 3], min: 3 }, peakgemm: { w: [5, 1, 5, 1, 1, 2], min: 5 },
-    train: { w: [3, 3, 2, 5, 3, 4], min: 3 }, portable: { w: [3, 3, 1, 3, 5, 4], min: 3 }
-  };
-  // Decision order (the ladder in the text): library → compile/fusion/layout → custom kernel limited to the problem shape
-  function recommend(a) {
-    const steps = [], notes = [];
-    steps.push("0) Profile first and use the roofline to find the bottleneck (memory-bound? compute-bound? launch-bound?).");
-    if (a.libraryKernel) {
-      steps.push("1) If a library kernel (cuBLAS, SDPA, and so on) already exists and is fast enough, keep PyTorch eager. Stop here.");
-      return { primary: "PyTorch eager + library kernel", steps: steps, notes: notes };
-    }
-    const bound = a.bound !== undefined ? a.bound : (a.memBound ? "memory" : "compute");   // also compatible with the old call (memBound)
-    if (!bound) {
-      steps.push("1) The bottleneck is not known yet, so profile first (nsys / ncu, Chapter 5). Do not choose a tool before the bottleneck is known.");
-      return { primary: "Profile first", steps: steps, notes: notes };
-    }
-    if (bound === "launch") {
-      steps.push("1) Launch-bound: kernel dispatch sets the time. Fusion and torch.cuda.CUDAGraph cut the launch count (§1.4(a)).");
-      steps.push("2) Capture a single-GPU torch.cuda.CUDAGraph or pass mode=\"reduce-overhead\" to torch.compile.");
-      notes.push("Check that there are no graph breaks and no recompiles (TORCH_LOGS=graph_breaks,recompiles). CUDA Graph fits best when the shape is fixed.");
-      return { primary: "torch.compile(mode=\"reduce-overhead\") + CUDA Graph", steps: steps, notes: notes };
-    }
-    if (bound === "memory") {
-      if (a.compileFuses) {
-        steps.push("2) This is a memory-bound pointwise/reduction chain and Inductor already fuses it, so torch.compile alone is enough.");
-        notes.push("Check that there are no graph breaks and no recompiles (TORCH_LOGS=graph_breaks,recompiles).");
-        return { primary: "torch.compile", steps: steps, notes: notes };
-      }
-      if (a.portable) {
-        steps.push("2) torch.compile misses the fusion and cross-vendor portability matters, so write a Triton block kernel.");
-      } else {
-        steps.push("2) torch.compile misses the fusion: write a single-pass CuTe Python (@cute.kernel + 128-bit TiledCopy) or Triton kernel.");
-      }
-      if (a.needBackward) {
-        steps.push("3) Wrap the kernel in torch.library.custom_op + register_fake + torch.autograd.Function (§4).");
-      }
-      notes.push("Verify forward and backward against a float64 reference across ragged tail shapes.");
-      const memTool = a.portable ? "Triton" : "CuTe Python (or Triton)";
-      return { primary: a.needBackward ? memTool + " + custom_op autograd bridge" : memTool, steps: steps, notes: notes };
-    }
-    // compute-bound
-    steps.push("2) Compute-bound: the bottleneck is Tensor Core utilization and the pipeline.");
-    if (a.needBackward) notes.push("For training, the tool you choose also needs a backward kernel and a reference test (section 4). A kernel you write yourself needs an autograd bridge.");
-    if (a.needPeakTensorCore) {
-      if (a.portable) { steps.push("3) If portability matters, try Triton tl.dot first and move to CuTe Python if utilization falls short."); return { primary: "Triton (tl.dot) → CuTe Python (CuTe DSL)", steps: steps, notes: notes }; }
-      steps.push("3) Near-peak Blackwell performance needs explicit TMA, mbarrier, warp specialization, tcgen05, and TMEM control in CuTe Python (CuTe DSL).");
-      if (a.teamCpp) {
-        notes.push("Drop to C++ or inline PTX only for the isolated unwrapped driver ABI or special-register probe.");
-        return { primary: "CuTe Python (CuTe DSL) + targeted inline PTX / C++ ABI", steps: steps, notes: notes };
-      }
-      return { primary: "CuTe Python (CuTe DSL)", steps: steps, notes: notes };
-    }
-    steps.push("3) If you do not need much control, use a library GEMM + epilogue fusion (bias/activation) first.");
-    return { primary: "Library GEMM + epilogue fusion (torch.compile / Triton)", steps: steps, notes: notes };
-  }
-
-  const API = { chainDef: chainDef, chainElems: chainElems, rowFits: rowFits, maxRowElems: maxRowElems, fusedElemsWithFit: fusedElemsWithFit, timeUs: timeUs, fusionReport: fusionReport, gemmBiasReport: gemmBiasReport, CRITERIA: CRITERIA, TOOLS: TOOLS, SCORES: SCORES, rankTools: rankTools, WEIGHT_PRESETS: WEIGHT_PRESETS, recommend: recommend };
+  const API = { chainDef: chainDef, chainElems: chainElems, rowFits: rowFits, maxRowElems: maxRowElems, fusedElemsWithFit: fusedElemsWithFit, timeUs: timeUs, fusionReport: fusionReport, gemmBiasReport: gemmBiasReport };
   if (typeof document === "undefined") { if (typeof module !== "undefined") module.exports = API; return; }
 
   // ======================= UI =======================
@@ -258,7 +143,6 @@
     return fmtB(b);
   }
   function fmtT(us) { return us >= 1000 ? (us / 1000).toFixed(2) + " ms" : us.toFixed(1) + " µs"; }
-  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
   const PRESETS = {
     rms: { kind: "rmsnorm", M: 8192, N: 8192, bpe: 2, gpu: "B300", eff: 0.8, launch: 0, reg: 64, note: "RMSNorm+Residual, 8192 tokens × hidden 8192, BF16: byte ratio ≈ 2.0×." },
     rope: { kind: "rope", M: 8192, N: 8192, bpe: 2, gpu: "B300", eff: 0.8, launch: 0, reg: 64, note: "RoPE (cos/sin are M×D tensors): 11MD → 4MD, 2.75×." },
@@ -309,35 +193,9 @@
     $("f-note").textContent = (r.speedup > r.byteRatio * 1.1 ? "Because of the launch term, the speedup (" + r.speedup.toFixed(2) + "×) is larger than the byte ratio (" + r.byteRatio.toFixed(2) + "×). With small tensors the kernel count dominates. " : "") + (!r.refetch ? "" : "At this size the whole row is over the register budget, so the fused kernel also reads " + (o.kind === "adaln" || o.kind === "gifchain" ? "x" : "h") + " once more. ") + "The model is an ideal upper bound (it does not include L2 hits, overlap or real kernel efficiency).";
   }
 
-  function readWeights() { return CRITERIA.map(function (_, i) { return Number($("w-" + i).value); }); }
-  function readMin() { return Number($("w-min").value); }
-  function updateMatrix() {
-    const w = readWeights();
-    CRITERIA.forEach(function (_, i) { $("wv-" + i).textContent = w[i]; });
-    const mn = readMin(); $("wv-min").textContent = mn;
-    const r = rankTools(w, mn);
-    const SHORT_CRIT = ["Ceiling", "Dev speed", "Pipeline ctrl", "Autograd/compile", "Portability", "Maintenance"];
-    $("m-bars").innerHTML = r.map(function (x, i) {
-      return '<div style="display:flex;align-items:center;gap:8px;margin:5px 0;font-size:13.5px;"><span style="width:185px;' + (!x.meets ? "color:var(--subtle);text-decoration:line-through;" : i === 0 ? "font-weight:700;color:var(--green);" : "") + '">' + (i + 1) + '. ' + x.tool + (x.meets ? "" : " (below floor)") + '</span><div style="flex:1;background:var(--surface-2);border-radius:6px;height:16px;overflow:hidden;"><div style="width:' + (x.score / 5 * 100) + '%;height:100%;background:' + (!x.meets ? "var(--border-strong)" : i === 0 ? "var(--green)" : "var(--blue)") + ';"></div></div><span style="width:44px;text-align:right;font-family:var(--font-mono);">' + x.score.toFixed(2) + '</span></div>';
-    }).join("");
-    let t = '<table><thead><tr><th>Tool / criterion</th>' + SHORT_CRIT.map(function (c, j) { return "<th>" + c + "<br><span class='mini-note'>w=" + w[j] + "</span></th>"; }).join("") + '</tr></thead><tbody>';
-    TOOLS.forEach(function (tool, i) { t += "<tr><td><strong>" + tool + "</strong></td>" + SCORES[i].map(function (s) { return "<td>" + "●".repeat(s) + "<span style='color:var(--border-strong)'>" + "●".repeat(5 - s) + "</span></td>"; }).join("") + "</tr>"; });
-    $("m-table").innerHTML = t + "</tbody></table>";
-  }
-  function updateRecommend() {
-    const sel = document.querySelector('input[name="q-bound"]:checked');
-    const a = { bound: sel ? sel.value : "", libraryKernel: $("q-lib").checked, compileFuses: $("q-fuses").checked, needBackward: $("q-bwd").checked,
-                needPeakTensorCore: $("q-peak").checked, portable: $("q-port").checked, teamCpp: $("q-cpp").checked };
-    const r = recommend(a);
-    $("q-out").innerHTML = '<div style="font-size:15px;margin:6px 0;"><strong style="color:var(--green);">Recommendation: ' + esc(r.primary) + '</strong></div>' +
-      r.steps.map(function (s) { return '<div style="font-size:13.5px;margin:2px 0;">' + esc(s) + '</div>'; }).join("") +
-      r.notes.map(function (s) { return '<div class="mini-note">· ' + esc(s) + '</div>'; }).join("");
-  }
-
   function onFusionInput() { $("f-preset-note").textContent = ""; updateFusion(); }
   function applyFusionPreset(key) {
     const p = PRESETS[key];
-    $("f-preset-cur").value = key;
     $("f-kind").value = p.kind; $("f-M").value = p.M; $("f-N").value = p.N; $("f-bpe").value = p.bpe; $("f-gpu").value = p.gpu;
     $("f-eff").value = p.eff; $("f-launch").value = p.launch; $("f-reg").value = p.reg;
     $("f-preset-note").textContent = p.note;
@@ -345,14 +203,7 @@
   }
   ["f-kind", "f-M", "f-N", "f-bpe", "f-gpu", "f-eff", "f-launch", "f-reg", "f-K"].forEach(function (id) { $(id).addEventListener("input", onFusionInput); $(id).addEventListener("change", onFusionInput); });
   document.querySelectorAll("[data-f-preset]").forEach(function (b) { b.addEventListener("click", function () { applyFusionPreset(b.getAttribute("data-f-preset")); }); });
-  CRITERIA.forEach(function (_, i) { $("w-" + i).addEventListener("input", updateMatrix); });
-  $("w-min").addEventListener("input", updateMatrix);
-  document.querySelectorAll("[data-w-preset]").forEach(function (b) {
-    b.addEventListener("click", function () { const p = WEIGHT_PRESETS[b.getAttribute("data-w-preset")]; p.w.forEach(function (v, i) { $("w-" + i).value = v; }); $("w-min").value = p.min; updateMatrix(); });
-  });
-  ["q-lib", "q-fuses", "q-bwd", "q-peak", "q-port", "q-cpp"].forEach(function (id) { $(id).addEventListener("change", updateRecommend); });
-  document.querySelectorAll('input[name="q-bound"]').forEach(function (e) { e.addEventListener("change", updateRecommend); });
-  applyFusionPreset("rms"); updateMatrix(); updateRecommend();
+  applyFusionPreset("rms");
 })();
 
 

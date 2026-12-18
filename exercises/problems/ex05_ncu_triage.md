@@ -4,14 +4,11 @@ Start with the two throughput percentages in each report. For a case where both 
 
 > [Chapter 5 · What 83% DRAM throughput can hide](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:p03)
 
-[Chapter 5](../../chapters/ch05.md) · [Core solutions](../solutions/ex05_ncu_triage.py) · [Practice solutions](../solutions/practice_ch05.py)
+[Chapter 5](../../chapters/ch05.md) · [Lab](../../labs/ch05/) · [Core solutions](../solutions/ex05_ncu_triage.py) · [Practice solutions](../solutions/practice_ch05.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part1.py -k ex05`.
 
-The tables below provide standalone practice cases, and the thresholds (40%, 60%, 4.5 sectors, and 10 µs) are starting heuristics.
-These tables show the SM and DRAM throughput and the warp stall metrics. The per-kernel profiler `ncu` (Nsight Compute) reports them when you run `ncu --set full`.
-
-Metric names change between ncu versions. In a real environment, check the names with `ncu --query-metrics` (section 3 of Chapter 5).
+The examples use synthetic SM and DRAM throughput, duration and warp stall data. Treat the thresholds (40%, 60%, 4.5 sectors, and 10 µs) as starting heuristics.
 
 ---
 
@@ -78,12 +75,17 @@ Implement `triage(table)`, or read and verify it, to decide the class and the fi
 Find all the sources of nondeterminism risk in this training script fragment.
 
 ```python
+from exercises.solutions.ex05_ncu_triage import determinism_audit
+
+source = """
 torch.backends.cudnn.benchmark = True
 y = x @ w
 out.index_add_(0, idx, vals)
+"""
+print(determinism_audit(source))
 ```
 
-Also explain why `cute.arch.atomic_add(gOut.iterator, gX[i])` on FP32 values in a GPU kernel gives different bits in different runs. Show this by adding the same FP32 array in random orders, and count how many different results you get.
+Also explain why `cute.arch.atomic_add(gOut.iterator, gX[i])` on FP32 values in a GPU kernel can give different bits across runs. Show this by adding the same FP32 array in random orders, and count how many different results you get.
 
 - Hint: Floating-point addition is not associative. A pairwise tree sum with a fixed order always gives the same bits. Mitigations: `torch.use_deterministic_algorithms(True)`, `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `manual_seed`, and `cudnn.benchmark=False`.
 - Implementation: `determinism_audit(source) -> [id, ...]`, `float_sum_distinct_results(n, trials, seed)`, and `fixed_tree_sum(x)`.
@@ -95,26 +97,26 @@ Also explain why `cute.arch.atomic_add(gOut.iterator, gX[i])` on FP32 values in 
 
 > Work through each problem before opening its [Chapter 5 solution](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:practice).
 > Calculation functions: `exercises/solutions/practice_ch05.py`. Tests: `python3 -m pytest -q exercises/test_practice_ch05.py` from the book root.
-> The launch costs of 5 µs/kernel, 1.5 µs/kernel, and 10 µs/graph are model parameters for the analytical exercises. Compare them with the [B300 measurements in Chapter 5](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:b300). A B300 (SM103) GPU has 148 SMs/GPU, and each SM has 65,536 registers/SM, 228 KiB/SM of SMEM, and 2,048 threads/SM.
+> Use model launch costs of 5 µs/kernel, 1.5 µs/kernel, and 10 µs/graph. Assume a B300 (SM103) GPU with 148 SMs, 65,536 registers/SM, 228 KiB of SMEM/SM and 2,048 threads/SM.
 
 ### Practice 1 (★★): "Down to 0.07 ms" PR: check the measurement first
 
 [Worked solution in Chapter 5](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:p01)
 
-A pull request claims that a fused RMSNorm kernel's runtime fell to 0.07 ms. The author timed the call with `time.perf_counter()` and did not make the CPU wait for the GPU to finish. The author also attached a log with 20 timings per row, in ms. The timings come from CUDA events, which are timers that the GPU records.
+Suppose `time.perf_counter()` reports 0.07 ms for a fused RMSNorm call without waiting for the GPU to finish. Compare that number with three synthetic samples of 20 CUDA event timings in milliseconds. Run the baseline A twice, with candidate B in between.
 
-Row A is the main branch, and row B is the pull request. The last row is main measured again after B.
+```python
+from exercises.solutions.practice_ch05 import A1, B, A2, ab_verdict, bench_stats
 
-```
-A  (main)   : 1.00 1.01 0.99 1.02 1.00 1.04 1.00 0.99 1.01 1.00 1.03 1.00 1.01 0.99 1.00 1.05 1.00 1.02 1.00 1.01
-B  (PR)     : 0.98 0.99 0.97 1.00 0.98 1.02 0.98 0.97 0.99 0.98 1.01 0.98 0.99 0.97 0.98 1.03 0.98 1.00 0.98 0.99
-A  (again)  : 1.02 1.03 1.01 1.04 1.02 1.06 1.02 1.01 1.03 1.02 1.05 1.02 1.03 1.01 1.02 1.07 1.02 1.04 1.02 1.03
+for times in (A1, B, A2):
+    print(bench_stats(times))
+print(ab_verdict(A1, B, A2))
 ```
 
 (a) What does the 0.07 ms measure, and how many times smaller is it than the real time?
 (b) For each row, find the median, the p90, and the spread. The spread is (p90 − median) ÷ median, in percent. Use the rule from section 1: sort the 20 values, then take index n // 2 for the median and index int(n × 0.9) for the p90.
 (c) Did B improve on A? Compare the effect with the noise floor (how much timings move when nothing changes), then give a verdict.
-(d) Which size of improvement can this log support as a real gain?
+(d) How large would an improvement need to be to stand out in these samples?
 (e) Name three actions for the review comment.
 
 ### Practice 2 (★★): 300 kernels of 3.2 µs each: choose the fix for a launch-bound step
@@ -133,24 +135,13 @@ Assume a 5 µs/kernel launch cost in eager mode, where the CPU starts each kerne
 (d) What changes if you fuse the 300 kernels into 30, in eager mode and with a graph?
 (e) Which option will you choose? Why is tuning the kernel body not the answer?
 
-### Practice 3 (★★★): Reading one ncu report: DRAM at 83%, can this kernel run 2x faster?
+### Practice 3 (★★★): Can a kernel at 83% of peak DRAM throughput run twice as fast?
 
 [Worked solution in Chapter 5](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:p03)
 
-A particle simulation runs a CuTe Python kernel on an `(N, 3)` FP32 row-major particle table (`12 B` per particle: `x, y, z`), reading only column `0` (`x`).
+The [`get_x_aos_kernel` kernel](../../labs/ch05/cute.py) reads only column 0 of an `(N, 3)` row-major FP32 particle array `(x, y, z)`. Consecutive lanes start 12 B apart.
 
-```python
-@cute.kernel
-def get_x_aos_kernel(gP: cute.Tensor, gOut: cute.Tensor, n: cutlass.Int32):
-    tidx, _, _ = cute.arch.thread_idx()
-    bidx, _, _ = cute.arch.block_idx()
-    bdim, _, _ = cute.arch.block_dim()
-    i = bidx * bdim + tidx
-    if i < n:
-        gOut[i] = gP[i, 0]       # gP has shape (N, 3), stride (3, 1): 12 B between lanes
-# ncu: SM 14 %, DRAM 83 %, duration 380 us
-#      stall: long_scoreboard 61, lg_throttle 18, wait 12, not_selected 9
-```
+Assume a duration of 380 µs, SM throughput of 14% and DRAM throughput of 83%. Divide the stalls among `long_scoreboard` (61%), `lg_throttle` (18%), `wait` (12%) and `not_selected` (9%).
 
 The team lead says that DRAM throughput at 83% is near the limit, so nothing needs to change.
 
@@ -158,7 +149,7 @@ The team lead says that DRAM throughput at 83% is near the limit, so nothing nee
 (b) Count the sectors per request for the load in the code by hand, and state the sector efficiency.
 (c) Compare the bytes that one warp moves per run for two layouts. The first is the struct as written (Array of Structures, AoS), and the second is a Structure of Arrays (SoA, one array per field).
 (d) If DRAM stays at its bandwidth limit, what is the new duration? Where is the team lead wrong?
-(e) Rewrite the code to fix the cause.
+(e) Rewrite the load in CuTe Python. Compare with `get_x_soa_kernel` in the same file.
 
 ### Practice 4 (★★★): "Raise occupancy from 25% to 100%": do we need to?
 
@@ -166,11 +157,11 @@ The team lead says that DRAM throughput at 83% is near the limit, so nothing nee
 
 A CTA is a thread group on one SM. A warp is 32 threads that run together. Occupancy is the ratio of resident warps to the most an SM can hold.
 
-A streaming CuTe Python kernel reads 16 B vectorized chunks (`4 × FP32` via `CopyUniversalOp`) with one load per thread. Nsight Compute (`ncu`) shows a theoretical occupancy of 25%. The current launch uses 256 threads per CTA, 128 registers per thread, and 48 KiB of shared memory (SMEM) per CTA. A colleague proposes capping `ptxas --maxrregcount=32` to reach 100%.
+A streaming CuTe Python kernel reads one 16 B vector per thread using `CopyUniversalOp`. It uses 256 threads per CTA, 128 registers per thread and 48 KiB of SMEM per CTA. A colleague proposes reducing register use to 32 registers per thread to reach 100% occupancy.
 
 The hardware is an NVIDIA B300 (SM103) GPU with 148 SMs/GPU. Each SM holds up to 65,536 registers/SM, 2,048 threads/SM, 64 warps/SM, 32 CTAs/SM, and 228 KiB/SM of SMEM (233,472 B/SM). Each CTA reserves 1 KiB/CTA of SMEM, and this model ignores register allocation granularity.
 
-The measured HBM peak is 6,720.7 GB/s per GPU, and the vendor peak is 8 TB/s per GPU. The maximum SM clock is 2.032 GHz. The memory latency of 600 cycles is a teaching value from chapter 1, not a B300 measurement.
+Assume a sustained HBM rate of 6.4 TB/s (80% of the 8 TB/s peak), a 2.032 GHz SM clock and 600 cycles of memory latency.
 
 The four candidates are:
 
@@ -196,19 +187,19 @@ The unit test for `gemm_bias_bf16` uses BF16 input, BF16 output, K = 4096, and `
 (d) Set a tolerance from the error model with safety factor 2. Does the bug fail with the new tolerance?
 (e) A ULP (unit in the last place) is the gap between neighboring floats. How many ULP apart are the FP32 values 1.0 and 1.0 + 4 × 2⁻²³? What is the relative L2 error for `actual = [1, 2, 3]` and `reference = [1, 2, 3.03]`?
 
-### Practice 6 (★★★★): Same seed, different loss: a nondeterminism audit and a reproduction experiment
+### Practice 6 (★★★★): Same seed, different loss: trace the addition order
 
 [Worked solution in Chapter 5](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:practice-p6)
 
-Two training runs use the same data, code, and hardware. Their step 200 losses are 2.134567 and 2.134571. The team chat splits. One side says the seed does not work, and the other side says the GPU always behaves this way. The script excerpt is below.
+Two training runs with the same inputs produce slightly different losses. Read `TRAIN_SCRIPT` as source text. Predict what the audit flags before checking your answer. Use a small FP32 model to isolate the effect of addition order.
 
 ```python
-import torch
-torch.backends.cudnn.benchmark = True
-model = Net().cuda()
-y = model(x) @ w
-loss = crit(y, t)
-out.index_add_(0, idx, vals)
+from exercises.solutions.practice_ch05 import (
+    TRAIN_SCRIPT, arrival_order_sweep, audit_script, tree_sum_big_plus_ones,
+)
+
+print(TRAIN_SCRIPT, audit_script(TRAIN_SCRIPT))
+print(arrival_order_sweep(), tree_sum_big_plus_ones())
 ```
 
 (a) List five causes of nondeterminism in the script. Explain why each one is risky.
@@ -217,25 +208,16 @@ out.index_add_(0, idx, vals)
 (d) What does a fixed pairwise tree sum give for the same values?
 (e) Rewrite the script to remove the risks.
 
-### Practice 7 (★★★★): A green CI hides the bug: sanitizer logs and NaN
+### Practice 7 (★★★★): Catch an out-of-bounds access and a stale accumulator
 
 [Worked solution in Chapter 5](https://ita9naiwa.github.io/gpu-bible/chapters/ch05.html#ch11:p07)
 
-A CI log shows `compute-sanitizer` output, but the job is green. A teammate says that NaN appears sometimes, only with 1,000 inputs. NVIDIA's `compute-sanitizer` binary emits the same `Invalid __global__ read/write` and `cudaDeviceSynchronize` diagnostic strings whether the kernel is launched from Python (`--target-processes all` with `PYTORCH_NO_CUDA_MEMORY_CACHING=1`) or from a standalone binary.
+A scale kernel assigns one input to each thread without checking its index. A second kernel accumulates row sums into a buffer it never clears. Model both failures using [the Python helpers](../solutions/practice_ch05.py).
 
-```
-$ compute-sanitizer --tool memcheck ./scale_test 1000
-========= Invalid __global__ write of size 4 bytes
-=========     at scale(float *, int)
-=========     by thread (232,0,0) in block (3,0,0)
-=========     Address ... is out of bounds
-========= Program hit cudaErrorLaunchFailure (error 719) due to "unspecified launch failure" on CUDA API call to cudaDeviceSynchronize.
-========= ERROR SUMMARY: 25 errors
-$ echo $?
-0
-```
+(a) With 1,000 inputs and 256 threads per CTA, predict the grid size, how many threads fall outside the array, the first offending thread in the final block, its warp and the number of invalid lanes in that warp. Check with `tail_oob(1000, 256)`. Repeat for 1,024 and 1,025 inputs.
 
-(a) For 1,000 inputs and CTAs of 256 threads, how many CTAs are in the grid, and how many threads fall outside the array? Explain where the log lines "thread (232,0,0) in block (3,0,0)" and "25 errors" come from. Which input sizes give no errors? What about n = 1,025?
-(b) Why is the job green? Which command fixes it?
-(c) A second bug: the kernel runs `buf[row] += x[row].sum()` and never clears the accumulation buffer. With `x = arange(12).reshape(3, 4)`, what is the result with new memory, with a reused buffer, and with a buffer filled with NaN?
-(d) Write the fixed code. Explain when the sanitizer catches the bug in (c) and when it does not.
+(b) A test exits successfully even when a checker finds three errors. Compare `ci_exit_code(0, 3)` and `ci_exit_code(0, 3, 1)`. Which result will fail a CI job?
+
+(c) Construct three rows of four values from `range(12)`. Predict the result of `accumulate_no_zero(buf, rows)` for `buf = [0.0] * 3`, a second call on the same buffer and a fresh buffer filled with `float("nan")`.
+
+(d) Write a bounds guard in CuTe Python and a Python test for repeated calls. Explain why checking addresses alone misses the accumulator bug.

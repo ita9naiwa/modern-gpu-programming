@@ -353,7 +353,7 @@ REF_CATEGORIES = [
     ("isa", "1.2 PTX, SASS, Memory Model, Profilers & Sanitizer"),
     ("cute", "1.3 CuTe Python DSL, Layout Algebra & CUTLASS"),
     ("gemm", "1.4 Shared Memory Swizzling, GEMM, TMA & Blackwell tcgen05 / NVFP4"),
-    ("compilers", "1.5 Kernel Fusion, Triton, torch.compile & Tile Compilers"),
+    ("compilers", "1.5 Kernel Fusion and PyTorch Integration"),
     ("systems", "1.6 FlashAttention, Distributed Scaling, Serving & MoE"),
     ("megakernels", "1.7 Megakernels, Persistent Scheduling, Compiler Internals & Courses"),
 ]
@@ -364,7 +364,7 @@ REF_CHIPS = [
     ("isa", "PTX, SASS & Profiling"),
     ("cute", "CuTe & CUTLASS"),
     ("gemm", "GEMM, Swizzle & tcgen05"),
-    ("compilers", "Fusion, Triton & cuTile"),
+    ("compilers", "Fusion and PyTorch"),
     ("systems", "Attention, Serving & MoE"),
     ("megakernels", "Megakernels & Compilers"),
 ]
@@ -587,7 +587,7 @@ def build_pages(whole):
     # Bundle only the files attached to listings. Serve them as plain text,
     # with the original filename supplied by the link's download attribute.
     for name in sorted(set(re.findall(r'href="web/listings/([^"]+)\.txt"', t))):
-        if not re.fullmatch(r"labs/[\w./-]+\.(?:py|cu|cuh|cpp|h|hpp|sh)", name) or ".." in name:
+        if not re.fullmatch(r"labs/ch\d{2}/\w+\.py", name) or ".." in name:
             raise ValueError("Invalid lab source path: " + name)
         source = os.path.realpath(os.path.join(ROOT, name))
         if not source.startswith(os.path.join(ROOT, "labs", "")):

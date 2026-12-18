@@ -1,5 +1,5 @@
 GPUFigures.add({
-  id:'c12-warp-roles',full:'ch13-fig04',
+  id:'c12-warp-roles',
   title:'Which warp takes the next handoff in K4?',
   printCaption:'Warp 5 feeds SMEM, warp 4 issues MMA into TMEM and warps 0 through 3 drain the accumulator. Two accumulator stages allow different tiles to overlap.',
   steps:['Load','Multiply','Drain','Overlap'],printStep:3,controls:[],height:232,

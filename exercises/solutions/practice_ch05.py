@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analytical verification core for the Chapter 5 practice problems (plain Python).
 
-Matches the inline drills and end-of-chapter practice problems in Chapter 5 (`chapters/ch05.md`) and `exercises/problems/ex05_ncu_triage.md` using B300 architectural constants (148 SMs, 65,536 regs/SM, 228 KiB SMEM/SM, 2,048 threads/SM, 6,720.7 GB/s STREAM HBM peak, 2.032 GHz max SM clock); live B300 GPU profiling/sanitizer counterparts live in `labs/ch05_cute_python_b300.py`.
+See exercises/problems/ex05_ncu_triage.md and the CuTe Python kernels in labs/ch05/cute.py.
 """
 from __future__ import annotations
 
@@ -16,19 +16,19 @@ from ex05_ncu_triage import (  # noqa: E402
     _f32, determinism_audit, fixed_tree_sum, occupancy_limiter, sectors_per_request, triage,
 )
 
-# ------------------------------------------------------------------ Practice 1: A/B benchmark verdict
+# ------------------------------------------------------------------ Practice 1: synthetic A/B timings in milliseconds
 A1 = [1.00, 1.01, 0.99, 1.02, 1.00, 1.04, 1.00, 0.99, 1.01, 1.00, 1.03, 1.00, 1.01, 0.99, 1.00, 1.05, 1.00, 1.02, 1.00, 1.01]
 B = [0.98, 0.99, 0.97, 1.00, 0.98, 1.02, 0.98, 0.97, 0.99, 0.98, 1.01, 0.98, 0.99, 0.97, 0.98, 1.03, 0.98, 1.00, 0.98, 0.99]
 A2 = [1.02, 1.03, 1.01, 1.04, 1.02, 1.06, 1.02, 1.01, 1.03, 1.02, 1.05, 1.02, 1.03, 1.01, 1.02, 1.07, 1.02, 1.04, 1.02, 1.03]
 
 
 def async_timing_ratio(cpu_ms: float, gpu_ms: float) -> float:
-    """Ratio of the real GPU completion time to the CPU timer, which measured only the enqueue."""
+    """Ratio of the assumed GPU completion time to the CPU enqueue time."""
     return gpu_ms / cpu_ms
 
 
 def bench_stats(times):
-    """Same rule as the bench() function in the chapter text. After sorting: median = t[n // 2], p90 = t[int(n * 0.9)]."""
+    """Upper median and p90 for the Chapter 5 practice samples."""
     t = sorted(times)
     n = len(t)
     return {"median": t[n // 2], "p90": t[int(n * 0.9)], "min": t[0], "max": t[-1],
@@ -212,9 +212,9 @@ def tail_oob(n: int, block: int):
 
 
 def ci_exit_code(app_exit: int, errors_reported: int, error_exitcode: int = 0) -> int:
-    """Model of the compute-sanitizer exit code.
+    """Model the CI status returned by a memory checker.
 
-    If errors are reported and --error-exitcode is not 0, the function returns that value.
+    If errors are reported and error_exitcode is nonzero, the function returns that value.
     Otherwise it returns the exit code of the application.
     """
     if errors_reported > 0 and error_exitcode != 0:

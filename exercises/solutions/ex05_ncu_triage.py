@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """ex05: Nsight Compute (ncu) metric triage and determinism audit (solution module, NumPy). Problem file: `exercises/problems/ex05_ncu_triage.md`.
 
-The ncu tables here are *numbers made up for practice*, not real measurements. The thresholds are adjustable rules of thumb (heuristics).
+The practice cases use synthetic profiler metrics and adjustable thresholds.
 """
 import math
 import re
@@ -195,15 +195,13 @@ def determinism_audit(source):
     """
     source = re.sub(r"#.*", "", source)
     f = []
-    has_cpp_float_atomic = bool(
-        re.search(r"atomicAdd\s*\(", source)
-        and re.search(r"\b(float|half|__half|__nv_bfloat16|bfloat16)\b", source)
-    )
-    has_cute_float_atomic = bool(
-        re.search(r"\b(?:cute\.)?arch\.atomic_add\s*\(", source)
-        and not re.search(r"\b(?:Int32|Int64|UInt32|UInt64)\b", source)
-    )
-    if has_cpp_float_atomic or has_cute_float_atomic:
+    # Treat untyped input values as FP32 candidates. An explicit integer
+    # counter on another line does not rule out a floating-point reduction.
+    if any(
+        re.search(r"\b(?:cute\.)?arch\.atomic_add\s*\(", line)
+        and not re.search(r"\b(?:Int32|Int64|UInt32|UInt64)\b", line)
+        for line in source.splitlines()
+    ):
         f.append("float_atomicAdd")
     if re.search(r"scatter_add_|index_add_|index_put_\(.*accumulate\s*=\s*True", source):
         f.append("scatter_add")

@@ -23,6 +23,14 @@ python3 labs/ch14/cute.py
 
 This experiment isolates the cost of sharing SMs with a GEMM on one GPU. In `persistent_comm_cute_kernel`, find the two paths selected by `hbm_mode`. Compare their GEMM times for eight CTAs, then for 32. Check that `Uniq smid` equals the CTA count and that every GEMM matches the standalone result.
 
+## Communication across GPUs
+
+Use `python3 labs/ch14/model.py` for a CPU estimate with NumPy. With four GPUs and a CUDA build of PyTorch, run the [collectives example](collectives.py) with one process per GPU.
+
+```bash
+python3 -m torch.distributed.run --standalone --nproc_per_node=4 labs/ch14/collectives.py
+```
+
 ## Exercises
 
 In Problem 2, use `ring_allreduce_bytes` to predict the bytes sent per rank, then use `ring_allreduce_time_s` to estimate the transfer time at 720 GB/s.

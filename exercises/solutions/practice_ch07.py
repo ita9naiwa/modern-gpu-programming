@@ -7,11 +7,11 @@ Hardware constants. The module uses the B300 (SM103) values of the Chapter 7 con
   - B300: 148 SMs, HBM bandwidth 8 TB/s (vendor, SI decimal), dense BF16 2,250 TFLOP/s, FP32 75 TFLOP/s.
     The FP32 value is 600 TFLOP/s divided by 8 GPUs in the HGX table. The BF16 value is 36 PFLOP/s sparse, halved, divided by 8.
   - Shared memory per SM: 228 KiB = 233472 bytes. Maximum per block: 227 KiB = 232448 bytes (opt-in).
-    The B300 occupancy example in `labs/ch01_occupancy_b300.cu` uses these limits.
   - Registers per SM: 65536. Maximum registers per thread: 255. Source: Chapter 7 and the Hopper/Blackwell tuning guides.
   - Maximum threads per block: 1024.
   - Estimate of registers per thread: TM * TN + TM + TN + 24 (`make_rmem_tensor` fragments plus loop/address state).
-    The real count comes from `CUTE_DSL_KEEP=ptx` and `ptxas -v`.
+
+Timings and profiler counters are examples for the calculations below.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ PEAK_BF16_TFLOPS = 2250.0
 PEAK_FP32_TFLOPS = 75.0
 
 
-# ---------------------------------------------------------------- P1 (log diagnosis: pipeline shared memory)
+# ---------------------------------------------------------------- P1 (pipeline shared memory)
 def stage_bytes(BM: int, BN: int, BK: int, elem_bytes: int) -> int:
     """Bytes in one `SmemAllocator` pipeline stage: the A tile (BM x BK) plus the B tile (BK x BN)."""
     return (BM * BK + BK * BN) * elem_bytes
@@ -131,7 +131,7 @@ def prune_tile_configs() -> dict:
 def ladder_step(m: dict) -> str:
     """Judge one kernel from its ncu-style metrics and return its ladder step.
 
-    This is a teaching rule. Check it with measurements.
+    The choice is a hypothesis to test with the next kernel.
     Keys of m: dram_pct, compute_pct, tensor_pct, top_stall (the name of the top stall reason).
     """
     if m["tensor_pct"] < 1 and m["compute_pct"] >= 70 and m["top_stall"] == "Math Pipe Throttle":
@@ -158,7 +158,7 @@ def classify_kernels() -> dict:
     return {name: ladder_step(m) for name, m in P3_KERNELS.items()}
 
 
-P3_TIME_MS = {"A_smem_tiled_fp32": 12.76, "B_blocktile_fp32": 3.65, "C_coalesced_no_smem": 19.10, "D_blocktile_fp32_v2": 2.60}
+P3_TIME_MS = {"A_smem_tiled_fp32": 13.0, "B_blocktile_fp32": 3.7, "C_coalesced_no_smem": 19.0, "D_blocktile_fp32_v2": 2.60}
 P3_MNK = (4096, 4096, 4096)
 
 
@@ -172,7 +172,7 @@ def sm_pct_upper_bound_tflops(compute_pct: float, peak_tflops: float = PEAK_FP32
 
 
 def achieved_tflops(M: int, N: int, K: int, time_ms: float) -> float:
-    """Achieved TFLOP/s = 2 * M * N * K FLOP divided by the measured time in seconds, divided by 1e12."""
+    """Achieved TFLOP/s = 2 * M * N * K FLOP divided by the time in seconds, divided by 1e12."""
     return 2 * M * N * K / (time_ms * 1e-3) / 1e12
 
 
@@ -302,7 +302,7 @@ def summarize(times_ms: list[float], flops: int) -> dict:
 
 
 def cublas_fraction(ours_ms: list[float], ref_ms: list[float], M: int, N: int, K: int) -> dict:
-    """Speed ratio from the medians, and a verdict that depends on whether the two measurement ranges (min to max) overlap.
+    """Speed ratio from the medians, and a verdict that depends on whether the two time ranges (min to max) overlap.
 
     fraction = reference median time / our median time. 1.0 means the same speed, 0.99 means 1 % slower.
     If the ranges overlap, the result cannot say which kernel is faster.
@@ -324,8 +324,8 @@ def cublas_fraction(ours_ms: list[float], ref_ms: list[float], M: int, N: int, K
     )
 
 
-P7_OURS_MS = [0.0912, 0.0904, 0.0918, 0.0907, 0.0935]
-P7_REF_MS = [0.0900, 0.0923, 0.0902, 0.0897, 0.0917]
+P7_OURS_MS = [0.092, 0.090, 0.093, 0.091, 0.094]
+P7_REF_MS = [0.090, 0.092, 0.090, 0.089, 0.091]
 
 
 # ---------------------------------------------------------------- Extra checks used by the chapter numbers
@@ -360,7 +360,7 @@ def tile_ai(BM: int, BN: int, elem_bytes: int = P2_ELEM) -> float:
 def cta_regs(BM: int, BN: int, TM: int, TN: int, regs_thread: int | None = None) -> dict:
     """Threads, registers and warp share of one CTA, and how many CTAs the register file holds.
 
-    regs_thread defaults to the estimate TM*TN + TM + TN + 24. Pass the ptxas count to use a measured value.
+    regs_thread defaults to the estimate TM*TN + TM + TN + 24. Pass regs_thread to override that estimate.
     """
     threads = (BM // TM) * (BN // TN)
     rt = TM * TN + TM + TN + 24 if regs_thread is None else regs_thread
@@ -372,7 +372,7 @@ def cta_regs(BM: int, BN: int, TM: int, TN: int, regs_thread: int | None = None)
 
 
 FLOP_4096 = 2 * 4096 ** 3                       # 137,438,953,472 FLOP per 4096^3 GEMM
-P2_MEASURED_US = {"T1": 4555.6, "T2": 4628.4, "T3": 5174.6}   # B300 teaching timing, median of 5 calls
+P2_SAMPLE_US = {"T1": 4500, "T2": 4600, "T3": 5100}   # example median times in microseconds
 
 
 def tile_rate_tflops(time_us: float) -> float:
@@ -396,7 +396,7 @@ def spread_ms(times_ms: list[float]) -> float:
 
 
 def overlap_window_ms(ours_ms: list[float], ref_ms: list[float]) -> tuple[float, float]:
-    """Window where both measurement ranges (min to max) overlap, in ms: (largest minimum, smallest maximum)."""
+    """Window where both time ranges (min to max) overlap, in ms: (largest minimum, smallest maximum)."""
     return max(min(ours_ms), min(ref_ms)), min(max(ours_ms), max(ref_ms))
 
 

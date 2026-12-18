@@ -10,7 +10,7 @@ GPUFigures.add({
   ],
   height: 322,
   render([n, lane], {rect, text, line, arrow, C}, step = 0) {
-    // Follow the vec_add.cu companion listing for CTA 3, warp 7.
+    // Follow the labs/ch04/cute.py listing for CTA 3, warp 7.
     const tid = 224 + lane;
     const index = 3 * 256 + tid;
     const exit = index >= n;

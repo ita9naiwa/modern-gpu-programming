@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 348" role="img" aria-label="CuTe Python lowering for Add plus RMSNorm, a sample scoreboard word and a register occupancy estimate." font-family="Helvetica,Arial,sans-serif" font-size="14" fill="#111827">
+  <rect x="8" y="8" width="824" height="332" rx="10" fill="white" stroke="#cbd5e1"/>
+  <text x="28" y="38" font-weight="700" font-size="18">From CuTe Python to SM103 instructions</text>
+  <text x="812" y="38" text-anchor="end" fill="#475569">Add + RMSNorm · representative lowering</text>
+  <rect x="28" y="54" width="784" height="135" rx="5" fill="#f8fafc" stroke="#cbd5e1"/>
+  <g font-weight="700">
+    <text x="42" y="76">CuTe Python</text>
+    <text x="338" y="76">Intermediate operation</text>
+    <text x="598" y="76">SASS</text>
+  </g>
+  <rect x="29" y="86" width="782" height="34" fill="#dbeafe"/>
+  <path d="M28 86H812 M28 120H812 M28 154H812 M324 54V189 M584 54V189" stroke="#cbd5e1"/>
+  <g font-family="monospace" font-size="13">
+    <g fill="#1e40af" font-weight="700">
+      <text x="42" y="108">cute.copy(copy_128b, tXgX, rX)</text>
+      <text x="338" y="108">load &lt;4 x i32&gt;, align 16</text>
+      <text x="598" y="108">LDG.E.128</text>
+    </g>
+    <text x="42" y="142">arch.warp_reduction_sum(sq)</text>
+    <text x="338" y="142">nvvm.shfl.sync.bfly</text>
+    <text x="598" y="142">SHFL.BFLY</text>
+    <text x="42" y="176">cute.math.rsqrt(mean + eps)</text>
+    <text x="338" y="176">llvm.nvvm.rsqrt.approx.f</text>
+    <text x="598" y="176">MUFU.RSQ</text>
+  </g>
+  <g fill="#f8fafc" stroke="#cbd5e1">
+    <rect x="28" y="207" width="384" height="113" rx="5"/>
+    <rect x="428" y="207" width="384" height="113" rx="5"/>
+  </g>
+  <g font-weight="700">
+    <text x="42" y="230">Scoreboard control fields</text>
+    <text x="442" y="230">Occupancy estimate</text>
+  </g>
+  <g fill="#475569">
+    <text x="42" y="254" font-family="monospace">word1 = 0x002fda0003f26070</text>
+    <text x="42" y="277">Stall 13 cycles · yield · no read or write barrier</text>
+    <text x="442" y="254">128 threads per CTA · 64 registers per thread</text>
+    <text x="442" y="277">65,536 registers ÷ 8,192 per CTA = 8 CTAs</text>
+  </g>
+  <text x="42" y="302" font-weight="700" fill="#1e40af">Wait mask 0x02 → SB1</text>
+  <text x="442" y="302" font-weight="700" fill="#065f46">8 CTAs × 4 warps = 32 of 64 warps · 50%</text>
+</svg>

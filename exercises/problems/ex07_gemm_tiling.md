@@ -4,7 +4,7 @@ Sketch one step of the multiplication. Label the shared tile for each input and 
 
 > [Chapter 7 · How many pipeline stages fit in SMEM?](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:p01)
 
-[Chapter 7](../../chapters/ch07.md) · [Core solutions](../solutions/ex07_gemm_tiling.py) · [Practice solutions](../solutions/practice_ch07.py)
+[Chapter 7](../../chapters/ch07.md) · [Lab](../../labs/ch07/) · [Core solutions](../solutions/ex07_gemm_tiling.py) · [Practice solutions](../solutions/practice_ch07.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_part2.py -k ex07`.
 
@@ -31,7 +31,7 @@ Answer format: `answer = (a_bytes, b_bytes, fits5)`. Implementation: `smem_bytes
 
 When a block tile `BM × BN` moves along the K axis, its AI depends on the requests to GMEM (global memory). This assumes no reuse from the L2 cache. The formula is `2·BM·BN / ((BM+BN)·b)` FLOP/B, where `b` is the bytes per element.
 
-For FP32 (4 B per element), find the AI (FLOP/B) of tiles that are 1×1, 32×32, 64×64, and 128×128. Find the first tile that passes the B300 FP32 ridge point (75 ÷ 8 = 9.375 ≈ 9.4 FLOP/B vendor; 10.1 FLOP/B measured). For a BF16 tile of 256×256 (2 B per element), what is the AI (FLOP/B)?
+For FP32 (4 B per element), find the AI (FLOP/B) of tiles that are 1×1, 32×32, 64×64, and 128×128. Find the first tile that exceeds the peak FP32 ridge point of 75 ÷ 8 = 9.375 FLOP/B. For a BF16 tile of 256×256 (2 B per element), what is the AI (FLOP/B)?
 
 Hint: FLOP = `2·BM·BN·K`, and bytes = `(BM+BN)·K·b`.
 
@@ -71,12 +71,15 @@ Answer format: `answer = [(tiles, waves, efficiency), …]`. Implementation: `nu
 
 ## Problem 6: Find the bug and code a tiled GEMM (★★★★)
 
-(a) In the code below, the result is wrong when `M = 70`, `K = 70`, `N = 45`, and `BM = BN = BK = 32`. Why is the result wrong?
+(a) Multiply two matrices of ones with `M = 70`, `K = 70`, `N = 45`, and `BM = BN = BK = 32`. What should each entry be? Inspect the K loop in [`buggy_tiled_gemm`](../solutions/ex07_gemm_tiling.py). Which terms are missing?
 
 ```python
-for kt in range(K // BK):                      # ← ?
-    k0 = kt * BK
-    acc += A[m0:m0+BM, k0:k0+BK] @ B[k0:k0+BK, n0:n0+BN]
+import numpy as np
+from exercises.solutions.ex07_gemm_tiling import buggy_tiled_gemm
+
+A, B = np.ones((70, 70)), np.ones((70, 45))
+C = buggy_tiled_gemm(A, B, 32, 32, 32)
+print(C[0, 0], (A @ B)[0, 0])
 ```
 
 (b) Implement `tiled_gemm(A, B, BM, BN, BK)`. It must handle the edge tiles (the partial tiles at the end) correctly. The check `np.allclose(tiled_gemm(A, B, …), A @ B)` must return True.
@@ -91,11 +94,11 @@ Answer format: (a) one sentence. (b) The function. Implementation: `tiled_gemm`.
 
 Which one is the bottleneck?
 
-(b) Repeat the calculation with the measured values from Chapter 1: 1,770.6 TFLOP/s per GPU and 6,720.7 GB/s per GPU. Show both lower bounds with the arithmetic, find the measured ridge point in FLOP/B, and say whether the bottleneck changes.
+(b) Now assume sustained rates of 1,800 TFLOP/s and 6,400 GB/s per GPU. Recalculate both lower bounds and the ridge point in FLOP/B. Does the bottleneck change?
 
 Hint: The total computation is 2·4096³ ≈ 1.374 × 10^11 FLOP. The total traffic is 3·4096² × 2 B ≈ 1.007 × 10^8 B.
 
-Answer format: `answer = (compute_us, memory_us, limiter)` for the vendor values. For part (b), `answer_measured = (compute_us, memory_us, ridge_flop_per_b, limiter)`. Implementation: `gemm_time_lower_bound_us`, which returns the ridge point as `ridge_flop_per_b`.
+Answer format: `answer = (compute_us, memory_us, limiter)` for the vendor values. For part (b), `answer_sustained = (compute_us, memory_us, ridge_flop_per_b, limiter)`. Implementation: `gemm_time_lower_bound_us`, which returns the ridge point as `ridge_flop_per_b`.
 
 ---
 
@@ -103,9 +106,9 @@ Answer format: `answer = (compute_us, memory_us, limiter)` for the vendor values
 
 > These seven problems match the practice problems in [Chapter 7](../../chapters/ch07.md). The step-by-step solutions ("Show solution") are in Chapter 7.
 > Calculation functions: `exercises/solutions/practice_ch07.py` (standard library only). Tests: from the book root, `python3 -m pytest -q exercises/test_practice_ch07.py`.
-> The hardware constants are the B300 values: 148 SMs/GPU, 8 TB/s per GPU of HBM bandwidth (vendor), 2,250 TFLOP/s per GPU of dense BF16 compute, and 75 TFLOP/s per GPU of FP32 compute. Each SM has 228 KiB/SM (233,472 B/SM) of SMEM, 227 KiB/CTA (232,448 B/CTA) of opt-in SMEM, and 65,536 registers/SM. The logs and tables are teaching data unless a row says it is measured.
+> The hardware constants are the B300 values: 148 SMs/GPU, 8 TB/s per GPU of HBM bandwidth (vendor), 2,250 TFLOP/s per GPU of dense BF16 compute, and 75 TFLOP/s per GPU of FP32 compute. Each SM has 228 KiB/SM (233,472 B/SM) of SMEM, 227 KiB/CTA (232,448 B/CTA) of opt-in SMEM, and 65,536 registers/SM. Use the times and counter values below as inputs to the model.
 
-### Practice 1 (★★): What does one log line show? The pipeline stage count and the SMEM limit
+### Practice 1 (★★): How many pipeline stages fit in shared memory?
 
 [Worked solution in Chapter 7](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:p01)
 
@@ -113,15 +116,7 @@ A team builds a CuTe Python (`cutlass.cute`) BF16 GEMM kernel on the B300 (SM103
 
 The kernel allocates 5 pipeline stages in shared memory with `SmemAllocator`, and each stage holds one A tile and one B tile. The designer argues that more stages hide load latency better.
 
-The log below comes from a B300 CuTe Python run (`labs/ch07_tiles_bf16_cute_b300.py`, passing `smem = nbytes` to `.launch(...)`). It requests 245,760 B/CTA (the 5-stage size of this problem), 232,448 B/CTA (the per-CTA opt-in ceiling), and 196,608 B/CTA (4 stages).
-
-```
-$ python3 labs/ch07_tiles_bf16_cute_b300.py
-[device] NVIDIA B300 SXM6 PC  smem/SM = 233472 B  smem/block (opt-in max) = 232448 B
-[launch] SmemAllocator dynamic_smem = 245760 B -> FAILED (CompilerDiagnosticError: error: compiler pass failed)
-[launch] SmemAllocator dynamic_smem = 232448 B -> launch OK (out[0]=3.0)
-[launch] SmemAllocator dynamic_smem = 196608 B -> launch OK (out[0]=3.0)
-```
+Use `check_pipeline_smem` from [the Python model](../solutions/practice_ch07.py) to check your arithmetic. Compare the total allocation against the per-CTA limit of 232,448 B before estimating how many blocks can share an SM.
 
 (a) Explain in bytes why 5 stages fail.
 
@@ -141,13 +136,13 @@ A candidate must pass five rules. The rules run from top to bottom, and a candid
 
 1. Shape: `BM % TM = 0` and `BN % TN = 0`.
 2. Threads: `(BM/TM) × (BN/TN)` is at most 1,024 and a multiple of 32.
-3. Registers per thread: the estimate `TM·TN + TM + TN + 24` is at most 255. Check the real count by dumping PTX (`CUTE_DSL_KEEP=ptx`) and running `ptxas -v` (a hardware-level compiler check on the emitted PTX).
+3. Registers per thread: the estimate `TM·TN + TM + TN + 24` is at most 255. The estimate includes registers for the output, both inputs and loop state.
 4. Registers per CTA: threads × registers per thread is at most 65,536 registers/SM.
 5. Shared memory and occupancy: the 2-stage SMEM is at most 232,448 B/CTA, and the registers allow at least 2 CTAs per SM. The second part is a search rule for this problem only.
 
 (a) How many candidates fail for each reason, and how many survive?
 
-(b) Which candidate is best, and why?
+(b) Which candidates would you try first? Compare their arithmetic intensities. For a separate `4096³` GEMM, assume three candidates T1, T2 and T3 take 4,500, 4,600 and 5,100 µs. Calculate each rate with `tile_rate_tflops` and each time relative to T1 with `time_vs_base`.
 
 (c) The large 128 × 256 tile is rejected, even though its arithmetic intensity (AI, FLOP per byte moved from memory) is high. Why?
 
@@ -157,20 +152,18 @@ A candidate must pass five rules. The rules run from top to bottom, and a candid
 
 [Worked solution in Chapter 7](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:p03)
 
-Four kernels compute the same `4096³` FP32 matrix multiply, and Nsight Compute (`ncu`) profiled each one. The table lists DRAM throughput, Compute (SM) %, Tensor pipe %, the top stall, and runtime.
-
-The times for kernels A, B, and C are the B300 values at `N = 4096` from [the B300 logs in Chapter 7](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:b300-measured). The DRAM and Compute percentages come from a teaching log, and kernel D is an invented example.
+Consider four ways to compute the same `4096³` FP32 matrix product. Use these hypothetical profiler inputs to choose the next change for each kernel. Check your choices with `classify_kernels()` and your rates with `p3_report()`.
 
 | Kernel | DRAM Throughput % | Compute (SM) % | Tensor pipe % | Top stall | Time (ms) |
 |---|---|---|---|---|---|
-| A_smem_tiled_fp32 | 35 | 25 | 0 | MIO Throttle | 12.76 |
-| B_blocktile_fp32 | 20 | 62 | 0 | Barrier | 3.65 |
-| C_coalesced_no_smem | 75 | 12 | 0 | Long Scoreboard | 19.10 |
+| A_smem_tiled_fp32 | 35 | 25 | 0 | MIO Throttle | 13.0 |
+| B_blocktile_fp32 | 20 | 62 | 0 | Barrier | 3.7 |
+| C_coalesced_no_smem | 75 | 12 | 0 | Long Scoreboard | 19.0 |
 | D_blocktile_fp32_v2 | 18 | 88 | 0 | Math Pipe Throttle | 2.60 |
 
 Long Scoreboard means the warp waits for a global memory result. MIO (memory input/output) Throttle means the queue for shared memory and other MIO instructions is full. A Barrier stall means the warp waits at `arch.sync_threads()`. Math Pipe Throttle means the math unit that the next instruction needs is full.
 
-(a) Use the measured time to find each kernel's achieved TFLOP/s.
+(a) Use the duration in each row to calculate TFLOP/s.
 
 (b) For each kernel, pick its rung on the ladder, and name the next rung to climb.
 
@@ -182,15 +175,16 @@ Long Scoreboard means the warp waits for a global memory result. MIO (memory inp
 
 An engineer copied a square-tile CuTe Python kernel and changed it to a rectangular tile with `BM = 64`, `BN = 128`, `TM = 8`, `TN = 4`, and 256 threads/CTA. Tensor `mC` has 64 rows, 128 columns, and a row pitch (the stride between consecutive rows) of `N = 128` elements.
 
-After the change, every cell in columns 32 to 127 stays 0. The NVIDIA memory checker, `compute-sanitizer`, also reports global memory writes outside the array.
+After the change, every cell in columns 32 to 127 stays 0. Trace the destination indices in Python before issuing any stores on a GPU.
 
 ```python
-tid, _, _ = cute.arch.thread_idx()
-thread_row = tid // (BM // TM)
-thread_col = tid % (BM // TM)
-for i in cutlass.range_constexpr(TM):
-    for j in cutlass.range_constexpr(TN):
-        mC[thread_row * TM + i, thread_col * TN + j] = acc[i, j]   # N = 128
+from exercises.solutions.practice_ch07 import coverage_counts
+
+BM, BN, TM, TN = 64, 128, 8, 4
+for tid in (0, 7, 8, 63, 64, 255):
+    thread_row, thread_col = divmod(tid, BM // TM)
+    print(tid, thread_row * TM, thread_col * TN)
+print(coverage_counts(BM, BN, TM, TN, 256, buggy=True))
 ```
 
 (a) Find the bug and write the correct formula.
@@ -203,24 +197,18 @@ for i in cutlass.range_constexpr(TM):
 
 [Worked solution in Chapter 7](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:p05)
 
-This CuTe Python kernel is a 3-stage pipeline that uses `cpasync.CopyG2SOp` (`cp.async`), which copies data from global memory to shared memory (`SmemAllocator`) without passing it through registers. The tile sizes are `BM = BN = 128` and `BK = 32`, and the data is BF16. With K = 256, the tile count is `T = 256 ÷ 32 = 8`. Some runs give wrong values, most often in the last two iterations.
+This CuTe Python kernel is a 3-stage pipeline that uses `cpasync.CopyG2SOp` (`cp.async`), which copies data from global memory to shared memory (`SmemAllocator`) without passing it through registers. The tile sizes are `BM = BN = 128` and `BK = 32`, and the data is BF16. With K = 256, the tile count is `T = 256 ÷ 32 = 8`. The kernel commits tiles 0 and 1 before the loop. At iteration `k` it issues and commits tile `k + 2` if that tile exists, calls `cute.arch.cp_async_wait_group(2)`, then synchronizes, computes on slot `k % 3` and synchronizes again. Which iteration first loses the guarantee that its input has arrived?
 
 ```python
-load_tile(0); cute.arch.cp_async_commit_group()   # group 0: tile 0
-load_tile(1); cute.arch.cp_async_commit_group()   # group 1: tile 1
-for k in range(T):
-    if k + 2 < T:
-        load_tile(k + 2)
-        cute.arch.cp_async_commit_group()         # commit only when the tile exists
-    cute.arch.cp_async_wait_group(2)              # always 2  <- suspect line
-    cute.arch.sync_threads()
-    compute(k % 3)
-    cute.arch.sync_threads()
+from exercises.solutions.practice_ch07 import wait_table
+
+for k, wait_n, safe in wait_table(lambda k: 2, stages=3, T=8):
+    print(k, wait_n, safe)
 ```
 
 (a) Use a table to show whether iteration k makes sure that tile k is done. Then find the risky iterations.
 
-(b) Find the correct N, and fix the code.
+(b) Find the largest safe N for each iteration. Write a function of `k` and check it with `wait_table`. Compare the two-stage drain in [`sgemm_2d_dbuf_kernel`](../../labs/ch07/cute.py).
 
 (c) Find the stage size, the total shared memory for 3 stages, and the number of CTAs per SM. Count shared memory only.
 
@@ -240,21 +228,19 @@ Some CTAs crash with a misaligned address. Remember that the last tile along a d
 
 (d) Choose the K padding, and write the planning function.
 
-### Practice 7 (★★★★): Is the claim "we beat cuBLAS" honest?
+### Practice 7 (★★★★): What can five samples tell you about two GEMMs?
 
 [Worked solution in Chapter 7](https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:p07)
 
-The team timed our CuTe Python kernel and cuBLAS on the same `4096³` BF16 GEMM using `torch.cuda.Event(enable_timing=True)` timers (in ms). Each kernel ran 5 times after one warm-up run.
-
-The table below is a teaching log whose cuBLAS median matches a B300 run of this shape.
+Use the following sample times for two implementations of the same `4096³` BF16 GEMM. Check your conclusions with the functions in [practice_ch07.py](../solutions/practice_ch07.py).
 
 | Run | Our kernel (ms) | cuBLAS (ms) |
 |---|---|---|
-| 1 | 0.0912 | 0.0900 |
-| 2 | 0.0904 | 0.0923 |
-| 3 | 0.0918 | 0.0902 |
-| 4 | 0.0907 | 0.0897 |
-| 5 | 0.0935 | 0.0917 |
+| 1 | 0.092 | 0.090 |
+| 2 | 0.090 | 0.092 |
+| 3 | 0.093 | 0.090 |
+| 4 | 0.091 | 0.089 |
+| 5 | 0.094 | 0.091 |
 
 A review document claims that our kernel beat cuBLAS.
 
@@ -262,6 +248,6 @@ A review document claims that our kernel beat cuBLAS.
 
 (b) What is the ratio of our kernel to cuBLAS?
 
-(c) Is there overlap between the two measurement ranges?
+(c) Do the sample ranges overlap?
 
 (d) What can the document say honestly?

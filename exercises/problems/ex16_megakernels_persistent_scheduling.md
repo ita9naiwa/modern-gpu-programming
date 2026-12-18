@@ -4,11 +4,11 @@ Divide the output tile count by 148. Keep the remainder and count how many inner
 
 > [Chapter 16 · Wave scheduling](https://ita9naiwa.github.io/gpu-bible/chapters/ch16.html#ch16:practice-1)
 
-[Chapter 16](../../chapters/ch16.md) · [Core solutions](../solutions/ex16_megakernels_persistent_scheduling.py) · [Practice solutions](../solutions/practice_ch16.py)
+[Chapter 16](../../chapters/ch16.md) · [Lab](../../labs/ch16/) · [Core solutions](../solutions/ex16_megakernels_persistent_scheduling.py) · [Practice solutions](../solutions/practice_ch16.py)
 
 Run the reference checks from the repository root with `python3 -m pytest -q exercises/test_practice_ch16.py`.
 
-This is a CPU exercise covering the exact wave-quantization, Stream-K, Blackwell Cluster Launch Control (`UGETNEXTWORKID.BROADCAST`), `0x80000000u` sense-reversing L2 barrier, single-layer L2 residency, `227 KiB` paged SMEM, and asymmetric `setmaxnreg` rules of Chapter 16 on NVIDIA B300 (`sm_103a`, `148 SMs`, `65,536` 32-bit registers/SM, `228 KiB/SM` SMEM with `227 KiB` = `232,448 B` max opt-in per CTA, `256 KiB/SM` TMEM, `126 MiB` L2 cache, `6,720.7 GB/s` measured HBM bandwidth). Capacities use `KiB`, `MiB`, and `GiB` (powers of 1024). Rates use `GB/s`, `TB/s`, `TFLOP/s`, and `GHz` (powers of 10).
+Use 148 SMs, 65,536 registers per SM, 227 KiB of shared memory per CTA and 126 MiB of L2. Assume effective rates of 6,400 GB/s for HBM and 1,800 TFLOP/s for BF16, both 80% of nominal. Capacities use `KiB`, `MiB`, and `GiB` (powers of 1024). Rates use `GB/s`, `TB/s`, `TFLOP/s`, and `GHz` (powers of 10).
 
 ---
 
@@ -55,7 +55,7 @@ FlashInfer's reset-free full-grid barrier (`kFinishSumTag = 0x80000000u`) uses a
 
 A GQA Transformer decoder layer with hidden size $D$, query heads $H_q$, KV heads $H_{kv}$, head dimension $d_h$, and SwiGLU intermediate size $I$ has linear projections `W_qkv` (`[H_q d_h + 2 H_kv d_h, D]`), `W_o` (`[D, H_q d_h]`), and `W_gate, W_up, W_down` (`3 D I`), plus two RMSNorm vectors (`2 D` in BF16).
 
-(a) Compute exact linear parameter counts, weight MiB, fraction of B300's `126 MiB` L2, and cold HBM floor ($\mu\text{s}$ at `6,720.7 GB/s`) for Llama-3.2-1B ($D=2048, H_q=32, H_{kv}=8, d_h=64, I=8192$, BF16) and Llama-3.1-8B ($D=4096, H_q=32, H_{kv}=8, d_h=128, I=14336$, BF16 vs NVFP4).
+(a) Compute exact linear parameter counts, weight MiB, fraction of B300's `126 MiB` L2, and cold HBM floor ($\mu\text{s}$ at `6,400 GB/s`) for Llama-3.2-1B ($D=2048, H_q=32, H_{kv}=8, d_h=64, I=8192$, BF16) and Llama-3.1-8B ($D=4096, H_q=32, H_{kv}=8, d_h=128, I=14336$, BF16 vs NVFP4).
 (b) Compute the live BF16 activation arena (`x_res [B, D]`, `qkv [B, Q+2KV]`, `attn_out [B, D]`, `mlp_inter [B, I]`) plus a `48.0 KiB` barrier table at $B = 1$ and $B = 16$, and determine how many times 8B BF16 weights (`416.00 MiB`) sweep over B300's `126 MiB` L2 per layer under naive LRU.
 
 - Hint: `218,103,808 * 2 B = 436,207,616 B = 416.00 MiB = 3.302x` of `126 MiB`.
@@ -74,6 +74,8 @@ A persistent B300 bytecode megakernel launches `1` CTA/SM (`grid = 148`) with `2
 - Self-check format: a dictionary for SMEM and a sorted list of `(r_sys, r_cons, total_regs)` tuples.
 
 ## Problem 6 (hard): Megakernel vs CUDA Graph batch crossover and homogeneous vs worker/scheduler SM split
+
+For (a), use the BF16 8B layer from Problem 4 and ignore KV traffic. Use nine graph nodes at 1.4 µs each and eight synchronization points at 0.15 µs each. Apply a bandwidth efficiency of 0.85 to the assumed rates above, with compute efficiencies of 0.95 for the graph and 0.85 for the megakernel. For (b), assume 40 µs of useful work across all 148 SMs.
 
 (a) Model single-layer latency as $T_{\text{graph}}(B) = N_{\text{nodes}} t_{\text{node}} + \max\!\left(\frac{W + \text{KV}(B)}{\eta_{\text{bw}} \cdot \text{BW}}, \frac{2 B P}{\eta_{\text{tc,graph}} \cdot F_{\text{peak}}}\right)$ vs $T_{\text{mega}}(B) = N_{\text{sync}} t_{\text{sync}} + \max\!\left(\frac{W + \text{KV}(B)}{\eta_{\text{bw}} \cdot \text{BW}}, \frac{2 B P}{\eta_{\text{tc,mega}} \cdot F_{\text{peak}}}\right)$, and solve for the exact batch size $B^*$ where CUDA Graphs overtake the Megakernel when $\eta_{\text{tc,graph}} > \eta_{\text{tc,mega}}$.
 (b) Compare a `148`-SM homogeneous ahead-of-time padded MoE megakernel (padding waste fraction $\alpha$) against a Mirage-style `132`-worker / `16`-scheduler SM split (`1.2 us` runtime dispatch overhead, zero tile padding), finding the exact padding waste threshold $\alpha^*$ where dedicating `16` SMs to runtime scheduling wins.

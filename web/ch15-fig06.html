@@ -8,6 +8,7 @@
 <style>
   body { padding: 0; margin: 0; background: #ffffff; }
   #ch15-fig06 .lab-box { margin: 8px; padding: 16px 18px; border-top: 2px solid #111111; }
+  #ch15-fig06 .lab-header > div, #c15-preset { min-width: 0; max-width: 100%; }
   .c15-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; margin-bottom: 14px; }
   .c15-controls .control-group { min-width: 0; }
   .c15-controls label { font-size: 11.5px; color: #374151; }
@@ -19,7 +20,7 @@
   .c15-tmem-wrap { border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px 12px; background: #ffffff; margin-bottom: 14px; }
   .c15-sec-hdr { font-size: 12.5px; font-weight: 700; color: #111111; margin-bottom: 6px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
   .c15-charts { display: grid; grid-template-columns: 1fr 1.15fr; gap: 12px; margin-bottom: 12px; }
-  .c15-panel { border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px; background: #ffffff; }
+  .c15-panel { min-width: 0; border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px; background: #ffffff; }
   .c15-panel svg { width: 100%; height: auto; display: block; }
   .c15-banner { font-family: var(--font-mono); font-size: 12px; padding: 8px 11px; border: 1px solid #cbd5e1; border-left: 3px solid #111111; background: #f8fafc; margin-bottom: 12px; color: #111111; }
   .c15-banner.warn { border-left-color: #1e3a8a; background: #f1f5f9; }
@@ -78,6 +79,11 @@
         <option value="mxfp4">MXFP4 (E2M1+UE8M0, 0.53125 B)</option>
         <option value="fp8">FP8 (1.0 B/elem)</option>
         <option value="bf16">BF16 (2.0 B/elem)</option>
+      </select></div>
+    <div class="control-group"><label for="c15-roof">NVFP4 model (TFLOP/s)</label>
+      <select class="lab-select" id="c15-roof">
+        <option value="6400" selected>6,400 · ridge 1,000 FLOP/B</option>
+        <option value="3840">3,840 · ridge 600 FLOP/B</option>
       </select></div>
     <div class="control-group"><label for="c15-tile">Token tile / Swap-AB</label>
       <select class="lab-select" id="c15-tile">
@@ -145,7 +151,7 @@
       <div id="c15-hist-svg"></div>
     </div>
     <div class="c15-panel">
-      <div class="c15-sec-hdr"><span>(B) B300 Log-Log Roofline (6,720.7 GB/s HBM, 1,770.6 BF16 &amp; 7,293.7 / 13,500 NVFP4)</span></div>
+      <div class="c15-sec-hdr"><span>(B) Example roofline at 6,400 GB/s (dashed BF16, solid selected format)</span></div>
       <div id="c15-roof-svg"></div>
     </div>
   </div>
@@ -164,22 +170,19 @@
     </table>
   </div>
 </div></div>
-<script src="book.js"></script>
 <script>
 (function () {
   "use strict";
 
-  var B300_BW_GBPS = 6720.7;
+  var B300_BW_GBPS = 6400;
   var B300_HBM_GIB = 268.6;
-  var ROOF_BF16 = 1770.6;
-  var ROOF_FP8 = 3498.9;
-  var ROOF_NVFP4 = 7293.7;
-  var ROOF_NVFP4_VENDOR = 13500.0;
+  var ROOF_BF16 = 1800;
+  var ROOF_FP8 = 3600;
   var EX3 = [310, 0, 45, 128, 19, 512, 3, 7];
 
   var DTYPE_INFO = {
-    nvfp4: { label: "NVFP4", bytes: 0.5625, roof: ROOF_NVFP4, scaled: true },
-    mxfp4: { label: "MXFP4", bytes: 0.53125, roof: 7683.3, scaled: true },
+    nvfp4: { label: "NVFP4", bytes: 0.5625, roof: 6400, scaled: true },
+    mxfp4: { label: "MXFP4", bytes: 0.53125, roof: 6400, scaled: true },
     fp8:   { label: "FP8",   bytes: 1.0,    roof: ROOF_FP8, scaled: false },
     bf16:  { label: "BF16",  bytes: 2.0,    roof: ROOF_BF16, scaled: false }
   };
@@ -303,7 +306,7 @@
       ai: aiCombined, aiW: aiWeightOnly, aiFC1: aiFC1, aiFC2: aiFC2,
       memUs: memUs, wtUs: wtUs, compLogicalUs: compLogicalUs, compPaddedUs: compPaddedUs,
       floorUs: Math.max(memUs, compPaddedUs), ridge: ridge, attTflops: attTflops,
-      dt: dt, bound: aiCombined >= ridge ? "Compute-Bound" : ((dtypeKey === "nvfp4" && aiCombined >= 636.6) ? "Compute-Bound (Grouped; Epilogue-Limited vs Dense)" : "Memory-Bound"),
+      dt: dt, bound: compPaddedUs >= memUs ? "Compute-Bound" : "Memory-Bound",
       int32Overflow: int32Overflow
     };
   }
@@ -434,8 +437,7 @@
       svg += '<text x="' + (lx - 5) + '" y="' + (gy + 3.5).toFixed(1) + '" font-size="9.5" font-family="monospace" text-anchor="end" fill="#4b5563">' + yt + "</text>";
     });
     svg += '<rect x="' + lx + '" y="' + ty + '" width="' + (rx - lx) + '" height="' + (by - ty) + '" fill="none" stroke="#111111"/>';
-    svg += '<path d="' + roofPath(ROOF_NVFP4_VENDOR, 8000.0) + '" fill="none" stroke="#9ca3af" stroke-width="1.1" stroke-dasharray="3,3"/>';
-    svg += '<path d="' + roofPath(ROOF_NVFP4, B300_BW_GBPS) + '" fill="none" stroke="#111111" stroke-width="1.8"/>';
+    svg += '<path d="' + roofPath(sel.dt.roof, B300_BW_GBPS) + '" fill="none" stroke="#111111" stroke-width="1.8"/>';
     svg += '<path d="' + roofPath(ROOF_BF16, B300_BW_GBPS) + '" fill="none" stroke="#4b5563" stroke-width="1.3" stroke-dasharray="5,3"/>';
 
     // BF16 reference dot + Selected config diamond
@@ -481,6 +483,7 @@
     };
     if (params.K > params.E) { params.K = params.E; $("c15-K").value = params.K; }
     var dtypeKey = $("c15-dtype").value;
+    DTYPE_INFO.nvfp4.roof = Number($("c15-roof").value);
     var tileM = parseInt($("c15-tile").value, 10);
     var arch = $("c15-arch").value;
     var mmaStr = $("c15-mma").value;
@@ -492,6 +495,7 @@
     var tm  = evalTMEM(mmaStr, arch, accStages, dtypeKey);
 
     var fitsB300 = sel.stackGiB <= B300_HBM_GIB;
+    $("c15-roof").disabled = dtypeKey !== "nvfp4";
     $("c15-v-cap").textContent = sel.eAct.toFixed(1) + " / " + params.E + " · " + sel.stackGiB.toFixed(2) + " GiB";
     $("c15-s-cap").textContent = sel.totalParamsB.toFixed(2) + "B MoE params (" + (fitsB300 ? ("after expert weights: " + (B300_HBM_GIB - sel.stackGiB).toFixed(2) + " GiB") : "EXCEEDS 1× B300 268.6 GiB!") + ")";
 
@@ -525,7 +529,7 @@
         " > 2^31 − 1. Gather/SwiGLU kernels MUST cast row index to cutlass.Int64 before multiplying by 2I!";
     } else {
       banner.className = "c15-banner";
-      banner.textContent = sel.bound + " on B300: full-traffic " + sel.floorUs.toFixed(1) + " µs @ AI " + sel.ai.toFixed(2) +
+      banner.textContent = sel.bound + " at " + sel.dt.roof.toLocaleString("en-US") + " TFLOP/s (ridge " + sel.ridge.toFixed(1) + " FLOP/B). Full-traffic floor " + sel.floorUs.toFixed(1) + " µs @ AI " + sel.ai.toFixed(2) +
         " FLOP/B | weight-only floor " + sel.wtUs.toFixed(1) + " µs @ AI " + sel.aiW.toFixed(2) + " FLOP/B (" + sel.wMiB.toFixed(1) + " MiB/layer).";
     }
 
@@ -540,7 +544,7 @@
       ["Padded slots M_post_pad (overhead vs R)", sel.mPostPad.toLocaleString("en-US") + " (+" + sel.padPct.toFixed(1) + "%)", swp.mPostPad.toLocaleString("en-US") + " (+" + swp.padPct.toFixed(1) + "%)", bf.mPostPad.toLocaleString("en-US") + " (+" + bf.padPct.toFixed(1) + "%)"],
       ["CUDA-Graph static M_alloc & SFA rows", sel.mAlloc.toLocaleString("en-US") + " · SFA " + sel.sfaRowsPad.toLocaleString("en-US"), swp.mAlloc.toLocaleString("en-US") + " · SFA " + swp.sfaRowsPad.toLocaleString("en-US"), bf.mAlloc.toLocaleString("en-US") + " · —"],
       ["Full-GEMM AI (FC1 / FC2 / Combined)", sel.aiFC1.toFixed(1) + " / " + sel.aiFC2.toFixed(1) + " / " + sel.ai.toFixed(2) + " FLOP/B", swp.aiFC1.toFixed(1) + " / " + swp.aiFC2.toFixed(1) + " / " + swp.ai.toFixed(2) + " FLOP/B", bf.aiFC1.toFixed(1) + " / " + bf.aiFC2.toFixed(1) + " / " + bf.ai.toFixed(2) + " FLOP/B"],
-      ["B300 HBM time @ 6,720.7 GB/s vs Padded TC time", sel.memUs.toFixed(1) + " µs vs " + sel.compPaddedUs.toFixed(1) + " µs", swp.memUs.toFixed(1) + " µs vs " + swp.compPaddedUs.toFixed(1) + " µs", bf.memUs.toFixed(1) + " µs vs " + bf.compPaddedUs.toFixed(1) + " µs"],
+      ["B300 HBM time @ 6,400 GB/s vs Padded TC time", sel.memUs.toFixed(1) + " µs vs " + sel.compPaddedUs.toFixed(1) + " µs", swp.memUs.toFixed(1) + " µs vs " + swp.compPaddedUs.toFixed(1) + " µs", bf.memUs.toFixed(1) + " µs vs " + bf.compPaddedUs.toFixed(1) + " µs"],
       ["Ideal B300 Roofline Floor & Regime", sel.floorUs.toFixed(1) + " µs (" + sel.bound + ")", swp.floorUs.toFixed(1) + " µs (" + swp.bound + ")", bf.floorUs.toFixed(1) + " µs (" + bf.bound + ")"]
     ];
     $("c15-tbody").innerHTML = rows.map(function (r) {
@@ -557,7 +561,7 @@
   ["c15-T", "c15-E", "c15-K", "c15-H", "c15-I", "c15-L"].forEach(function (id) {
     $(id).addEventListener("input", update);
   });
-  ["c15-skew", "c15-dtype", "c15-tile", "c15-arch", "c15-mma", "c15-acc"].forEach(function (id) {
+  ["c15-skew", "c15-dtype", "c15-roof", "c15-tile", "c15-arch", "c15-mma", "c15-acc"].forEach(function (id) {
     $(id).addEventListener("change", update);
   });
   applyPreset("decode116b");

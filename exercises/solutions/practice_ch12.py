@@ -3,8 +3,7 @@
 
 Matches the inline drills and end-of-chapter practice problems in Chapter 12 (`chapters/ch12.md`) and `exercises/problems/ex12_cute_dsl_python.md`.
 
-The PTX lines, ncu numbers and times in the problems come from the B300 measurement files of this book's lab evidence.
-This module recalculates the intermediate values and the answers of the solutions from those numbers.
+The inputs are hypothetical kernel shapes, utilization percentages and durations.
 """
 from __future__ import annotations
 
@@ -13,12 +12,12 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ex12_cute_dsl_python import (  # noqa: E402
-    MAX_WARPS_PER_SM, NUM_SMS, REGS_PER_SM, auto_stages, persistent_stages, smem_total, stage_bytes, stage_cap_range,
+    CASE_K4, MAX_WARPS_PER_SM, NUM_SMS, REGS_PER_SM, auto_stages, persistent_stages, smem_total, stage_bytes, stage_cap_range,
     swizzle, tmem_alloc_columns,
 )
 
 
-# ------------------------------------------------------------------ Practice 1: one K1 load line to PTX
+# ------------------------------------------------------------------ Practice 1: scalar and vector loads
 def p1_k1_loads(contig_elems: int = 4, elems_per_thread: int = 16, elem_bytes: int = 4) -> dict:
     """Tensor thrA, stride-1 mode of size 4: 16 contiguous bytes per group.
 
@@ -34,11 +33,10 @@ def p1_k1_loads(contig_elems: int = 4, elems_per_thread: int = 16, elem_bytes: i
     }
 
 
-# ------------------------------------------------------------------ Practice 2: check that ncu caught the right kernel
+# ------------------------------------------------------------------ Practice 2: filter matching
 K1_EXPECTED = {"block": 32 * 4, "grid": (4096 // 16) * (4096 // 128)}       # 128 threads per block, 8,192 blocks
-K1_NCU_REPORT = {"kernel": "distribution_elementwise_grid_stride_kernel", "block": 256, "grid": 1184,
-                 "duration_us": 64.51, "regs": 56}
-K1_PTX_ENTRY = "cutlass_dsl_elementwise_add_kernel_kernel_cutlass_elementwise_add_kernel_"
+K1_CANDIDATE = {"kernel": "distribution_elementwise_grid_stride_kernel", "block": 256, "grid": 1024}
+K1_NAME = "elementwise_add_kernel"
 
 
 def p2_is_same_kernel(report: dict, expected: dict = K1_EXPECTED) -> bool:
@@ -51,7 +49,7 @@ def p2_filter_matches(pattern_substring: str, kernel_name: str) -> bool:
     return pattern_substring in kernel_name
 
 
-# ------------------------------------------------------------------ Practice 3: PTX constants to a shared-memory map
+# ------------------------------------------------------------------ Practice 3: shared-memory map
 def p3_smem_map(expect_tx: int = 32768, wrap: int = 6, shl: int = 14, a_off: int = 16512) -> dict:
     a_stage = 1 << shl                                    # 16,384 bytes per A stage
     b_stage = expect_tx - a_stage                         # 16,384 bytes per B stage
@@ -59,8 +57,8 @@ def p3_smem_map(expect_tx: int = 32768, wrap: int = 6, shl: int = 14, a_off: int
     b_end = a_end + wrap * b_stage                        # 213,120
     lo, hi = stage_cap_range(6, expect_tx, 16384)         # [231,424, 264,192)
     return {"a_stage": a_stage, "b_stage": b_stage, "stages": wrap, "b_start": a_end, "end": b_end,
-            "ncu_kbyte": b_end / 1000, "cap_lo": lo, "cap_hi": hi,
-            "stages_at_b300": auto_stages(expect_tx, 16384), "remainder": (232448 - 34816) % expect_tx}
+            "decimal_kb": b_end / 1000, "cap_lo": lo, "cap_hi": hi,
+            "stages_at_capacity": auto_stages(expect_tx, 16384), "remainder": (232448 - 34816) % expect_tx}
 
 
 # ------------------------------------------------------------------ Practice 4: missing proxy fence
@@ -69,7 +67,6 @@ P4_FIX = {
     "reader_proxy": "async",              # cp.async.bulk.tensor (TMA store) / UTMASTG.3D
     "python": 'cute.arch.fence_proxy("async.shared", space="cta")',
     "ptx": "fence.proxy.async.shared::cta",
-    "sass": ("MEMBAR.ALL.CTA", "FENCE.VIEW.ASYNC.S"),
 }
 
 
@@ -100,21 +97,20 @@ def p5_two_cta() -> dict:
             "ratio": (flop_k / s["ab"]) / (flop_k / 32768)}
 
 
-# ------------------------------------------------------------------ Practice 6: ncu triage of K4 and experiment design
-K4_NCU = {"duration_us": 371.46, "sm_pct": 34.40, "mem_pct": 85.17, "dram_pct": 2.93, "l2_pct": 44.57,
-          "l1_pct": 89.13, "tensor_pct": 28.4, "cycles_per_issue": 54.78, "l1tex_stall": 44.1}
+# ------------------------------------------------------------------ Practice 6: a bottleneck hypothesis
+K4_INPUT = {**CASE_K4, "l2_pct": 45, "tensor_pct": 30, "cycles_per_issue": 50, "l1tex_stall": 40}
 
 
 def p6_k4() -> dict:
-    """Triage of kernel K4 from its ncu numbers: launch-bound or not, memory or compute side, the busiest layer, and the stall share."""
-    r = K4_NCU
+    """Classify K4 using the assumptions in Practice 6 and compare the two stage budgets."""
+    r = K4_INPUT
     layers = {"DRAM": r["dram_pct"], "L2": r["l2_pct"], "L1TEX": r["l1_pct"]}
     return {
         "launch_bound": r["duration_us"] < 5,
         "side": "memory" if r["mem_pct"] > r["sm_pct"] else "compute",
         "layer": max(layers, key=layers.get),
-        "stall_share": r["l1tex_stall"] / r["cycles_per_issue"],          # 44.1 / 54.78 = 0.805 (80.5 percent)
-        "suspect_ptx": "st.global.L1::no_allocate.b16",
+        "stall_share": r["l1tex_stall"] / r["cycles_per_issue"],
+        "suspect": "scalar 16-bit stores",
         "suspect_count": 128,
         "stages_with_tma_store": persistent_stages(32768, 16384),              # 6 stages (down from 7)
         "stages_without": persistent_stages(32768, 0),                          # 7 stages
@@ -161,7 +157,7 @@ def p9_k7() -> dict:
 
 
 # ------------------------------------------------------------------ Practice 10: static layout and conversion cost
-def p10_overhead(kernel_us: float = 37.20, n_tensors: int = 3) -> dict:
+def p10_overhead(kernel_us: float = 40.0, n_tensors: int = 3) -> dict:
     """Conversion overhead of the static layout: 2 to 3 us per tensor, as a share of the kernel time."""
     lo, hi = n_tensors * 2.0, n_tensors * 3.0
     return {"lo_us": lo, "hi_us": hi, "lo_pct": round(100 * lo / kernel_us, 1), "hi_pct": round(100 * hi / kernel_us, 1)}

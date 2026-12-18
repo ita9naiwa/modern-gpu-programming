@@ -5,8 +5,7 @@
 
   ch08-fig03             1-CTA (CtaGroup.ONE, 48 KiB/CTA, 85.3 FLOP/B) vs 2-CTA Pair-UMMA (CtaGroup.TWO, 32 KiB/CTA, 128 FLOP/B)
   ch08-mcast-masks       multicast masks of CTA 0 in a 4x4 cluster with a 2-CTA MMA atom (2,1): A 0x1111, B 0x0005, C 0x333f, arr 5
-  ch08-tmem-lifecycle    5-step CuTe Python TMEM lifecycle (labs/ch09_tmem_lifecycle_cute_b300.py): mma_mbar, TmemAllocator, warps 0..3
-  web/color/ch08-fig04.svg   static default-state diagram for interactive lab ch08-fig04
+  ch08-tmem-lifecycle    5-step CuTe Python TMEM lifecycle (labs/ch09/cute.py): mma_mbar, TmemAllocator, warps 0..3
   web/color/ch08-fig05.svg   static default-state diagram for interactive lab ch08-fig05
 """
 import math
@@ -27,7 +26,7 @@ def _sm_pair_card(p, x, y, w, h, hdr, a_lbl, b_lbl, b_col, tmem_lbl, smem_lbl, a
 
 
 def fig03_panels():
-    """White-paper 4-frame progression for §6.1: 1-CTA (85.3 FLOP/B) -> TMA mcast -> 2-CTA CtaGroup.TWO (128 FLOP/B) -> B300 TFLOP/s."""
+    """Three steps: 1-CTA (85.3 FLOP/B) -> TMA mcast -> 2-CTA CtaGroup.TWO (128 FLOP/B)."""
     out = []
 
     # Frame 0: (a) 1-CTA Mode (CtaGroup.ONE)
@@ -81,26 +80,6 @@ def fig03_panels():
           fill=tint(GREEN, 0.12), outline=GREEN, color=GREEN, bold=True)
     out.append(p)
 
-    # Frame 3: B300 Measured Throughput (8192^3 BF16, CuTe Python DenseGemmKernel)
-    p = Panel("B300 (SM103): 8192³ BF16 DenseGemmKernel",
-              ["Source: labs/ch09_cluster_mcast_cute_b300.py on NVIDIA B300 (148 SMs).",
-               "Cutting SMEM from 48 -> 32 KiB/CTA unlocks 1.52x higher GEMM TFLOP/s."])
-    rows = [
-        ("1×1 CtaGroup.ONE", "48 KiB · 85.3 FLOP/B", 1200.2, BLUE),
-        ("2×1 CtaGroup.TWO", "32 KiB · 128 FLOP/B", 1823.2, GREEN),
-        ("2×2 TWO + mcast", "32 KiB · A=0x5 B=0x1", 1619.7, AMBER),
-        ("4×4 TWO + mcast", "32 KiB · A=0x1111 B=0x5", 1452.8, MUTED),
-    ]
-    bx0, bw_max = 248, 250.0
-    for i, (lbl, sub, tf, col) in enumerate(rows):
-        ry = 62 + i * 62
-        p.text(18, ry + 4, lbl, 15, bold=True, fill=TEXT)
-        p.text(18, ry + 25, sub, 15, fill=MUTED)
-        w = bw_max * (tf / 2000.0)
-        p.rect(bx0, ry + 6, bw_max, 30, fill=CELL, outline=GRID, width=0.8)
-        p.rect(bx0, ry + 6, w, 30, fill=tint(col, 0.78), outline=col, width=1.0)
-        p.text(bx0 + w + 8, ry + 21, "%.1f TFLOP/s" % tf, 15, bold=True, fill=col, anchor="lm")
-    out.append(p)
     return out
 
 
@@ -276,78 +255,12 @@ def tmem_panels():
     return out
 
 
-def write_lab_svgs(out_dir):
-    """Write crisp static default-state SVGs for interactive labs ch08-fig04 and ch08-fig05 into web/color/."""
+def write_quantization_svg(out_dir):
+    """Write the static microscaling example for ch08-fig05."""
     cdir = os.path.join(out_dir, "web", "color")
     os.makedirs(cdir, exist_ok=True)
 
-    # --- ch08-fig04: (A) Hopper WGMMA vs Blackwell tcgen05/TMEM (BF16 128x256, 2 stages) + (B) 4x4 2-CTA Multicast Masks ---
-    a_set, b_set, c_set, arr = masks(4, 4, 0, 0)
-    svg4 = [
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" style="background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;color:#111827">',
-        '<rect width="760" height="336" fill="#ffffff"/>',
-        '<text x="18" y="22" font-size="13.2" font-weight="700" fill="#111827">(A) WGMMA vs tcgen05/TMEM Comparator &amp; (B) 4×4 2-CTA Multicast — Default State</text>',
-        '<rect x="18" y="34" width="364" height="286" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>',
-        '<text x="30" y="55" font-size="10.8" font-weight="700" fill="#1e3a8a">BF16 128×256 · bK = 64 · CtaGroup.ONE · 2 stages</text>',
-        '<text x="30" y="80" font-size="10.5" font-weight="600" fill="#334155">Hopper wgmma m64n256k16 (255 regs/thread max)</text>',
-        '<rect x="30" y="87" width="338" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>',
-        '<rect x="30" y="87" width="170" height="22" rx="4" fill="#ef4444" opacity="0.82"/>',
-        '<text x="115" y="102" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">128 / 255 regs/thread</text>',
-        '<text x="208" y="102" font-size="9.8" fill="#64748b">128 issuers/WG</text>',
-        '<text x="30" y="130" font-size="10.1" font-weight="600" fill="#334155">Blackwell tcgen05.mma (TMEM: 512 cols/SM = 256 KiB/SM)</text>',
-        '<rect x="30" y="137" width="338" height="22" rx="4" fill="#ffffff" stroke="#cbd5e1"/>',
-        '<rect x="30" y="137" width="169" height="22" fill="#2563eb" opacity="0.85"/>',
-        '<rect x="199" y="137" width="169" height="22" fill="#059669" opacity="0.85"/>',
-        '<text x="114" y="152" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">stage 0: 256 cols</text>',
-        '<text x="283" y="152" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">stage 1: 256 cols</text>',
-        '<rect x="30" y="172" width="162" height="58" rx="6" fill="#ffffff" stroke="#dfe1e6"/>',
-        '<text x="40" y="191" font-size="10" fill="#64748b">Blackwell accum GPRs</text>',
-        '<text x="40" y="214" font-size="14" font-weight="700" fill="#059669">0 regs/thread</text>',
-        '<rect x="206" y="172" width="162" height="58" rx="6" fill="#ffffff" stroke="#dfe1e6"/>',
-        '<text x="216" y="191" font-size="10" fill="#64748b">TMEM used / alloc</text>',
-        '<text x="216" y="214" font-size="14" font-weight="700" fill="#1d4ed8">512 / 512 cols/SM</text>',
-        '<rect x="30" y="240" width="338" height="66" rx="6" fill="#ffffff" stroke="#dfe1e6"/>',
-        '<text x="40" y="259" font-size="10.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">SMEM/stage: A 16 KiB + B 32 KiB = 48 KiB</text>',
-        '<text x="40" y="277" font-size="10.2" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">4 MMAs/K-tile (K_inst=16) · 1 elected issuer</text>',
-        '<text x="40" y="295" font-size="10.2" font-weight="700" fill="#059669">SMEM Arithmetic Intensity = 85.3 FLOP/B</text>',
-        '<rect x="396" y="34" width="346" height="286" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>',
-        '<text x="408" y="55" font-size="11.5" font-weight="700" fill="#5b21b6">Cluster 4×4 · CtaGroup.TWO (atom 2×1) · CTA 0</text>',
-    ]
-    gx, gy, cs = 412, 70, 38
-    for yy in range(4):
-        for xx in range(4):
-            r = xx + 4 * yy
-            fill = "#ffffff"
-            if r in c_set:
-                fill = "#fef3c7"
-            if r in a_set:
-                fill = "#dbeafe"
-            if r in b_set:
-                fill = "#d1fae5"
-            stroke = "#dc2626" if r == 0 else "#94a3b8"
-            sw = "2.2" if r == 0 else "1"
-            svg4.append(f'<rect x="{gx+xx*cs}" y="{gy+yy*cs}" width="{cs-3}" height="{cs-3}" rx="4" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>')
-            svg4.append(f'<text x="{gx+xx*cs+(cs-3)/2:.1f}" y="{gy+yy*cs+22}" text-anchor="middle" font-size="10.5" font-weight="{"700" if r==0 else "500"}" fill="#111827">{r}</text>')
-    lx = 574
-    svg4.extend([
-        f'<rect x="{lx-4}" y="70" width="160" height="154" rx="6" fill="#ffffff" stroke="#dfe1e6"/>',
-        f'<text x="{lx+6}" y="89" font-size="10.2" font-weight="700" fill="#1d4ed8">A mcast: 0x1111</text>',
-        f'<text x="{lx+6}" y="104" font-size="9.5" fill="#64748b">same x: ranks 0, 4, 8, 12</text>',
-        f'<text x="{lx+6}" y="124" font-size="10.2" font-weight="700" fill="#059669">B mcast: 0x0005</text>',
-        f'<text x="{lx+6}" y="139" font-size="9.5" fill="#64748b">same y &amp; parity: 0, 2</text>',
-        f'<text x="{lx+6}" y="159" font-size="10.2" font-weight="700" fill="#b45309">C commit: 0x333f</text>',
-        f'<text x="{lx+6}" y="174" font-size="9.5" fill="#64748b">x//2 == 0 or y == 0 (10)</text>',
-        f'<text x="{lx+6}" y="196" font-size="10.2" font-weight="700" fill="#111827">Arrivals = {arr}</text>',
-        f'<text x="{lx+6}" y="211" font-size="9.4" fill="#64748b">PipelineTmaUmma</text>',
-        '<rect x="408" y="232" width="322" height="74" rx="6" fill="#ffffff" stroke="#dfe1e6"/>',
-        '<text x="418" y="252" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">CTA 0 = (x=0, y=0) · leader of pair {0, 1}</text>',
-        '<text x="418" y="271" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" fill="#334155">arrivals = 4/2 + 4/1 - 1 = 5 ({0,2,4,8,12})</text>',
-        '<text x="418" y="290" font-size="9.5" font-weight="700" fill="#059669">✓ Verified on B300: ch09_cluster_mcast_cute_b300.py</text>',
-        '</svg>',
-    ])
-    open(os.path.join(cdir, "ch08-fig04.svg"), "w", encoding="utf-8").write("\n".join(svg4))
-
-    # --- ch08-fig05: (C) MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer — Default Hand-Worked Example 2 ---
+    # --- ch08-fig05: MXFP8 / MXFP4 / NVFP4 Microscaling Quantization Explorer — Default Hand-Worked Example 2 ---
     w16 = [10, 0.3, -2.2, 1.1, 0.05, -0.7, 4.4, 0.9, -1.6, 0.25, 2.7, -0.4, 0.15, 3.3, -5.1, 0.6]
     x32 = w16 + [v * 0.05 for v in w16]
     nv_deq = [
@@ -359,7 +272,7 @@ def write_lab_svgs(out_dir):
     svg5 = [
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 324" style="background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;color:#111827">',
         '<rect width="760" height="324" fill="#ffffff"/>',
-        '<text x="18" y="22" font-size="13.2" font-weight="700" fill="#111827">(C) Microscaling Quantization Explorer — Hand-Worked Example 2 (NVFP4 Default)</text>',
+        '<text x="18" y="22" font-size="13.2" font-weight="700" fill="#111827">Microscaling Quantization Explorer — Hand-Worked Example 2 (NVFP4 Default)</text>',
         '<rect x="18" y="34" width="724" height="158" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>',
         '<text x="30" y="52" font-size="9.9" fill="#475569">32 values: Block 0 (amax=10, UE4M3 S=448) + Block 1 (×0.05, amax=0.5, UE4M3 S=22) · s_enc = 268.8 · rose dot = zeroed</text>',
     ]
@@ -418,7 +331,7 @@ def main():
     emit(a.out_dir, "ch08-mcast-masks", m, [4, 5], a.sheet_dir)
     t = tmem_panels()
     emit(a.out_dir, "ch08-tmem-lifecycle", t, [3, 5], a.sheet_dir)
-    write_lab_svgs(a.out_dir)
+    write_quantization_svg(a.out_dir)
 
 
 if __name__ == "__main__":
