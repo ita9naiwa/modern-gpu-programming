@@ -1,8 +1,0 @@
-$ ncu --section SpeedOfLight --section LaunchStats --section Occupancy --section WarpStateStats --section MemoryWorkloadAnalysis -k regex:main_kernel -c 1 $T/v/bin/python kernels/k3_gemm_official_driver.py tilelang --mode once
-==PROF== Connected to process 72909 (~/.local/share/uv/python/cpython-3.13.13-linux-x86_64-gnu/bin/python3.13)
-==PROF== Disconnected from process 72909
-==WARNING== No kernels were profiled.
-Available Kernels:
-1. distribution_elementwise_grid_stride_kernel
-2. matmul_kernel
-[exit=0]

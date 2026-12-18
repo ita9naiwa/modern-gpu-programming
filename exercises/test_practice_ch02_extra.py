@@ -1,25 +1,29 @@
-"""Extra worked-example checks for ch02 (CuTe layout algebra). Run from the book root: python3 -m pytest -q exercises/test_practice_ch02_extra.py"""
+"""Extra worked examples for Chapter 2, checked against the Python layout model."""
 
-# ---- part 1
-import os
-import sys
+import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "labs"))
-
-from ch02_cute_layout_cpu import (  # noqa: E402
-    Layout,
+from exercises.models.ch02 import (
     L,
-    composition,
+    Layout,
+    ceil_div,
+    coalesce,
     compact_col_major,
+    complement,
+    composition,
+    cosize,
     crd2idx,
     depth,
     idx2crd,
+    logical_divide,
+    logical_product,
+    make_layout,
     rank,
     same_function,
     size,
 )
 
 
+# ---- part 1
 def test_ch02x_p1_colex_2x3_table():
     expected = [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)]
     assert [idx2crd(i, (2, 3)) for i in range(6)] == expected
@@ -188,31 +192,6 @@ def test_ch02x_p1_objective_compositions():
     assert same_function(r2, L("((2,2),3):((24,2),8)"))
 
 # ---- part 2
-"""ch02 CuTe layout algebra: extra worked examples (part p2).
-
-Every expected value is a literal copied from the hand worked examples in the chapter.
-The oracle is labs/ch02_cute_layout_cpu.py, imported from the book's labs folder.
-"""
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "labs"))
-
-import pytest  # noqa: E402
-
-from ch02_cute_layout_cpu import (  # noqa: E402
-    Layout,
-    L,
-    coalesce,
-    complement,
-    composition,
-    crd2idx,
-    idx2crd,
-    logical_divide,
-    logical_product,
-)
-
-
 # ---------------------------------------------------------------- hierarchy
 def test_ch02x_p2_hierarchy_offsets_of_nested_shape():
     h = Layout((2, (2, 2)), (2, (1, 4)))
@@ -430,25 +409,6 @@ def test_ch02x_p2_product_2x5_block_on_3x4_grid():
     assert complement(L("(2,5):(5,1)"), 120) == Layout(12, 10)
 
 # ---- part 3
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "labs"))
-
-from ch02_cute_layout_cpu import (  # noqa: E402
-    L,
-    Layout,
-    ceil_div,
-    coalesce,
-    composition,
-    cosize,
-    crd2idx,
-    idx2crd,
-    rank,
-    same_function,
-)
-
-
 def test_ch02x_p3_engine_toy_2x4_offsets():
     # Layout (2,4):(1,2); element (1,2) reads engine[5]
     A = L("(2,4):(1,2)")
@@ -685,82 +645,58 @@ def test_ch02x_p3_pitfall_coalesce_drops_rank():
     assert repr(c) == "12:1"
 
 # ---- part 4
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "labs"))
-
-import ch02_cute_layout_cpu as o  # noqa: E402
-
 def test_ch02x_p4_drill1_colex_offsets():
-    a = o.L("(2,4):(4,1)")
-    assert [o.idx2crd(i, a.shape) for i in range(8)] == [
+    a = L("(2,4):(4,1)")
+    assert [idx2crd(i, a.shape) for i in range(8)] == [
         (0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3)]
     assert [a(i) for i in range(8)] == [0, 4, 1, 5, 2, 6, 3, 7]
     assert a((1, 2)) == 6
-    assert o.size(a) == 8
-    assert o.cosize(a) == 8
-    assert o.coalesce(a) == o.L("(2,4):(4,1)")
+    assert size(a) == 8
+    assert cosize(a) == 8
+    assert coalesce(a) == L("(2,4):(4,1)")
 
 def test_ch02x_p4_drill2_compose_doubles_strides():
-    b = o.L("(2,4):(4,1)")
-    a = o.L("8:2")
-    r = o.composition(a, b)
+    b = L("(2,4):(4,1)")
+    a = L("8:2")
+    r = composition(a, b)
     assert repr(r) == "(2,4):(8,2)"
     assert [r(i) for i in range(8)] == [0, 8, 2, 10, 4, 12, 6, 14]
     assert [a(b(i)) for i in range(8)] == [0, 8, 2, 10, 4, 12, 6, 14]
-    assert o.cosize(r) == 15
+    assert cosize(r) == 15
 
 def test_ch02x_p4_drill3_divide_fp32_row_by_vectors():
-    d = o.logical_divide(o.L("128:1"), o.L("4:1"))
+    d = logical_divide(L("128:1"), L("4:1"))
     assert repr(d) == "(4,32):(1,4)"
-    assert o.size(d) == 128
-    assert o.cosize(d) == 128
+    assert size(d) == 128
+    assert cosize(d) == 128
     assert [d(i) for i in range(12)] == list(range(12))
     assert d((0, 1)) == 4
     assert d((2, 5)) == 22
     assert d((3, 31)) == 127
 
 def test_ch02x_p4_hand_task_a_bit_reversal():
-    a = o.L("(2,(2,2)):(4,(2,1))")
+    a = L("(2,(2,2)):(4,(2,1))")
     assert [a(i) for i in range(8)] == [0, 4, 2, 6, 1, 5, 3, 7]
 
 def test_ch02x_p4_hand_task_b_self_composition():
-    x = o.L("(4,8):(8,1)")
-    assert repr(o.composition(x, x)) == "(4,(4,2)):(2,(8,1))"
+    x = L("(4,8):(8,1)")
+    assert repr(composition(x, x)) == "(4,(4,2)):(2,(8,1))"
 
 def test_ch02x_p4_hand_task_c_divide_24_by_8():
-    assert repr(o.logical_divide(o.L("24:3"), o.L("8:3"))) == "(8,3):(9,3)"
+    assert repr(logical_divide(L("24:3"), L("8:3"))) == "(8,3):(9,3)"
 
 def test_ch02x_p4_quiz5_complement_covers_once():
-    a = o.L("4:2")
-    r = o.complement(a, 24)
+    a = L("4:2")
+    r = complement(a, 24)
     assert repr(r) == "(2,3):(1,8)"
-    assert sorted(o.make_layout(a, r).image()) == list(range(24))
+    assert sorted(make_layout(a, r).image()) == list(range(24))
 
 def test_ch02x_p4_quiz6_tv_lane5_v0():
-    tv = o.L("((4,8),(2,2)):((32,1),(16,8))")
+    tv = L("((4,8),(2,2)):((32,1),(16,8))")
     assert tv(((1, 1), (0, 0))) == 33
     assert 33 % 16 == 1 and 33 // 16 == 2
 
 # ---- part 5
-"""ch02 extra practice tests (p5 part).
-
-Every expected value is a literal written in the practice problem text.
-The layouts come from the CPU oracle in the book labs folder.
-Run from the book root: python3 -m pytest -q exercises/test_practice_ch02_extra.py
-"""
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "labs"))
-
-from ch02_cute_layout_cpu import (  # noqa: E402
-    Layout, complement, composition, coalesce, cosize, crd2idx, idx2crd,
-    logical_divide, size,
-)
-
-
 def image(layout):
     """Offsets for i = 0 .. size-1 in colex order."""
     return [layout(i) for i in range(size(layout))]

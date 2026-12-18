@@ -1,4 +1,4 @@
-// check_hierarchy.js -- the widget's JS must reproduce labs/ch02_hierarchy_oracle.json for all 6 x 32 cases:
+// check_hierarchy.js -- the widget's JS must reproduce scripts/ch02_hierarchy_oracle.json for all 6 x 32 cases:
 // m, n, natural coordinate, offset, and cosize per layout.   usage: node scripts/check_hierarchy.js
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const root = path.resolve(__dirname, '..');
@@ -6,7 +6,7 @@ const html = fs.readFileSync(path.join(root, 'web', 'ch05-hierarchy-lab.html'), 
 const m = html.match(/\/\* PURE-BEGIN[^*]*\*\/([\s\S]*?)\/\* PURE-END \*\//);
 if (!m) { console.error('FAIL: PURE-BEGIN/PURE-END block not found in web/ch05-hierarchy-lab.html'); process.exit(1); }
 const ctx = {}; vm.createContext(ctx); vm.runInContext(m[1] + '\nthis.L = H5_LAYOUTS; this.ev = h5Eval; this.cos = h5Cosize; this.sz = h5Size; this.str = h5Str;', ctx);
-const oracle = JSON.parse(fs.readFileSync(path.join(root, 'labs', 'ch02_hierarchy_oracle.json'), 'utf8'));
+const oracle = JSON.parse(fs.readFileSync(path.join(__dirname, 'ch02_hierarchy_oracle.json'), 'utf8'));
 let fails = 0, cases = 0;
 if (ctx.L.length !== 6 || oracle.layouts.length !== 6) { console.error('FAIL: expected 6 layouts'); fails++; }
 oracle.layouts.forEach((o, k) => {

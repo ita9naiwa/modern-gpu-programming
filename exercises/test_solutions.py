@@ -7,7 +7,7 @@ test_part1.py covers the basic problems in Chapters 1–6 and test_part2.py cove
 Chapters 7–12. Chapters 13–17 keep their checks in the chapter practice files.
 Chapters 2, 6 and 12 also have extra practice files.
 
-This module re-exports those tests and the B300 checks. When pytest collects
+This module re-exports those tests and hardware-constant checks. When pytest collects
 the entire directory, conftest.py removes the duplicate copies collected here.
 The checks below verify the exercise files, coverage and rendered links.
 """
@@ -53,7 +53,6 @@ SUMMARY = "<summary>Solution</summary>"
 import test_b300_constants  # noqa: E402
 import test_part1  # noqa: E402
 import test_part2  # noqa: E402
-import test_pass_d1_b300  # noqa: E402
 import test_practice_ch01  # noqa: E402
 import test_practice_ch02  # noqa: E402
 import test_practice_ch02_extra  # noqa: E402
@@ -76,7 +75,7 @@ import test_practice_ch16  # noqa: E402
 import test_practice_ch17  # noqa: E402
 
 REEXPORTED = [
-    test_b300_constants, test_part1, test_part2, test_pass_d1_b300,
+    test_b300_constants, test_part1, test_part2,
     test_practice_ch01,
     test_practice_ch02,
     test_practice_ch02_extra,

@@ -198,7 +198,7 @@ local function lab_source(d)
   assert(#rows == last-first+1 and rows[1]:match('%S') and rows[#rows]:match('%S'),
     'Check the bounds of ' .. file .. ' ' .. range)
   if not is_html then
-    local link = 'https://github.com/sizigi/modern-gpu-programming/blob/main/' .. file ..
+    local link = 'https://github.com/ita9naiwa/modern-gpu-programming/blob/main/' .. file ..
       '#L' .. start .. '-L' .. stop
     return pandoc.Para({pandoc.Link({pandoc.Str(title)}, link)})
   end

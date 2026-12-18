@@ -193,14 +193,14 @@ def test_practice_ch11_chapter_key_numbers():
     assert b["mem_ratio"] == pytest.approx(64.7, abs=0.05)
     assert b["ms_per_layer"] == pytest.approx(54.73, abs=0.01)
     assert b["s_per_step"] == pytest.approx(1.7514, abs=0.001)
-"""Bottom-right rectangular causal attention regression."""
-import importlib.util
-from pathlib import Path
 
 
 def test_rectangular_causal_attention():
-    path = Path(__file__).resolve().parents[1] / "labs" / "ch11_flash_attention_triton.py"
-    spec = importlib.util.spec_from_file_location("flash_attention_lab", path)
-    lab = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lab)
-    lab.demo_rectangular_causal()
+    from exercises.models import ch11
+    ch11.demo_rectangular_causal()
+
+
+def test_partial_query_tile_rereads_keys_and_values():
+    from exercises.models import ch11
+    n, d = 129, 64
+    assert ch11.hbm_bytes(n, d, Br=128) == 2 * n * d * (2 + 2 * 2)

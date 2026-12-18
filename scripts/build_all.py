@@ -892,7 +892,7 @@ def build_pages(whole):
         '<div class="landing-card">'
         '<h2>How to Read This Book</h2>'
         '<p>%s</p>'
-        '<p>Clone <a href="https://github.com/ita9naiwa/gpu-bible-labs">Modern GPU Programming Labs</a> '
+        '<p>Open the <a href="https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs">Python and CuTe labs</a> '
         'for the code, problems and tests for each chapter. The <a href="exercises.html">workbook</a> '
         'walks through one problem at a time.</p>'
         '<div class="track-list">%s</div>'
@@ -1182,7 +1182,7 @@ LATEX_NATIVE_CHAPTERS = {"ch15", "ch16", "ch17"}  # authored directly in LaTeX (
 
 def check_hierarchy():
     """ch05 hierarchy widget: oracle JSON is current, and the widget's JS gives the oracle's coordinate, offset and cosize (6 x 32 cases)"""
-    r = run([sys.executable, "-I", "labs/ch02_hierarchy_oracle.py", "--check"])
+    r = run([sys.executable, "-I", "scripts/ch02_hierarchy_oracle.py", "--check"])
     print(r.stdout, r.stderr)
     if r.returncode:
         err("check_hierarchy: oracle JSON is stale")

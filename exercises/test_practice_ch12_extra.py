@@ -1,18 +1,10 @@
-"""Extra worked-example checks for Chapter 12 (CuTe DSL in Python). Run from the book root: python3 -m pytest -q exercises/test_practice_ch12_extra.py
-
-Every value below comes from the CPU oracles in labs/: ch02_cute_layout_cpu.py (layouts), ch06_swizzle_verifier.py (swizzle and waves),
-and ch12_cute_dsl_python.py (SMEM and TMEM budget, local_tile, bank counts).
-"""
-import os
-import sys
+"""Check Chapter 12 layouts, swizzles and tile budgets with the Python models."""
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "labs"))
-
-import ch02_cute_layout_cpu as c2  # noqa: E402
-import ch06_swizzle_verifier as c6  # noqa: E402
-import ch12_cute_dsl_python as c12  # noqa: E402
+from exercises.models import ch02 as c2
+from exercises.models import ch06 as c6
+from exercises.models import ch12 as c12
 
 
 # ---- Extra 1: make_layout, size, cosize on a 2x4 tile

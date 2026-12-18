@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """make_ch05_hierarchy_fig.py -- static figure ch05-hierarchy (six (4,8) layouts of Cecka, Figure 3).
 
-Reads labs/ch02_hierarchy_oracle.json (written by labs/ch02_hierarchy_oracle.py), the same table the widget is tested against.
+Reads scripts/ch02_hierarchy_oracle.json (written by scripts/ch02_hierarchy_oracle.py), the same table the widget is tested against.
 Writes deterministically (reportlab with invariant=1 for the vector PDF, Pillow for the 300 dpi PNG; DejaVu Sans in both):
   figures/ch05-hierarchy.pdf   5.75 in wide, text >= 6.4 pt at that width
   figures/ch05-hierarchy.png   the EPUB image
@@ -131,7 +131,7 @@ def panel(doc, x0, y0, k, L):
 
 
 def build():
-    data = json.load(open(os.path.join(ROOT, "labs", "ch02_hierarchy_oracle.json")))
+    data = json.load(open(os.path.join(ROOT, "scripts", "ch02_hierarchy_oracle.json")))
     Ls = data["layouts"]
     panel_h = 18 + 4 * CELL_H + 6 + 2 * STRIP_ROW + 2
     H = 3 * panel_h + 2 * 5 + 2

@@ -72,7 +72,7 @@ def div(c):
         if blocks:
             raise ValueError("lab-source must be empty")
         start, stop = attrs["lines"].split("-")
-        url = ("https://github.com/sizigi/modern-gpu-programming/blob/main/"
+        url = ("https://github.com/ita9naiwa/modern-gpu-programming/blob/main/"
                + attrs["file"] + "#L" + start + "-L" + stop)
         return r"\href{" + literal(url) + "}{" + literal(attrs["title"]) + "}"
     if kind == "tablewrap":

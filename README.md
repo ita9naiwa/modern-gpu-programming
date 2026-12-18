@@ -6,18 +6,16 @@ The 17 chapters and three appendices are written in [Pandoc Markdown](https://pa
 [Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.
 One manuscript builds the offline web book, EPUB and print PDF.
 
-## Learn through the labs
+## Run the labs
 
-Start with the [17 chapter labs](https://github.com/ita9naiwa/gpu-bible-labs). Each needs only Python 3.9 or later. For example, run the same 24-element copy with two layouts.
+Start with [the 17 chapter guides](labs/README.md). Each pairs an exercise with a standalone Python trace and a CuTe Python kernel. Run from the repository root.
 
 ```bash
-git clone https://github.com/ita9naiwa/gpu-bible-labs.git modern-gpu-programming-labs
-cd modern-gpu-programming-labs
-python3 ch02/lab.py
-python3 ch02/lab.py --stride 1
+python3 labs/ch02/lab.py
+python3 labs/ch02/lab.py --stride 1
 ```
 
-Why did thread 3 move its first read from slot 9 to slot 12? Check the [complement calculation](https://ita9naiwa.github.io/gpu-bible/chapters/ch02.html#ch05:complement), then try `--stride 3` and predict its four reads. Each chapter links the short experiment to a longer lab and [practice problems](https://github.com/ita9naiwa/gpu-bible-labs/blob/main/ch02/problems.md).
+Why does thread 3 start at slot 9 in one layout and slot 12 in the other? Check the [complement calculation](labs/ch02/lab.py), then try the [exercises](exercises/problems/ex02_cute_layout.md). On a B300 with the [GPU setup](labs/README.md#gpu-setup), run `python3 labs/ch02/cute.py`.
 
 ## Build
 
@@ -55,13 +53,6 @@ make figures                      # regenerate the animated figures (GIF/PNG are
 python3 -m pytest -q exercises    # exercise solutions (CPU)
 ```
 
-## Labs (CPU vs B300)
-
-`labs/` holds the code behind the chapters. `labs/README.md` has the table: file, chapter, where it runs, command, expected output.
-* **CPU labs** (Python, `labs/ch*_cpu.py` and the simulators) run anywhere; the one-line loop at the top of `labs/README.md` runs them all.
-* **B300 labs** (`*_b300.cu`, `*_b300.py`, CuTe DSL, Triton) need an NVIDIA B300 with CUDA 13 (`nvcc -arch=sm_103a`) and, for the Python ones,
-  `nvidia-cutlass-dsl`, PyTorch and Triton. Measured outputs from the B300 are kept next to them in `labs/*_evidence/`.
-
 ## Layout
 
 | path | content |
@@ -73,10 +64,10 @@ python3 -m pytest -q exercises    # exercise solutions (CPU)
 | `figures/` | static figures (PNG/PDF/SVG) for PDF and EPUB, `manifest.json` |
 | `web/` | HTML-only extras: animated GIFs, interactive labs, fonts, coloured SVGs |
 | `html/`, `epub/` | Pandoc template, CSS, navigation and metadata for the HTML and EPUB builds |
-| `labs/` | runnable CPU and B300 code and evidence |
+| `labs/` | 17 chapter guides with Python and CuTe Python programs |
 | `exercises/` | problems, solutions and pytest tests |
 | `scripts/` | `build_all.py` (the single build/check entry point; the Makefile calls it), `check_*.py`, `make_*.py` (figure generators), `pandoc_filter.lua` for HTML and EPUB, `print_book.py` for print, `scripts/tools/` one-off helpers (HTML-to-TeX draft, blog bundle, diet check, manifest registration) |
-| `docs/` | `AUTHORING.md` (practice blocks, figures, editing rules), `CONVERTING.md`, `BUILD_REPORT.md` (historical), `PHASE2-PLAN.md` |
+| `docs/` | `AUTHORING.md` (practice blocks, figures, editing rules), `CONVERTING.md` |
 
 `dist/print/` contains generated TeX files. Each print build replaces them with a fresh copy from the Markdown manuscript.
 

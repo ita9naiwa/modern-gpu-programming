@@ -22,7 +22,11 @@ slurm-*.out
 *.whl
 *.nsys-rep
 *.ncu-rep
-!labs/**/*.log
 
-# optional local build tools
+# optional local build tools and lab environments
 .local/
+.venv/
+*.cubin
+*.ptx
+*.sass
+*.mlir
