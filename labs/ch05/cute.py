@@ -22,7 +22,7 @@ import time
 import torch
 import cutlass
 import cutlass.cute as cute
-import cutlass.memory as cmem
+import cutlass.utils as cmem
 from cutlass.cute.runtime import from_dlpack
 
 

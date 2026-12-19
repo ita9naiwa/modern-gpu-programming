@@ -306,7 +306,7 @@ if __name__ == "__main__":
         import torch
         import cutlass
         import cutlass.cute as cute
-        import cutlass.memory as cmem
+        import cutlass.utils as cmem
         from cutlass.cute.runtime import from_dlpack
 
         # K7. The same row-to-column transpose with and without a shared-memory swizzle.

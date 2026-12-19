@@ -45,7 +45,7 @@ def _fused_add_rmsnorm_1pass_kernel(
     lane = cute.arch.lane_idx()
     warp = cute.arch.warp_idx()
 
-    smem = cutlass.memory.SmemAllocator()
+    smem = cutlass.utils.SmemAllocator()
     sWarp = smem.allocate_tensor(
         cutlass.Float32, cute.make_layout((NUM_WARPS,)), byte_alignment=16
     )
@@ -228,7 +228,7 @@ def _add_rmsnorm_2pass_kernel(
     lane = cute.arch.lane_idx()
     warp = cute.arch.warp_idx()
 
-    smem = cutlass.memory.SmemAllocator()
+    smem = cutlass.utils.SmemAllocator()
     sWarp = smem.allocate_tensor(
         cutlass.Float32, cute.make_layout((NUM_WARPS,)), byte_alignment=16
     )

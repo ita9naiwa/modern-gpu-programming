@@ -17,7 +17,7 @@ import cutlass
 import cutlass.cute as cute
 import cutlass.cute.arch as arch
 import cutlass.cute.nvgpu.warp as warp
-import cutlass.memory as cmem
+import cutlass.utils as cmem
 from cutlass.cute.runtime import from_dlpack
 
 

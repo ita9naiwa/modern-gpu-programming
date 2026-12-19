@@ -3,7 +3,7 @@
 
 Demonstrates Constructs C19-C20 of Chapter 9 (CuTe Python primary):
   - tcgen05.MmaF16BF16Op + cute.make_tiled_mma + cute.gemm (Construct C19)
-  - cutlass.memory.TmemAllocator (allocate / retrieve_ptr / relinquish_alloc_permit / free),
+  - cutlass.utils.TmemAllocator (allocate / retrieve_ptr / relinquish_alloc_permit / free),
     tcgen05.commit -> mbarrier, tcgen05.Ld32x32bOp + tcgen05.make_tmem_copy (Construct C20)
 
 The script checks two correct kernels and two intentionally broken variants.
@@ -22,7 +22,7 @@ import cuda.bindings.driver as cuda
 
 import cutlass
 import cutlass.cute as cute
-import cutlass.memory as memory
+import cutlass.utils as memory
 import cutlass.pipeline as pipeline
 from cutlass.cute.nvgpu import cpasync, tcgen05, OperandMajorMode
 import cutlass.utils.blackwell_helpers as sm100_utils

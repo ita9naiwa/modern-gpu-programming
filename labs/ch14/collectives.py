@@ -76,7 +76,7 @@ def decode_rmsnorm_scale_kernel(
     """Lightweight decode token-norm kernel captured inside torch.cuda.CUDAGraph."""
     tidx, _, _ = cute.arch.thread_idx()
     row, _, _ = cute.arch.block_idx()
-    smem = cutlass.memory.SmemAllocator()
+    smem = cutlass.utils.SmemAllocator()
     s_sum = smem.allocate_tensor(cutlass.Float32, cute.make_layout((8,)), 16)
 
     acc = cutlass.Float32(0.0)

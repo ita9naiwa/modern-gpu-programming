@@ -49,7 +49,7 @@ def wait_comm_ready_kernel(
 ):
     tidx, _, _ = cute.arch.thread_idx()
     bidx, _, _ = cute.arch.block_idx()
-    smem = cutlass.memory.SmemAllocator()
+    smem = cutlass.utils.SmemAllocator()
     s_done = smem.allocate_tensor(cutlass.Int32, cute.make_layout((1,)), 4)
     if tidx == 0 and bidx == 0:
         s_done[0] = cutlass.Int32(0)
@@ -107,7 +107,7 @@ def persistent_comm_cute_kernel(
     cta, _, _ = cute.arch.block_idx()
     num_ctas, _, _ = cute.arch.grid_dim()
 
-    smem = cutlass.memory.SmemAllocator()
+    smem = cutlass.utils.SmemAllocator()
     s_ring = smem.allocate_tensor(cutlass.Float32, cute.make_layout((SMEM_FLOATS,)), 16)
     s_ctrl = smem.allocate_tensor(cutlass.Int32, cute.make_layout((4,)), 16)
 

@@ -14,7 +14,7 @@ import torch
 import cutlass
 import cutlass.cute as cute
 from cutlass.cute.runtime import from_dlpack
-import cutlass.memory as cmem
+import cutlass.utils as cmem
 
 
 # ---------------------------------------------------------------------------

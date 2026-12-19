@@ -12,7 +12,7 @@ import cutlass.cute as cute
 import torch
 from cutlass import AddressSpace, BFloat16, Float32, Int32
 from cutlass.cute.runtime import make_ptr
-from cutlass.memory import SmemAllocator
+from cutlass.utils import SmemAllocator
 
 
 def run_width(copy_bits, x, r, w, eps, dump_dir=None):

@@ -16,7 +16,7 @@ import platform
 import torch
 import cutlass
 import cutlass.cute as cute
-import cutlass.memory as memory
+import cutlass.utils as memory
 import cutlass.pipeline as pipeline
 import cutlass.utils as utils
 from cutlass.cute.runtime import from_dlpack

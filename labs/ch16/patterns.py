@@ -3,7 +3,7 @@
 import torch
 import cutlass
 import cutlass.cute as cute
-import cutlass.memory as memory
+import cutlass.utils as memory
 from cutlass.cute.runtime import from_dlpack
 
 

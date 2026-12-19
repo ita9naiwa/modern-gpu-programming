@@ -43,7 +43,7 @@ def flash_fwd_cute(
     bidx, _, _ = cute.arch.block_idx()                        # one CTA = BM query rows (FA2 loop order)
     row = bidx * BM + tidx
 
-    smem = cutlass.memory.SmemAllocator()
+    smem = cutlass.utils.SmemAllocator()
     sK = smem.allocate_tensor(cutlass.Float16, cute.make_layout((BN, D), stride=(D, 1)), 16)
     sV = smem.allocate_tensor(cutlass.Float16, cute.make_layout((BN, D), stride=(D, 1)), 16)
 
