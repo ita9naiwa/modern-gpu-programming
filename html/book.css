@@ -170,24 +170,30 @@ details.implementation > summary:hover { background: var(--tint); }
   margin-left: auto; white-space: nowrap; font-size: 12px;
   font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.implementation .code-actions {
+.implementation .code-actions, .numpy-actions {
   display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center;
   border-top: var(--line); padding: 4px 16px; font-size: 13px;
 }
 .implementation .code-actions:empty { display: none; }
 .implementation .lab-file { overflow-wrap: anywhere; padding: 6px 0; }
-.implementation button {
+.numpy-actions {
+  border-top: 0; border-bottom: var(--line); background: var(--tint-2);
+  color: var(--muted); font-family: var(--font-sans);
+}
+.numpy-actions a { overflow-wrap: anywhere; padding: 6px 0; }
+.copy-fallback { max-height: 40vh; border-bottom: var(--line); }
+.implementation button, .numpy-actions button {
   margin-left: auto; font: inherit; font-weight: 600; cursor: pointer; color: var(--accent);
   border: 0; background: transparent; padding: 8px 0;
 }
-.implementation button:hover { text-decoration: underline; }
+.implementation button:hover, .numpy-actions button:hover { text-decoration: underline; }
 .implementation > div.sourceCode, .implementation > div.code-block, .implementation > pre {
   margin: 0; border: 0; border-top: var(--line); border-radius: 0;
 }
 .implementation pre { max-height: 66vh; overflow: auto; }
 .implementation pre code { overflow-wrap: normal; }
 @media print {
-  .implementation .code-actions { display: none; }
+  .implementation .code-actions, .numpy-actions, .copy-fallback { display: none; }
   details.implementation::details-content { content-visibility: visible; }
   .implementation pre { max-height: none; overflow: visible; white-space: pre-wrap; }
 }
@@ -437,6 +443,13 @@ body.sidebar-collapsed > aside.sidebar ~ main.book { margin-left: 0; }
   .landing-card, .part-block, .part-ch-card { padding: 16px; }
   .map-ch-summary, details.map-secs { margin-left: 0; }
   pre { font-size: 12.5px; padding: var(--s3) 14px; }
+  [data-numpy] pre, .copy-fallback { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .numpy-actions {
+    display: grid; grid-template-columns: 1fr auto; gap: 0 6px;
+    padding: 8px 14px 4px; font-size: 12px;
+  }
+  .numpy-actions a { grid-column: 1; grid-row: 2; }
+  .numpy-actions button { grid-column: 2; grid-row: 1 / 3; }
   table { font-size: 13.5px; }
   th, td { padding: 8px 9px; }
   nav.pager { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3); }

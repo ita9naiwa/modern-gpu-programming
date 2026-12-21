@@ -2,6 +2,19 @@
 
 A causal attention head must keep the future out of the first prediction. Run [one complete head](labs/ch01/one_head.py) on two tokens, then change the second token. Both times the first output is `3.13049`. Trace that answer through normalization, a matrix multiplication and a masked weighted average. Then follow each operation into CuTe Python and compare the kernels on an NVIDIA B300.
 
+## Start with a NumPy example
+
+Run `make html` and open `dist/html/index.html`. Choose **Download the NumPy examples** for all 17 chapters, or **Copy example** above a calculation to get all its steps together. The scripts need only Python and NumPy. From the directory where you unzip the archive, try these three.
+
+```bash
+python3 -m pip install numpy
+python3 ch01/two_tokens.py
+python3 ch06/shared_read.py
+python3 ch11/query_129.py
+```
+
+The first script changes a future token. The second writes a 6 to a swizzled address and shows how a plain read loses 30 from a dot product. The third perturbs two values and checks which one can influence query 129. Each example checks its answer with assertions. Run `python3 -m pytest -q exercises/test_numpy_examples.py` from the repository root to test the snippets in the manuscript.
+
 ## Follow three kernels
 
 | Read in this order | Predict before running | Code and checks |

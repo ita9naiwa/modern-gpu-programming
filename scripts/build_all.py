@@ -681,7 +681,10 @@ def kernel_path(groups, pages, where):
             'Then open each line of the function in turn.</p>'
             + "".join(bands) +
             '<p class="path-download"><a href="web/kernel-labs.zip" download>Download the three labs (ZIP)</a>. '
-            'The two-token example runs with plain Python. The README covers the CPU checks and GPU runs.</p></section>')
+            'The two-token example runs with plain Python. The README covers the CPU checks and GPU runs.</p>'
+            '<p class="path-download"><a href="web/numpy-examples.zip" download>Download the NumPy examples (ZIP)</a>. '
+            'Unzip, install NumPy and run <code>python3 ch01/two_tokens.py</code>. '
+            'Each file combines the steps of one example, including its checks.</p></section>')
 
 
 def offline_downloads(inner):
@@ -802,6 +805,8 @@ def build_pages(whole):
         frag = re.sub(r'\b(src|href|poster)="((?:web|figures)/)', lambda m: '%s="%s%s' % (m.group(1), up, m.group(2)), frag)
         return frag
 
+    from numpy_examples import write_archive
+    write_archive(os.path.join(HTMLDIR, "web", "numpy-examples.zip"))
     bundle_kernel_labs()
     route = short["_route"]
     path_html = fix(kernel_path(route, pages, where), "index.html")

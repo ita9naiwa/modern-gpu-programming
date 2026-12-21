@@ -42,6 +42,10 @@ Pick one thread and write down the address it reads. Do the same for the other 3
 
 ## Working through an example {.unnumbered}
 
+Start with the whole array in NumPy. For example, `C = A @ B` gives 44 in one cell. Cut the dot product into 64-element pieces and ask which two supply the 30 and the 14. Keep the reference result as you change the way the GPU assigns work. A check on just the 44 could miss a second thread writing to the wrong column, so compare the rest of the tile too.
+
+In the web edition, **Copy example** collects the successive NumPy steps into one program. You can also download the Python file beside an example or the complete ZIP from the book home page. Install NumPy once with `python3 -m pip install numpy`. Each example runs on a CPU without CuTe or a GPU.
+
 Take a prediction to the lab. For example, thread 3 reads slots 9, 11, 13 and 15. If each thread now takes four consecutive values, where does thread 3 get its third value? Each lab points to the calculation that explains the result. In Chapter 2, for instance, changing how far a thread steps between loads changes where the next thread must start. The [complement](#ch05:complement) gives those starting positions.
 
 From the repository root, run `python3 labs/ch02/lab.py`, then try `python3 labs/ch02/lab.py --stride 1`. Look for `Thread 3, position 2`. The first run gives $9 + 2 × 2 = 13$. In the second, three threads have taken the first 12 slots, so the answer is $12 + 2 = 14$. Every chapter includes a `lab.py` that needs only Python 3.9 or later. On a B300, follow the [GPU setup](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup) and run `python3 labs/ch02/cute.py` to check the mapping on the GPU.

@@ -197,22 +197,21 @@ if (location.protocol === 'file:' && offlineLabs) {
   });
 }
 
-// Download the whole lab or copy just the listing the reader opened.
-document.querySelectorAll('details.implementation').forEach(panel => {
-  const code = panel.querySelector('pre code');
+function copyButton(container, source, label, fallback) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = 'Copy code';
+  button.textContent = label;
   button.setAttribute('aria-live', 'polite');
   let timer;
   button.addEventListener('click', async () => {
     clearTimeout(timer);
     try {
-      await navigator.clipboard.writeText(code.textContent);
+      await navigator.clipboard.writeText(source);
       button.textContent = 'Copied';
     } catch {
-      // A file:// reader may restrict the clipboard. Select the listing for
-      // the native Copy command in that case.
+      // Local readers can disallow clipboard writes. A multi-part example
+      // needs a single selectable copy even when prose separates its parts.
+      const code = fallback();
       const range = document.createRange();
       range.selectNodeContents(code);
       const selection = window.getSelection();
@@ -220,9 +219,48 @@ document.querySelectorAll('details.implementation').forEach(panel => {
       selection.addRange(range);
       button.textContent = 'Selected for copying';
     }
-    timer = setTimeout(() => { button.textContent = 'Copy code'; }, 2400);
+    timer = setTimeout(() => { button.textContent = label; }, 2400);
   });
-  panel.querySelector('.code-actions').append(button);
+  container.append(button);
+}
+
+document.querySelectorAll('details.implementation').forEach(panel => {
+  const code = panel.querySelector('pre code');
+  copyButton(panel.querySelector('.code-actions'), code.textContent, 'Copy code', () => code);
+});
+
+// Attach the complete, runnable program to its first block. Keep the
+// individual steps next to the paragraphs that explain them.
+const numpyExamples = new Map();
+document.querySelectorAll('[data-numpy]').forEach(block => {
+  const name = block.dataset.numpy;
+  if (!numpyExamples.has(name)) numpyExamples.set(name, []);
+  numpyExamples.get(name).push(block);
+});
+numpyExamples.forEach((blocks, name) => {
+  const codes = blocks.map(block => block.querySelector('code'));
+  const source = codes.map(code => code.textContent).join('\n\n') + '\n';
+  const first = blocks[0].closest('.code-block') || blocks[0];
+  const bar = document.createElement('div');
+  bar.className = 'code-actions numpy-actions';
+  const link = document.createElement('a');
+  link.download = name + '.py';
+  link.href = 'data:application/octet-stream;charset=utf-8,' + encodeURIComponent(source);
+  link.textContent = 'Download ' + link.download;
+  const badge = blocks.length > 1 ? 'NumPy · ' + blocks.length + ' steps' : 'NumPy';
+  bar.append(badge, link);
+  copyButton(bar, source, 'Copy example', () => {
+    if (codes.length === 1) return codes[0];
+    let pre = first.querySelector('pre.copy-fallback');
+    if (!pre) {
+      pre = document.createElement('pre');
+      pre.className = 'copy-fallback';
+      pre.textContent = source;
+      bar.after(pre);
+    }
+    return pre;
+  });
+  first.prepend(bar);
 });
 
 // The diagrams are discrete steps. Decode just the current frame and preserve its

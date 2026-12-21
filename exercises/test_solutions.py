@@ -57,6 +57,7 @@ SUMMARY = "<summary>Solution</summary>"
 import test_b300_constants  # noqa: E402
 import test_fa4_path  # noqa: E402
 import test_gemm_path  # noqa: E402
+import test_numpy_examples  # noqa: E402
 import test_rmsnorm_path  # noqa: E402
 import test_part1  # noqa: E402
 import test_part2  # noqa: E402
@@ -83,7 +84,7 @@ import test_practice_ch17  # noqa: E402
 
 REEXPORTED = [
     test_b300_constants, test_part1, test_part2,
-    test_rmsnorm_path, test_gemm_path, test_fa4_path,
+    test_rmsnorm_path, test_gemm_path, test_fa4_path, test_numpy_examples,
     test_practice_ch01,
     test_practice_ch02,
     test_practice_ch02_extra,

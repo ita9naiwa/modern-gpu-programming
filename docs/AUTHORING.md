@@ -45,6 +45,27 @@ Use `::: tablewrap` for natural column widths. Explicit widths are percentages o
 
 ## Short examples and complete implementations
 
+Start a worked example with the result the caller wants. Use a small input whose values you can follow through the optimized operation. Check both paths against one another, then change one value or one line to show what a faulty kernel would return.
+
+Use the same `numpy` name for the successive parts of a standalone example. Use lowercase ASCII letters, digits and underscores. For example, the first part might compute the answer for an entire input.
+
+````markdown
+``` {.python numpy="tile_sum"}
+import numpy as np
+
+x = np.arange(8)
+ref = x.sum()
+```
+
+Now split it into two pieces.
+
+``` {.python numpy="tile_sum"}
+assert x[:4].sum() + x[4:].sum() == ref
+```
+````
+
+The web reader groups the steps by name within each chapter. **Copy example**, the individual download and the ZIP should all give the same Python program. Include all imports and check the result with an assertion. Run `python3 -m pytest -q exercises/test_numpy_examples.py` to test the manuscript code.
+
 Show the few lines that change the result beside the calculation. Define the symbols in those lines and follow one thread, element or counter through them. The argument should make sense with the implementation closed.
 
 To show code from a lab, use an empty block. Include the decorator and the entire function. Line numbers start at one and include both endpoints.
