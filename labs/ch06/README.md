@@ -1,6 +1,6 @@
 # 06 · Shared memory bank conflicts
 
-Each lane loads the first 16 bytes of its row. What happens if you pad each row by one FP32 value?
+A transpose must copy `x[2, 0] = 17` to `y[0, 2]`. Can we make the column read cheaper while preserving the 16-byte alignment a matrix multiply needs? Try reading the first four floats of each row. Each of 32 lanes handles one row.
 
 ## Python
 
@@ -9,14 +9,15 @@ Run [lab.py](lab.py) from the repository root.
 ```bash
 python3 labs/ch06/lab.py
 python3 labs/ch06/lab.py --pitch 132
+python3 labs/ch06/lab.py --pitch 144
 python3 labs/ch06/lab.py --xor
 ```
 
-At 132 bytes, lane 1 starts in bank `(132 // 4) % 32 = 1`. Each scalar instruction now needs one wavefront, but byte 132 breaks 16-byte alignment. With XOR, the first eight lanes start in banks `0, 4, …, 28`. Count the vector wavefronts again. The total falls from 32 to four.
+At 132 bytes, lane 1 starts in bank `(132 // 4) % 32 = 1`. Each scalar instruction now needs one wavefront, but byte 132 breaks 16-byte alignment. At 144 bytes, the first eight lanes start in banks `0, 4, …, 28`. The 16-byte vector load drops from 32 passes to four. XOR gives the same count at the original 128-byte pitch by rearranging whole vectors inside each row.
 
 ## CuTe Python
 
-On a B300, follow the [GPU setup](../README.md#gpu-setup) and find `swizzle_offset_kernel` in [cute.py](cute.py).
+Does the reader find the same value when it counts bytes instead of elements? On a B300, follow the [GPU setup](../README.md#gpu-setup) and find `swizzle_offset_kernel` in [cute.py](cute.py).
 
 ```bash
 python3 labs/ch06/cute.py

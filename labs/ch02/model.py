@@ -426,7 +426,8 @@ def logical_divide(a: Layout, tiler, strong: bool = False) -> Layout:
 def logical_product(block: Layout, tiler) -> Layout:
     """A ⊗ B = (A, complement(A, size(A)*cosize(B)) ∘ B). Shape: (block, repeats).
 
-    It stamps block A several times, in the order that B sets, without overlaps.
+    It places copies of A in the order set by B. A stride-zero mode can
+    intentionally reuse a label, as in the MMA lane map below.
     """
     if tiler is None:
         return block
@@ -901,6 +902,24 @@ def demo_tv_layout() -> None:
     print("[worked] TV-layout bijection and vector adjacency OK")
 
 
+def mma_lane_layouts(tile_rows=2):
+    """Model a rank-two blocked product and recover its upper-left tile."""
+    tile = L("(8,2):(4,0)")
+    grid = Layout((tile_rows, 4), (0, 1))
+    logical = logical_product(tile, grid)
+
+    def pair_axes(layout):
+        a, b = layout.mode(0), layout.mode(1)
+        rows = make_layout(a.mode(0), b.mode(0))
+        cols = make_layout(a.mode(1), b.mode(1))
+        return make_layout(rows, cols)
+
+    blocked = pair_axes(logical)
+    divided = logical_divide(blocked, (8, 2))
+    tiles = pair_axes(divided)
+    return logical, blocked, tiles.mode(0)
+
+
 def main() -> int:
     print(f"python = {sys.executable}")
     demo_basics()
@@ -908,6 +927,12 @@ def main() -> int:
     demo_worked_examples()
     demo_properties()
     demo_tv_layout()
+    _, owners, tile = mma_lane_layouts()
+    print("\n=== [5] Four accumulator cells per lane ===")
+    print("  First tile:", tile, "  Whole tile:", owners)
+    cells = [(r, c) for r in range(16) for c in range(8) if owners((r, c)) == 13]
+    print("  Lane 13:", cells)
+    check(cells == [(3, 2), (3, 3), (11, 2), (11, 3)], "lane 13 accumulator cells")
     print("\nALL CHECKS PASSED")
     return 0
 

@@ -23,12 +23,23 @@ def column_for(thread, step, layout):
     """Map one thread visit to a column of the row."""
     if layout == "interleaved":
         return step * THREADS + thread
+    if layout == "vector":
+        # Visit positions 0..7 of tile 0, then positions 0..7 of tile 1.
+        tile, j = divmod(step, 8)
+        return (tile * THREADS + thread) * 8 + j
     return thread * PASSES + step
+
+
+def first_sectors(layout):
+    """32-byte sectors touched by warp 0's first copy from an aligned BF16 row."""
+    values = 8 if layout == "vector" else 1
+    return {2 * column_for(t, j, layout) // 32
+            for t in range(WARP) for j in range(values)}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Can one warp normalize column 257?")
-    parser.add_argument("--layout", choices=("interleaved", "contiguous"),
+    parser.add_argument("--layout", choices=("interleaved", "contiguous", "vector"),
                         default="interleaved", help="assign columns to threads")
     parser.add_argument("--other-column", type=int, default=32,
                         help="put the 4 here (0 through 4095, except 257)")
@@ -53,7 +64,8 @@ def main():
     for col in (TARGET, other):
         thread, step = owners[col]
         warp, lane = divmod(thread, WARP)
-        print(f"Column {col} holds {row[col]:g} on pass {step}, "
+        place = f"tile {step // 8}, j={step % 8}" if args.layout == "vector" else f"pass {step}"
+        print(f"Column {col} holds {row[col]:g} on {place}, "
               f"thread {thread}, warp {warp}, lane {lane}.")
 
     # One shuffle reduction per warp, then a sum across the shared slots.
@@ -76,11 +88,10 @@ def main():
     else:
         print("The target warp sees 9 and misses the other warp's 16.")
 
-    # Count 32-byte sectors touched by one scalar BF16 load per lane.
-    # Assume an aligned row and look only at warp 0 on its first pass.
-    sectors = {2 * column_for(t, 0, args.layout) // 32 for t in range(WARP)}
-    assert len(sectors) == (2 if args.layout == "interleaved" else 32)
-    print(f"Warp 0 touches {len(sectors)} sectors on pass 0.")
+    sectors = first_sectors(args.layout)
+    assert len(sectors) == {"interleaved": 2, "contiguous": 32, "vector": 16}[args.layout]
+    first = "tile 0" if args.layout == "vector" else "pass 0"
+    print(f"Warp 0 touches {len(sectors)} sectors on {first}.")
 
 
 if __name__ == "__main__":

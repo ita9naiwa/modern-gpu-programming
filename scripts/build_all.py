@@ -518,16 +518,22 @@ def enhance_references_and_citations(pages, rel):
         '</div>'
     ) % (total_cards, total_cards, chips_html)
 
+    # Keep the Pandoc heading IDs as well as the web filter's ref-group IDs.
+    # REF_CATEGORIES follows the seven numbered topics in the manuscript.
+    library = ref_page["html"].split('id="app:ref-library"', 1)[-1].split('id="app:reading-order"', 1)[0]
+    topic_ids = re.findall(r'<section\s+id="([^"]+)"\s+class="level3"', library)
+    if len(topic_ids) != len(REF_CATEGORIES):
+        raise ValueError("Expected one manuscript heading per reference category")
     groups_html = []
-    for cat, gtitle in REF_CATEGORIES:
+    for (cat, gtitle), topic_id in zip(REF_CATEGORIES, topic_ids):
         items = grouped[cat]
         if not items:
             continue
         groups_html.append(
             '<div class="ref-group" id="ref-group-%s" data-ref-cat="%s">'
-            '<h3><span>%s</span><span class="ref-group-count">%d</span></h3>'
+            '<h3 id="%s"><span>%s</span><span class="ref-group-count">%d</span></h3>'
             '<div class="refcards">\n%s\n</div>'
-            '</div>' % (cat, cat, gtitle, len(items), "\n".join(items))
+            '</div>' % (cat, cat, topic_id, gtitle, len(items), "\n".join(items))
         )
     replacement_library = toolbar_html + "\n" + "\n".join(groups_html)
     rhtml = ref_page["html"]
@@ -580,6 +586,116 @@ def enhance_references_and_citations(pages, rel):
             inner = re.sub(r"</p>", badge + "</p>", inner, count=1)
             return '<div class="refentry">%s</div>' % inner
         p["html"] = REFENTRY_RE.sub(link_ch_card, p["html"])
+
+
+def bundle_kernel_labs():
+    """Keep sibling imports and the CPU tests runnable away from the checkout."""
+    import zipfile
+
+    files = {
+        "labs/ch01": ("one_head", "one_row"),
+        "labs/ch02": ("model",),
+        "labs/ch06": ("model",),
+        "labs/ch07": ("trace", "gemm", "cute", "cute_blackwell_dense_gemm", "lab"),
+        "labs/ch10": ("trace", "rmsnorm", "cute", "lab"),
+        "labs/ch11": ("trace", "fa4", "cute", "lab", "model"),
+        "labs/ch13": ("lab", "cute"),
+        "exercises": ("test_rmsnorm_path", "test_gemm_path", "test_fa4_path"),
+    }
+    with zipfile.ZipFile(os.path.join(HTMLDIR, "web", "kernel-labs.zip"),
+                         "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.write(os.path.join(ROOT, "labs", "KERNELS.md"), "README.md")
+        for directory, modules in files.items():
+            for module in modules:
+                name = f"{directory}/{module}.py"
+                archive.write(os.path.join(ROOT, name), name)
+
+
+def kernel_path(groups, pages, where):
+    """Build the overview and attach local navigation to the actual Pandoc headings.
+
+    Use manuscript IDs throughout. The usual fix() pass resolves links after
+    splitting, including links that stay on this page or return to an earlier one.
+    """
+    steps = [step for group in groups for step in group["steps"]]
+    chapter_numbers = {p["file"]: p["num"] for p in pages}
+    escape = htmlmod.escape
+    nav, bands = {}, []
+
+    def direction(which, step, current):
+        chapter = ""
+        if step:
+            anchor, title = step
+            url = "#" + anchor
+            if where[anchor] != where[current]:
+                chapter = f" · Chapter {int(chapter_numbers[where[anchor]])}"
+        elif which == "prev":
+            url, title = "../index.html#kernel-path", "All three kernels"
+        else:
+            url, title = "#kernel-exercises", "Boundary tests"
+        label = "&larr; Previous" + chapter if which == "prev" else "Next" + chapter + " &rarr;"
+        return (f'<a class="path-{which}" href="{escape(url)}">'
+                f'<span>{label}</span>{escape(title)}</a>')
+
+    def controls(anchor, position, before, after, topic="Kernel path"):
+        if anchor in nav:
+            raise ValueError("Duplicate kernel path entry: " + anchor)
+        nav[anchor] = (
+            f'<nav class="kernel-step" aria-label="Kernel path, {position}">'
+            + direction("prev", before, anchor)
+            + f'<a class="path-home" href="../index.html#kernel-path">{escape(topic)} <b>{position}</b></a>'
+            + direction("next", after, anchor) + '</nav>'
+        )
+
+    overview = ("one-head", "Two tokens through one head")
+    controls(overview[0], "Overview", None, steps[0])
+    i = 0
+    for group in groups:
+        items = []
+        for anchor, title in group["steps"]:
+            controls(anchor, f"{i+1} of {len(steps)}", steps[i-1] if i else overview,
+                     steps[i+1] if i+1 < len(steps) else None, group["name"])
+            i += 1
+            items.append(f'<li><a href="#{escape(anchor)}"><span>{i:02}</span>{escape(title)}</a></li>')
+        if "optional" in group:
+            anchor, title = group["optional"]
+            controls(anchor, "Optional", steps[i-1], steps[i] if i < len(steps) else None, group["name"])
+            items.append(f'<li><a href="#{escape(anchor)}"><span>+</span>Optional · {escape(title)}</a></li>')
+        bands.append(
+            '<div class="path-group"><div>'
+            f'<h3>{escape(group["name"])}</h3><p>{escape(group["question"])}</p></div>'
+            f'<ul>{"".join(items)}</ul></div>'
+        )
+
+    def insert(match):
+        return match[0] + nav.pop(match[1], "")
+
+    for p in pages:
+        p["html"] = re.sub(r'<section id="([^"]+)"[^>]*>\s*<h[23]\b[^>]*>.*?</h[23]>',
+                           insert, p["html"], flags=re.S)
+    if nav:
+        raise ValueError("Kernel path needs level 2 or 3 headings: " + ", ".join(nav))
+    return ('<section id="kernel-path" aria-labelledby="path-title">'
+            '<h2 id="path-title">Follow the three kernels</h2>'
+            '<p>Start with <a href="#one-head">two tokens through one attention head</a>. '
+            'Then open each line of the function in turn.</p>'
+            + "".join(bands) +
+            '<p class="path-download"><a href="web/kernel-labs.zip" download>Download the three labs (ZIP)</a>. '
+            'The two-token example runs with plain Python. The README covers the CPU checks and GPU runs.</p></section>')
+
+
+def offline_downloads(inner):
+    """File URLs may open instead of saving. Embed one copy per distinct script."""
+    import base64
+
+    names = set(re.findall(r'href="(?:\.\./)?web/listings/(labs/ch\d\d/\w+\.py)\.txt" download=', inner))
+    if not names:
+        return ""
+    files = {}
+    for name in sorted(names):
+        with open(os.path.join(HTMLDIR, "web", "listings", name + ".txt"), "rb") as src:
+            files[name] = base64.b64encode(src.read()).decode("ascii")
+    return '<script type="application/json" id="offline-labs">' + json.dumps(files) + '</script>\n'
 
 
 def build_pages(whole):
@@ -686,6 +802,12 @@ def build_pages(whole):
         frag = re.sub(r'\b(src|href|poster)="((?:web|figures)/)', lambda m: '%s="%s%s' % (m.group(1), up, m.group(2)), frag)
         return frag
 
+    bundle_kernel_labs()
+    route = short["_route"]
+    path_html = fix(kernel_path(route, pages, where), "index.html")
+    first_step = "one-head"
+    start_url = where[first_step] + "#" + first_step
+
     # Group pages by part_id preserving document order
     part_groups = []
     seen_pids = {}
@@ -702,6 +824,18 @@ def build_pages(whole):
             '<li class="overview-item%s"><a href="%sindex.html"><span class="num">&bull;</span><span class="t">Book overview</span></a></li>'
             % (" current-page" if cur_file == "index.html" else "", up)
         ]
+        items.append(
+            f'<li class="overview-item path-index"><a href="{up}index.html#kernel-path">'
+            '<span class="num">&rarr;</span><span class="t">Kernel path</span></a></li>'
+        )
+        items.append(fix(
+            '<li class="overview-item"><a href="#one-head"><span class="num">0</span>'
+            '<span class="t">Two tokens through one head</span></a></li>', cur_file))
+        for i, group in enumerate(route, 1):
+            anchor = group["steps"][0][0]
+            items.append(fix(
+                f'<li class="overview-item"><a href="#{anchor}"><span class="num">{i}</span>'
+                f'<span class="t">{htmlmod.escape(group["name"])}</span></a></li>', cur_file))
         items.append(
             '<li class="overview-item%s"><a href="%svisuals.html"><span class="num">&bull;</span><span class="t">Visual Index</span></a></li>'
             % (" current-page" if cur_file == "visuals.html" else "", up)
@@ -744,9 +878,12 @@ def build_pages(whole):
         up = "../" if "/" in frm else ""
         visuals = visual_ids.findall(inner)
         scripts = ['nav.js']
+        if frm == "chapters/ch01.html":
+            scripts.append("web/one-head.js")
         if visuals:
             scripts.extend('web/visuals/' + name + '.js' for name in ['draw', *visuals, 'viewer'])
-        tags = '\n'.join('<script src="%s%s"></script>' % (up, script) for script in scripts)
+        tags = offline_downloads(inner) + '\n'.join(
+            '<script src="%s%s"></script>' % (up, script) for script in scripts)
         return ('<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
                 '<title>%s</title>\n<link rel="stylesheet" href="%sbook.css">\n</head>\n<body>\n%s'
@@ -874,9 +1011,10 @@ def build_pages(whole):
         '<p class="subtitle">%s</p>'
         '<div class="hero-lead">%s</div>'
         '<div class="hero-actions">'
-        '<a class="btn-primary" href="chapters/ch01.html">Start with Chapter 1 &rarr;</a>'
+        f'<a class="btn-primary" href="{start_url}">Trace two tokens &rarr;</a>'
+        '<a class="btn-quiet" href="#kernel-path">Kernel path</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="visuals.html">Visual Index</a><span class="sep">&middot;</span>'
-        '<a class="btn-quiet" href="#curriculum-map">Contents</a><span class="sep">&middot;</span>'
+        '<a class="btn-quiet" href="#curriculum-map">All chapters</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="cheatsheet.html">Cheat Sheet</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="references.html">References</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="exercises.html">Exercises</a>'
@@ -943,12 +1081,13 @@ def build_pages(whole):
             '<ol class="map-chapters">%s</ol>'
             '</div>' % (pid, head_left, head_right, lead_p, "".join(ch_rows))
         )
-    index_pager = pager_html("index.html", None, (pages[0]["file"], "Ch 01 · " + pages[0]["short"]) if pages else None)
+    index_pager = pager_html("index.html", None, (start_url, "Two tokens through one head"))
     index_inner = (
         hero_html +
+        path_html +
         orient_html +
         '<section class="curriculum-map" id="curriculum-map">'
-        '<h2>Contents</h2>' +
+        '<h2>Chapter reference</h2>' +
         "".join(map_blocks) +
         '</section>' +
         index_pager

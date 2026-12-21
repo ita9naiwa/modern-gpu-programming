@@ -1,13 +1,30 @@
 # Exercises for Modern GPU Programming
 
+Can adding two arrays of 67,108,864 numbers take just 130 microseconds? Each addition moves 12 bytes with FP32 inputs and output and no cached reads. At an assumed 8 TB/s, transferring about 805 MB alone takes at least 100.66 microseconds. The proposed time clears that bound. Check the last two lines of the first lab below.
+
 Choose a [chapter lab](../labs/) and predict a result. Run `lab.py` on a CPU with Python 3.9 or later, then try a problem below. Each lab also includes a CuTe Python kernel for a [GPU](../labs/README.md#gpu-setup).
 
-For the tests, install NumPy and pytest once in a Python 3.10 or later environment. Run all commands from the repository root.
+From the repository root, run `python3 labs/ch01/lab.py`. The throughput line should read `6.19 TB/s` for the proposed time.
+
+For the tests, install NumPy and pytest once in a Python 3.10 or later environment.
 
 ```bash
 python3 -m pip install 'numpy>=2,<3' 'pytest>=8,<10'
-python3 labs/ch01/lab.py
 ```
+
+## Check the three kernels
+
+The [guided labs](../labs/README.md#follow-three-kernels) include three sets of CPU tests. Run them in order and use a failing input to find the first wrong intermediate result.
+
+```bash
+python3 -m pytest -q exercises/test_rmsnorm_path.py
+python3 -m pytest -q exercises/test_gemm_path.py
+python3 -m pytest -q exercises/test_fa4_path.py
+```
+
+- [RMSNorm](test_rmsnorm_path.py) checks tail coverage, reduction ownership and BF16 rounding. Which input exposes a kernel that normalizes the unrounded sum?
+- [GEMM](test_gemm_path.py) checks the store coordinates of all 128 threads in the warp-tiled kernel. Which two inputs occupy the same relative slot on consecutive 64-wide tiles?
+- [FlashAttention-4](test_fa4_path.py) checks the mask and compares gradients with finite differences. What happens if a future key has the largest score?
 
 ## Try the first problem
 

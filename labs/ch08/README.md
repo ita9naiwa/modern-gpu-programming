@@ -1,6 +1,6 @@
 # 08 · TMA barrier completion
 
-Two tiles share one barrier. When can the consumer safely read both?
+Suppose a multiply needs `A[17,3] = 6` and `B[3,2] = 5` to add 30 to an output. Two 64×64 BF16 tiles share one barrier. If only A has arrived, the 6 is ready but the 5 could still be missing. Which wait protects the multiply?
 
 ## Python
 
@@ -10,13 +10,14 @@ Run [lab.py](lab.py) from the repository root.
 python3 labs/ch08/lab.py
 python3 labs/ch08/lab.py --expect 8192
 python3 labs/ch08/lab.py --expect 32768
+python3 labs/ch08/lab.py --a-first
 ```
 
-Each 64 × 64 BF16 tile delivers 8,192 bytes. The default promise of 16,384 bytes lets `wait(0)` succeed after B arrives. Halve the promise and A alone releases the reader. Double it and the barrier still expects 16,384 bytes after B arrives.
+Each 64 × 64 BF16 tile delivers 8,192 bytes. The default promise of 16,384 bytes lets `wait(0)` succeed after B arrives. Halve the promise and A alone releases the reader. Double it and the barrier still expects 16,384 bytes after B arrives. With `--a-first`, 8,192 bytes arrive before the producer announces any. The counter goes to −8,192, then to 8,192 when the producer adds 16,384. The wait succeeds after B arrives.
 
 ## CuTe Python
 
-On a B300, follow the [GPU setup](../README.md#gpu-setup) and find `tma_2d_kernel` in [cute.py](cute.py).
+Would 8,192 bytes ever be the right count? On a B300, follow the [GPU setup](../README.md#gpu-setup) and find `tma_2d_kernel` in [cute.py](cute.py).
 
 ```bash
 python3 labs/ch08/cute.py

@@ -138,12 +138,15 @@ def render(node):
     if t == "Header":
         level, (name, classes, _), content = c
         if not name and level == 2 and "unnumbered" in classes:
-            return r"\medskip\noindent\textbf{" + inline(content) + "}"
+            return r"\medskip\noindent\textbf{" + inline(content) + r"}\par\nopagebreak"
         cmd = ("chapter", "section", "subsection", "subsubsection")[level-1]
         star = "*" if "unnumbered" in classes else ""
         text = inline(content)
         toc = r"\addcontentsline{toc}{section}{" + text + "}" if star and level == 2 else ""
-        return "\\" + cmd + star + "{" + text + "}" + label(name) + toc
+        # With titlesec, a starred heading can inherit the previous section's
+        # or listing's PDF destination. Put the anchor on the heading itself.
+        anchor = r"\phantomsection " if star and name else ""
+        return "\\" + cmd + star + "{" + anchor + text + "}" + label(name) + toc
     if t == "Div":
         return div(c)
     if t == "Figure":

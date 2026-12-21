@@ -186,6 +186,17 @@
   });
 })();
 
+// Local files may be treated as separate origins, so a .txt link can
+// navigate away from the book even with a download attribute.
+const offlineLabs = document.getElementById('offline-labs');
+if (location.protocol === 'file:' && offlineLabs) {
+  const sources = JSON.parse(offlineLabs.textContent);
+  document.querySelectorAll('a.lab-file[download]').forEach(link => {
+    const name = link.href.split('/web/listings/').pop().replace(/\.txt$/, '');
+    if (sources[name]) link.href = 'data:application/octet-stream;base64,' + sources[name];
+  });
+}
+
 // Download the whole lab or copy just the listing the reader opened.
 document.querySelectorAll('details.implementation').forEach(panel => {
   const code = panel.querySelector('pre code');

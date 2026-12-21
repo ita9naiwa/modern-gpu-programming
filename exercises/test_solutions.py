@@ -11,10 +11,14 @@ This module re-exports those tests and hardware-constant checks. When pytest col
 the entire directory, conftest.py removes the duplicate copies collected here.
 The checks below verify the exercise files, coverage and rendered links.
 """
+import base64
 import importlib
+import json
 import re
 import sys
+import zipfile
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
 
@@ -51,6 +55,9 @@ SUMMARY = "<summary>Solution</summary>"
 
 # ------------------------------------------------------------------ re-export
 import test_b300_constants  # noqa: E402
+import test_fa4_path  # noqa: E402
+import test_gemm_path  # noqa: E402
+import test_rmsnorm_path  # noqa: E402
 import test_part1  # noqa: E402
 import test_part2  # noqa: E402
 import test_practice_ch01  # noqa: E402
@@ -76,6 +83,7 @@ import test_practice_ch17  # noqa: E402
 
 REEXPORTED = [
     test_b300_constants, test_part1, test_part2,
+    test_rmsnorm_path, test_gemm_path, test_fa4_path,
     test_practice_ch01,
     test_practice_ch02,
     test_practice_ch02_extra,
@@ -224,6 +232,88 @@ def test_no_internal_test_names_in_solution_prose():
         if page.exists():
             hits = re.findall(r"test_practice_ch\d+_p\w*", page.read_text(encoding="utf-8"))
             assert not hits, f"{page.name}: {hits[:3]}"
+
+
+def test_kernel_path_in_both_directions():
+    """Walk the actual offline links. An existing but wrong section is a failure."""
+    home = BOOK / "index.html"
+    if not home.exists():
+        pytest.skip("run make html to check the kernel path")
+    config = json.loads((HERE.parent / "html/short-titles.json").read_text(encoding="utf-8"))
+    steps = [anchor for group in config["_route"] for anchor, _ in group["steps"]]
+    assert [group["steps"][0][0] for group in config["_route"]] == [
+        "rmsnorm-start", "gemm-start", "fa4-start"
+    ]
+    html = home.read_text(encoding="utf-8")
+    overview = html.split('<section id="kernel-path"', 1)[1].split("</section>", 1)[0]
+    links = re.findall(r'href="([^"]+#[^"]+)"', overview)
+    targets = {link.split("#")[1]: urljoin(home.as_uri(), link) for link in links}
+    assert len(targets) == len(links)
+    assert [a for a in targets if a in steps] == steps
+    start = re.search(r'class="btn-primary" href="([^"]+)"', html)
+    assert urljoin(home.as_uri(), start[1]) == targets["one-head"]
+    steps.insert(0, "one-head")
+    route = [home.as_uri() + "#kernel-path", *(targets[a] for a in steps),
+             (BOOK / "exercises.html").as_uri() + "#kernel-exercises"]
+    expected = {a: (route[i], route[i+2]) for i, a in enumerate(steps)}
+    expected["rmsnorm-audit"] = (targets["rmsnorm-fused"], targets["gemm-start"])
+    assert targets.keys() == expected.keys()
+    for anchor, adjacent in expected.items():
+        page = _chapter_file(targets[anchor].split("#")[0].split("/")[-1][:-5])
+        section = page.read_text(encoding="utf-8").split(f'<section id="{anchor}"', 1)[1]
+        bar = section.split("</nav>", 1)[0]
+        assert '<nav class="kernel-step"' in bar
+        actual = re.findall(r'class="path-(?:prev|next)" href="([^"]+)"', bar)
+        assert tuple(urljoin(page.as_uri(), url) for url in actual) == adjacent, anchor
+        for target in adjacent:
+            dest = target.split("#")[0].split("/")[-1]
+            if dest != page.name and re.fullmatch(r"ch\d\d.html", dest):
+                assert f"Chapter {int(dest[2:4])}" in bar, anchor
+
+
+def test_intro_walkthrough_uses_the_actual_functions():
+    manuscript = (HERE.parent / "chapters/ch01.md").read_text(encoding="utf-8")
+    script = (HERE.parent / "labs/ch01/one_head.py").read_text(encoding="utf-8")
+    for name in ("one_head", "causal_attention", "rmsnorm"):
+        function = re.search(rf"^def {name}\(.*?\n\n", script, re.M | re.S)
+        assert function and function[0].strip() in manuscript, name
+
+
+def test_offline_chapter_downloads_have_whole_files():
+    pages = sorted((BOOK / "chapters").glob("ch??.html"))
+    if not pages:
+        pytest.skip("run make html to check local lab downloads")
+    for page in pages:
+        html = page.read_text(encoding="utf-8")
+        names = set(re.findall(r'href="\.\./web/listings/([^"]+)\.txt" download=', html))
+        if not names:
+            continue
+        payload = re.search(r'<script type="application/json" id="offline-labs">(.*?)</script>', html)
+        assert payload, page.name
+        files = json.loads(payload[1])
+        assert set(files) == names, page.name
+        for name in names:
+            assert base64.b64decode(files[name], validate=True) == (HERE.parent / name).read_bytes()
+
+
+def test_kernel_lab_download():
+    home = BOOK / "index.html"
+    if not home.exists():
+        pytest.skip("run make html to check the lab archive")
+    assert 'href="web/kernel-labs.zip" download' in home.read_text(encoding="utf-8")
+    with zipfile.ZipFile(BOOK / "web/kernel-labs.zip") as archive:
+        names = set(archive.namelist())
+        for chapter, driver in (("ch10", "rmsnorm"), ("ch07", "gemm"), ("ch11", "fa4")):
+            for module in ("trace", "cute", driver):
+                assert f"labs/{chapter}/{module}.py" in names
+            assert f"exercises/test_{driver}_path.py" in names
+        assert {"labs/ch01/one_head.py", "labs/ch01/one_row.py",
+                "labs/ch02/model.py",
+                "labs/ch07/cute_blackwell_dense_gemm.py", "labs/ch06/model.py",
+                "labs/ch10/lab.py", "labs/ch13/lab.py", "README.md"} <= names
+        for name in names:
+            source = "labs/KERNELS.md" if name == "README.md" else name
+            assert archive.read(name) == (HERE.parent / source).read_bytes()
 
 
 def test_exercises_html_links_resolve():

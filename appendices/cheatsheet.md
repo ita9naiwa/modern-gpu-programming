@@ -1,8 +1,12 @@
 # GPU programming cheat sheet {#app:cheatsheet}
 
 ::: chapterlead
-Use the first table to estimate a B300 kernel’s limits. The chapter cards below give the equations and assumptions behind each estimate.
+The new kernel is faster, but `C[17,2]` fell from 44 to 14. Find the missing $6 × 5$ before interpreting a timer. Use these three checks to locate the first wrong value, then use the hardware table to estimate what a correct implementation could do.
 :::
+
+- **[Normalize a row](#rmsnorm-start).** For `[3, 0, 0, 0, 4]`, unit weights and epsilon $10^{-6}$, the sum of squares is $9+16=25$. Expect $3/\sqrt{25/5+10^{-6}}≈1.34164$ at column 0, or 1.34375 after BF16 rounding. An answer near 2.23607 suggests a missing 16. Try [a longer row](#rmsnorm-audit) that puts the 4 in a different warp.
+- **[Multiply two matrices](#gemm-start).** In `C = A @ B`, keep the 30 from $k=3$ when the 14 from $k=67$ arrives. Initialize the accumulator once per output. A reset at every 64-wide tile leaves 14 for $K=128$ and zero for $K=512$.
+- **[Attend to the prefix](#fa4-start).** With equal query and key lengths, query 129 can see keys 0–129. Key 130 gets zero weight even with score 32. When only this query supplies an output gradient, key 130 must also get zero key and value gradients.
 
 ## B300 hardware limits {#blackwell-ultra-b300-sm103-quick-numbers}
 
@@ -46,6 +50,8 @@ Ch01 · Part I · Foundations & CuTe Layouts
 ::: cardmeta
 Ch02 · Part I · Foundations & CuTe Layouts
 :::
+
+- **Find one value.** Thread 3 reads its third value at $9+2×2=13$ in the [complement example](#ch05:complement). At four bytes per element, the first byte is 52 from the base.
 
 - **Offset.** Pair the shape and stride modes, then evaluate `dot(coord, stride)`.
 
@@ -125,6 +131,8 @@ Ch06 · Part III · Shared Memory & the GEMM Ladder
 
 - **128-byte rows.** In 16-bit element units, `make_swizzle(3, 3, 3)` permutes eight 16-byte chunks per row. The first chunks of eight successive rows now occupy disjoint bank groups.
 
+- **Units.** For BF16 row 1, column 0 at pitch 64, the unswizzled offset is 64 elements. The XOR changes it to 72 elements, or byte 144. That moves the first word from bank 0 to bank 4 for a 128-byte-aligned base.
+
 - **Alignment.** For `ldmatrix.m8n8.b16`, each 16-byte row needs a 16-byte-aligned start.
 
 - **Padding.** Adding one FP16 element changes the row pitch by two bytes and can break that alignment. A compatible XOR swizzle preserves the pitch.
@@ -189,7 +197,7 @@ Ch10 · Part V · Fusion & FlashAttention
 
 - **Traffic saved.** Eliminating an intermediate of $S$ bytes can remove a store and a later load, or $2S$ logical bytes. Measure how much of that traffic reached HBM.
 
-- **RMSNorm.** In a [fused residual add](#ch10:cute-fusion), keep the sum available for normalization. Zero any padded entries before the sum of squares and divide by the true row width.
+- **RMSNorm.** In the [fused residual add](#ch10:cute-fusion), compute `h = BF16(x + r)` after adding in FP32. Square the widened `h`. Write `h` for the residual connection and `BF16(h * scale * w)` for the current layer. Zero any padded entries before the sum of squares and divide by the true row width.
 
 - **Autograd.** The backward pass needs the reciprocal RMS and the residual. Account for the bytes needed to save them if the forward pass returns both.
 
@@ -203,7 +211,7 @@ Ch10 · Part V · Fusion & FlashAttention
 Ch11 · Part V · Fusion & FlashAttention
 :::
 
-- **Online softmax.** When a finite row maximum rises from $m$ to $m'$, multiply the previous denominator and unnormalized output by $\exp(m-m')$. Handle an all-masked row separately.
+- **Online softmax.** When a finite row maximum rises from $m$ to $m'$, multiply the previous denominator and unnormalized output by $\exp(m-m')$. When the reference changes from 3 to 5 in natural-log units, the factor is $e^{-2}≈0.135335$. Skip empty tiles and guard the final division. For an entirely masked row the teaching convention returns zero output and a log sum of $-\infty$.
 
 - **FA1 and FA2.** Tiling avoids writing the full score matrix to HBM. FA2 divides once at the end and parallelizes over query tiles.
 
@@ -255,6 +263,8 @@ Ch13 · Part VI · Python-Native GPU Compilers & DSLs
 Ch14 · Part VII · Multi-GPU Serving & MoE
 :::
 
+- **Before squaring.** Partial dot products 2 and 3 for one entry give $(2+3)^2=25$. Two finished entries give $2^2+3^2=13$. Check which one each rank holds before selecting the collective.
+
 - **Ring all-reduce.** For $p$ ranks and an $S$-byte tensor, each rank sends $2(p-1)S/p$ bytes and receives the same amount. In-switch reduction uses a different traffic model.
 
 - **AdamW state.** BF16 weights and gradients plus FP32 master weights and two moments cost 16 bytes per parameter. Apply the sharding factor separately to each part.
@@ -273,6 +283,8 @@ Ch15 · Part VII · Multi-GPU Serving & MoE
 
 - **Routing.** Routing $T$ tokens to $K$ experts each gives $TK$ assignments. Rounding each of $E$ experts up to a multiple of $b$ rows adds at most $b-1$ rows per expert. Reserve $TK+E(b-1)$ rows before graph capture.
 
+- **Padded rows.** With eight [assignments](#ch15:histogram-scan), slot 10 can still hold assignment 7. Skip the sentinel 8 before computing `divmod(7, 2)`, which recovers token 3 and its second route.
+
 - **NVFP4 storage.** Sixteen E2M1 values plus one UE4M3 scale take nine bytes. Count the tensor-wide FP32 scale and any layout padding separately.
 
 - **SM103.** Eight K=96 instructions cover a reduction depth of 768. With one [NVFP4 block scale](#ch15:dual-scale) per 16 values, that spans 48 scales per row.
@@ -289,7 +301,7 @@ Ch15 · Part VII · Multi-GPU Serving & MoE
 Ch16 · Part VIII · Megakernels, Compilers & Capstones
 :::
 
-- **CLC.** Launch the logical grid. On successful cancellation, read the canceled cluster’s ID and take over its work. On failure, stop issuing queries. Fence shared memory before reusing the response buffer.
+- **CLC.** Launch the logical grid. On successful cancellation, read the canceled cluster’s ID and take over its work. On failure, skip the coordinates and stop issuing requests. Drain outstanding requests and honor any earlier successes. Fence shared memory before reusing the response buffer.
 
 - **Stream-K.** CLC assigns whole tiles. Stream-K can split the K loop of a tail tile across workers at the cost of combining partial results.
 
@@ -305,7 +317,7 @@ Ch16 · Part VIII · Megakernels, Compilers & Capstones
 Ch17 · Part VIII · Megakernels, Compilers & Capstones
 :::
 
-- **Compiler output.** Trace the CuTe layout through MLIR and PTX to the generated SASS. Check which lane owns element 9 before and after changing the copy width.
+- **Compiler output.** Trace the CuTe layout through MLIR and PTX to the generated SASS. With 128 threads, element 9 belongs to thread 1 in the eight-value layout and thread 9 in the scalar layout. In both, it starts at byte 18 relative to the BF16 row.
 
 - **Layout conversion.** For bijective layouts, $L_{\mathrm{dst}}^{-1} L_{\mathrm{src}}$ maps source ownership to destination ownership over $\mathbb F_2$. Identify the widest exchange required, from register renaming to warp shuffles to cross-warp communication.
 

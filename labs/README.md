@@ -1,17 +1,43 @@
 # Modern GPU Programming Labs
 
-Pick a chapter and predict the result before running the Python example. Each guide links the calculation, the CuTe kernel and the exercise tests. Run commands from the repository root.
+## Follow three kernels
+
+Start with [two tokens through one attention head](ch01/#trace-two-tokens). The first output must stay fixed when only the second token changes. Now look inside that first token.
+
+Change `[3, 0, 0, 0, 0]` to `[3, 0, 0, 0, 4]`. The mean of the squares rises from 1.8 to 5, so dividing the 3 by the root mean square gives a smaller answer. Expect `2.23607` and then `1.34164` with the small offset used in [Chapter 1](ch01/#change-one-number).
+
+Run from the repository root. The first two kernels have CPU examples that use only the Python standard library. For attention and the tests, set up the [Python environment](#python).
+
+| Guide | CPU | B300 after [setup](#gpu-setup) |
+|---|---|---|
+| [RMSNorm](ch01/#change-one-number) | `python3 labs/ch01/one_row.py` | `python3 labs/ch10/rmsnorm.py` |
+| [GEMM](ch07/) | `python3 labs/ch07/trace.py --k 128` | `python3 labs/ch07/gemm.py --probe` |
+| [FlashAttention-4](ch11/) | `python3 labs/ch11/trace.py --score 9` | `python3 labs/ch11/fa4.py --probe` |
+
+1. For RMSNorm, compare the first output with and without the 4. Then use the [six-stage lab](ch10/) to see how the work moves between threads at width 33.
+2. For `C = A @ B`, find `C[17,2] = 30 + 14`. Remove `--k 128`. In the faulty version the third tile replaces 14 with 0. The correct sum stays at 44. Use `--size 2048 --bench` in the GPU driver for the matched FP32 outputs.
+3. For causal attention, key 130 cannot change query 129. Check its zero gradients, then repeat without `--score 9`. The reference used for exponentials can now remain at 3. Check the output, the log sum and each gradient. The [FA4 setup](ch11/#run-flashattention-4-on-b300) adds the upstream kernel package.
+
+Do the three calculations also hold on boundary cases? These tests check the CPU models, including incomplete rows and masked keys.
+
+```bash
+python3 -m pytest -q exercises/test_rmsnorm_path.py exercises/test_gemm_path.py exercises/test_fa4_path.py
+```
+
+## Chapter reference
+
+Where does thread 3 get its third value if we change the spacing between loads? Each guide links the calculation, the CuTe kernel and the exercise tests.
 
 ```bash
 python3 labs/ch02/lab.py
 python3 labs/ch02/lab.py --stride 1
 ```
 
-Find the third value read by thread 3. Why does it move from slot 13 to slot 14?
+Look for `Thread 3, position 2`. Its start moves from 9 to 12, and its third value moves from $9+2×2=13$ to $12+2×1=14$.
 
 | Chapter | Python | CuTe Python | Exercises |
 |---|---|---|---|
-| [01 · Roofline and bandwidth](ch01/) | [lab.py](ch01/lab.py) | [cute.py](ch01/cute.py) | [Problems](../exercises/problems/ex01_roofline_occupancy.md) |
+| [01 · RMSNorm and bandwidth](ch01/) | [one_row.py](ch01/one_row.py) · [lab.py](ch01/lab.py) | [cute.py](ch01/cute.py) | [Problems](../exercises/problems/ex01_roofline_occupancy.md) |
 | [02 · CuTe complement and thread–value layouts](ch02/) | [lab.py](ch02/lab.py) | [cute.py](ch02/cute.py) | [Problems](../exercises/problems/ex02_cute_layout.md) |
 | [03 · Memory coalescing](ch03/) | [lab.py](ch03/lab.py) | [cute.py](ch03/cute.py) | [Problems](../exercises/problems/ex03_coalescing_reduction.md) |
 | [04 · Asynchronous copy groups](ch04/) | [lab.py](ch04/lab.py) | [cute.py](ch04/cute.py) | [Problems](../exercises/problems/ex04_ptx_proxy.md) |
@@ -50,4 +76,4 @@ python3 -m pip install 'nvidia-cutlass-dsl[cu13]==4.9.0' apache-tvm-ffi numpy
 python3 labs/ch02/cute.py
 ```
 
-Chapter 7 uses the bundled [NVIDIA GEMM implementation](ch07/cute_blackwell_dense_gemm.py) for the final step. Keep it beside `cute.py`.
+Keep the files in their chapter directories. [RMSNorm](ch10/rmsnorm.py) imports the fused kernel and timer from its own `cute.py`. [GEMM](ch07/gemm.py) uses its own `cute.py` and the bundled [NVIDIA GEMM implementation](ch07/cute_blackwell_dense_gemm.py) for step 10. [FA4](ch11/fa4.py) calls `flash_attn.cute` from the [pinned package](ch11/#run-flashattention-4-on-b300). Each guide gives the commands used for the measurements.

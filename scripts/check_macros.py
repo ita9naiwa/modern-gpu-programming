@@ -8,7 +8,7 @@ pre = rd(os.path.join(ROOT, "preamble.tex"))
 defcmd = lambda t: set(re.findall(r"\\(?:re)?newcommand\{\\(\w+)\}", t))
 defenv = lambda t: {a or b for a, b in re.findall(r"\\(?:re)?newenvironment\{(\w+)\}|\\NewEnviron\{(\w+)\}", t)}
 bad = []
-ALLOWED_CMDS = set("""begingroup endgroup renewcommand thepractice chapter section subsection subsubsection label ref pageref hyperref href textbf textit emph texttt textsf
+ALLOWED_CMDS = set("""begingroup endgroup renewcommand thepractice chapter section subsection subsubsection label ref pageref phantomsection hyperref href textbf textit emph texttt textsf
 textsuperscript textsubscript item par ensuremath begin end toprule midrule bottomrule cmidrule multicolumn
 dualfigure dualfigureunnumbered xref stars correct incorrect refcard textbackslash raggedright arraybackslash linewidth
 times div cdot le ge approx leq geq lfloor rfloor lceil rceil sqrt frac text mathrm mathsf mathbf operatorname
@@ -27,7 +27,7 @@ arg gcd lcm det dim lim limsup liminf sup inf argmax argmin deg hom ker Pr sinh 
 mathbb mathcal mathfrak mathbin mathrel mathop mathord boldsymbol tilde hat bar vec dot ddot widetilde widehat overline
 overbrace underbrace overset underset stackrel substack limits nolimits displaystyle textstyle scriptstyle
 tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge bfseries itshape mdseries upshape scshape rmfamily sffamily ttfamily
-noindent medskip bigskip smallskip newline linebreak newpage pagebreak clearpage vspace hspace vfill hfill centering
+noindent medskip bigskip smallskip newline linebreak newpage pagebreak nopagebreak clearpage vspace hspace vfill hfill centering
 thinspace enspace negthinspace setcounter addtocounter stepcounter refstepcounter value arabic roman Roman
 textrm textnormal textsc textup textmd textless textgreater textbar textunderscore textellipsis textdegree textmu
 textpm texttimes textperthousand textendash textemdash ldots vdots ddots hdots dotsc dotsb dotsm

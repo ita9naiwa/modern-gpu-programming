@@ -1,7 +1,7 @@
 # Exercises and Practice Sets {#app:exercises}
 
 ::: chapterlead
-Start with a calculation you can check by hand. Then change one input and predict where the result will change. For example, how much padding can a tile absorb before you lose a pipeline stage?
+A matrix product gives the expected $6\times5+2\times7=44$. Can the kernel still be reading the wrong elements? Move the 2 along its row and the 7 down its column by one position each. Then move just one. The difference between 44 and 30 tells you what the first test missed.
 :::
 
 ::: objectives
@@ -12,26 +12,74 @@ Start with a calculation you can check by hand. Then change one input and predic
 - Test a prediction against a measurement and document the discrepancy.
 :::
 
-::: callout
-Which numbers to use
+## Three tests that cross a tile boundary {#kernel-exercises .unnumbered}
 
-Use the [B300 resource limits](#app:cheatsheet) unless a problem gives a different budget. The examples use 148 SMs, 65,536 registers per SM and a clock of 2.032 GHz. The peak rates are 8 TB/s for HBM, 75 TFLOP/s for FP32 and 2,250 TFLOP/s for dense BF16.
+Each of the [three kernels](#kernel-guide) must preserve its mathematical result when you change how the work is divided. Allow for rounding when the order of addition changes. Pick one output and predict which intermediate values can change. The traces below run on a CPU.
 
-The lower rates, launch times and profiler counters in the exercises are inputs to a model. Replace them with values from your own kernel when you test a prediction.
+:::: {#path-rmsnorm-test .practiceletter letter="A" stars="2"}
+RMSNorm · Move just the 4
+
+Normalize a row of 2,051 numbers. Put a 3 at column 0, a 4 at column 2050 and zeros everywhere else. With unit weights and $\epsilon=10^{-6}$, the first result is $3/\sqrt{25/2051+\epsilon}$, or 27.125 rounded to BF16. Now move the 4 to column 2047. Which thread owns it? Which two warp sums change? Does the first output change?
+
+``` {.bash}
+python3 labs/ch10/trace.py --stage vector --width 2051
+python3 labs/ch10/trace.py --stage vector --width 2051 --other 2047
+```
+
+::: solution
+A tile contains $256\times8=2048$ elements. Column 2050 is in tile 1, thread 0, position 2 of a short pack. Column 2047 is in tile 0, thread 255, position 7 of a full pack. The last warp now contributes 16 instead of zero, and the first warp contributes 9 instead of 25. The denominator still uses 2,051 real columns. The sum of squares stays 25, so the first BF16 output stays 27.125. Check [the guard on the final pack](#rmsnorm-vector).
 :::
+::::
+
+:::: {#path-gemm-test .practiceletter letter="B" stars="3"}
+GEMM · Change which lanes supply the 14
+
+Compute `C[17,2]` as the dot product of row 17 of A and column 2 of B. Of the 128 products, only $6\times5$ at $k=3$ and $2\times7$ at $k=67$ are nonzero. All other inputs in this row and column are zero. Move the 2 and the 7 to $k=68$. Would the final 44 reveal that shift?
+
+Predict the shared-memory slot, the two input lanes, the accumulator and the result of resetting the accumulator at each tile. Check with `python3 labs/ch07/trace.py --k 128 --second 68`.
+
+::: solution
+Position 68 is tile 1, local position 4 in slot 1 of [step 9](#gemm-mma). Pair 2 takes the place of pair 1. The A and B lanes move from 5 and 9 to **6 and 10**. The C cell is unchanged, so lane 5 keeps `c0`. Correct accumulation gives 44 and resetting gives 14. Moving both factors together leaves the dot product invariant. To catch an indexing error, move only one factor. Its partner will be zero and the expected result will fall to 30.
+:::
+::::
+
+:::: {#path-attention-test .practiceletter letter="C" stars="3"}
+FlashAttention-4 · Make a missing correction hard to see
+
+Query 129 takes a weighted average of values at keys 0 through 129. For keys 0, 1, 128 and 129 the (score, value) pairs are (2, 4), (9, 0.5), (1, 2) and (3, −1). Other eligible keys have score −64 and value zero. Future key 130 has (32, 9). Exclude it, exponentiate each remaining score, multiply by its value, sum and divide by the sum of the weights. Expect a result close to 0.5.
+
+Read from the right in tiles of 128 keys, then try 256. Which run tests the rescaling of old sums? Does a single tile still test the causal mask?
+
+``` {.bash}
+python3 labs/ch11/trace.py --score 9
+python3 labs/ch11/trace.py --score 9 --width 256
+```
+
+::: solution
+With 128 keys per tile, the reference rises from 3 to 9. The gap in base-two units is $6\log_2 e\approx8.66$, so even the delayed rule multiplies both old sums by $e^{-6}\approx0.002479$. With width 256 there are no earlier sums to correct. Both runs must still reject the score of 32 at key 130. Check for `O[0]=0.499977` and zero [key and value gradients](#fa4-backward) there.
+:::
+::::
+
+Do the reference tests catch the wrong warp sum, a lost partial product and a future key? With NumPy and pytest installed as in the [exercise setup](#how-to-work-through-a-set), check the three CPU models.
+
+``` {.bash}
+python3 -m pytest -q exercises/test_rmsnorm_path.py
+python3 -m pytest -q exercises/test_gemm_path.py
+python3 -m pytest -q exercises/test_fa4_path.py
+```
 
 ## How to work through a set {#how-to-work-through-a-set .unnumbered}
 
-Start in the [chapter labs](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs). Run `lab.py` with Python 3.9 or later on a CPU. Each chapter also has a `cute.py` kernel and [GPU instructions](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup).
+In Chapter 2, six threads copy 24 floats. When you change the stride from two to one, does thread 3 still start at the same slot? Predict its four reads before the second run.
 
-Try Chapter 2. Six threads copy 24 floats. When you change the stride from two to one, does thread 3 still start at the same slot? Predict its four reads before the second run.
+Start in the [chapter labs](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs). Run `lab.py` with Python 3.9 or later on a CPU. Each chapter also has a `cute.py` kernel and [GPU instructions](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup).
 
 ``` {.bash title="From the repository root"}
 python3 labs/ch02/lab.py
 python3 labs/ch02/lab.py --stride 1
 ```
 
-The first read moves from slot 9 to slot 12. Use the [complement](#ch05:complement) to explain why. Then open the [Chapter 2 problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex02_cute_layout.md) and work out the six starting offsets by hand.
+The four reads change from `[9,11,13,15]` to `[12,13,14,15]`. Holding the starting slot at 9 and changing just the stride would give `[9,10,11,12]`. That would overlap another thread’s work. Use the [complement](#ch05:complement) to explain why. Then open the [Chapter 2 problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex02_cute_layout.md) and work out the six starting offsets by hand.
 
 Implement `complement` in your copy of the [solution file](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex02_cute_layout.py#L175). Keep the signature. The tests check the supplied answer until you replace it. In a Python 3.10 or later environment, install NumPy and pytest once. Check your function, then the rest of the core set.
 
@@ -42,6 +90,14 @@ python3 -m pytest -q exercises/test_part1.py -k ex02
 ```
 
 Run the remaining examples and tests from the same repository root. For each `buggy_*` implementation, find the smallest input that exposes the error.
+
+::: callout
+Which numbers to use
+
+Use the [B300 resource limits](#app:cheatsheet) unless a problem gives a different budget. The examples use 148 SMs, 65,536 registers per SM and a clock of 2.032 GHz. The peak rates are 8 TB/s for HBM, 75 TFLOP/s for FP32 and 2,250 TFLOP/s for dense BF16.
+
+The lower rates, launch times and profiler counters in the exercises are inputs to a model. Replace them with values from your own kernel when you test a prediction.
+:::
 
 ## Map of the sets {#map-of-the-sets .unnumbered}
 
@@ -92,7 +148,7 @@ The worked examples show how to check intermediate results. Stars mark difficult
 :::: practicelabel
 Worked example 1 · Why SAXPY is memory-bound
 
-For FP32 `y[i] = a*x[i] + y[i]`, assume `a` stays in a register. What arithmetic intensity does SAXPY have? What fraction of the B300's FP32 peak could it reach at 8 TB/s?
+SAXPY updates a vector in place. With `a = 2`, `x[i] = 3` and `y[i] = 5`, the assignment `y[i] = a*x[i] + y[i]` stores 11. Use FP32 and assume `a` stays in a register. What arithmetic intensity does SAXPY have? What fraction of the B300's FP32 peak could it reach at 8 TB/s?
 
 ::: solution
 One fused multiply-add does two FLOP. Reading `x` and `y` and writing `y` moves 12 bytes. The intensity is $2/12=1/6$ FLOP/B, well below the FP32 ridge of $75/8=9.375$ FLOP/B.
@@ -297,7 +353,7 @@ Decode index $i$ as `((i % 2, (i // 2) % 2), i // 4)`. For coordinate $((a,b),c)
 |:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
 | Offset | 0 | 1 | 6 | 7 | 2 | 3 | **8** | 9 | 4 | 5 | 10 | 11 |
 
-Index 6 gives `((0,1),1)` and offset $6+2=8$. The [lower grid in Chapter 2](#worked-example-a-nested-layout-with-holes) shows why each offset from 0 to 11 occurs once. Both size and cosize are 12.
+Index 6 gives `((0,1),1)` and offset $6+2=8$. In a BF16 buffer starting at byte 256, read bytes $256+2\times8=272$ and 273. Multiplying the original index 6 by two would fetch bytes 268 and 269. The [lower grid in Chapter 2](#worked-example-a-nested-layout-with-holes) shows why each offset from 0 to 11 occurs once. Both size and cosize are 12.
 
 For `(4,2):(2,8)`, only the even offsets from 0 to 14 occur. The eight elements span 15 positions. A buffer of eight elements would be too short.
 :::
@@ -391,6 +447,8 @@ Implementation: `complement` and `is_bijection_onto`.
 \(a\) Find `logical_divide((4,2,3):(2,1,8), 4:2)`. (b) Find `logical_product(2:1, 3:1)`. (c) Find `logical_product((2,2):(1,2), 3:1)`.
 For each, explain in one sentence what the first mode and the second mode mean.
 
+To check (b), start with the six storage positions you want to fill. Copies of `[0,1]` must start at 0, 2 and 4. Element $i$ of copy $j$ lands at $i+2j$. Try $i=1$, $j=2$ and verify that the offset is 5. In (c) a single copy fills four positions. What happens to the distance between starts?
+
 Hint: $\text{logical\_divide}(L,T) = L \circ (T, \text{complement}(T, \text{size}(L)))$, and $\text{logical\_product}(B,T) = (B, \text{complement}(B, \text{size}(B) \cdot \text{cosize}(T)) \circ T)$.
 
 Return one layout string per case.
@@ -424,7 +482,7 @@ Give the correct coordinate and one more index where `buggy_idx2crd_rowmajor` an
 7.  [Find tile sizes for which a composition silently fails](#ch05:p12){.withpage} ★★★★★
 
 ### Chapter 2 extra practice problems {#chapter-2-extra-practice-problems .unnumbered}
-These six exercises use `Shape:Stride`. Rank counts top-level modes. For example, `2:4` has rank 1 and `(2,3):(1,2)` has rank 2.
+You allocate eight slots for eight values. The last write goes to slot 13. Reconstruct the addresses before you change the allocation. These six exercises use `Shape:Stride`. Rank counts top-level modes. For example, `2:4` has rank 1 and `(2,3):(1,2)` has rank 2.
 
 ::::: {.practice stars="1" number="1"}
 Holes in a 2 × 4 layout
@@ -572,7 +630,7 @@ Row 5 requires $v_1=0$ and $\lfloor\ell/4\rfloor=5$. Column 3 requires $v_0=1$ a
 | 3 | 61 | (13, 3) |
 :::
 
-The second row of the table checks the result in part (b).
+The second row of the table checks the result in part (b). To test the same map on the [GEMM probe](#gemm-mma), take the fragment starting at row 16 and column 0. Global `C[17,2]` becomes local `(1,2)`, so the lane is $4\times1+1=5$ and both value bits are zero. Changing the tile origin matters.
 :::::
 :::::
 
@@ -652,7 +710,7 @@ At stride 2, four lanes use half of each sector. At stride 32, every lane reache
 ::::: practicelabel
 Worked example 2 · Following a shuffle reduction
 
-Each lane starts with 1 and adds the value returned by `cute.arch.shuffle_sync_down` at distances 16, 8, 4, 2 and 1. Trace lane 0. What changes if lane $t$ starts with $t+1$?
+A warp should sum 32 ones. The store from lane 31 gives 32. Is that enough to trust it? Each lane starts with 1 and adds the value returned by `cute.arch.shuffle_sync_down` at distances 16, 8, 4, 2 and 1. Trace lane 0. What changes if lane $t$ starts with $t+1$?
 
 :::: solution
 At distance 16, lane 0 adds lane 16. At distance 8, it adds lane 8's **updated** value, which already includes lane 24. Each step doubles the number of inputs represented in lane 0. With a full mask and width 32, a source past lane 31 returns the caller's own value.
@@ -687,7 +745,7 @@ In the separate array the same 128 useful bytes fill four sectors, giving **100%
 ::: callout
 Coding lab · `shfl_down_trace(vals), block_reduce(vals), warp_inclusive_scan(vals)`
 
-Trace all 32 lanes after each shuffle. Keep the input to each step intact until every lane has read its partner. This matters when you switch to an inclusive Hillis–Steele scan. If you update lanes in increasing order in place, lane 2 can read a value that lane 1 just updated in the same step.
+Trace all 32 lanes after each shuffle. Keep the input to each step intact until every lane has read its partner. This matters when you switch to an inclusive Hillis–Steele scan. If you update lanes in increasing order in place, lane 2 can read a value that lane 1 just updated in the same step. With inputs `[1,2,3]` in the first three lanes, the first step should give `[1,3,5]`. An in-place loop can give `[1,3,6]`, counting lane 0 a step too early.
 
 For a 256-thread reduction, save the eight warp sums in shared memory, synchronize the CTA and let warp 0 finish. Check `block_reduce(range(256)) == 32640`.
 :::
@@ -788,7 +846,7 @@ Treat the profiler excerpts as examples. Derive the sector counts before reading
 :::: practicelabel
 Worked example 1 · PTX state spaces
 
-Identify the address space of `ld.global.nc.v4.f32`, `st.shared.u32`, `ld.param.u64`, `ld.f32`, `ld.local.f32` and `ld.const.f32`. How many bytes does the first instruction request per thread and per full warp?
+One warp copies 128 floats. In the load you find `ld.global.nc.v4.f32`. Is that enough for the whole input in one warp instruction? Identify the address space of `ld.global.nc.v4.f32`, `st.shared.u32`, `ld.param.u64`, `ld.f32`, `ld.local.f32` and `ld.const.f32`. How many bytes does the first instruction request per thread and per full warp?
 
 ::: solution
 The spaces are global, shared, parameter, generic, local and constant. The unqualified `ld.f32` takes a generic address.
@@ -800,7 +858,7 @@ The `.v4.f32` suffix gives four floats per thread, or 16 bytes. A full warp requ
 :::: practicelabel
 Worked example 2 · Publishing a shared buffer
 
-Threads write a buffer with `st.shared` and meet at `bar.sync`. One thread then issues a TMA store from that buffer. What is missing?
+A block computes 44 in shared memory and asks the Tensor Memory Accelerator (TMA) to copy the result to global memory. Could the copy see the previous value, 30? Threads write the buffer with `st.shared` and meet at `bar.sync`. One thread then issues a TMA store from that buffer. What is missing?
 
 ::: solution
 Each writer needs `fence.proxy.async.shared::cta` after its store and before `bar.sync`. The fence orders the writer's generic access with the async proxy. The barrier ensures the issuer waits for all the writers to execute their fences.
@@ -906,7 +964,7 @@ Trace `BUGGY_EPILOGUE = [A_ST, MBAR_TX, G_LD, G_ST, SYNC, A_LD, G_ST, SYNC, A_LD
 \(b\) Where do you put each fence or wait instruction, and each thread synchronization (`bar.sync`)?
 The instructions are `fence.proxy.async.shared::cta`, `cp.async.bulk.wait_group.read`, and `bar.sync`.
 
-Check both transfers out of the shared buffer and the overwrite between them.
+Check both transfers out of the shared buffer and the overwrite between them. For example, the reported pair `(5,6)` is a read followed by an overwrite. The checker lists the missing tokens alphabetically. In the repair, the issuer must finish waiting for the read **before** the other writers pass the barrier.
 
 Answer format: `answer = [(i, j, missing), …]`.
 Implementation: `find_races(BUGGY_EPILOGUE)`.
@@ -938,7 +996,7 @@ Explain in two sentences why `REQUIRED[(A_ST, G_LD)] == {MBAR_TX}`. What makes t
 :::: practicelabel
 Worked example 1 · Reading two throughput counters
 
-Given five pairs of SM and DRAM throughput percentages, which resource would you investigate first? Use the exercise classifier to label (12, 87), (85, 30), (18, 22), (75, 80) and (50, 50).
+A copy uses 87% of peak DRAM bandwidth but only 12% of peak SM throughput. Should you try to issue more arithmetic? For each pair of SM and DRAM throughput percentages, which resource would you investigate first? Use the exercise classifier to label (12, 87), (85, 30), (18, 22), (75, 80) and (50, 50).
 
 ::: solution
 This exercise assigns labels with four rules. The percentages are relative to each resource's own peak.
@@ -993,7 +1051,7 @@ Worked example · [What 83% DRAM throughput can hide](#ch11:p03){.withpage}
 :::
 
 ::: mininote
-The profiler values in this set are synthetic. Use the thresholds below to implement the [Chapter 5](#ch11) decision rules in Python.
+The profiler values in this set are synthetic. Use the thresholds in Worked example 1 to implement the [Chapter 5](#ch11) decision rules in Python.
 :::
 
 ### Problem 1 (easy) · Classify each case in one line {#problem-1-easy-classify-each-case-in-one-line .unnumbered}
@@ -1062,7 +1120,9 @@ out.index_add_(0, idx, vals)
 print(determinism_audit(source))
 ```
 
-Why might an FP32 atomic sum vary between runs even though each addition is atomic? Permute the additions, count the distinct results and compare with a fixed pairwise tree on the same inputs and device.
+Look for `scatter_add` in the printed list. This checker groups `index_add_` under that name. The other warnings are clues about the snippet, which may omit initialization elsewhere.
+
+Why might an FP32 atomic sum vary between runs even though each addition is atomic? Try $2^{24}$, 1 and $-2^{24}$ with round-to-nearest-even. Adding 1 first to $2^{24}$ rounds back to $2^{24}$, so cancellation leaves zero. Canceling the large pair first leaves 1. Permute the additions, count the distinct results and compare with a fixed pairwise tree on the same inputs and device.
 
 Use `determinism_audit(source)`, `float_sum_distinct_results(n, trials, seed)` and `fixed_tree_sum(x)`. Report risk IDs, the number of distinct sums and whether two calls to the tree agree. Explain which risks a fixed seed addresses and which require control of algorithm selection or reduction order.
 
@@ -1099,7 +1159,7 @@ One extra word per 32 costs **3.125%**. The new pitch is 132 bytes, so each row 
 ::::: practicelabel
 Worked example 2 · Swizzling FP16 offsets
 
-Each row holds 64 FP16 values. A 16-byte chunk holds eight values. Apply `cute.make_swizzle(3, 3, 3)` to element offsets 64, 192 and 448.
+You store a 7 at `tile[1][0]`. Later, `ldmatrix` must read that same 7 even if you rearrange the tile to spread the reads across banks. Assume the tile starts at byte zero in shared memory. Each row holds 64 FP16 values. A 16-byte chunk holds eight values. Apply `cute.make_swizzle(3, 3, 3)` to element offsets 64, 192 and 448.
 
 ::::: solution
 Bits 0–2 select an element within a chunk. Bits 3–5 select the chunk and bits 6–8 give the low three row bits. XOR the row bits into the chunk bits with `offset ^ ((offset & 0x1C0) >> 3)`.
@@ -1113,6 +1173,8 @@ Bits 0–2 select an element within a chunk. Bits 3–5 select the chunk and bit
 :::
 
 At offset 448, the row bits are `111` and the chunk bits are `000`. Shifting the masked bits gives 56. The XOR moves chunk 0 of row 7 to chunk 7, at offset 504.
+
+The store of 7 moves from element 64 to element 72. Its two bytes are 144 and 145 in bank $(144/4)\bmod32=4$. Feed the reader the same row address, 144. A reader still using byte 128 would pick up the value from column 8 instead, even though the store wrote the right number.
 
 For the first chunk of each of eight rows, the unswizzled addresses all use banks 0–3. After swizzling, the eight chunks occupy disjoint groups of four banks.
 
@@ -1219,7 +1281,7 @@ A kernel doubles its FP16 pitch from 64 to 128 elements but keeps `make_swizzle(
 
 ### Chapter 6 extra practice problems {#chapter-6-extra-practice-problems .unnumbered}
 
-The next four examples work through the addresses in detail. Check your results with `python3 -m pytest -q exercises/test_practice_ch06_extra.py`.
+Which bank receives the first word of each chunk, and what changes when you count bytes instead of elements? The next four examples work through the addresses in detail.
 
 In the 32-bank model, divide a byte address by four and discard the remainder. Take that word number modulo 32. Count repeated reads of the same word once.
 
@@ -1352,7 +1414,7 @@ The [worked example](#worked-example-one-swizzled-offset-by-hand) used `0x1A8`. 
 
 ### Chapter 6 extra practice solutions {#chapter-6-extra-practice-solutions .unnumbered}
 
-The solutions above trace each address. Compare your intermediate offsets with [`exercises/solutions/ex06_extra_solutions.md`](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex06_extra_solutions.md).
+Check your bank lists and conflict counts with `python3 -m pytest -q exercises/test_practice_ch06_extra.py`. If the last cell matches but the middle ones differ, compare your intermediate offsets with [`exercises/solutions/ex06_extra_solutions.md`](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex06_extra_solutions.md).
 
 ## ex07 · GEMM tiles, shared memory and registers {#ex04-gemm-tiling-smem-registers-ai}
 
@@ -1360,10 +1422,28 @@ The solutions above trace each address. Compare your intermediate offsets with [
 [Chapter 7](#ch04) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch07) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex07_gemm_tiling.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex07_gemm_tiling.py)
 :::
 
+::: callout
+Coding lab · `tiled_gemm(A, B, BM, BN, BK)`
+
+The product `A @ B` of a $1\times3$ row and a $3\times1$ column should return `[[7.]]`. Only the last term contributes. Will the result survive changing the tile depth from three to two?
+
+``` {.python}
+import numpy as np
+from exercises.solutions.ex07_gemm_tiling import buggy_tiled_gemm
+
+A = np.array([[0., 0., 7.]])
+B = np.ones((3, 1))
+for bk in (3, 2):
+    print(bk, buggy_tiled_gemm(A, B, 1, 1, bk).item())
+```
+
+The printout changes from `3 7.0` to `2 0.0`. With depth two the buggy loop visits indices 0 and 1, then stops before index 2. To recover the 7, accumulate the product of **every** slice, including a short final slice, into the same output. Once that works, compare against `A @ B` with tails in all three dimensions.
+:::
+
 :::: practicelabel
 Worked example 1 · How many stages fit?
 
-A CTA computes a $128\times256$ output tile in steps of 64 along K. Each stage holds both FP16 input tiles. How much shared memory do four stages need? Can a fifth fit under the 227 KiB opt-in limit?
+Now scale the same computation to a full output tile. A CTA computes $128\times256$ dot products together, taking steps of 64 along K. Each stage holds both FP16 input tiles. How much shared memory do four stages need? Can a fifth fit under the 227 KiB opt-in limit?
 
 ::: solution
 The A tile holds $128\times64$ elements and B holds $64\times256$. At two bytes per element, a stage uses **49,152 B** (48 KiB).
@@ -1406,24 +1486,6 @@ Six full waves place 888 blocks. That leaves 136 for the seventh, so the grid us
 Keep the tile height at 128 and double the width to 256. The grid now has 512 blocks. Only 68 enter the fourth wave, dropping the fraction to **86.49%**. To predict which kernel finishes first, you also need the duration of a wave.
 :::
 ::::
-
-::: callout
-Coding lab · `tiled_gemm(A, B, BM, BN, BK)`
-
-Start with a single dot product whose only nonzero term comes last. Change the tile size while keeping the inputs fixed.
-
-``` {.python}
-import numpy as np
-from exercises.solutions.ex07_gemm_tiling import buggy_tiled_gemm
-
-A = np.array([[0., 0., 7.]])
-B = np.ones((3, 1))
-for bk in (3, 2):
-    print(bk, buggy_tiled_gemm(A, B, 1, 1, bk).item())
-```
-
-Both calls should produce 7 if they visit all three terms. If one fails, mark the indices visited by each trip through the inner loop. Once that case works in your version, compare against `A @ B` with tails in all three dimensions.
-:::
 
 ``` {.bash title="Check the reference solutions"}
 python3 -m pytest -q exercises/test_part2.py -k ex07
@@ -1482,13 +1544,16 @@ Implementation: `num_waves`.
 import numpy as np
 
 M, K, N, BK = 70, 70, 45, 32
-A, B = np.ones((M, K)), np.ones((K, N))
-acc = np.zeros((M, N))
+A = np.ones((M, K), dtype=np.int32)
+B = np.ones((K, N), dtype=np.int32)
+acc = np.zeros((M, N), dtype=np.int32)
 for kt in range(K // BK):
     k0 = kt * BK
     acc += A[:, k0:k0+BK] @ B[k0:k0+BK, :]
 print(acc[0, 0], (A @ B)[0, 0])
 ```
+
+The integer inputs make every product exactly 1. A printout of `64 70` means that each output is missing six products, even though the loop filled the entire output array.
 
 \(b\) Implement `tiled_gemm(A, B, BM, BN, BK)`. NumPy clips slices at the array boundary. Your loop must still visit the last slice. Compare with `buggy_tiled_gemm` and verify the corrected result with `np.allclose` against `A @ B`.
 
@@ -1521,7 +1586,7 @@ Implementation: `gemm_time_lower_bound_us`, which returns the ridge point as `ri
 :::: practicelabel
 Worked example 1 · Slot and parity
 
-A four-stage ring has a separate full barrier for each slot. The first transfer in every slot uses phase zero. Find the slot and wait parity for iterations 11, 13 and 4.
+The first four input tiles reach the matrix multiply. The fifth never arrives. Before changing the math, identify which buffer the fifth load needs. A four-stage ring has a separate full barrier for each slot. The first transfer in every slot uses phase zero. Find the slot and wait parity for iterations 11, 13 and 4.
 
 ::: solution
 The remainder `k % 4` selects the slot. The quotient `k // 4` counts earlier uses of that slot. Take its low bit to get the wait parity.
@@ -1530,7 +1595,7 @@ The remainder `k % 4` selects the slot. The quotient `k // 4` counts earlier use
 - $13=4\times3+1$ gives **(1, 1)**.
 - $4=4\times1+0$ gives **(0, 1)**.
 
-Slot 3 illustrates why a slot index alone is insufficient. Iterations 3, 7 and 11 wait on that slot with parities 0, 1 and 0.
+The fifth tile is iteration 4. It reuses slot 0 after iteration 0, and needs a **new** completion. Slot 3 illustrates why a slot index alone is insufficient. Iterations 3, 7 and 11 wait on that slot with parities 0, 1 and 0.
 :::
 ::::
 
@@ -1567,7 +1632,7 @@ To finish a tile every two units, keep four loads in flight during the eight-uni
 ::: callout
 Coding lab · mbarrier rules and a producer-consumer ring
 
-Track pending arrivals, outstanding bytes and parity for each barrier. Compare the default ring with a wrong producer parity, too few consumer arrivals and a wrong consumer parity. With four slots, run `simulate_pipeline(4, 4)` and then `simulate_pipeline(5, 4)` before trying the longer trace. Only the fifth tile needs a slot that has already been used.
+Track pending arrivals, outstanding bytes and parity for each barrier. Compare the default ring with a wrong producer parity, too few consumer arrivals and a wrong consumer parity. With four slots, run `simulate_pipeline(4, 4)` and then `simulate_pipeline(5, 4)` before trying the longer trace. Both runs should finish. Now pass `empty_count=2` to both calls, keeping one consumer arrival. Four tiles still finish. With five, the trace stops at `producer_k = consumer_k = 4`. Slot 0 still expects one more arrival before the producer can overwrite it.
 :::
 
 ``` {.bash title="Check the reference solutions"}
@@ -1643,7 +1708,7 @@ For six tiles, calculate the end time with two stages and with eight. For 100 ti
 :::: practicelabel
 Worked example 1 · E2M1 ties
 
-E2M1 has one sign bit, two exponent bits and one fraction bit. List its nonnegative values and round 2.4, 2.5, 5.0, 7.3, −0.2 and 0.75 to the nearest value. Break ties toward the code ending in zero.
+You compress a weight of 10 with a shared scale of 2. Divide, round to a four-bit value and multiply back by 2. The restored weight is **8**. Why did the intermediate 5 round down? E2M1 has one sign bit, two exponent bits and one fraction bit. List its nonnegative values and round 2.4, 2.5, 5.0, 7.3, −0.2 and 0.75 to the nearest value. Break ties toward the code ending in zero.
 
 ::: solution
 With the sign bit clear, the three remaining bits give eight codes. Exponent 00 gives zero and the subnormal 0.5. The other three exponents give the pairs (1, 1.5), (2, 3) and (4, 6).
@@ -1694,7 +1759,7 @@ Coding lab · E2M1, E4M3, and NVFP4 quantization
 
 Implement nearest-even rounding and block quantization for groups of 16. Fix the tensor scale at one. Start with one 6 and fifteen zeros. Double every input and compare both outputs of `nvfp4_quantize_block`, the scale and the decoded array. Does the four-bit code for the largest value have to change?
 
-Repeat with a maximum magnitude of 2,688. The scale already equals 448, so doubling the inputs leaves the decoded maximum at 2,688.
+For 6 and 12 the scale changes from 1 to 2. Both store the code for 6. Repeat with a maximum magnitude of 2,688. The scale already equals 448, so doubling the inputs leaves the decoded maximum at 2,688.
 :::
 
 ``` {.bash title="Check the reference solutions"}
@@ -1745,7 +1810,7 @@ Implement `accumulator_regs_per_thread_wgmma(m, n)`. In `wgmma_vs_tcgen05_facts(
 
 Implement `quantize_nvfp4_tensor(x, block=16)` for a vector of complete blocks. Check that the length stays fixed, each restored value lies on its block’s scaled E2M1 grid and all-zero blocks stay zero.
 
-For each nonzero block choose $6\times2^{-6}\le\mathrm{amax}\le1{,}344$. Verify that doubling the input doubles every restored value. Explain why the rounded scale doubles and the E2M1 codes stay fixed. Then find two counterexamples, one with a subnormal scale and one where the doubled scale saturates.
+For each nonzero block choose $6\times2^{-6}\le\mathrm{amax}\le1{,}344$. Verify that doubling the input doubles every restored value. Explain why the rounded scale doubles and the E2M1 codes stay fixed. Then find two counterexamples, one with a subnormal scale and one where the doubled scale saturates. For a small test, the first positive scale is $2^{-9}$. Try a block whose ideal scale is halfway between zero and this value. What does the tie rule do before doubling?
 
 ### Practice problems {#practice-problems-8 .unnumbered}
 
@@ -1766,6 +1831,24 @@ For each nonzero block choose $6\times2^{-6}\le\mathrm{amax}\le1{,}344$. Verify 
 :::: practicelabel
 Worked example 1 · Keeping the residual
 
+Start with the two results the caller needs. In this FP32 check, the two inputs supply different parts of the [five-number row](#rmsnorm-start). The next layer needs the sum `h` even after this layer has used it to compute `y`.
+
+``` {.python}
+import numpy as np
+from exercises.solutions.ex10_fusion_traffic import (
+    rmsnorm_residual_eager, rmsnorm_residual_fused,
+)
+
+x = np.array([[3, 0, 0, 0, 0]], dtype=np.float32)
+r = np.array([[0, 0, 0, 0, 4]], dtype=np.float32)
+w = np.ones(5, dtype=np.float32)
+for run in (rmsnorm_residual_eager, rmsnorm_residual_fused):
+    y, h, nbytes = run(x, r, w)
+    print(y, h, nbytes)
+```
+
+Both calls give `h = [[3,0,0,0,4]]`. Divide by $\sqrt{25/5+10^{-6}}$ and multiply by the unit weights to get `y` close to `[[1.34164,0,0,0,1.78885]]`. The byte counter drops from 188 to 100. Which reads and writes disappeared?
+
 For $M=D=8{,}192$ in BF16, form the residual sum $h=x+r$, find the mean square of each row, normalize the row and multiply by the weights. Return both $h$ and the weighted output $y$. Compare four kernels with one fused kernel at an assumed copy rate of 6.4 TB/s.
 
 ::: solution
@@ -1778,9 +1861,11 @@ Count each tensor once per read or write, including the $M$ row statistics and $
 | Normalize | $h,ms$ | $n$ | $2MD+M$ |
 | Scale | $n,w$ | $y$ | $2MD+D$ |
 
+For the FP32 check, substitute $M=1$, $D=5$. The four rows of the table cost 15, 6, 11 and 15 transfers. That makes $47\times4=188$ bytes. The fused call reads three five-element arrays and writes two, or $25\times4=100$ bytes. Dropping the store of `h` would save 20 more bytes and break the caller.
+
 At two bytes per element, $8MD+2M+D$ elements cost **1,073,790,976 bytes**. Fusion keeps the row statistics and normalized values on chip. The kernel still writes $h$ for the next residual connection. Reading $x,r,w$ and writing $y,h$ costs **536,887,296 bytes** ($4MD+D$ elements).
 
-Dividing by the copy rate gives **167.8 µs** and **83.9 µs**. The predicted **2.00×** assumes both kernels sustain that rate. For a version that materializes FP32 casts, [count those separately](#ch10:p01).
+Dividing by the copy rate gives **167.8 µs** and **83.9 µs**. The predicted **2.00×** assumes both versions sustain that rate. It counts one read of each input in the fused version. [Problem 6](#problem-6-hard-find-the-bug-when-a-row-does-not-fit-in-registers) repeats the calculation for a kernel that must reread the sum. For a version that materializes FP32 casts, [count those separately](#ch10:p01).
 :::
 ::::
 
@@ -1890,6 +1975,29 @@ Use the stated launch overhead and efficiency for these estimates. The profiler 
 [Chapter 11](#ch09) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch11) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex11_online_softmax.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex11_online_softmax.py)
 :::
 
+::: callout
+Coding lab · `streaming_attention(Q, K, V, block, causal)`
+
+One query gives an output of about 3.3845. How can you get the same value without storing the probabilities? Use a single feature, so the scale is one. Multiply the query by each key, mask future positions if causal, take a softmax across the visible keys and weight the values by those probabilities.
+
+For this first call all four keys are visible. Subtract the largest score, 4, before exponentiating. The weights are $[e^{-4},e^{-2},1,1]$ before division by their sum. The last two values, 3 and 4, carry most of the weight.
+
+``` {.python}
+import numpy as np
+from exercises.solutions.ex11_online_softmax import streaming_attention
+
+Q = np.array([[1.]])
+K = np.array([[0.], [2.], [4.], [4.]])
+V = np.array([[1.], [2.], [3.], [4.]])
+for block in (4, 2, 3):
+    print(block, streaming_attention(Q, K, V, block).item())
+```
+
+All three give about 3.3845. A block of four checks a single tile. Two forces a change of maximum between tiles, and three leaves just one key for the last tile. The CPU exercise reads keys from left to right and updates the maximum immediately. The [Chapter 11 trace](#path-attention-test) also tests a delayed update and walks from the causal edge toward key zero.
+
+To see the mask do work, keep K and V and call `streaming_attention(np.ones((2, 1)), K, V, 2, causal=True)`. Align the two queries with keys 2 and 3. The first loses the final value 4 and gives 2.85094. The second still gives 3.38448.
+:::
+
 :::: practicelabel
 Worked example 1 · Updating the softmax denominator
 
@@ -1909,14 +2017,14 @@ Expand the parentheses to recover the six terms you would get by subtracting 7 f
 :::: practicelabel
 Worked example 2 · Updating the weighted sum
 
-Take scores `[0, 2 | 4, 4]` and scalar values `[1, 2 | 3, 4]`. The bar separates tiles. Track $(m,\ell,O)$ with $O$ the unnormalized weighted sum. What is the final output?
+Take scores `[0, 2 | 4, 4]` and scalar values `[1, 2 | 3, 4]`. The bar separates tiles. Track $(m,\ell,O)$ with $O$ the unnormalized weighted sum (called $U$ in the Chapter 11 trace). What is the final output?
 
 ::: solution
 After the first tile, $m=2$, $\ell=e^{-2}+1$ and $O=e^{-2}+2$. The second tile raises $m$ to 4. Each old weight appears in both sums, so multiply both by $\alpha=e^{-2}$.
 
 $$\ell=\alpha(e^{-2}+1)+2,\qquad O=\alpha(e^{-2}+2)+3+4.$$
 
-Both new scores equal the maximum. Each contributes 1 to the denominator and its full value (3 or 4) to the numerator. Divide once at the end to get $O/\ell=7.288987/2.153651\approx$ **3.3845**.
+Both new scores equal the maximum. Each contributes 1 to the denominator and its full value (3 or 4) to the numerator. Divide once at the end to get $O/\ell=7.288986/2.153651\approx$ **3.3845**.
 :::
 ::::
 
@@ -1931,25 +2039,6 @@ There are eight tiles per axis. The first query tile sees only the first key til
 The 28 tiles strictly above the diagonal can be skipped. The eight diagonal tiles still need a mask within the tile. With $t$ tiles per axis the fraction visited is $(t+1)/(2t)$, which approaches one half.
 :::
 ::::
-
-::: callout
-Coding lab · `streaming_attention(Q, K, V, block, causal)`
-
-You can reproduce the second example with a single query. With head dimension one, multiplying each key by the query value 1 gives the score directly.
-
-``` {.python}
-import numpy as np
-from exercises.solutions.ex11_online_softmax import streaming_attention
-
-Q = np.array([[1.]])
-K = np.array([[0.], [2.], [4.], [4.]])
-V = np.array([[1.], [2.], [3.], [4.]])
-for block in (4, 2, 3):
-    print(block, streaming_attention(Q, K, V, block).item())
-```
-
-All three should give about 3.3845. A block of four checks a single tile. Two forces a change of maximum between tiles, and three leaves just one key for the last tile. Compare larger cases with dense attention in FP64 before trying the three faulty updates.
-:::
 
 ``` {.bash title="Check the reference solutions"}
 python3 -m pytest -q exercises/test_part2.py -k ex11
@@ -1979,7 +2068,7 @@ Implement `hand_two_tile_output()` for the second example. Write both triples in
 
 Run `streaming_attention` with `bug` set to `"no_rescale_O"`, `"no_rescale_l"` and `"no_max"`. Identify the missing operation in each. Record whether all outputs are finite and whether the maximum absolute error exceeds `1e-3`.
 
-Start with one tile. Then put a larger maximum in a later tile. Finally scale Q by 30 and K by 20 and choose a positive score large enough to overflow the unshifted exponential. Explain why the correct implementation stays finite.
+Start with one tile. Then use `[0, 2 | 4, 4]` and `[1, 2 | 3, 4]` with `block=2`. A result of 4.24179 exceeds every value in the input. Which old sum stayed too large? The other rescaling bug gives 2.32479, inside the allowed range. Compare with the dense answer to catch it. Finally scale Q by 30 and K by 20 and choose a positive score large enough to overflow the unshifted exponential. Explain why the correct implementation stays finite.
 
 ### Problem 5 (medium) · Tiles that a causal mask skips {#problem-5-medium-tiles-that-a-causal-mask-skips .unnumbered}
 
@@ -1995,7 +2084,9 @@ Use `backward_saved_bytes` to compare totals in bytes and GiB. Then use `attenti
 
 ### Problem 7 (hard) · Recompute P from the logsumexp {#problem-7-hard-recompute-p-from-the-logsumexp .unnumbered}
 
-Save $L=m+\log\ell$ for each row with `row_logsumexp(S)`. Recompute one score tile and use `recompute_P(S_tile, L)` to recover $\exp(S-L)$. Check against the corresponding slice of dense softmax in FP64 to within `1e-12`. Why would using the logsumexp of just that tile give a different answer?
+For a score matrix with at least one finite score per row, save $L=m+\log\ell$ for each row with `row_logsumexp(S)`. Recompute one score tile and use `recompute_P(S_tile, L)` to recover $\exp(S-L)$. Check against the corresponding slice of dense softmax in FP64 to within `1e-12`. Why would using the logsumexp of just that tile give a different answer?
+
+For the four scores in Worked example 2, $L\approx4.767165$. Each of the last two keys gets $e^{4-L}\approx0.464328$. With an upstream derivative of 1, each corresponding value gradient is also 0.464328. Using only that tile would give each 0.5, leaving no probability for the earlier keys.
 
 ### Practice problems {#practice-problems-10 .unnumbered}
 
@@ -2018,7 +2109,7 @@ These profiles and bug reports are teaching examples. You can work through them 
 :::: practicelabel
 Worked example 1 · From a linear index to an offset
 
-Find the offset of index 13 in `(4,8):(8,1)`, index 5 in `((2,2),8):((1,16),2)` and index 229 in `(32,32):(32,1)`. What strides does `make_layout((4, 8))` supply by default?
+You want `out[13]` to receive the value read from a $4\times8$ input tile by thread 13. Each thread evaluates its ID in the input layout, reads one FP32 word and stores it at its own index in a flat output. If the input holds `0,1,…,31` in physical order, should thread 13 write 13? Find the offset of index 13 in `(4,8):(8,1)`, index 5 in `((2,2),8):((1,16),2)` and index 229 in `(32,32):(32,1)`. What strides does `make_layout((4, 8))` supply by default?
 
 ::: solution
 In [colex order](#ch05) the first coordinate changes fastest. Divide by the size of each mode, keep the remainder as its coordinate and pass the quotient to the next mode. Then apply the strides.
@@ -2027,7 +2118,7 @@ In [colex order](#ch05) the first coordinate changes fastest. Divide by the size
 - The first mode of `((2,2),8)` has size four. Splitting 5 gives remainder 1 and quotient 1. Split the remainder again to get `((1,0),1)` and offset $1+0\times16+1\times2=$ **3**.
 - $229=5+32\times7$ gives $(5,7)$ and offset $5\times32+7=$ **167**.
 
-The default compact strides are **(1, 4)**. With these strides, index 13 would map to offset 13.
+The first layout therefore makes thread 13 write 11, from byte offset 44. The default compact strides are **(1, 4)**. With these strides, index 13 would map to offset 13.
 :::
 ::::
 
@@ -2060,7 +2151,7 @@ One stage holds two $128\times64$ FP16 tiles, or **32,768 bytes**. The two kerne
 ::: callout
 Coding lab · Reproducing the layout and stage counts
 
-For K2a, use `stage_cap_range(6, 32768, 16384)` to find the smallest capacity that permits six stages. Pass that capacity to `auto_stages`, then reduce it by one byte. If both runs still give six, check whether you used the actual barrier allocation where the stage selection rule sets aside helper space.
+For K2a, use `stage_cap_range(6, 32768, 16384)` to find the smallest capacity that permits six stages. Pass the lower endpoint to `auto_stages(32768, 16384, cap=231424)`, then reduce it by one byte. The helper allowance plus six stages costs exactly $34{,}816+196{,}608=231{,}424$ bytes. If both runs still give six, check whether you used the actual barrier allocation where the stage selection rule sets aside helper space.
 :::
 
 ``` {.bash title="Check the reference solutions"}
@@ -2118,7 +2209,7 @@ Build `kernel_table()` with the following example durations. Give the arithmetic
 
 ### Problem 7 (hard) · Reusing a static layout {#problem-7-hard-coding-a-static-layout-bug-model-and-the-cost-of-conversion .unnumbered}
 
-Run `compile_static_add_one(3)` and `compile_dynamic_add_one` on `[10, 11, 12, 13, 14]`. In the static model only the first three elements change. Which assumption made at compile time no longer holds?
+Set `xs = [10, 11, 12, 13, 14]`. Compare `compile_static_add_one(3)(xs)` with `compile_dynamic_add_one()(xs)`. The first call builds the function and the second supplies its data. The static result ends in `[13, 14]` where the dynamic result ends in `[14, 15]`. Which assumption made at compile time no longer holds?
 
 If `from_dlpack` takes 2–3 µs per tensor, use `dlpack_overhead_pct` to express three conversions as a percentage of K1’s 40 µs. Under what conditions can you reuse the converted views?
 
@@ -2202,7 +2293,7 @@ Find the stage count. Why must the kernel know it when compiling? The host now c
 
 ### Extra 11 · ★★★ A wrong row stride {#extra-11-repair-a-wrong-stride-in-a-64x8-tile .unnumbered}
 
-The kernel reserves space for a compact $64\times8$ FP16 tile. Compare `size` and `cosize` in elements and bytes for the intended stride `(8,1)` and the stride below. Which offset does the last element use? Fix the layout.
+The intended budget is 1,024 bytes for a compact $64\times8$ FP16 tile. The allocator below sizes its buffer from the supplied layout. Compare `size` and `cosize` in elements and bytes for the intended stride `(8,1)` and the stride below. Which offset does the last element use? Fix the layout.
 
 ``` text
 tile = cute.make_layout((64, 8), stride=(64, 1))         # wrong row stride
@@ -2214,7 +2305,7 @@ sTile = smem.allocate_tensor(cutlass.Float16, tile, 128)
 A tensor has 100 rows and 64 columns. The kernel handles $64\times64$ tiles. How many rows does this launch cover? Give the correct tile count and the valid rows in the last tile. Fix the launch with `ceil_div` and explain how to guard the last tile’s accesses.
 
 ``` text
-num_row_tiles = M // 64                                   # drops the last partial tile
+num_row_tiles = M // 64  # drops the last partial tile
 ```
 
 ### Extra 13 · ★★★ A short transaction count {#extra-13-repair-an-expect_tx-byte-count-for-an-a-and-b-stage .unnumbered}
@@ -2366,7 +2457,7 @@ For K values 4,096, 1,000, 4,096 and 64, the iteration counts are **64, 16, 64 a
 
 Both layouts have 512 logical FP16 values (1,024 bytes). The compact layout ends at $63\times8+7=511$, so its `cosize` is 512.
 
-With stride `(64,1)`, the last element is at offset $63\times64+7=4{,}039$. The `cosize` is now 4,040 elements, or **8,080 bytes**. The last store starts at byte 8,078, but the first out-of-bounds row comes much earlier. Row 8 starts at offset 512, one element past the original allocation.
+With stride `(64,1)`, the last element is at offset $63\times64+7=4{,}039$. The `cosize` is now 4,040 elements, or **8,080 bytes**. The last store starts at byte 8,078, but the first out-of-bounds row comes much earlier. Row 8 starts at offset 512, one element past the intended budget. An allocator that uses the larger `cosize` can accommodate those stores, at the cost of 7,056 extra bytes.
 
 Restore `tile = cute.make_layout((64, 8), stride=(8, 1))`.
 :::
@@ -2395,7 +2486,7 @@ With only A’s bytes registered, A can bring the transaction count to zero whil
 
 The output has $256/32=$ **eight subtiles**. Each holds $128\times32\times2=8{,}192$ bytes, so the full output is 65,536 bytes and two staging buffers occupy 16,384 bytes.
 
-The writers use the generic proxy and TMA reads through the async proxy. Each writer must issue `cute.arch.fence_proxy("async.shared", space="cta")` after its copy and before `pipeline.sync(barrier_id=1)`. The barrier lets the issuing warp wait for every writer’s fence. Without those fences, visibility depends on timing.
+The writers use the generic proxy and TMA reads through the async proxy. Each writer must issue `cute.arch.fence_proxy("async.shared", space="cta")` after its copy and before `pipeline.sync(barrier_id=1)`. The barrier lets the issuing warp wait for every writer’s fence. Without those fences, the async copy may see stale values. Passing a test once cannot establish that the data was visible. Before reusing a buffer for subtile 2, also check that TMA has finished reading subtile 0 from it.
 :::
 
 ### Solution 15 · Padding a column read {#solution-extra-15 .unnumbered}
@@ -2426,7 +2517,7 @@ Choose **`S<3,3,3>`**. All three row bits now select the chunk. The first banks 
 [Chapter 13](#ch14) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch13) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex13_python_native_cuda.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex13_python_native_cuda.py)
 :::
 
-The next three examples follow Problems 2–4 of the [chapter’s thirteen practice problems](#ch14:practice). Compare your answers with `practice_ch13.py`. The separate problem file starts with the byte count for one element.
+Two implementations add a residual, normalize each row and return both arrays. The outputs agree, but one takes 100 µs where the other takes 32 µs in this exercise. Could four extra megabytes account for the gap? These examples follow Problems 2–4 of the [chapter’s thirteen practice problems](#ch14:practice). Compare your answers with `practice_ch13.py`. The separate problem file starts with the byte count for one element.
 
 :::: {.practiceletter letter="2" stars="2"}
 How much can extra traffic explain?
@@ -2449,7 +2540,7 @@ One decimal MB per µs equals one TB/s. A moves 96 MB in 32 µs at **3 TB/s**. B
 - A requests $77\times32=2{,}464$ registers per warp, rounded to 2,560. Four warps take 10,240 registers. Six blocks fit, or 768 of 2,048 threads (**37.5%**).
 - B requests $255\times32=8{,}160$ per warp, rounded to 8,192. Eight warps use all 65,536 registers. One block fits (**12.5%**).
 
-The occupancy gap suggests a latency-hiding problem. Use `p2_rate_gbs` and `occupancy_percent` to check the estimates. Change the register count and see which part of the calculation changes.
+The occupancy gap suggests a latency-hiding problem. Check the estimates with `p2_rate_gbs` and `occupancy_percent`. The rate function reports GB/s, so `p2_rate_gbs(64, 32, 32)` should return 3,000. Change the register count and see which part of the calculation changes.
 :::
 ::::
 
@@ -2513,7 +2604,7 @@ Each stage holds both BF16 inputs for a $128\times256\times64$ tile. Implement `
 
 A contiguous BF16 matrix has 4,096 rows of 4,000 elements each. Each block reads 4,096 consecutive values starting at `row * 4000`.
 
-Use `b3_out_of_range()` to count the excess reads per row and the total excess elements and bytes. Which reads land in the next row? Which go beyond the allocation? Explain how an incorrect reduction can occur even when the kernel reports no error. In Python, guard the load with `x[row * d + col] if col < d else 0.0` and check the final row.
+First set row 0 to zeros and row 1 to ones. A sum of squares of 96 for row 0 tells you exactly which values leaked in. Use `b3_out_of_range()` to count the excess reads per row and the total excess elements and bytes. Which reads land in the next row? Which go beyond the allocation? Explain how an incorrect reduction can occur even when the kernel reports no error. In Python, guard the load with `x[row * d + col] if col < d else 0.0` and check the final row.
 
 ### Problem 4 (medium) · Compute the block count {#problem-4-medium-coding-the-number-of-blocks .unnumbered}
 
@@ -2552,7 +2643,7 @@ For the tile in Problem 2, divide $2B_MB_NB_K$ FLOP by the BF16 input bytes per 
 :::: practicelabel
 Worked example 1 · Sharding a 7B model
 
-Eight GPUs train a model with seven billion parameters. Compare the persistent state per GPU for DDP, ZeRO-1 and ZeRO-3. Leave out activations and temporary buffers.
+You have eight GPUs. Does adding the eighth cut a 112 GB training state to 14 GB per GPU? For a model with seven billion parameters, compare the persistent state per GPU for DDP, ZeRO-1 and ZeRO-3. Leave out activations and temporary buffers.
 
 ::: solution
 Each parameter needs two bytes for the BF16 weight and two for its BF16 gradient. The FP32 master weight and two FP32 Adam moments add 12 bytes. Across the whole model that gives 14 GB of weights, 14 GB of gradients and 84 GB of optimizer state.
@@ -2573,6 +2664,8 @@ Worked example 2 · Timing a ring all-reduce
 Eight GPUs all-reduce a 2 GB gradient. How many bytes does each send? Estimate the time at 720 GB/s over NVLink and 40 GB/s over InfiniBand, ignoring startup latency.
 
 ::: solution
+Each position in the result must contain a sum over the eight ranks. If ranks contribute 1 through 8 at one position, all must finish with 36. Reduce-scatter puts that 36 on one owner, then all-gather distributes the finished value.
+
 During reduce-scatter, each GPU sends seven chunks of $2/8$ GB. All-gather repeats that volume. Each GPU therefore sends **3.5 GB**. Use one-way bandwidth because the receive path can run concurrently.
 
 At 720 GB/s the transfer takes **4.86 ms**. At 40 GB/s it takes **87.5 ms**. Both rates assume 80% efficiency, starting from 900 and 50 GB/s respectively.
@@ -2642,7 +2735,7 @@ Implement `pp_bubble_fraction(p, m)` and `pp_min_microbatches(p, target)`. Repro
 
 ### Problem 5 (hard) · The gain from overlap {#problem-5-hard-the-gain-from-overlap .unnumbered}
 
-Implement `overlap_times(compute, comm)` for four buckets produced 10 ms apart. Return serial and overlapped time for both transfer durations from the third example. How much time did overlap save? How much communication remains exposed after 40 ms of compute?
+Implement `overlap_times(compute, comm)` for four buckets produced 10 ms apart. Use `ready += compute[i]` and `finish = max(ready, finish) + comm[i]`, starting both clocks at zero. Return serial and overlapped time for both transfer durations from the third example. How much time did overlap save? How much communication remains exposed after 40 ms of compute?
 
 ### Problem 6 (hard) · Communication volume of EP all-to-all and CP ring {#problem-6-hard-communication-volume-of-ep-all-to-all-and-cp-ring .unnumbered}
 
@@ -2679,7 +2772,7 @@ Check two cases by hand. Why does `(8,1,8)` fit at 63.4 GiB while `(1,1,64)` nee
 :::: practicelabel
 Worked example 1 · What fits after the routed weights?
 
-A 48-layer MoE has 128 routed SwiGLU experts per layer, hidden width 4,096 and intermediate width 1,536. Size the routed weights in BF16 and NVFP4. How much of a B300’s 268.6 GiB remains for everything else? Ignore tensor scales and padding.
+A token uses just two experts, so why might you still need room for 128? The next token could pick a different pair. Assume all routed weights stay resident. A 48-layer MoE has 128 routed SwiGLU experts per layer, hidden width 4,096 and intermediate width 1,536. Size the routed weights in BF16 and NVFP4. How much of a B300’s 268.6 GiB remains for everything else? Ignore tensor scales and padding.
 
 ::: solution
 The gate, up and down projections each contain $4096\times1536$ weights. Multiplying by three projections, 128 experts and 48 layers gives **115,964,116,992 parameters**.
@@ -2717,11 +2810,11 @@ Instruction $i$ reads bytes $[48i,48i+48)$. Compare each interval with the bound
 - **MMA2** reads $[96,144)$, taking 32 bytes from buffer 0 and 16 from buffer 1.
 - **MMA5** reads $[240,288)$, taking 16 bytes from buffer 1 and 32 from buffer 2.
 
-Only these two steps set `lbo_mode = 1`. Use `sm103_circular_smem_trace` to check the [full sequence](#ch15:circular-smem).
+Suppose the dot product has just one nonzero term at $k=256$. The two operands each need the first byte of buffer 1. Fetching the next physical byte after buffer 0 can silently lose the term if the buffers are far apart. Only these two crossing steps set `lbo_mode = 1` in this example. Use `sm103_circular_smem_trace` to check the [full sequence](#ch15:circular-smem).
 :::
 ::::
 
-In Problem 4, try moving one assignment from the busiest expert to the idle one. The same 1,024 assignments now occupy eight experts. Will this change the padded row count, the graph reservation or both?
+For Problem 4 in the [MoE problem file](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex15_moe_nvfp4_grouped_gemm.md), try moving one assignment from the busiest expert to the idle one. The same 1,024 assignments now occupy eight experts. Will this change the padded row count, the graph reservation or both?
 
 ``` {.python}
 from exercises.solutions.ex15_moe_nvfp4_grouped_gemm import moe_padding_bounds
@@ -2732,7 +2825,7 @@ for moved in (0, 1):
     print(rows["m_post_pad"], rows["m_alloc"])
 ```
 
-The busy expert still needs four tiles. The newly active expert needs its first tile, so the padded count grows by 128. The graph reservation stays fixed because it already allows for any routing of the batch. Run `python3 -m pytest -q exercises/test_practice_ch15.py` to check this set.
+The pairs are `1536 2040` and `1664 2040`. The busy expert still needs four tiles. The newly active expert needs its first tile, so the padded count grows by 128. The graph reservation stays fixed because it already allows for any routing of the batch. Run `python3 -m pytest -q exercises/test_practice_ch15.py` to check this set.
 
 ## ex16 · Scheduling, cancellation and residency {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
 
@@ -2743,14 +2836,14 @@ The busy expert still needs four tiles. The newly active expert needs its first 
 :::: practicelabel
 Worked example 1 · The last wave and delayed SMs
 
-One tile takes 128 K iterations. On 148 SMs, compare whole tiles and two-phase Stream-K for 160 tiles. Ignore reduction and scheduling costs.
+A GEMM with 160 output tiles stalls near the end. Only 12 SMs are still working. Can you shorten that interval while keeping every dot product intact? One tile takes 128 K iterations. On 148 SMs, compare whole tiles and two-phase Stream-K for 160 tiles. Ignore reduction and scheduling costs.
 
 Now consider 592 tiles. A high-priority stream occupies 28 SMs for two tile times. Compare four fixed tiles per worker with whole-tile CLC and with CLC followed by a final Stream-K split.
 
 ::: solution
 With **160 tiles**, the first wave fills all 148 SMs but only 12 have work in the second. Two whole waves take 256 iterations, giving $160/296=$ **54.05%** utilization.
 
-Stream-K divides the last $12\times128=1{,}536$ iterations among all 148 workers. Ten extra iterations each account for 1,480. Give one more iteration to each of 56 workers. They finish at $128+10+1=139$, while the other 92 finish at 138. Utilization reaches $20{,}480/(148\times139)=$ **99.55%** and the ideal speedup is $256/139=$ **1.84×**.
+Stream-K divides the last $12\times128=1{,}536$ iterations among all 148 workers. Ten extra iterations each account for 1,480. Give one more iteration to each of 56 workers. They finish at $128+10+1=139$, while the other 92 finish at 138. Utilization reaches $20{,}480/(148\times139)=$ **99.55%** and the ideal speedup is $256/139=$ **1.84×**. To check the arithmetic, put the products 30 and 14 on opposite sides of a worker boundary. The [split cell](#ch16) must still sum to 44 before the epilogue.
 
 With **592 tiles**, the delayed workers finish their fixed assignments at time **6**. Under CLC the other 120 workers finish 240 tiles by time two. The remaining 352 tiles take three whole waves, finishing at **5**.
 
@@ -2792,14 +2885,14 @@ The CTA uses $13\times16+19=$ **227 KiB**, the full opt-in allowance. The thread
 :::
 ::::
 
-For Problem 2, leave the coordinate bits intact and clear only the success bit. What work can the cluster claim now?
+For the cancellation decoder in [Problem 2 of the scheduling set](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex16_megakernels_persistent_scheduling.md), leave the coordinate bits intact and clear only the success bit. What work can the cluster claim now?
 
 ``` {.python}
-from exercises.solutions.ex16_megakernels_persistent_scheduling import decode_clc_response_b128
+from exercises.solutions import ex16_megakernels_persistent_scheduling as sched
 
 for flag in (1, 0):
     words = [0x1c, 0x0003000a, flag, 0]
-    reply = decode_clc_response_b128(words, (2, 2, 1))
+    reply = sched.decode_clc_response_b128(words, (2, 2, 1))
     print(reply["first_ctaid"], len(reply["cluster_ctaids"]))
 ```
 
@@ -2814,10 +2907,10 @@ The second response must give `None` and zero CTAs. A decoder that returns the p
 :::: practicelabel
 Worked example 1 · Packing live TMEM buffers
 
-For `!cute.memref<f32, tmem, "(128,256):(65536,1)">`, find the offset of lane 95, column 192. Then pack three buffers into 512 columns. `O_acc` needs 256 columns at steps 0–10, `S_acc` needs 128 at steps 1–4 and `P_tmem` needs 128 at steps 4–7. Both endpoints of a lifetime count.
+An attention kernel must preserve an output accumulator while it converts scores to probabilities. Can the two temporary buffers share storage on the conversion step? For `!cute.memref<f32, tmem, "(128,256):(65536,1)">`, find the offset of lane 95, column 192. Then pack three buffers into 512 columns. `O_acc` needs 256 columns at steps 0–10, `S_acc` needs 128 at steps 1–4 and `P_tmem` needs 128 at steps 4–7. Both endpoints of a lifetime count.
 
 ::: solution
-The offset is $95\times65{,}536+192=$ **6,226,112**, or `0x005f00c0`. The high half encodes lane 95 and the low half encodes column 192.
+The offset is $95\times65{,}536+192=$ **6,226,112**, or `0x005f00c0`. The high half encodes lane 95 and the low half encodes column 192. This number is a TMEM address. The buffer itself holds just $128\times256\times4=131{,}072$ bytes.
 
 Place `O_acc` in $[0,256)$ and `S_acc` in $[256,384)$. At step 4, `S_acc` is still live as `P_tmem` begins, so they cannot share columns. Give `P_tmem` the range $[384,512)$. All 512 columns are live at that step. Check with `p5_cute_tmem_address` and `p8_2d_smem_tmem_packing` in `practice_ch17.py`.
 :::
@@ -2852,7 +2945,7 @@ The chapter’s SM103 decoder extracts bits 41 through 61 of `word1` with `(word
 :::
 ::::
 
-Before writing the linter in Problem 11, check one dependency with the same control fields you decoded in Problem 2.
+Before writing the linter in Problem 11 of the [compiler problem file](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex17_gpu_compiler_internals.md), check the dependency in Worked example 3. The file introduces the same control fields in Problem 2.
 
 ``` {.python}
 from exercises.solutions.ex17_gpu_compiler_internals import decode_sm103_word1
@@ -2891,11 +2984,13 @@ If you scored 1 in any area, redo an example that uses that skill. Then use your
 
 ## Three capstone projects {#three-capstone-projects .unnumbered}
 
-Choose one project. Allow about five weeks for the first or three to four weeks for either of the others.
+The first project must preserve a dot product across a tile boundary. The second must ignore a future token with an enormous score. The third must explain why a training step lasts longer than its last backward kernel. Choose one project. Allow about five weeks for the first or three to four weeks for either of the others.
 
 Label estimates and measurements separately. For measurements, record the GPU, driver, CUDA version and command. Without a GPU, submit the design, calculations and CPU reference. Mark the GPU experiments as unrun.
 
 ### Capstone 1 · A BF16 GEMM on B300 {#capstone-1-a-b300-sm103-gemm-kernel-with-cute-swizzled-smem-and-a-tma-pipeline .unnumbered}
+
+Start with `C = A @ B`. Give one cell a 30 from the first K tile and a 14 from the next. A result of 14 points to an accumulator reset, and 30 suggests a missing tile. Carry this [test](#path-gemm-test) through each change of layout and buffer depth.
 
 Adapt the [Chapter 7 CuTe Python kernel](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/ch07/cute.py) for `sm_103a` using TMA, `mbarrier` and `tcgen05`. Target 80% of cuBLAS throughput on the same B300 at $8192^3$.
 
@@ -2924,6 +3019,8 @@ Start with [GEMM tiling](#ch04), [thread layouts](#ch05) and [swizzles](#ch06). 
 
 ### Capstone 2 · Fused attention and a profiling report {#capstone-2-a-flashattention-style-fused-attention-kernel-and-a-profiling-report .unnumbered}
 
+Take [query 129](#path-attention-test) with the score of 9 at key 1. The output should be about 0.499977 in the CPU reference. Change the future value at key 130 from 9 to −9. If the output moves, inspect where the mask is applied relative to the maximum and the weighted sum.
+
 Write an attention forward kernel in CuTe Python. Start with the [Chapter 11 kernel](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/ch11/cute.py). Predict its running time using [online softmax](#ch09:online-softmax), the [traffic model](#ch10) and the [roofline](#ch01:roofline). Then [profile it](#ch11:tools) and explain the gap.
 
 #### Milestones {#milestones-1 .unnumbered}
@@ -2949,6 +3046,8 @@ Write an attention forward kernel in CuTe Python. Start with the [Chapter 11 ker
 - Measure peak extra activation memory as sequence length grows. With other dimensions fixed, it should grow linearly. Check that the kernel never materializes the full probability matrix.
 
 ### Capstone 3 · Multi-GPU training and serving {#capstone-3-a-multi-gpu-training-and-serving-study-overlap-of-traffic-and-compute .unnumbered}
+
+Four gradient buckets are ready at 10, 20, 30 and 40 ms. With one communication stream and 12 ms per transfer, the step ends at 58 ms. Recover those 18 ms of exposed communication in your model before adding more ranks.
 
 Use [the parallelism model](#ch12) and the [Chapter 14 Python lab](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/ch14/lab.py) to size a cluster for a 70B model. Then study communication overlap on two to eight GPUs. A CPU Gloo experiment and simulation can stand in for the GPU study if you label the results accordingly.
 

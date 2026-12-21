@@ -1,15 +1,44 @@
 # References & Reading Order {#app:references}
 
 ::: chapterlead
-Use the [chapter list](#app:reading-order) to find a starting point for a topic. To look up an instruction, kernel or paper, search this appendix by name. Each [chapter lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) pairs a Python model with CuTe Python code for the GPU. The [exercises](#app:exercises) give you calculations to check against both.
+Change a 5 to −5 in the second token. The two outputs change from `[3.13049, 2.68328]` to `[3.13049, 0.44721]`. Why is the first number unchanged? [Follow the three kernels](#kernel-guide) inside the attention head. Use the [chapter list](#app:reading-order) to find a starting point for a topic. To look up an instruction, kernel or paper, search this appendix by name. Each [chapter lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) pairs a Python model with CuTe Python code for the GPU. The [exercises](#app:exercises) give you calculations to check against both.
 :::
+
+## Reading by kernel {#kernel-guide .unnumbered}
+
+Two rows go into the [Chapter 1](#ch01) attention head and one number comes back for each row. Here is the whole call, using the small Python implementation from the book.
+
+``` {.python}
+from labs.ch01.one_head import one_head
+
+x = [[3, 0, 0, 0, 4], [0, 0, 0, 0, 5]]
+print([round(y, 5) for y in one_head(x)])
+```
+
+The first row becomes `[1.34164, 0, 0, 0, 1.78885]` to five places. The projection adds its first and last entries to make the first value, 3.13049. The first query can see only that value. Change `x[1][4]` to −5 and the first result must still be 3.13049. The last entry of the second row normalizes to −2.23607, which is also its new value after projection. The second query is zero, so it gives equal weight to both values. Its new result is about $(3.13049-2.23607)/2=0.44721$.
+
+Each route below isolates one operation and gives it inputs chosen to expose mistakes. Follow the links in order. Use the [lab guides](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) for the corresponding commands from the repository root.
+
+**RMSNorm.** The fused kernel adds `x = [3,0,0,0,0]` and `r = [0,0,0,0,4]`, rounds the sum to BF16 and saves it for the next layer. With unit weights, the first normalized value before output rounding is $3/\sqrt{25/5+10^{-6}}$. Expect **1.34375** after rounding. The kernel holds the rounded sums in registers while eight warps combine their sums of squares.
+
+Start with [five numbers in Chapter 1](#rmsnorm-start). Change the last input and predict the first output. Follow [one warp](#rmsnorm-layout), [eight warps](#rmsnorm-reduce) and [vector loads](#rmsnorm-vector). Check [SASS](#rmsnorm-sass) and [the timings](#rmsnorm-measure). Then [fuse residual addition](#rmsnorm-fused). The [RMSNorm lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch10) compares the six kernels. The [optional audit](#rmsnorm-audit) changes the columns to expose an error.
+
+**GEMM.** For `C = A @ B`, take two $512\times512$ matrices. Zero all entries except for the pairs $(6,5)$ and $(2,7)$ in row 17 of A and column 2 of B at $k=3$ and 67. The final kernel has two blocks cooperate on an output tile. It keeps **30** in tensor memory, adds **14** and holds **44** through six more input tiles. Only `C[17,2]` should be nonzero.
+
+In [the Chapter 7 lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch07) predict [one dot product](#gemm-start). Change [the thread assignment](#ch04:step1-2), reuse inputs in [shared memory](#ch04:step3) and [registers](#ch04:step4-5), then compare [vector loads](#ch04:step6), [warp tiling](#ch04:step7) and [double buffering](#ch04:step8). Follow the inputs through [the swizzle](#gemm-swizzle), [matrix loads](#gemm-mma) and [warp MMA](#gemm-tiled-mma). Check [buffer lifetimes](#gemm-pipeline), the [Blackwell epilogue](#gemm-blackwell) and [B300 medians](#gemm-results).
+
+**FlashAttention-4.** Query 129 sees keys 0 through 129. Give keys 0, 1, 128 and 129 scores `[2,5,1,3]` and values `[4,0.5,2,-1]`. Give the other visible keys score −64 and value zero. Mask key 130 even though it scores 32. The softmax-weighted average is about **0.498941** in the CPU trace. The optimized forward pass keeps two sums on chip, then divides and saves a logsumexp. Backward uses it to recover probabilities a tile at a time.
+
+In [the Chapter 11 lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch11) trace [the causal mask](#fa4-start), [two running sums](#fa4-forward) and [three gradients](#fa4-backward). The small `cute.py` forward kernel is noncausal. To test the mask, [run the upstream CuTe kernel](#fa4-run) through `fa4.py` and compare with the explicit reference. With a unit gradient on this one output, key 130 must have zero key and value gradients.
+
+The [CPU checks](#kernel-exercises) give you a short experiment for each kernel. For the rest of the book, continue by [chapter](#app:reading-order).
 
 ::: callout
 Matching a source to the code you ran
 
 A URL containing `/latest/`, `/main/` or `/stable/` can change. For questions about a particular compiler or GPU, use the dated specification or the commit that matches the run.
 
-The CUTLASS examples below link to specific commits. Use the source at the linked commit when checking a line number.
+Several CUTLASS examples below link to specific commits. Use the source at the linked commit when checking a line number.
 :::
 
 ## Sources by topic {#app:ref-library}
@@ -32,7 +61,7 @@ Definitions of SM, warp and the levels of the memory hierarchy.
 ::: refentry
 [**GPU Glossary: Bank Conflict**](https://modal.com/gpu-glossary/perf/bank-conflict) (Modal)
 
-Traces the 32-way conflict when a warp reads 32-bit words at `data[tid * 32]`.
+Traces the 32-way conflict when a warp reads 32-bit words at `data[tid * 32]`. The first two lanes request different words at bytes 0 and 128, both in bank 0.
 :::
 
 ::: refentry
@@ -606,7 +635,7 @@ Defines which accesses a proxy fence orders.
 ::: refentry
 [**PTX ISA: warp-level matrix load instruction ldmatrix**](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-ldmatrix) (NVIDIA)
 
-For each `ldmatrix` shape, check which lanes supply row addresses and which registers receive the values.
+For each `ldmatrix` shape, check which lanes supply row addresses and which registers receive the values. In the [GEMM example](#gemm-mma), find the 6 and the 5 separately before looking for the lane that receives 30.
 :::
 
 ::: refentry
@@ -706,7 +735,7 @@ Breaks a GEMM down into CTA, warp and instruction tiles.
 ::: refentry
 [**CuTe docs: 02_layout_algebra**](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/02_layout_algebra.md) (NVIDIA)
 
-Defines composition, complement, logical division and logical product.
+Defines composition, complement, logical division and logical product. Try [six threads copying 24 floats](#how-to-work-through-a-set). If the first thread takes offsets 0, 2, 4 and 6, which copies fill the gaps?
 :::
 
 ::: refentry
@@ -924,12 +953,6 @@ Hopper SM diagrams, TMA and thread block clusters.
 :::
 
 ::: refentry
-[**Online softmax**](https://pramodith.github.io/posts/online-softmax/) (Pramodith)
-
-Derives the correction factor needed when the running row maximum changes.
-:::
-
-::: refentry
 [**Using Shared Memory in CUDA C/C++**](https://developer.nvidia.com/blog/using-shared-memory-cuda-cc/) (NVIDIA)
 
 Introduces shared storage, tiling and bank conflicts with a small CUDA C++ kernel.
@@ -1082,7 +1105,7 @@ Maps CuTe swizzles to TMA hardware modes.
 ::: refentry
 [**CUTLASS include/cute/swizzle.hpp at commit fec108a**](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/include/cute/swizzle.hpp) (NVIDIA)
 
-The `yyy_msk` and `zzz_msk` masks define the XOR used in the Chapter 6 checker.
+The `yyy_msk` and `zzz_msk` masks define the XOR used in the Chapter 6 checker. For 64 FP16 elements per row, compare element 64 moving to 72 with the corresponding change from byte 128 to byte 144.
 :::
 
 ::: refentry
@@ -1574,9 +1597,15 @@ Records tested environments and known limitations for NVSHMEM 3.8.0.
 :::
 
 ::: refentry
+[**Online softmax**](https://pramodith.github.io/posts/online-softmax/) (Pramodith)
+
+Derives the correction factor needed when the running row maximum changes.
+:::
+
+::: refentry
 [**Online normalizer calculation for softmax**](https://arxiv.org/abs/1805.02867) (Milakov, Gimelshein (NVIDIA))
 
-Derives the running maximum and rescaling used in online softmax.
+Derives the running maximum and rescaling used in online softmax. When the maximum rises from 3 to 5, the old weights shrink by $e^{-2}$. Locate that factor in both sums in [the forward pass](#fa4-forward).
 :::
 
 ::: refentry
@@ -1814,7 +1843,7 @@ Shows how an LLM task graph maps to persistent workers and schedulers.
 ::: refentry
 [**Stream-K: Work-Centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the GPU (arXiv:2301.03598)**](https://arxiv.org/abs/2301.03598) (Osama et al. (PPoPP 2023))
 
-Splits the reduction dimension to balance work across SMs. The partial outputs still have to be combined.
+Splits the reduction dimension to balance work across SMs. The partial outputs still have to be combined. In [Chapter 16](#ch16), check who adds the 14 to the 30 after the two terms go to different workers.
 :::
 
 ::: refentry
@@ -1844,7 +1873,7 @@ Describes progressive lowering through multiple dialects.
 
 ## Reading by chapter {#app:reading-order}
 
-Follow the suggested links from left to right for each chapter. In the web edition, select the number in the **Cited** column to see all sources cited in that chapter.
+If a GEMM gives 14 where you expected 44, start with the [two-tile test](#path-gemm-test). If the answer is right but a buffer stalls on its second use, look at [Chapter 8](#gemm-pipeline). The table suggests sources for each chapter, ordered from left to right. In the web edition, select the number in the **Cited** column to see all sources cited in that chapter.
 
 ::: callout
 Sources of the B300 numbers
@@ -1859,7 +1888,7 @@ Sources of the B300 numbers
 ::: {.tablewrap widths="0,27,0,50"}
 | **Order** | **Chapter** | **Cited** | **Suggested reading** |
 |:-|:---|-:|:---|
-| 1 | CH01 · GPU Execution, Occupancy and the Roofline Model | 11 | [DSL setup](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/quick_start.html) · [Roofline](https://modal.com/gpu-glossary/perf/roofline-model) · [Plot measurements](https://docs.nersc.gov/tools/performance/roofline/) · [Programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html) |
+| 1 | CH01 · GPU Execution, Occupancy and the Roofline Model | 11 | [Roofline](https://modal.com/gpu-glossary/perf/roofline-model) · [Plot measurements](https://docs.nersc.gov/tools/performance/roofline/) · [Programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html) · [Optional DSL setup](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/quick_start.html) |
 | 2 | CH02 · CuTe Layout Algebra and Tensor Views | 11 | [Quickstart](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/00_quickstart.md) · [Coordinate order](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/01_layout.md) · [Layout algebra](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/02_layout_algebra.md) · [Worked derivations](https://research.colfax-intl.com/a-note-on-the-algebra-of-cute-layouts/) |
 | 3 | CH03 · Memory Coalescing, Warp Collectives and Atomics | 10 | [Warps](https://modal.com/gpu-glossary/device-software/warp) · [Coalescing](https://modal.com/gpu-glossary/perf/memory-coalescing) · [Code generation](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_code_generation.html) · [Reductions](https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf) |
 | 4 | CH04 · CuTe Python Compilation and Asynchronous Copies | 11 | [PTX](https://modal.com/gpu-glossary/device-software/parallel-thread-execution) · [ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [SASS](https://modal.com/gpu-glossary/device-software/streaming-assembler) · [Binary tools](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) |

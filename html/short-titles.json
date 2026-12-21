@@ -1,15 +1,60 @@
 {
+ "_route": [
+  {
+   "name": "RMSNorm",
+   "question": "Normalizing [3, 0, 0, 0, 4] turns the 3 into 1.34164. How does the thread holding the 3 learn about the 4?",
+   "steps": [
+    ["rmsnorm-start", "One thread per row"],
+    ["rmsnorm-layout", "One warp per row"],
+    ["rmsnorm-reduce", "Combine eight warps"],
+    ["rmsnorm-vector", "Load eight values"],
+    ["rmsnorm-sass", "Inspect the instructions"],
+    ["rmsnorm-measure", "Time the four kernels"],
+    ["rmsnorm-fused", "Fuse the residual add"]
+   ],
+   "optional": ["rmsnorm-audit", "Audit the reduction"]
+  },
+  {
+   "name": "Matrix multiplication",
+   "question": "One dot product must give 44. Where does the first 30 live while we wait for the next 14?",
+   "steps": [
+    ["gemm-start", "Predict one dot product"],
+    ["ch04:step1-2", "Swap the lane mapping"],
+    ["ch04:step3", "Share the inputs"],
+    ["ch04:step4-5", "Reuse registers"],
+    ["ch04:step6", "Copy four floats"],
+    ["ch04:step7", "Tile a warp"],
+    ["ch04:step8", "Overlap copies"],
+    ["gemm-swizzle", "Swizzle 16-byte chunks"],
+    ["gemm-mma", "Load the fragments"],
+    ["gemm-tiled-mma", "Issue the warp MMA"],
+    ["gemm-pipeline", "Release a buffer"],
+    ["gemm-blackwell", "Keep sums in TMEM"],
+    ["gemm-results", "Compare all ten steps"]
+   ]
+  },
+  {
+   "name": "FlashAttention-4",
+   "question": "Query 129 must ignore key 130 even though it has the highest score. Where does the kernel enforce that rule?",
+   "steps": [
+    ["fa4-start", "Mask the future key"],
+    ["fa4-forward", "Follow the forward pass"],
+    ["fa4-backward", "Rebuild the gradients"],
+    ["fa4-run", "Check both passes"]
+   ]
+  }
+ ],
  "_landing": {
-  "subtitle": "Writing and measuring GPU kernels in CuTe Python on NVIDIA Blackwell B300",
+  "subtitle": "RMSNorm, matrix multiplication and FlashAttention-4 in CuTe Python",
   "what": [
-   "Two kernels multiply the same matrices. One warp reads 32 values of A from 32 sectors. After we swap the thread indices, the warp gets what it needs from one sector. Which values do the lanes now share?",
-   "Start with a single thread and trace the address it reads. By Chapter 7 you can predict the memory requests of the whole warp. Later we follow the same data through an attention layer and across GPUs."
+   "A language model processes two tokens at once. Change the second token. Can the first output change?",
+   "Follow one attention head from input to output. Then open its three lines of Python to see how GPU threads normalize a row, multiply matrices and keep future tokens out of attention."
   ],
   "who": [
    "If you use PyTorch and can follow a matrix multiply, you have enough background to start.",
    "If you already write kernels, bring a slow one. Chapter 5 shows how to time it and choose a profiler counter that can test your explanation."
   ],
-  "how_intro": "Run lab.py in any chapter, change one input and predict the next result. All 17 opening labs use only the Python standard library. On a B300, run the paired cute.py to check the kernel.",
+  "how_intro": "Start with the two-token calculation. The numbered links then follow each operation across chapters. For a topic you already know, go straight to the chapter reference. Each chapter also has a standalone lab.py that uses only the Python standard library.",
   "tracks": [
    {
     "name": "Chapters 1–7 · Your first matrix multiply",
@@ -105,7 +150,7 @@
   "part_id": "part-1",
   "badge": "01",
   "constructs": "C01–C04",
-  "summary": "Launch a kernel and estimate its runtime from the bytes it moves and the arithmetic it does."
+  "summary": "Trace two tokens through one attention head, open the normalization step and estimate what it costs to process a full matrix."
  },
  "ch02": {
   "title": "CuTe Layout Algebra and Tensor Views",
@@ -153,7 +198,7 @@
   "part_id": "part-3",
   "badge": "07",
   "constructs": "C14–C15",
-  "summary": "Compare ten matrix multiply kernels, starting with two that differ in how threads read the inputs."
+  "summary": "Trace one dot product through ten steps, from a scalar loop to a pair of Blackwell thread blocks."
  },
  "ch08": {
   "title": "Asynchronous Pipelines with TMA and Warp Specialization",
@@ -185,7 +230,7 @@
   "part_id": "part-5",
   "badge": "11",
   "constructs": "Synthesis",
-  "summary": "Update a softmax by hand when the largest score arrives in the second tile."
+  "summary": "Work out an online softmax, then check FlashAttention-4 forward and backward on a causal row."
  },
  "ch12": {
   "title": "CuTe DSL Compilation and PyTorch Integration",

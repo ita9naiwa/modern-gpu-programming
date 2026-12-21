@@ -1,6 +1,24 @@
 # Modern GPU Programming
 
-Two kernels multiply the same matrices. One warp reads 32 values of A from 32 sectors. After we swap the thread indices, the warp gets what it needs from one sector. Which values do the lanes now share? Start with a single thread and trace the address it reads. By Chapter 7 you can predict the memory requests of the whole warp. Later we follow the same data through an attention layer and across GPUs.
+A causal attention head must keep the future out of the first prediction. Run [one complete head](labs/ch01/one_head.py) on two tokens, then change the second token. Both times the first output is `3.13049`. Trace that answer through normalization, a matrix multiplication and a masked weighted average. Then follow each operation into CuTe Python and compare the kernels on an NVIDIA B300.
+
+## Follow three kernels
+
+| Read in this order | Predict before running | Code and checks |
+|---|---|---|
+| [RMSNorm](chapters/ch01.md) · Chapters 1–5, 10, optional 13 | Why does the 4 change the output for the 3? Which thread reads each value? | [One row](labs/ch01/one_row.py) · [Six GPU stages](labs/ch10/rmsnorm.py) · [Lab guide](labs/ch10/) |
+| [Matrix multiplication](chapters/ch06.md) · Chapters 6–9 | Where is the 30 when the next 14 arrives? Which copies can overlap? | [Trace](labs/ch07/trace.py) · [Ten steps](labs/ch07/gemm.py) · [Lab guide](labs/ch07/) |
+| [FlashAttention-4](chapters/ch11.md) · Chapter 11 | Why must key 130 contribute zero to query 129, even with a score of 32? | [Trace](labs/ch11/trace.py) · [Forward and backward](labs/ch11/fa4.py) · [Lab guide](labs/ch11/) |
+
+From the repository root, try [the two-token example](labs/ch01/#trace-two-tokens) with plain Python.
+
+```bash
+python3 labs/ch01/one_head.py
+```
+
+Now change a number within the first token. The [RMSNorm example](labs/ch01/#change-one-number) shows why the first normalized feature changes from `2.23607` to `1.34164`. The [lab guide](labs/KERNELS.md) continues with the other kernels and their CPU tests. On B300, use the [GPU setup](labs/README.md#gpu-setup).
+
+Run `make html` and open `dist/html/index.html`. **Trace two tokens** opens the full example. Use **Next** below the section heading to follow the kernels across chapters. **All chapters** keeps the reference order. **Download the three labs (ZIP)** includes the [quick start](labs/KERNELS.md), supporting modules and CPU tests.
 
 The 17 chapters and three appendices are written in [Pandoc Markdown](https://pandoc.org/MANUAL.html#pandocs-markdown).
 [Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.
@@ -8,14 +26,16 @@ One manuscript builds the offline web book, EPUB and print PDF.
 
 ## Run the labs
 
-Start with [the 17 chapter guides](labs/README.md). Each pairs an exercise with a standalone Python trace and a CuTe Python kernel. Run from the repository root.
+For a topic such as memory coalescing or multi-GPU communication, use [the 17 chapter guides](labs/README.md#chapter-reference). Each pairs an exercise with a standalone Python trace and a CuTe Python kernel. Why does thread 3 start at slot 9 in one layout and slot 12 in the other? Run from the repository root.
 
 ```bash
 python3 labs/ch02/lab.py
 python3 labs/ch02/lab.py --stride 1
 ```
 
-Why does thread 3 start at slot 9 in one layout and slot 12 in the other? Check the [complement calculation](labs/ch02/lab.py), then try the [exercises](exercises/problems/ex02_cute_layout.md). On a B300 with the [GPU setup](labs/README.md#gpu-setup), run `python3 labs/ch02/cute.py`.
+Look for `[9, 11, 13, 15]` and `[12, 13, 14, 15]`. Check the [complement calculation](labs/ch02/lab.py), then try the [exercises](exercises/problems/ex02_cute_layout.md). On a B300 with the [GPU setup](labs/README.md#gpu-setup), run `python3 labs/ch02/cute.py`.
+
+Two kernels multiply the same matrices in [Chapter 7](chapters/ch07.md). One warp reads 32 values of A from 32 sectors. After we swap the thread indices, the warp gets what it needs from one sector. Which values do the lanes now share? Run `python3 labs/ch07/lab.py` to check your answer.
 
 ## Build
 
@@ -31,7 +51,7 @@ make chapter CH=05   # one chapter alone: dist/standalone/standalone-ch05.pdf
 make clean    # remove dist/
 ```
 
-Every build ends with `N error(s), M warning(s)`; the exit code is non-zero if N > 0. All outputs go to `dist/` (git-ignored).
+Every build ends with `N error(s), M warning(s)`. The exit code is non-zero if N > 0. All outputs go to `dist/` (git-ignored).
 
 ### Tools
 
