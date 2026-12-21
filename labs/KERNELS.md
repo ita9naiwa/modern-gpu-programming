@@ -35,11 +35,27 @@ The first value stays at 3. Adding the 4 raises the mean square from 1.8 to 5, s
 
 ## 2. Follow the same value through a kernel
 
-The first two checks keep the same two nonzero inputs. In the third, compute `C = A @ B`. Only `k=3` and `k=67` contribute to row 17, column 2. Expect $6 × 5 + 2 × 7 = 44$ even when the two products land in separate tiles.
+The first result above was `1.34164`. A GPU check prints `1.34375`. Did the warp lose a contribution? Start with one thread and keep the row fixed.
+
+```bash
+python3 labs/ch10/trace.py --stage naive
+```
+
+```text
+Input: [3, 0, 0, 0, 4]  (all weights = 1)
+Sum of squares = 25
+Mean square    = 25 / 5 = 5
+Scale          = 1 / sqrt(5 + 1e-06) = 0.44721355
+y[0] = 3 * scale = 1.34164065  (BF16: 1.34375)
+```
+
+Read the trace from the bottom up. The two outputs first differ when a value is stored. Near 1, consecutive BF16 numbers are 1/128 apart. Multiplying `1.34164065` by 128 gives about 171.73. The nearest integer is 172, so the stored value is `172/128 = 1.34375`. If the square of the 4 had disappeared, the **second line** would already say 9. Changing the output type could never fix that.
+
+Now make the 4 cross a boundary. A block of 256 threads with eight values each can cover 2,048 columns in one trip. Width 2,051 leaves three more columns. After that, try the same idea on a dot product. Only `k=3` and `k=67` contribute to row 17, column 2. Expect $6 × 5 + 2 × 7 = 44$ even when the two products land in separate tiles.
 
 | Question | Run on the CPU | What to check |
 |---|---|---|
-| How does storing the result affect it? | `python3 labs/ch10/trace.py --stage naive` | BF16 rounds the first output to 1.34375. |
+| What if warp 0 cannot see the 4? | `python3 labs/ch10/trace.py --stage block --width 33` | The first two warp totals must be 9 and 16. |
 | Who reads the last value of a wider row? | `python3 labs/ch10/trace.py --stage vector --width 2051` | Thread 0 reads three valid values in its last pack. |
 | Does the dot product keep its first contribution? | `python3 labs/ch07/trace.py --k 128` | Look for `C[17,2] = 30 + 14`. Resetting at the second tile leaves only 14. |
 

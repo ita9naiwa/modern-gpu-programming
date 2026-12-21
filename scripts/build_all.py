@@ -640,10 +640,14 @@ def kernel_path(groups, pages, where):
     def controls(anchor, position, before, after, topic="Kernel path"):
         if anchor in nav:
             raise ValueError("Duplicate kernel path entry: " + anchor)
+        checkpoint = "try-" + anchor.removeprefix("ch04:")
+        if where.get(checkpoint) != where[anchor]:
+            raise ValueError("Missing local question for " + anchor)
         nav[anchor] = (
             f'<nav class="kernel-step" aria-label="Kernel path, {position}">'
             + direction("prev", before, anchor)
-            + f'<a class="path-home" href="../index.html#kernel-path">{escape(topic)} <b>{position}</b></a>'
+            + f'<div class="path-home"><a href="../index.html#kernel-path">{escape(topic)} · {position}</a>'
+            + f'<a class="path-try" href="#{checkpoint}">Try a change &darr;</a></div>'
             + direction("next", after, anchor) + '</nav>'
         )
 
@@ -678,7 +682,7 @@ def kernel_path(groups, pages, where):
     return ('<section id="kernel-path" aria-labelledby="path-title">'
             '<h2 id="path-title">Follow the three kernels</h2>'
             '<p>Start with <a href="#one-head">two tokens through one attention head</a>. '
-            'Then open each line of the function in turn.</p>'
+            'At each stop, predict one change before opening the solution. Follow the link below it to continue.</p>'
             + "".join(bands) +
             '<p class="path-download"><a href="web/kernel-labs.zip" download>Download the three labs (ZIP)</a>. '
             'The two-token example runs with plain Python. The README covers the CPU checks and GPU runs.</p>'
@@ -744,14 +748,12 @@ def build_pages(whole):
             p["part"] = e["part"]
             p["part_id"] = e.get("part_id", "appendices")
             p["badge"] = e.get("badge", m.group(1) if m else "")
-            p["constructs"] = e.get("constructs", "")
             p["summary"] = e.get("summary", "")
         else:
             p["short"] = short_title(p["title"])
             p["part"] = last_part[0] or "Appendices"
             p["part_id"] = last_part[1] or "appendices"
             p["badge"] = m.group(1) if m else ""
-            p["constructs"] = ""
             p["summary"] = ""
         last_part[0], last_part[1] = p["part"], p["part_id"]
         p["num"] = m.group(1) if m else p["badge"]
@@ -771,7 +773,7 @@ def build_pages(whole):
             cheat_bar = (
                 '<div class="cheat-toolbar">'
                 '<button type="button" class="cheat-toggle-btn" id="cheat-quiz-toggle" aria-pressed="false">Quiz / Hide Answers</button>'
-                '<span>Toggle recall mode to blur values and formulas; click any blurred cell or formula to check yourself.</span>'
+                '<span>Hide values and formulas. Select a hidden item to check your prediction.</span>'
                 '</div>'
             )
             p["html"] = re.sub(r'(<div class="chapterlead">.*?</div>)', r"\1\n" + cheat_bar, p["html"], count=1, flags=re.S)
@@ -885,6 +887,9 @@ def build_pages(whole):
         scripts = ['nav.js']
         if frm == "chapters/ch01.html":
             scripts.append("web/one-head.js")
+        if any('id="try-' + name + '"' in inner for name in
+               ("rmsnorm-reduce", "lane-grid", "gemm-start", "fa4-start")):
+            scripts.append("web/traces.js")
         if visuals:
             scripts.extend('web/visuals/' + name + '.js' for name in ['draw', *visuals, 'viewer'])
         tags = offline_downloads(inner) + '\n'.join(
@@ -971,13 +976,13 @@ def build_pages(whole):
             sec_lis = "".join('<li><a href="%s#%s">%s</a></li>' % (ch_href, sid2, htmlmod.escape(tt)) for sid2, tt in p["subs"])
             cards.append(
                 '<article class="part-ch-card">'
-                '<div class="ch-eyebrow"><span>Chapter %s</span><span class="part-badge">%s</span></div>'
+                '<div class="ch-eyebrow"><span>Chapter %s</span><a class="part-badge" href="%s">Self-check</a></div>'
                 '<h2><a href="%s">%s</a></h2>'
                 '<p class="part-ch-desc">%s</p>'
                 '%s'
                 '</article>' % (
                     htmlmod.escape(p["badge"]),
-                    htmlmod.escape(p["constructs"]),
+                    ch_href + "#recall-" + p["badge"],
                     ch_href,
                     htmlmod.escape(p["short"]),
                     htmlmod.escape(p["summary"]),
@@ -987,12 +992,11 @@ def build_pages(whole):
         part_body = (
             pn +
             '<section class="part-page-header">'
-            '<h1><span class="chapter-number"><span>%s</span><span aria-hidden="true">&middot;</span><span>Constructs %s</span></span>'
+            '<h1><span class="chapter-number"><span>%s</span></span>'
             '<span class="chapter-title">%s</span></h1>'
             '<p class="part-page-lead">%s</p>'
             '</section>' % (
                 htmlmod.escape(pm["roman"]),
-                htmlmod.escape(pm["constructs"]),
                 htmlmod.escape(pm["title"]),
                 htmlmod.escape(pm["lead"]),
             ) +
@@ -1005,11 +1009,6 @@ def build_pages(whole):
 
     # 3. Build the home page (index.html)
     what_ps = "".join("<p>%s</p>" % htmlmod.escape(par) for par in landing_meta.get("what", []))
-    who_lis = "".join("<li>%s</li>" % htmlmod.escape(item) for item in landing_meta.get("who", []))
-    tracks_html = "".join(
-        '<div class="track-item"><strong>%s</strong>%s</div>' % (htmlmod.escape(tr["name"]), htmlmod.escape(tr["desc"]))
-        for tr in landing_meta.get("tracks", [])
-    )
     hero_html = (
         '<header class="book-title">'
         '<h1 class="title">Modern GPU Programming</h1>'
@@ -1018,6 +1017,7 @@ def build_pages(whole):
         '<div class="hero-actions">'
         f'<a class="btn-primary" href="{start_url}">Trace two tokens &rarr;</a>'
         '<a class="btn-quiet" href="#kernel-path">Kernel path</a><span class="sep">&middot;</span>'
+        '<a class="btn-quiet" href="exercises.html#return-practice">Mixed practice</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="visuals.html">Visual Index</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="#curriculum-map">All chapters</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="cheatsheet.html">Cheat Sheet</a><span class="sep">&middot;</span>'
@@ -1026,22 +1026,17 @@ def build_pages(whole):
         '</div>'
         '</header>' % (htmlmod.escape(landing_meta.get("subtitle", "")), what_ps)
     )
-    orient_html = (
-        '<section class="landing-grid" aria-label="Book overview">'
-        '<div class="landing-card">'
-        '<h2>Who This Book Is For</h2>'
-        '<ul>%s</ul>'
-        '</div>'
-        '<div class="landing-card">'
-        '<h2>How to Read This Book</h2>'
-        '<p>%s</p>'
-        '<p>Open the <a href="https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs">Python and CuTe labs</a> '
-        'for the code, problems and tests for each chapter. The <a href="exercises.html">workbook</a> '
-        'walks through one problem at a time.</p>'
-        '<div class="track-list">%s</div>'
-        '</div>'
-        '</section>' % (who_lis, htmlmod.escape(landing_meta.get("how_intro", "")), tracks_html)
-    )
+    orient_html = fix(
+        '<section class="trace-index" aria-labelledby="trace-title">'
+        '<h2 id="trace-title">Change one number</h2>'
+        '<p>Try any of these in your browser. The math runs locally, with no GPU or setup.</p>'
+        '<div class="trace-links">'
+        '<a href="#try-rmsnorm-reduce"><small>RMSNorm</small>Can one warp miss the 4?</a>'
+        '<a href="#try-lane-grid"><small>CuTe layouts</small>Which four cells belong to lane 13?</a>'
+        '<a href="#try-gemm-start"><small>GEMM</small>Where did the 14 go?</a>'
+        '<a href="#try-gemm-swizzle"><small>Shared memory</small>Why do eight rows hit one bank group?</a>'
+        '<a href="#try-fa4-start"><small>Attention</small>Can a future score of 32 win?</a>'
+        '</div></section>', "index.html")
     map_blocks = []
     for pid, plabel, plist in part_groups:
         pm = parts_by_id.get(pid)
@@ -1049,7 +1044,7 @@ def build_pages(whole):
             head_left = '<a class="part-block-title" href="%s"><span class="part-roman">%s</span>%s</a>' % (
                 pm["file"], htmlmod.escape(pm["roman"]), htmlmod.escape(pm["title"])
             )
-            head_right = '<span class="part-badge">Constructs %s</span>' % htmlmod.escape(pm["constructs"])
+            head_right = ""
             lead_p = '<p class="part-block-lead">%s</p>' % htmlmod.escape(pm["lead"])
         else:
             head_left = '<span class="part-block-title"><span class="part-roman">Backmatter</span>Appendices &amp; Workbook</span>'
@@ -1074,7 +1069,8 @@ def build_pages(whole):
                     p["file"],
                     htmlmod.escape(p["badge"]),
                     htmlmod.escape(p["short"]),
-                    ('<span class="part-badge">%s</span>' % htmlmod.escape(p["constructs"])) if p["constructs"] else "",
+                    ('<a class="part-badge" href="%s#recall-%s">Self-check</a>' %
+                     (p["file"], p["badge"])) if pm else "",
                     htmlmod.escape(p["summary"]),
                     sec_det,
                 )
@@ -1089,8 +1085,8 @@ def build_pages(whole):
     index_pager = pager_html("index.html", None, (start_url, "Two tokens through one head"))
     index_inner = (
         hero_html +
-        path_html +
         orient_html +
+        path_html +
         '<section class="curriculum-map" id="curriculum-map">'
         '<h2>Chapter reference</h2>' +
         "".join(map_blocks) +

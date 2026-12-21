@@ -242,6 +242,11 @@ F.Div = function(d)
     d.content[1] = tbl
     return d
   end
+  if cls == 'checkpoint' or cls == 'revisit' then
+    local title, blocks = take_title(d)
+    blocks:insert(1, div_with('prompt-title', { pandoc.Para({ pandoc.Strong(title) }) }))
+    return pandoc.Div(blocks, pandoc.Attr(d.identifier, { cls }))
+  end
   if cls == 'callout' or cls == 'workedexample' then
     local title, blocks = take_title(d)
     local kind = (cls == 'workedexample') and 'tip' or callout_kind(plain(title))
@@ -293,7 +298,17 @@ F.Div = function(d)
             last.content:insert(1, pandoc.Emph({ pandoc.Str(ok and 'Correct.' or 'Not correct.') }))
           end
         end
-        blocks[i] = pandoc.Div(b.content, pandoc.Attr('', { 'quiz-option', ok and 'correct' or 'wrong' }))
+        -- Keep the answer and rationale out of the summary. Native details
+        -- works offline, including when scripting is disabled.
+        assert(first.t == 'Para' and #b.content == 2, 'Each choice needs one rationale')
+        local kind = ok and 'correct' or 'wrong'
+        local label = pandoc.List(first.content)
+        label:insert(1, pandoc.RawInline('html', '<summary>'))
+        label:insert(pandoc.RawInline('html', '</summary>'))
+        blocks[i] = pandoc.Div({
+          pandoc.RawBlock('html', '<details class="quiz-option ' .. kind .. '">'),
+          pandoc.Plain(label), last, pandoc.RawBlock('html', '</details>')
+        }, pandoc.Attr('', { 'quiz-choice' }))
       end
     end
     blocks:insert(1, div_with('quiz-q', { pandoc.Para({ pandoc.Strong(title) }) }))

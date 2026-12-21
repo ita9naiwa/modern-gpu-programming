@@ -41,6 +41,8 @@ A URL containing `/latest/`, `/main/` or `/stable/` can change. For questions ab
 Several CUTLASS examples below link to specific commits. Use the source at the linked commit when checking a line number.
 :::
 
+**Which source answers which question?** Suppose the 6 in the [first GEMM tile](#gemm-start) reaches an unexpected register. Check the [shared address](#gemm-swizzle) in the copy code, then the [matrix load](#ch06:ldmatrix) in the PTX instruction specification. The lanes supplying row addresses and the lanes receiving pairs have different jobs. To decide whether the compiler emitted that instruction sequence for your build, [inspect the generated code](#ch17:ptxas-sass). To find out how many extra passes it cost, use the [wavefront count](#ch06:vector-phases) for that instruction and input.
+
 ## Sources by topic {#app:ref-library}
 
 ### GPU Architecture, Hardware Specifications & Roofline {#gpu-architecture-hardware-specifications-roofline}

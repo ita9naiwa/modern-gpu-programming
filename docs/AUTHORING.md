@@ -2,6 +2,12 @@
 
 Edit a chapter in `chapters/ch01.md` through `chapters/ch17.md` or a reference page in `appendices/`. Run `make html` from the repository root and open `dist/html/index.html` in a browser. The site works offline. Rebuild before checking a change.
 
+## Writing the first example
+
+Start with a question a kernel author could ask about an actual result. Give the expected output, derive the numbers that expose the mistake, then follow one value through the implementation. Try a second input on which the mistake is harder to see. [Learning design](LEARNING_DESIGN.md) walks through an example and the research behind these choices.
+
+The first-pass links point to sections in the chapter. A `.checkpoint` with ID `try-<step>` ends a step in the kernel path, with a nested `solution` and a link to the next section. Use the part of the section ID after any colon for `<step>`. Keep a `.revisit` with ID `recall-NN` at the start of the self-check. Give the reader enough information to answer on paper. The desktop controls in `web/traces.js` supplement the worked explanation.
+
 ## Where each edition comes from
 
 Pandoc reads the chapters and appendices in one pass so links can cross chapter boundaries. The HTML and EPUB editions use `scripts/pandoc_filter.lua`. The web build splits the result into pages and installs the labs, animations and fonts. The page descriptions and reading routes live in `html/short-titles.json`.

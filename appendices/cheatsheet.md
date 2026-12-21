@@ -8,6 +8,8 @@ The new kernel is faster, but `C[17,2]` fell from 44 to 14. Find the missing $6 
 - **[Multiply two matrices](#gemm-start).** In `C = A @ B`, keep the 30 from $k=3$ when the 14 from $k=67$ arrives. Initialize the accumulator once per output. A reset at every 64-wide tile leaves 14 for $K=128$ and zero for $K=512$.
 - **[Attend to the prefix](#fa4-start).** With equal query and key lengths, query 129 can see keys 0–129. Key 130 gets zero weight even with score 32. When only this query supplies an output gradient, key 130 must also get zero key and value gradients.
 
+**A useful second test.** Move the 4 to another column of the same RMSNorm row. Its square still counts, so the first output stays fixed as long as the 3 stays put. Move only the 2 in A from feature 67 to 68 and leave B alone. The 7 now meets a zero, so the answer falls to 30. Move a large future attention score inside the visible prefix and its value can dominate the result. In each case the first question is which inputs still meet at the output. [Try three more boundary cases](#kernel-exercises).
+
 ## B300 hardware limits {#blackwell-ultra-b300-sm103-quick-numbers}
 
 The table uses the B300 SXM6 in [Chapter 1](#ch01). Peak rates are per GPU. Use the precision and memory level that match your kernel.

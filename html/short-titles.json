@@ -47,27 +47,8 @@
  "_landing": {
   "subtitle": "RMSNorm, matrix multiplication and FlashAttention-4 in CuTe Python",
   "what": [
-   "A language model processes two tokens at once. Change the second token. Can the first output change?",
-   "Follow one attention head from input to output. Then open its three lines of Python to see how GPU threads normalize a row, multiply matrices and keep future tokens out of attention."
-  ],
-  "who": [
-   "If you use PyTorch and can follow a matrix multiply, you have enough background to start.",
-   "If you already write kernels, bring a slow one. Chapter 5 shows how to time it and choose a profiler counter that can test your explanation."
-  ],
-  "how_intro": "Start with the two-token calculation. The numbered links then follow each operation across chapters. For a topic you already know, go straight to the chapter reference. Each chapter also has a standalone lab.py that uses only the Python standard library.",
-  "tracks": [
-   {
-    "name": "Chapters 1–7 · Your first matrix multiply",
-    "desc": "Map threads to elements, inspect the generated instructions and change one memory access at a time."
-   },
-   {
-    "name": "Chapters 8–13 · Pipelines and attention",
-    "desc": "Work out when a tile is safe to reuse. Then build up the running sums that let attention fit in a small buffer."
-   },
-   {
-    "name": "Chapters 14–17 · Serving and scheduling",
-    "desc": "Follow a batch of tokens through several GPUs. Find which worker finishes last and what the compiler emitted for its inner loop."
-   }
+   "Change one number in the second token of a sentence. Which outputs are allowed to move?",
+   "Run a whole attention head in NumPy. Follow the same numbers into three CuTe Python kernels, from a single thread to the instructions that ran on a Blackwell B300."
   ]
  },
  "_parts": [

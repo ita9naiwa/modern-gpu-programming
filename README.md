@@ -31,10 +31,10 @@ python3 labs/ch01/one_head.py
 
 Now change a number within the first token. The [RMSNorm example](labs/ch01/#change-one-number) shows why the first normalized feature changes from `2.23607` to `1.34164`. The [lab guide](labs/KERNELS.md) continues with the other kernels and their CPU tests. On B300, use the [GPU setup](labs/README.md#gpu-setup).
 
-Run `make html` and open `dist/html/index.html`. **Trace two tokens** opens the full example. Use **Next** below the section heading to follow the kernels across chapters. **All chapters** keeps the reference order. **Download the three labs (ZIP)** includes the [quick start](labs/KERNELS.md), supporting modules and CPU tests.
+On the [book home page](https://ita9naiwa.github.io/gpu-bible/), **Trace two tokens** opens the full example. At the end of a calculation, try changing an input before opening the solution. Use **Try a change** to jump there or **Next** to follow the kernels across chapters. **All chapters** keeps the reference order. **Download the three labs (ZIP)** includes the [quick start](labs/KERNELS.md), supporting modules and CPU tests.
 
 The 17 chapters and three appendices are written in [Pandoc Markdown](https://pandoc.org/MANUAL.html#pandocs-markdown).
-[Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures.
+[Chapter 1](chapters/ch01.md) shows the source format. See [Authoring](docs/AUTHORING.md) for links, exercises and figures and [Learning design](docs/LEARNING_DESIGN.md) for how to build an example around a real failure.
 One manuscript builds the offline web book, EPUB and print PDF.
 
 ## Run the labs

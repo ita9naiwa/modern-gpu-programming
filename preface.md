@@ -24,7 +24,7 @@ Now give the 3 and the 4 to different threads. The thread holding the 3 can squa
 
 ## Follow three kernels {.unnumbered}
 
-The chapter numbers are a reference order. On a first reading use the page numbers below. Each stop follows a value through a working CuTe Python function. Read the short loop, predict a value, then check it with the lab. You can work through all three calculations on a CPU.
+On a first reading, follow the three kernels below. When you need a particular tool or instruction, use the chapter numbers. Each stop follows a value through a working CuTe Python function. Read the short loop, predict a value, then check it with the lab. You can work through all three calculations on a CPU.
 
 **1. RMSNorm.** In the fused kernel we add two rows, keep the rounded sum for the next layer and normalize that same sum. With one row ending in 0 and the other adding just the 4, the calculation above tells us what to expect before the final rounding. Give [one thread a row](#rmsnorm-start){.withpage}, then share it across [one warp](#rmsnorm-layout){.withpage} and [eight warps](#rmsnorm-reduce){.withpage}. Keep [eight values per load](#rmsnorm-vector){.withpage}. Inspect [the machine code](#rmsnorm-sass){.withpage}, [time the four kernels](#rmsnorm-measure){.withpage} and [fuse a residual addition](#rmsnorm-fused){.withpage}. For an extra check, [make one warp miss the 4](#rmsnorm-audit){.withpage}.
 
@@ -46,7 +46,7 @@ Start with the whole array in NumPy. For example, `C = A @ B` gives 44 in one ce
 
 In the web edition, **Copy example** collects the successive NumPy steps into one program. You can also download the Python file beside an example or the complete ZIP from the book home page. Install NumPy once with `python3 -m pip install numpy`. Each example runs on a CPU without CuTe or a GPU.
 
-Take a prediction to the lab. For example, thread 3 reads slots 9, 11, 13 and 15. If each thread now takes four consecutive values, where does thread 3 get its third value? Each lab points to the calculation that explains the result. In Chapter 2, for instance, changing how far a thread steps between loads changes where the next thread must start. The [complement](#ch05:complement) gives those starting positions.
+Where does a number like 13 come from? A thread takes four values two slots apart. Threads 0 and 1 use the even and odd slots in the first eight positions. Threads 2 and 3 do the same in the next eight. Thread 3 therefore reads slots 9, 11, 13 and 15. If each thread now takes four consecutive values, where does thread 3 get its third value? Each lab points to the calculation that explains the result. In Chapter 2, for instance, changing how far a thread steps between loads changes where the next thread must start. The [complement](#ch05:complement) gives those starting positions.
 
 From the repository root, run `python3 labs/ch02/lab.py`, then try `python3 labs/ch02/lab.py --stride 1`. Look for `Thread 3, position 2`. The first run gives $9 + 2 × 2 = 13$. In the second, three threads have taken the first 12 slots, so the answer is $12 + 2 = 14$. Every chapter includes a `lab.py` that needs only Python 3.9 or later. On a B300, follow the [GPU setup](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup) and run `python3 labs/ch02/cute.py` to check the mapping on the GPU.
 
@@ -62,4 +62,8 @@ The [lab guides](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/l
 
 ## Returning to the book {.unnumbered}
 
-Follow the links in the text to revisit a calculation or definition. The [cheat sheet](#app:cheatsheet) collects the formulas and the [workbook](#app:exercises) has more problems. If you already have a slow kernel, start with [timing](#ch11:measure) and [the stream timeline](#ch11:tools).
+On another day, try the [mixed problems](#return-practice) before rereading the examples. For each one, write down one intermediate value that could be wrong even when the final answer looks right. Then check your reasoning against the solution.
+
+If you are working through a chapter by topic, use **First pass** to find a short route through it. In **Self-check**, try the new case before opening the explanation. In print, cover the solution while you trace the first few steps.
+
+The [cheat sheet](#app:cheatsheet) collects the formulas and the [workbook](#app:exercises) has more problems. If you already have a slow kernel, start with [timing](#ch11:measure) and [the stream timeline](#ch11:tools).

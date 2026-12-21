@@ -266,10 +266,42 @@ def test_kernel_path_in_both_directions():
         assert '<nav class="kernel-step"' in bar
         actual = re.findall(r'class="path-(?:prev|next)" href="([^"]+)"', bar)
         assert tuple(urljoin(page.as_uri(), url) for url in actual) == adjacent, anchor
+        prompt = "try-" + anchor.split(":")[-1]
+        assert f'class="path-try" href="#{prompt}"' in bar, anchor
+        marker = f'<div id="{prompt}" class="checkpoint">'
+        assert section.count(marker) == 1, anchor
+        # Readers enter via the heading or jump to the changed input.
+        # Both routes must continue at the same step.
+        stop = section.split(marker, 1)[1].split("</details>", 1)
+        assert SUMMARY in stop[0], prompt
+        link = re.search(r'href="([^"]+)"', stop[1].split("</div>", 1)[0])
+        assert link and urljoin(page.as_uri(), link[1]) == adjacent[1], prompt
         for target in adjacent:
             dest = target.split("#")[0].split("/")[-1]
             if dest != page.name and re.fullmatch(r"ch\d\d.html", dest):
                 assert f"Chapter {int(dest[2:4])}" in bar, anchor
+
+
+def test_every_chapter_has_a_revisit_and_explained_choices():
+    if not any((BOOK / "chapters").glob("ch*.html")):
+        pytest.skip("run make html to check the self-checks")
+    for cid in CIDS:
+        html = _chapter_file(cid).read_text(encoding="utf-8")
+        recall = f"recall-{cid[2:]}"
+        assert f'href="#{recall}"' in html, cid
+        marker = f'<div id="{recall}" class="revisit">'
+        assert html.count(marker) == 1, cid
+        review, *quizzes = html.split(marker, 1)[1].split('<div class="quiz">')
+        assert SUMMARY in review and quizzes, cid
+        for number, quiz in enumerate(quizzes, 1):
+            choices = re.findall(
+                r'<details class="quiz-option (correct|wrong)">\s*'
+                r'<summary>(.*?)</summary>\s*<p><em>[^<]+</em>(.*?)</p>',
+                quiz, re.S,
+            )
+            assert 3 <= len(choices) == quiz.count('class="quiz-choice"'), (cid, number)
+            assert sum(kind == "correct" for kind, _, _ in choices) == 1, (cid, number)
+            assert all(label.strip() and why.strip() for _, label, why in choices), (cid, number)
 
 
 def test_intro_walkthrough_uses_the_actual_functions():

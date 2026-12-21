@@ -28,4 +28,7 @@ div.practice-title p { font-family: sans-serif; }
 div.practice.quickdrill { border: 1px solid #999; border-left: 3px solid #555; padding: 0.4em 0.8em; margin-top: 1.2em; }
 details.solution > summary { font-family: sans-serif; font-weight: bold; }
 div.solution { border-left: 1px solid #777; padding-left: 0.8em; }
-div.quiz-option { margin: 0.4em 0 0.4em 1em; }
+.quiz-option { margin: 0.4em 0 0.4em 1em; }
+
+div.checkpoint, div.revisit { border-left: 2px solid #777; margin: 1em 0; padding-left: 1em; }
+.prompt-title { font-family: sans-serif; }

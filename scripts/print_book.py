@@ -79,9 +79,25 @@ def div(c):
         if len(blocks) != 1 or blocks[0]["t"] != "Table":
             raise ValueError("Expected one pipe table in tablewrap")
         return table(blocks[0]["c"], [int(w) for w in attrs.get("widths", "").split(",") if w])
-    if kind in ("quizcorrect", "quizwrong"):
-        cmd = r"\correct" if kind == "quizcorrect" else r"\incorrect"
-        return cmd + "{" + render(blocks[0]) + "}{" + body(blocks[1:]) + "}"
+    if kind == "quiz":
+        # Put every alternative before any feedback so paper readers can
+        # cover the discussion and solve the same problem as web readers.
+        choices, reasons = [], []
+        for block in blocks[1:]:
+            (_, types, _), parts = block["c"]
+            assert len(parts) == 2 and types[0] in ("quizcorrect", "quizwrong")
+            choices.append(r"\item " + render(parts[0]))
+            why = body(parts[1:])
+            verdict = "Correct" if types[0] == "quizcorrect" else "Incorrect"
+            if verdict == "Correct":
+                why = re.sub(r"^Correct[.:]\s*", "", why)
+            reasons.append(r"\item \textit{" + verdict + ".} " + why)
+        prompt = "{" + render(blocks[0]) + "}"
+        return (env("quiz", "\n".join(choices), prompt) + "\n"
+                + env("discussion", "\n".join(reasons)))
+    if kind in ("checkpoint", "revisit"):
+        title = "{" + render(blocks[0]) + "}"
+        return env("callout", body(blocks[1:]), title + r"\phantomsection" + label(name))
     if kind == "refentry":
         return r"\item " + body(blocks)
     args = ""
@@ -89,7 +105,7 @@ def div(c):
         if kind == "practiceletter":
             args += "{" + literal(attrs["letter"]) + "}"
         args += "{%d}" % int(attrs.get("stars", 1))
-    if kind in ("practice", "practiceletter", "practicelabel", "workedexample", "callout", "quiz"):
+    if kind in ("practice", "practiceletter", "practicelabel", "workedexample", "callout"):
         args += "{" + " ".join(render(blocks[0]).splitlines()) + "}"
         blocks = blocks[1:]
     result = env(kind, body(blocks), args + label(name))

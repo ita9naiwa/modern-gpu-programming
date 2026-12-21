@@ -1,16 +1,10 @@
 # Exercises and Practice Sets {#app:exercises}
 
 ::: chapterlead
-A matrix product gives the expected $6\times5+2\times7=44$. Can the kernel still be reading the wrong elements? Move the 2 along its row and the 7 down its column by one position each. Then move just one. The difference between 44 and 30 tells you what the first test missed.
+A kernel gets the expected 44. Could its indexing still be wrong? With two products you can design a second test that answers this question.
 :::
 
-::: objectives
-**In this workbook**
-
-- Calculate memory traffic, occupancy and throughput bounds.
-- Trace addresses and barrier events to find races and deadlocks.
-- Test a prediction against a measurement and document the discrepancy.
-:::
+Try [one new case per kernel](#kernel-exercises) after the walkthrough. When you come back, [mix three problems](#return-practice) before reopening the chapter. For a particular topic, use the [map of problem sets](#map-of-the-sets).
 
 ## Three tests that cross a tile boundary {#kernel-exercises .unnumbered}
 
@@ -67,6 +61,25 @@ python3 -m pytest -q exercises/test_rmsnorm_path.py
 python3 -m pytest -q exercises/test_gemm_path.py
 python3 -m pytest -q exercises/test_fa4_path.py
 ```
+
+## Return without the worked example {#return-practice .unnumbered}
+
+Pick a row on a later visit. Sketch an answer to each question **before** opening its solution. If you miss one, use the link in the explanation to find the first step that differed. Come back on another day with a different row.
+
+| Visit | First problem | Second problem | Third problem |
+|:---|:---|:---|:---|
+| After the first session | [A sign flip](#recall-01) | [Element sizes](#recall-02) | [A missing warp](#recall-03) |
+| After the first GEMM | [A short load](#recall-04) | [Two reads of bank 2](#recall-06) | [Two ways to get 14](#recall-07) |
+| After measuring | [Traffic and time](#recall-05) | [One outstanding copy](#recall-08) | [Ten input tiles](#recall-09) |
+| After attention | [A saved row](#recall-10) | [Two averages](#recall-11) | [A shifted pointer](#recall-12) |
+| After distributing work | [A changed sign](#recall-13) | [A duplicated bias](#recall-14) | [Two weighted experts](#recall-15) |
+| A week later | [Partial squares](#recall-16) | [A final kernel test](#recall-17) | [Rebuild one warp tile](#try-lane-grid) |
+
+**One last comparison.** In all three calculations, two workers have numbers 3 and 4. In RMSNorm they own different features. In GEMM they have partial sums for one cell. In attention they have local averages with weight sums 1 and 3 at a common reference. What should the workers send, and what should the receiver compute?
+
+::: solution
+For RMSNorm they send 9 and 16 for a sum of squares of 25. The divisor is the full number of features. For GEMM they send 3 and 4 and the receiver stores 7. For attention they send numerator and denominator pairs (3, 1) and (12, 3). The receiver divides 15 by 4 to get 3.75. If the references differ, send the reference too and rescale before adding. The word *reduction* alone does not tell us what to add.
+:::
 
 ## How to work through a set {#how-to-work-through-a-set .unnumbered}
 
@@ -362,21 +375,66 @@ For `(4,2):(2,8)`, only the even offsets from 0 to 14 occur. The eight elements 
 :::: practicelabel
 Worked example 3 · Coalescing, complement and composition
 
-(a) Coalesce `(2,(1,6)):(1,(6,2))`. (b) Find `complement(6:4, 24)`. (c) Compose `A = (6,2):(8,2)` with `B = (4,3):(3,1)` in the order $A(B(i))$.
+A layout takes a coordinate and returns a number. Here the number is an **element offset**. In `6:4`, six coordinates $0,\ldots,5$ produce the offsets $0,4,\ldots,20$. Read the three questions as three different jobs.
+
+1. Can we write `(2,(1,6)):(1,(6,2))` more simply without changing the offset sequence?
+2. Which starting positions let copies of `6:4` fill 24 consecutive slots?
+3. What happens if `B = (4,3):(3,1)` supplies the indices to `A = (6,2):(8,2)`? Compute $A(B(i))$. Try $i=1$ and $i=2$ first.
 
 ::: solution
-**(a)** Flatten to `(2,1,6):(1,6,2)`. Dropping the unit mode gives `(2,6):(1,2)`. Since $2\times1=2$ matches the next stride, the modes merge into **`12:1`**.
+**1. Coalesce the walk.** Flatten to `(2,1,6):(1,6,2)`. The middle coordinate has only one choice, 0, so it always contributes $0 × 6$. The other coordinates give $r+2c$. Run $r$ from 0 to 1 before advancing $c$.
 
-**(b)** `6:4` visits 0, 4, 8, 12, 16 and 20. Add 0, 1, 2 or 3 to each of these offsets to cover the 24 positions. The complement is **`4:1`**.
+```text
+c           0     1     2     3     4     5
+offsets    0 1   2 3   4 5   6 7   8 9  10 11
+```
 
-**(c)** Follow each mode of B through A. The mode `4:3` selects indices 0, 3, 6 and 9, giving offsets 0, 24, 2 and 26. The stride changes when index 6 starts the second column of A. Split the four offsets into two pairs, each with stride 24 and starting two positions apart. That gives `(2,2):(24,2)`. The mode `3:1` gives 0, 8 and 16, or `3:8`. Combining the modes gives **`((2,2),3):((24,2),8)`**. At index 11 both evaluations give $24+2+16=42$.
+The next pair starts exactly where two unit steps take us. That is the test $2 × 1=2$. One walk of twelve unit steps describes the same sequence, so the result is **`12:1`**.
+
+**2. Fill the gaps.** A thread takes every fourth slot. Give the next thread the same walk starting one slot later. Read across to see one thread’s work. Read down to see all the slots between consecutive visits of thread 0.
+
+| Start | Visit 0 | 1 | 2 | 3 | 4 | 5 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0 | 4 | 8 | 12 | 16 | 20 |
+| 1 | 1 | 5 | 9 | 13 | 17 | 21 |
+| 2 | 2 | 6 | 10 | 14 | 18 | 22 |
+| 3 | 3 | 7 | 11 | 15 | 19 | 23 |
+
+The left column is the answer. Four starts one apart give **`complement(6:4, 24) = 4:1`**. The body of the table is the outer sum of starts and offsets. It visits 0 through 23 exactly once. Test [another tiling](#ch05:complement) by drawing only the first two columns.
+
+**3. Feed one result into another.** Write $i=u+4v$. The first coordinate of B varies fastest, so B returns $j=3u+v$. Split that number using **A’s** first dimension, 6. A returns $8(j\bmod 6)+2\lfloor j/6\rfloor$.
+
+| $i$ | $(u,v)$ in B | $j$ | Coordinate in A | $A(j)$ |
+|---:|:---|---:|:---|---:|
+| 0 | (0, 0) | 0 | (0, 0) | 0 |
+| 1 | (1, 0) | 3 | (3, 0) | 24 |
+| 2 | (2, 0) | 6 | (0, 1) | 2 |
+| 3 | (3, 0) | 9 | (3, 1) | 26 |
+| 4 | (0, 1) | 1 | (1, 0) | 8 |
+
+The jump from 24 to 2 is the clue. Index 6 starts A’s second column. Read the first four results as two pairs, `(0, 24)` and `(2, 26)`. Moving within a pair adds 24. Moving to the next pair adds 2. Advancing $v$ adds 8 to all four results. That gives **`((2,2),3):((24,2),8)`**.
+
+Check the claim for **every** index with plain Python. A common mistake is to feed the original index straight to A. At 11 both routes give 42. At 1 the mistake gives 8 instead of 24.
+
+```python
+def A(j):
+    return 8 * (j % 6) + 2 * (j // 6)
+
+def B(i):
+    return 3 * (i % 4) + i // 4
+
+for i in range(12):
+    v, u = divmod(i, 4)
+    pair, pos = divmod(u, 2)
+    assert A(B(i)) == 24 * pos + 2 * pair + 8 * v
+```
 :::
 ::::
 
 ::: callout
 Coding lab · `composition(A, B)`, `complement(L, M)`, `logical_divide(L, T)`
 
-Implement the three operations in Python. For composition, index 11 is a weak test. Both $A(B(11))$ and $A(11)$ give 42. Try index 1, where B sends you to index 3 of A. Then check the entire domain.
+Implement the three operations in Python. Use the twelve outputs above to test composition. For the complement, sort the outer sum and compare it with `list(range(24))`.
 
 ``` {.python}
 from exercises.solutions.ex02_cute_layout import composition, layout_eval

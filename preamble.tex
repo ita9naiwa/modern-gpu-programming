@@ -467,10 +467,8 @@
   \end{list}}
 
 % ---------------------------------------------------------------- self-check quiz
-% \begin{quiz}{Question}  \correct{option}{explanation} \incorrect{option}{explanation} ... \end{quiz}
 \newenvironment{quiz}[1]{\par\medskip\noindent\textbf{#1}\begin{enumerate}[label=(\alph*),itemsep=3pt]}{\end{enumerate}\par}
-\newcommand{\correct}[2]{\item #1\par\noindent\textit{Correct.} #2}
-\newcommand{\incorrect}[2]{\item #1\par\noindent\textit{Not correct.} #2}
+\newenvironment{discussion}{\par\smallskip\noindent\textsf{\textbf{Check your reasoning}}\bibkeepnext\begin{enumerate}[label=(\alph*),itemsep=3pt]}{\end{enumerate}\par}
 
 % ---------------------------------------------------------------- further reading
 % \refcard{url}{organisation}{title}{description}
