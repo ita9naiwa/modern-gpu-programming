@@ -2,7 +2,7 @@
 
 ## Trace two tokens
 
-The [whole attention head](one_head.py) normalizes two rows, projects them into queries, keys and values, then computes a weighted average for each token. Run it from the repository root with plain Python.
+If the last feature changes sign, which output can change? The [whole attention head](one_head.py) normalizes two rows, projects them into queries, keys and values, then computes a weighted average for each token. Run it from the repository root with plain Python.
 
 ```bash
 python3 labs/ch01/one_head.py
@@ -27,6 +27,8 @@ python3 labs/ch01/one_row.py
 
 The 4 adds 16 to the sum of squares. Both rows contain five values, so the mean square rises from 1.8 to 5. That makes the scale smaller. Try replacing the 4 with −4. The square is still 16, so the first output stays 1.34164. Only the last output changes sign.
 
+<a name="01--roofline-and-bandwidth"></a>
+
 ## Count the bytes in a vector addition
 
 Can a B300 add two arrays of 67,108,864 FP32 numbers in 90 µs?
@@ -42,6 +44,8 @@ python3 labs/ch01/lab.py --time-us 90 --cached-pct 20
 ```
 
 Moving all 805,306,368 bytes in 90 µs would take **8.95 TB/s**. If the cache supplies 20% of the reads, HBM still handles every write. Its required rate drops to **7.75 TB/s**. Caching every read would remove 536,870,912 bytes from this HBM estimate. The output write alone costs 268,435,456 bytes.
+
+<a name="cute-python"></a>
 
 ### Optional CuTe Python timing
 

@@ -2,6 +2,8 @@
 
 Query 129 can see keys 0–129. Key 130 has score 32 and value 9, but it lies in the future. A correct causal head returns about **0.499** for the input below. If the answer is almost 9, check the mask before softmax.
 
+## Python
+
 Here is the whole calculation for feature 0 on the CPU. The query is 8 and the score scale is 1/8. Run the example from the repository root with [NumPy](../README.md#python).
 
 ```python
@@ -18,7 +20,7 @@ print(round(out.item(), 6), round(lse, 6))
 
 Look for `0.498941` and `5.185182`. The [CPU trace](trace.py) and [upstream FlashAttention-4 driver](fa4.py) use this input. The two shorter labs below isolate the running sums and the shared-memory copies.
 
-## Four visible keys in plain Python
+### Four visible keys in plain Python
 
 Take scores `[1, 3, 2, 5]` and values `[2, -1, 4, 0.5]`. These are the four terms that matter to six decimal places. Can [lab.py](lab.py) get 0.498941 with space for only two scores at once? These commands use only the standard library.
 
@@ -28,23 +30,9 @@ python3 labs/ch11/lab.py --tile 4
 python3 labs/ch11/lab.py --tile 1
 ```
 
-After the first two scores, the sum of weights is 1.135335 and the sum of weighted values is −0.729329. The maximum rises from 3 to 5. Multiply both saved sums by `exp(3 - 5) ≈ 0.135335`, then add the last two contributions. The sums are now 1.203438 and 0.600444. Dividing gives 0.498941 for all three tile sizes. Skipping the correction gives −0.013812 with two keys per tile. Why does it pass the four-key test?
+After the first two scores, the sum of weights is 1.135335 and the sum of weighted values is −0.729329. The maximum rises from 3 to 5. Multiply both saved sums by `exp(3 - 5) ≈ 0.135335`, then add the last two contributions. The sums are now 1.203438 and 0.600444. Dividing gives 0.498941 for all three tile sizes. Skipping the correction gives −0.013812 with two keys per tile. Why does it pass the four-key test? With one tile of four, there are no earlier weights to rescale.
 
-## A separate non-causal CuTe forward kernel
-
-This teaching kernel runs a single non-causal FP16 head of width 64. Thread 1 in block 2 computes query 129 by walking the key tiles from left to right. The inputs here are random. At length 1,000 the last key tile has eight real keys and 24 padding slots. Can those slots change the sum of weights?
-
-On a B300, follow the [GPU setup](../README.md#gpu-setup) and run [cute.py](cute.py).
-
-```bash
-python3 labs/ch11/cute.py
-```
-
-Find the two updates that use `alpha` in `flash_fwd_cute`. Change `BN=32` to `BN=16` in the call to `compile_for` in `main`. The last tile at `N=1000` still has eight real keys. Check that the attention output and logsumexp both pass their error bounds.
-
-The test `start + j < N` excludes padding from both sums. The causal example below also excludes future keys inside a tile, even when the keys are real.
-
-## Follow query 129 on the CPU
+### Follow query 129 on the CPU
 
 In [trace.py](trace.py), `probe` places scores 1 and 3 at keys 128 and 129, then 2 and 5 at keys 0 and 1. Key 130 would score 32. Find where `tiles` masks it and where `forward` selects the reference used for **both** sums. The FP64 trace models the arithmetic. It omits the other features and stops at the first masked key.
 
@@ -65,7 +53,25 @@ python3 -m pytest -q exercises/test_fa4_path.py
 
 Key 128 has probability `exp(1 - 5.185182) ≈ 0.015219`. With a unit output gradient this is its value gradient. Its key gradient is `0.015219 * (2 - 0.498941) ≈ 0.022845`. For the default run, `backward` adds −0.060357 and 0.036760 to the query gradient. Its full-precision sum rounds to −0.023596. The key and value gradients for key 130 are zero. The [CPU tests](../../exercises/test_fa4_path.py) also compare gradients with finite differences on inputs with different query and value widths.
 
-## Run FlashAttention-4 on B300
+## CuTe Python
+
+To check the causal mask on a GPU, go to the [FlashAttention-4 probe](#run-flashattention-4-on-b300). To see how the two sums fit in a short kernel, start with the teaching implementation.
+
+### A separate non-causal CuTe forward kernel
+
+This teaching kernel runs a single non-causal FP16 head of width 64. Thread 1 in block 2 computes query 129 by walking the key tiles from left to right. The inputs here are random. At length 1,000 the last key tile has eight real keys and 24 padding slots. Can those slots change the sum of weights?
+
+On a B300, follow the [GPU setup](../README.md#gpu-setup) and run [cute.py](cute.py).
+
+```bash
+python3 labs/ch11/cute.py
+```
+
+Find the two updates that use `alpha` in `flash_fwd_cute`. Change `BN=32` to `BN=16` in the call to `compile_for` in `main`. The last tile at `N=1000` still has eight real keys. Check that the attention output and logsumexp both pass their error bounds.
+
+The test `start + j < N` excludes padding from both sums. The causal probe also excludes future keys inside a tile, even when the keys are real.
+
+### Run FlashAttention-4 on B300
 
 In [fa4.py](fa4.py), `out, lse = forward(q, k, v, causal, scale)` calls `flash_attn_func`. The inputs have shape `(batch, token, head, feature)`. The log sums have shape `(batch, head, token)`. The next line asks PyTorch for `dq, dk, dv`. Does the large future score disappear from the forward result **and** both gradients at key 130?
 
@@ -75,7 +81,7 @@ Start with the [GPU setup](../README.md#gpu-setup) on Linux. The recorded run us
 python3 -m pip install 'nvidia-cutlass-dsl[cu13]==4.9.0' 'flash-attn-4==4.0.0b44'
 ```
 
-Run the probe and dense checks before interpreting the optional timing. The dense check makes the one real key in the last tile visible to every query.
+Does the probe recover the CPU value of 0.498941 after rounding to BF16? Run the probe and dense checks before interpreting the optional timing. The dense check makes the one real key in the last tile visible to every query.
 
 ```bash
 python3 labs/ch11/fa4.py --probe
@@ -94,7 +100,7 @@ To follow the CuTe implementation, start at [the interface](https://github.com/D
 
 ## Exercises
 
-For Problem 2, implement `streaming_attention`. Compare each partial row with a full softmax over the keys seen so far.
+For Problem 2, implement `streaming_attention`. Compare each partial row with a full softmax over the keys seen so far. For the two tiles above, the first partial row gives about −0.642391 and the full row gives 0.498941.
 
 ```bash
 python3 -m pytest -q exercises/test_part2.py::test_ex11_streaming_matches_naive
