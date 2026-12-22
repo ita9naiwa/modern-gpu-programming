@@ -13,8 +13,12 @@
     `<div>${name}<strong>${value}</strong></div>`).join('')}</div>`;
 
   // The cells and controls below are all bounded numbers and local labels.
+  const kernelQuestions = {
+    'rmsnorm-reduce': 'kr-warp-test', 'gemm-start': 'km-dot-test',
+    'gemm-swizzle': 'km-bank-test', 'lane-grid': 'km-lane-test', 'fa4-start': 'kf-mask-test'
+  };
   function mount(target, title, description, controls, draw) {
-    const spot = document.getElementById('try-' + target);
+    const spot = document.getElementById(kernelQuestions[target]) || document.getElementById('try-' + target);
     if (!spot) return;
     const model = document.createElement('div');
     model.className = 'trace-model';

@@ -1,0 +1,28 @@
+{
+  "upstream": ["interface", "config", "flash_fwd_sm100", "softmax", "flash_bwd_preprocess", "flash_bwd_sm100"],
+  "steps": [
+    ["fa4", 138, 153, "kf-row", "Follow one causal training example", "The tensors have shape B, S, H, D. Follow head 0 of query 129 into forward. The two saved results feed backward. Only one output coordinate has a nonzero upstream derivative in the probe."],
+    ["fa4", 14, 28, "kf-mask", "Build the adversarial input", "A single nonzero feature makes the scores readable. Key 130 would win by a huge margin if we let it in. The permitted output is close to 0.499."],
+    ["fa4", 49, 58, "kf-blackwell", "Call the installed FA4 package", "The public API receives the scale, causal flag and a request for the log sum. Follow the next steps into the exact source revision linked below. Those files require GitHub access."],
+    ["interface", 4074, 4100, "kf-blackwell", "Enter flash_attn_func", "Read the API arguments against the call in fa4.py. The autograd entry point connects this forward pass to the gradients requested later."],
+    ["interface", 3688, 3743, "kf-blackwell", "See what forward saves", "Locate the low-level call and the tensors saved for backward. The result and log sum are much smaller than a matrix of all query-key probabilities."],
+    ["interface", 631, 667, "kf-blackwell", "Dispatch the forward pass", "Follow the causal, shape and hardware choices inside _flash_attn_fwd. Our case has equal sequence lengths and a single split."],
+    ["config", 1890, 1913, "kf-blackwell", "Check the launch policy", "A tile size is a choice for a workload. Compare the selected configuration with the 128-key case used in this chapter before transferring its numbers to a new shape."],
+    ["flash_fwd_sm100", 556, 592, "kf-blackwell", "Build the forward launch", "Start at __call__ and find the tensors that become operands. The kernel entry below receives prepared layouts and descriptors."],
+    ["flash_fwd_sm100", 1220, 1262, "kf-blackwell", "Find the work assigned to each warp", "Trace one tile through load, multiplication, softmax and correction. The software functions divide a single GPU kernel into cooperating roles."],
+    ["flash_fwd_sm100", 1899, 1929, "kf-blackwell", "Follow Q, K and V into the tile", "The query survives more than one key tile. Keep track of which input must be refreshed as the key index walks backward."],
+    ["flash_fwd_sm100", 2287, 2320, "kf-rescale", "Connect the two matrix products", "The first product produces scores. The second consumes weights and V. They share a query tile but wait on different data."],
+    ["flash_fwd_sm100", 3215, 3255, "kf-rescale", "Read the score update", "Follow the mask and row statistic through one softmax step. A future key must be excluded before it can affect the normalizer."],
+    ["softmax", 378, 409, "kf-rescale", "Decide whether to change the reference", "Compare the old reference with the candidate maximum. A retained reference can still give the same normalized result when the numerator and denominator agree."],
+    ["flash_fwd_sm100", 3860, 3893, "kf-rescale", "Rescale the previous numerator", "If the reference rises, previously accumulated values use the old units. Find the scale applied to the stored output before combining it with the next contribution."],
+    ["fa4", 61, 66, "kf-gradients", "Send back one derivative", "The probe differentiates the output. Reconstruct just one probability from its score and the saved log sum before moving to the GPU backward code."],
+    ["interface", 3769, 3803, "kf-backward", "Unpack the autograd state", "Follow the saved tensors into the backward call. The kernel will reconstruct the probabilities it needs from this compact state."],
+    ["flash_bwd_preprocess", 329, 359, "kf-backward", "Compute a row statistic once", "The output and its gradient give a row dot product used across all keys. Look for where that value becomes available to the main backward kernel."],
+    ["flash_bwd_sm100", 1546, 1593, "kf-backward", "Read the backward kernel arguments", "Identify which operands belong to a query and which belong to a key. Many key blocks can contribute to the same query gradient."],
+    ["flash_bwd_sm100", 4052, 4095, "kf-backward", "Recover the score derivatives", "Reconstruct the probabilities from the row statistics. The future key contributes neither a value gradient nor a score gradient for this query."],
+    ["flash_bwd_sm100", 4943, 4983, "kf-backward", "Combine partial query gradients", "A partial dQ from one key range is insufficient. Follow its destination and the synchronization needed before the final conversion."],
+    ["fa4", 31, 46, "kf-checks", "Build an independent reference", "This small check deliberately materializes scores, masks the future and asks PyTorch to differentiate the result. It can catch a wrong kernel without sharing its online update."],
+    ["fa4", 68, 82, "kf-checks", "Check all five outputs", "Compare O, the log sum and all three derivatives independently. A correct output alone cannot certify the backward pass."],
+    ["cute", 29, 60, "kf-online", "Compare the small noncausal kernel", "This separate teaching implementation puts one query in one thread. Follow the maximum, exponential sum and output vector through a tile. It does not implement the causal probe."]
+  ]
+}

@@ -236,50 +236,35 @@ def test_no_internal_test_names_in_solution_prose():
 
 
 def test_kernel_path_in_both_directions():
-    """Walk the actual offline links. An existing but wrong section is a failure."""
+    """Each full implementation lives on one page with optional concept links."""
     home = BOOK / "index.html"
     if not home.exists():
-        pytest.skip("run make html to check the kernel path")
-    config = json.loads((HERE.parent / "html/short-titles.json").read_text(encoding="utf-8"))
-    steps = [anchor for group in config["_route"] for anchor, _ in group["steps"]]
-    assert [group["steps"][0][0] for group in config["_route"]] == [
-        "rmsnorm-start", "gemm-start", "fa4-start"
-    ]
+        pytest.skip("run make html to check the kernel chapters")
     html = home.read_text(encoding="utf-8")
     overview = html.split('<section id="kernel-path"', 1)[1].split("</section>", 1)[0]
-    links = re.findall(r'href="([^"]+#[^"]+)"', overview)
-    targets = {link.split("#")[1]: urljoin(home.as_uri(), link) for link in links}
-    assert len(targets) == len(links)
-    assert [a for a in targets if a in steps] == steps
-    start = re.search(r'class="btn-primary" href="([^"]+)"', html)
-    assert urljoin(home.as_uri(), start[1]) == targets["one-head"]
-    steps.insert(0, "one-head")
-    route = [home.as_uri() + "#kernel-path", *(targets[a] for a in steps),
-             (BOOK / "exercises.html").as_uri() + "#kernel-exercises"]
-    expected = {a: (route[i], route[i+2]) for i, a in enumerate(steps)}
-    expected["rmsnorm-audit"] = (targets["rmsnorm-fused"], targets["gemm-start"])
-    assert targets.keys() == expected.keys()
-    for anchor, adjacent in expected.items():
-        page = _chapter_file(targets[anchor].split("#")[0].split("/")[-1][:-5])
-        section = page.read_text(encoding="utf-8").split(f'<section id="{anchor}"', 1)[1]
-        bar = section.split("</nav>", 1)[0]
-        assert '<nav class="kernel-step"' in bar
-        actual = re.findall(r'class="path-(?:prev|next)" href="([^"]+)"', bar)
-        assert tuple(urljoin(page.as_uri(), url) for url in actual) == adjacent, anchor
-        prompt = "try-" + anchor.split(":")[-1]
-        assert f'class="path-try" href="#{prompt}"' in bar, anchor
-        marker = f'<div id="{prompt}" class="checkpoint">'
-        assert section.count(marker) == 1, anchor
-        # Readers enter via the heading or jump to the changed input.
-        # Both routes must continue at the same step.
-        stop = section.split(marker, 1)[1].split("</details>", 1)
-        assert SUMMARY in stop[0], prompt
-        link = re.search(r'href="([^"]+)"', stop[1].split("</div>", 1)[0])
-        assert link and urljoin(page.as_uri(), link[1]) == adjacent[1], prompt
-        for target in adjacent:
-            dest = target.split("#")[0].split("/")[-1]
-            if dest != page.name and re.fullmatch(r"ch\d\d.html", dest):
-                assert f"Chapter {int(dest[2:4])}" in bar, anchor
+    links = re.findall(r'class="kernel-link" href="([^"]+)"', overview)
+    assert links == [f"kernels/{slug}.html" for slug in ("rmsnorm", "matmul", "fa4")]
+    route = ["chapters/ch01.html#one-head", *links, "exercises.html#kernel-exercises"]
+    for i, link in enumerate(links, 1):
+        page = BOOK / link
+        text = page.read_text(encoding="utf-8")
+        assert f'<section id="kernel-{page.stem}"' in text
+        for rel, dest in (("prev", route[i-1]), ("next", route[i+1])):
+            actual = re.findall(f'rel="{rel}" href="([^"]+)"', text)
+            assert [urljoin(page.as_uri(), a) for a in actual] == [urljoin(home.as_uri(), dest)] * 2
+        body = text.split('<main class="book">', 1)[1].split("</main>", 1)[0]
+        assert len(re.findall(r'<section [^>]*class="level2', body)) >= 6
+        assert len(set(re.findall(r'href="\.\./chapters/ch\d\d.html#[^"]+"', body))) >= 6
+        assert 'class="checkpoint"' in body and SUMMARY in body
+        assert 'data-numpy=' in body and 'class="implementation"' in body
+        assert "web/reader.js" in text and "web/traces.js" in text
+        guide = json.loads(re.search(r'class="guide-data">(.*?)</script>', text, re.S)[1])
+        payload = json.loads(re.search(r'id="offline-labs">(.*?)</script>', text, re.S)[1])
+        assert set(guide["files"]) == {step[0] for step in guide["steps"]}
+        for file in guide["files"].values():
+            if "local" in file:
+                name = file["local"]
+                assert base64.b64decode(payload[name]) == (HERE.parent / name).read_bytes()
 
 
 def test_every_chapter_has_a_revisit_and_explained_choices():

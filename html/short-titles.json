@@ -1,54 +1,34 @@
 {
- "_route": [
+ "_kernels": [
   {
+   "slug": "rmsnorm",
+   "files": ["labs/ch10/cute.py", "labs/ch10/rmsnorm.py"],
    "name": "RMSNorm",
-   "question": "Normalizing [3, 0, 0, 0, 4] turns the 3 into 1.34164. How does the thread holding the 3 learn about the 4?",
-   "steps": [
-    ["rmsnorm-start", "One thread per row"],
-    ["rmsnorm-layout", "One warp per row"],
-    ["rmsnorm-reduce", "Combine eight warps"],
-    ["rmsnorm-vector", "Load eight values"],
-    ["rmsnorm-sass", "Inspect the instructions"],
-    ["rmsnorm-measure", "Time the four kernels"],
-    ["rmsnorm-fused", "Fuse the residual add"]
-   ],
-   "optional": ["rmsnorm-audit", "Audit the reduction"]
+   "question": "A 4 at the end of a row changes the first output. What happens when the two values land in different warps?",
+   "trace": "3 / √(25/5 + ε)",
+   "result": "1.34375"
   },
   {
-   "name": "Matrix multiplication",
-   "question": "One dot product must give 44. Where does the first 30 live while we wait for the next 14?",
-   "steps": [
-    ["gemm-start", "Predict one dot product"],
-    ["ch04:step1-2", "Swap the lane mapping"],
-    ["ch04:step3", "Share the inputs"],
-    ["ch04:step4-5", "Reuse registers"],
-    ["ch04:step6", "Copy four floats"],
-    ["ch04:step7", "Tile a warp"],
-    ["ch04:step8", "Overlap copies"],
-    ["gemm-swizzle", "Swizzle 16-byte chunks"],
-    ["gemm-mma", "Load the fragments"],
-    ["gemm-tiled-mma", "Issue the warp MMA"],
-    ["gemm-pipeline", "Release a buffer"],
-    ["gemm-blackwell", "Keep sums in TMEM"],
-    ["gemm-results", "Compare all ten steps"]
-   ]
+   "slug": "matmul",
+   "files": ["labs/ch07/gemm.py", "labs/ch07/cute.py", "labs/ch07/cute_blackwell_dense_gemm.py"],
+   "name": "Matmul (GEMM)",
+   "question": "Two products arrive in different tiles. Where does the first 30 live while the block waits for the next 14?",
+   "trace": "6 × 5 + 2 × 7",
+   "result": "44"
   },
   {
+   "slug": "fa4",
+   "files": ["labs/ch11/fa4.py", "labs/ch11/cute.py"],
    "name": "FlashAttention-4",
-   "question": "Query 129 must ignore key 130 even though it has the highest score. Where does the kernel enforce that rule?",
-   "steps": [
-    ["fa4-start", "Mask the future key"],
-    ["fa4-forward", "Follow the forward pass"],
-    ["fa4-backward", "Rebuild the gradients"],
-    ["fa4-run", "Check both passes"]
-   ]
+   "question": "The highest score belongs to a future key. How does query 129 ignore it and still combine two tiles of visible keys?",
+   "trace": "query 129",
+   "result": "0.498941"
   }
  ],
  "_landing": {
-  "subtitle": "RMSNorm, matrix multiplication and FlashAttention-4 in CuTe Python",
+  "subtitle": "One attention head, three CuTe Python kernels",
   "what": [
-   "Change one number in the second token of a sentence. Which outputs are allowed to move?",
-   "Run a whole attention head in NumPy. Follow the same numbers into three CuTe Python kernels, from a single thread to the instructions that ran on a Blackwell B300."
+   "Change the second token of a sentence. Can the first output change? Trace two tokens through a causal attention head, then open any kernel and follow one result from NumPy to the GPU."
   ]
  },
  "_parts": [

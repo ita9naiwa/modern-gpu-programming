@@ -28,6 +28,8 @@ do
   end
 end
 local cur_ch = 0
+local kernel_lab
+local labs = { ['kernel-rmsnorm'] = 'ch10', ['kernel-matmul'] = 'ch07', ['kernel-fa4'] = 'ch11' }
 local function norm_title(t) return (t:lower():gsub('[^a-z0-9]+', ' '):gsub('^ +', ''):gsub(' +$', '')) end
 local function callout_kind(title)
   local n = norm_title(title)
@@ -56,14 +58,19 @@ local function plain(inlines) return pandoc.utils.stringify(inlines) end
 
 -- numbering is done by walking the TOP-LEVEL blocks in document order (headers are top-level).
 local function number_pass(doc)
-  local c, s, u, f, a, pn = 0, 0, 0, 0, 0, 0
+  local c, s, u, f, a, pn, k = 0, 0, 0, 0, 0, 0, 0
   local function cur() return (a > 0) and letter(a) or tostring(c) end
   for _, b in ipairs(doc.blocks) do
     if b.t == 'Header' then
       local unnum = b.classes:includes('unnumbered')
       if b.level == 1 then
-        if b.identifier:match('^app:') then a = a + 1 else c = c + 1 end
-        labels[b.identifier] = cur()
+        if b.identifier:match('^kernel%-') then
+          k = k + 1
+          labels[b.identifier] = 'K' .. k
+        else
+          if b.identifier:match('^app:') then a = a + 1 else c = c + 1 end
+          labels[b.identifier] = cur()
+        end
         s, u, f, pn = 0, 0, 0, 0
       elseif b.level == 2 and not unnum then
         s = s + 1; u = 0; labels[b.identifier] = tostring(s)
@@ -89,10 +96,12 @@ local function heading(h, st)
   local unnum = h.classes:includes('unnumbered')
   if h.level == 1 then
     local label
-    if h.identifier:match('^app:') then st.a = st.a + 1; label = 'Appendix ' .. letter(st.a)
+    kernel_lab = labs[h.identifier]
+    if h.identifier:match('^kernel%-') then st.k = st.k + 1; label = 'Kernel ' .. st.k
+    elseif h.identifier:match('^app:') then st.a = st.a + 1; label = 'Appendix ' .. letter(st.a)
     else st.c = st.c + 1; label = 'Chapter ' .. st.c end
     st.s, st.u, st.practice = 0, 0, 0
-    in_app = in_app or h.identifier:match('^app:') ~= nil
+    in_app = h.identifier:match('^app:') ~= nil
     end_sec = in_app
     h.content = { pandoc.Span({ pandoc.Str(label) }, pandoc.Attr('', { 'chapter-number' })), pandoc.Space(),
                   pandoc.Span(h.content, pandoc.Attr('', { 'chapter-title' })) }
@@ -120,6 +129,13 @@ end
 
 -- [](#id) prints the target number. Named links keep their prose.
 F.Link = function(l)
+  -- Preserve a real source link in EPUB and when scripting is disabled.
+  local file, line = l.target:match('^#src%-([%w_]+)%-L(%d+)$')
+  if file and kernel_lab then
+    l.target = 'https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/' ..
+      kernel_lab .. '/' .. file .. '.py#L' .. line
+    return l
+  end
   if #l.content == 0 and l.target:sub(1, 1) == '#' then
     local id = l.target:sub(2)
     assert(labels[id], 'No number for ' .. id)
@@ -388,7 +404,7 @@ end
 
 function Pandoc(doc)
   number_pass(doc)
-  local st = { c = 0, s = 0, u = 0, a = 0, practice = 0 }
+  local st = { c = 0, k = 0, s = 0, u = 0, a = 0, practice = 0 }
   local out = {}
   local just_opened_app = nil
   for _, b in ipairs(doc.blocks) do

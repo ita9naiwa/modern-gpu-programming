@@ -6,7 +6,8 @@ import pytest
 
 from scripts.numpy_examples import examples, write_archive
 
-CHAPTERS = sorted((Path(__file__).resolve().parents[1] / "chapters").glob("ch??.md"))
+ROOT = Path(__file__).resolve().parents[1]
+CHAPTERS = sorted((ROOT / "kernels").glob("*.md")) + sorted((ROOT / "chapters").glob("ch??.md"))
 PROGRAMS = {f"{ch.stem}/{name}.py": code
             for ch in CHAPTERS for name, code in examples(ch).items()}
 

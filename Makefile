@@ -12,13 +12,13 @@ help:  ## show this help
 html:  ## multi-page HTML -> dist/html/index.html (default, fastest)
 	$(B) html
 
-pdf:  ## PDF -> dist/gpu-engineering-bible.pdf (tectonic)
+pdf:  ## legacy print target, opt in -> dist/gpu-engineering-bible.pdf (tectonic)
 	$(B) pdf
 
 epub:  ## EPUB -> dist/gpu-engineering-bible.epub (pandoc)
 	$(B) epub
 
-all:  ## PDF + EPUB + HTML
+all:  ## HTML and EPUB
 	$(B) all
 
 check:  ## validate manuscript, exercises, figures and built web pages (SRC=dir adds historical HTML comparison)

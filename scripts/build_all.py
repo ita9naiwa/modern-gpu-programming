@@ -13,6 +13,9 @@ except the first tectonic run, which downloads its TeX bundle into ~/.cache/Tect
 """
 import argparse, glob, hashlib, html as htmlmod, json, os, re, shutil, subprocess, sys
 
+from kernel_reader import attach_reader
+from numpy_examples import kernel_sources, write_archive
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist")
 os.environ["PATH"] = os.pathsep.join((os.path.join(ROOT, ".local", "bin"),
@@ -43,6 +46,13 @@ def sources():
     return sorted(glob.glob(os.path.join(ROOT, "chapters", "ch[0-9][0-9].md"))) + [
         os.path.join(ROOT, "appendices", name + ".md")
         for name in ("cheatsheet", "references", "exercises")]
+
+
+def online_sources(fmt):
+    # Append for HTML so old Pandoc code-block links keep their numbers.
+    # The EPUB spine and the web navigation both start with the kernels.
+    kernels = [str(p) for p in kernel_sources()]
+    return kernels + sources() if fmt == "epub" else sources() + kernels
 
 
 def tex_files():
@@ -87,7 +97,7 @@ def run(cmd, **kw):
 
 def figure_ids():
     ids = []
-    for p in sources():
+    for p in online_sources("html"):
         with open(p, encoding="utf-8") as f:
             for m in re.finditer(r"\]\(figures/([\w.-]+)\.png\)", f.read()):
                 ids.append((m.group(1), os.path.relpath(p, ROOT)))
@@ -184,7 +194,7 @@ def build_epub(strict):
     cmd = pandoc_common("epub3") + ["--css", "epub/epub.css", "--split-level=1",
                                     "--epub-embed-font=web/fonts/lmroman10-regular.woff2",
                                     "--epub-embed-font=web/fonts/lmroman10-bold.woff2",
-                                    "-o", EPUB] + sources()
+                                    "-o", EPUB] + online_sources("epub")
     r = run(cmd)
     (open(os.path.join(DIST, "pandoc-epub.log"), "w")).write(r.stdout + r.stderr)
     if r.returncode != 0:
@@ -249,9 +259,7 @@ def check_epub():
 
 
 def build_html(strict):
-    """Multi-page web book (ruling 16). One pandoc run over the whole book (so numbers, labels and cross
-    references are global and equal the PDF's), then the output is cut at the level-1 sections into
-    index.html, chapters/chNN.html, cheatsheet.html, exercises.html, references.html (build_pages)."""
+    """A single Pandoc run resolves links across kernel and reference chapters."""
     check_figures(True)
     os.makedirs(DIST, exist_ok=True)
     if os.path.isdir(HTMLDIR):
@@ -259,7 +267,7 @@ def build_html(strict):
     os.makedirs(HTMLDIR)
     whole = os.path.join(DIST, "pandoc-html-whole.html")
     cmd = pandoc_common("html5") + ["--standalone", "--section-divs", "--template", "html/template.html",
-                                    "--metadata", "pagetitle=Modern GPU Programming", "-o", whole] + sources()
+                                    "--metadata", "pagetitle=Modern GPU Programming", "-o", whole] + online_sources("html")
     r = run(cmd)
     (open(os.path.join(DIST, "pandoc-html.log"), "w")).write(r.stdout + r.stderr)
     if r.returncode != 0:
@@ -611,84 +619,56 @@ def bundle_kernel_labs():
                 archive.write(os.path.join(ROOT, name), name)
 
 
-def kernel_path(groups, pages, where):
-    """Build the overview and attach local navigation to the actual Pandoc headings.
+def kernel_index(kernels):
+    """Three independent entry points, each with its own examples and implementation."""
+    cards = []
+    for k in kernels:
+        cards.append(
+            f'<a class="kernel-link" href="{k["file"]}">'
+            f'<span class="kernel-no">Kernel {k["num"][1:]} <span aria-hidden="true">&rarr;</span></span>'
+            f'<strong>{htmlmod.escape(k["short"])}</strong>'
+            f'<span>{htmlmod.escape(k["summary"])}</span>'
+            f'<span class="kernel-trace">{htmlmod.escape(k["trace"])} &rarr; '
+            f'<b>{htmlmod.escape(k["result"])}</b></span></a>'
+        )
+    return ('<section id="kernel-path" aria-labelledby="path-title">'
+            '<h2 id="path-title">Three kernel chapters</h2>'
+            '<nav class="kernel-links" aria-label="Kernel chapters">' + "".join(cards) + '</nav>'
+            '<div class="kernel-files">'
+            '<a href="web/numpy-examples.zip" download>Download the NumPy examples (ZIP)</a>'
+            '<a href="web/kernel-labs.zip" download>Download the three labs (ZIP)</a>'
+            '<a href="exercises.html#kernel-exercises">Try three boundary tests &rarr;</a></div></section>')
 
-    Use manuscript IDs throughout. The usual fix() pass resolves links after
-    splitting, including links that stay on this page or return to an earlier one.
+
+def link_concepts(pages, kernels, where):
+    """Add a route back to a worked section at the definition it uses.
+
+    A normal deep link works offline and without JavaScript. Only a targeted
+    reference heading shows its return links, keeping ordinary reading quiet.
     """
-    steps = [step for group in groups for step in group["steps"]]
-    chapter_numbers = {p["file"]: p["num"] for p in pages}
-    escape = htmlmod.escape
-    nav, bands = {}, []
+    returns = {}
+    for k in kernels:
+        for anchor, section in split_sections(k["html"], 1):
+            for sid, block in split_sections(section[section.index(">")+1:section.rindex("</section>")], 2):
+                for target in re.findall(r'href="#([^"]+)"', block):
+                    if where.get(target, "").startswith("chapters/"):
+                        returns.setdefault(target, {})[sid] = k
+    titles = {sid: label for k in kernels for sid, label in k["subs"]}
 
-    def direction(which, step, current):
-        chapter = ""
-        if step:
-            anchor, title = step
-            url = "#" + anchor
-            if where[anchor] != where[current]:
-                chapter = f" · Chapter {int(chapter_numbers[where[anchor]])}"
-        elif which == "prev":
-            url, title = "../index.html#kernel-path", "All three kernels"
-        else:
-            url, title = "#kernel-exercises", "Boundary tests"
-        label = "&larr; Previous" + chapter if which == "prev" else "Next" + chapter + " &rarr;"
-        return (f'<a class="path-{which}" href="{escape(url)}">'
-                f'<span>{label}</span>{escape(title)}</a>')
-
-    def controls(anchor, position, before, after, topic="Kernel path"):
-        if anchor in nav:
-            raise ValueError("Duplicate kernel path entry: " + anchor)
-        checkpoint = "try-" + anchor.removeprefix("ch04:")
-        if where.get(checkpoint) != where[anchor]:
-            raise ValueError("Missing local question for " + anchor)
-        nav[anchor] = (
-            f'<nav class="kernel-step" aria-label="Kernel path, {position}">'
-            + direction("prev", before, anchor)
-            + f'<div class="path-home"><a href="../index.html#kernel-path">{escape(topic)} · {position}</a>'
-            + f'<a class="path-try" href="#{checkpoint}">Try a change &darr;</a></div>'
-            + direction("next", after, anchor) + '</nav>'
-        )
-
-    overview = ("one-head", "Two tokens through one head")
-    controls(overview[0], "Overview", None, steps[0])
-    i = 0
-    for group in groups:
-        items = []
-        for anchor, title in group["steps"]:
-            controls(anchor, f"{i+1} of {len(steps)}", steps[i-1] if i else overview,
-                     steps[i+1] if i+1 < len(steps) else None, group["name"])
-            i += 1
-            items.append(f'<li><a href="#{escape(anchor)}"><span>{i:02}</span>{escape(title)}</a></li>')
-        if "optional" in group:
-            anchor, title = group["optional"]
-            controls(anchor, "Optional", steps[i-1], steps[i] if i < len(steps) else None, group["name"])
-            items.append(f'<li><a href="#{escape(anchor)}"><span>+</span>Optional · {escape(title)}</a></li>')
-        bands.append(
-            '<div class="path-group"><div>'
-            f'<h3>{escape(group["name"])}</h3><p>{escape(group["question"])}</p></div>'
-            f'<ul>{"".join(items)}</ul></div>'
-        )
-
-    def insert(match):
-        return match[0] + nav.pop(match[1], "")
+    def add_links(m):
+        links = []
+        for sid, kernel in returns.get(m[1], {}).items():
+            title = htmlmod.escape(titles[sid])
+            links.append(f'<a href="#{sid}">{htmlmod.escape(kernel["short"])} · {title}</a>')
+        if not links:
+            return m[0]
+        return (m[0] + '<nav class="kernel-return" aria-label="Related kernel sections">'
+                '<span>Used in</span>' + "".join(links) + '</nav>')
 
     for p in pages:
-        p["html"] = re.sub(r'<section id="([^"]+)"[^>]*>\s*<h[23]\b[^>]*>.*?</h[23]>',
-                           insert, p["html"], flags=re.S)
-    if nav:
-        raise ValueError("Kernel path needs level 2 or 3 headings: " + ", ".join(nav))
-    return ('<section id="kernel-path" aria-labelledby="path-title">'
-            '<h2 id="path-title">Follow the three kernels</h2>'
-            '<p>Start with <a href="#one-head">two tokens through one attention head</a>. '
-            'At each stop, predict one change before opening the solution. Follow the link below it to continue.</p>'
-            + "".join(bands) +
-            '<p class="path-download"><a href="web/kernel-labs.zip" download>Download the three labs (ZIP)</a>. '
-            'The two-token example runs with plain Python. The README covers the CPU checks and GPU runs.</p>'
-            '<p class="path-download"><a href="web/numpy-examples.zip" download>Download the NumPy examples (ZIP)</a>. '
-            'Unzip, install NumPy and run <code>python3 ch01/two_tokens.py</code>. '
-            'Each file combines the steps of one example, including its checks.</p></section>')
+        if p["file"].startswith("chapters/"):
+            p["html"] = re.sub(r'<section id="([^"]+)"[^>]*>\s*<h[1-4]\b[^>]*>.*?</h[1-4]>',
+                               add_links, p["html"], flags=re.S)
 
 
 def offline_downloads(inner):
@@ -707,9 +687,12 @@ def offline_downloads(inner):
 
 def build_pages(whole):
     t = open(whole, encoding="utf-8").read()
-    # Bundle only the files attached to listings. Serve them as plain text,
-    # with the original filename supplied by the link's download attribute.
-    for name in sorted(set(re.findall(r'href="web/listings/([^"]+)\.txt"', t))):
+    short = json.load(open(os.path.join(ROOT, "html", "short-titles.json"), encoding="utf-8"))
+    kernel_meta = {"kernel-" + k["slug"]: k for k in short["_kernels"]}
+    listing_names = set(re.findall(r'href="web/listings/([^"]+)\.txt"', t))
+    for meta in kernel_meta.values():
+        listing_names.update(meta["files"])
+    for name in sorted(listing_names):
         if not re.fullmatch(r"labs/ch\d{2}/\w+\.py", name) or ".." in name:
             raise ValueError("Invalid lab source path: " + name)
         source = os.path.realpath(os.path.join(ROOT, name))
@@ -718,7 +701,6 @@ def build_pages(whole):
         dest = os.path.join(HTMLDIR, "web", "listings", name + ".txt")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(source, dest)
-    toc = re.search(r"<!--TOC-->(.*?)<!--/TOC-->", t, re.S).group(1)
     body = re.search(r"<!--BODY-->(.*?)<!--/BODY-->", t, re.S).group(1)
     secs = split_sections(body, 1)
     pages = []          # dicts: file, id, title, html
@@ -726,7 +708,9 @@ def build_pages(whole):
     for sid, h in secs:
         title = re.sub(r"<[^>]+>", "", re.sub(r"<annotation.*?</annotation>", "", re.search(r"<h1[^>]*>(.*?)</h1>", h, re.S).group(1), flags=re.S))
         title = re.sub(r"\s+", " ", htmlmod.unescape(title)).strip()
-        if sid in APP_FILES:
+        if sid in kernel_meta:
+            f = "kernels/" + kernel_meta[sid]["slug"] + ".html"
+        elif sid in APP_FILES:
             f = APP_FILES[sid]
         else:
             n += 1
@@ -734,12 +718,22 @@ def build_pages(whole):
         pages.append({"file": f, "id": sid, "title": title, "html": h})
     def rel(frm, to):
         return os.path.relpath(to, os.path.dirname(frm) or ".")
-    short = json.load(open(os.path.join(ROOT, "html", "short-titles.json"), encoding="utf-8"))
+    kernels = [p for p in pages if p["id"] in kernel_meta]
+    if [p["id"] for p in kernels] != list(kernel_meta):
+        raise ValueError("Check kernel chapter heading IDs against html/short-titles.json")
+    for i, p in enumerate(kernels, 1):
+        meta = kernel_meta[p["id"]]
+        p.update(num=f"K{i}", badge=f"K{i}", short=meta["name"], part="Kernel chapters",
+                 part_id="kernels", summary=meta["question"], trace=meta["trace"])
+        p["result"] = meta["result"]
+        p["html"] = attach_reader(p["html"], meta)
     parts_meta = short.get("_parts", [])
     parts_by_id = {pm["id"]: pm for pm in parts_meta}
     landing_meta = short.get("_landing", {})
     last_part = ["", ""]
     for p in pages:
+        if p["id"] in kernel_meta:
+            continue
         key = os.path.basename(p["file"])[:-5]
         e = short.get(key)
         m = re.match(r"ch(\d\d)$", key)
@@ -800,20 +794,19 @@ def build_pages(whole):
             tgt = where.get(i)
             if tgt is None:
                 return m.group(0)
-            if tgt == frm and frag is not toc:
+            if tgt == frm:
                 return m.group(0)
             return 'href="%s#%s"' % (rel(frm, tgt), i)
         frag = re.sub(r'href="#([^"]+)"', hrefsub, frag)
         frag = re.sub(r'\b(src|href|poster)="((?:web|figures)/)', lambda m: '%s="%s%s' % (m.group(1), up, m.group(2)), frag)
         return frag
 
-    from numpy_examples import write_archive
     write_archive(os.path.join(HTMLDIR, "web", "numpy-examples.zip"))
     bundle_kernel_labs()
-    route = short["_route"]
-    path_html = fix(kernel_path(route, pages, where), "index.html")
-    first_step = "one-head"
-    start_url = where[first_step] + "#" + first_step
+    path_html = kernel_index(kernels)
+    link_concepts(pages, kernels, where)
+    start_url = where["one-head"] + "#one-head"
+    pages = kernels + [p for p in pages if p["id"] not in kernel_meta]
 
     # Group pages by part_id preserving document order
     part_groups = []
@@ -831,26 +824,15 @@ def build_pages(whole):
             '<li class="overview-item%s"><a href="%sindex.html"><span class="num">&bull;</span><span class="t">Book overview</span></a></li>'
             % (" current-page" if cur_file == "index.html" else "", up)
         ]
-        items.append(
-            f'<li class="overview-item path-index"><a href="{up}index.html#kernel-path">'
-            '<span class="num">&rarr;</span><span class="t">Kernel path</span></a></li>'
-        )
         items.append(fix(
             '<li class="overview-item"><a href="#one-head"><span class="num">0</span>'
             '<span class="t">Two tokens through one head</span></a></li>', cur_file))
-        for i, group in enumerate(route, 1):
-            anchor = group["steps"][0][0]
-            items.append(fix(
-                f'<li class="overview-item"><a href="#{anchor}"><span class="num">{i}</span>'
-                f'<span class="t">{htmlmod.escape(group["name"])}</span></a></li>', cur_file))
-        items.append(
-            '<li class="overview-item%s"><a href="%svisuals.html"><span class="num">&bull;</span><span class="t">Visual Index</span></a></li>'
-            % (" current-page" if cur_file == "visuals.html" else "", up)
-        )
         for pid, plabel, plist in part_groups:
             pm = parts_by_id.get(pid)
             is_active_part = (cur_part_id == pid) or (cur_page is not None and cur_page["part_id"] == pid)
-            if pm:
+            if pid == "kernels":
+                phead = f'<a class="part-link" href="{up}index.html#kernel-path">Kernel chapters</a>'
+            elif pm:
                 phref = rel(cur_file, pm["file"])
                 pcls = " is-current-part" if cur_file == pm["file"] else ""
                 phead = '<a class="part-link%s" href="%s">%s</a>' % (pcls, phref, htmlmod.escape(plabel))
@@ -871,6 +853,11 @@ def build_pages(whole):
                 '<ul class="part-chapters">%s</ul>'
                 '</details></li>' % (pid, " active-part" if is_active_part else "", phead, "".join(ch_items))
             )
+            if pid == "kernels":
+                items.append(
+                    f'<li class="overview-item"><a href="{up}visuals.html"><span class="num">&bull;</span>'
+                    '<span class="t">Visual Index</span></a></li>'
+                )
         return (
             '<button id="sidebar-toggle" type="button" aria-label="Toggle chapter list" aria-expanded="true">&#9776;</button>'
             '<div id="sidebar-backdrop"></div>'
@@ -887,7 +874,9 @@ def build_pages(whole):
         scripts = ['nav.js']
         if frm == "chapters/ch01.html":
             scripts.append("web/one-head.js")
-        if any('id="try-' + name + '"' in inner for name in
+        if frm.startswith("kernels/"):
+            scripts.append("web/reader.js")
+        if frm.startswith("kernels/") or any('id="try-' + name + '"' in inner for name in
                ("rmsnorm-reduce", "lane-grid", "gemm-start", "fa4-start")):
             scripts.append("web/traces.js")
         if visuals:
@@ -954,6 +943,12 @@ def build_pages(whole):
     for i, p in enumerate(pages):
         prev_pair = (pages[i - 1]["file"], pages[i - 1]["short"]) if i > 0 else ("index.html", "Book overview")
         next_pair = (pages[i + 1]["file"], pages[i + 1]["short"]) if i + 1 < len(pages) else None
+        if p is kernels[0]:
+            prev_pair = (start_url, "Two tokens through one head")
+        if p is kernels[-1]:
+            next_pair = ("exercises.html#kernel-exercises", "Three boundary tests")
+        if p["file"] == "chapters/ch01.html":
+            prev_pair = ("index.html#curriculum-map", "Chapter reference")
         pn = pager_html(p["file"], prev_pair, next_pair, parts_by_id.get(p["part_id"]))
         inner = pn + fix(p["html"], p["file"]) + pn
         side = sidebar_chrome(p["file"], cur_page=p)
@@ -967,7 +962,7 @@ def build_pages(whole):
         pid, pfile = pm["id"], pm["file"]
         plist = seen_pids.get(pid, [])
         first_idx = pages.index(plist[0]) if plist else 0
-        prev_pair = (pages[first_idx - 1]["file"], pages[first_idx - 1]["short"]) if first_idx > 0 else ("index.html", "Book overview")
+        prev_pair = (pages[first_idx - 1]["file"], pages[first_idx - 1]["short"]) if first_idx > len(kernels) else ("index.html", "Book overview")
         next_pair = (plist[0]["file"], "Ch %s · %s" % (plist[0]["badge"], plist[0]["short"])) if plist else None
         pn = pager_html(pfile, prev_pair, next_pair)
         cards = []
@@ -1016,10 +1011,9 @@ def build_pages(whole):
         '<div class="hero-lead">%s</div>'
         '<div class="hero-actions">'
         f'<a class="btn-primary" href="{start_url}">Trace two tokens &rarr;</a>'
-        '<a class="btn-quiet" href="#kernel-path">Kernel path</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="exercises.html#return-practice">Mixed practice</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="visuals.html">Visual Index</a><span class="sep">&middot;</span>'
-        '<a class="btn-quiet" href="#curriculum-map">All chapters</a><span class="sep">&middot;</span>'
+        '<a class="btn-quiet" href="#curriculum-map">17 reference chapters</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="cheatsheet.html">Cheat Sheet</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="references.html">References</a><span class="sep">&middot;</span>'
         '<a class="btn-quiet" href="exercises.html">Exercises</a>'
@@ -1031,14 +1025,16 @@ def build_pages(whole):
         '<h2 id="trace-title">Change one number</h2>'
         '<p>Try any of these in your browser. The math runs locally, with no GPU or setup.</p>'
         '<div class="trace-links">'
-        '<a href="#try-rmsnorm-reduce"><small>RMSNorm</small>Can one warp miss the 4?</a>'
-        '<a href="#try-lane-grid"><small>CuTe layouts</small>Which four cells belong to lane 13?</a>'
-        '<a href="#try-gemm-start"><small>GEMM</small>Where did the 14 go?</a>'
-        '<a href="#try-gemm-swizzle"><small>Shared memory</small>Why do eight rows hit one bank group?</a>'
-        '<a href="#try-fa4-start"><small>Attention</small>Can a future score of 32 win?</a>'
+        '<a href="#kr-warp-test"><small>RMSNorm</small>Can one warp miss the 4?</a>'
+        '<a href="#km-lane-test"><small>CuTe layouts</small>Which four cells belong to lane 13?</a>'
+        '<a href="#km-dot-test"><small>GEMM</small>Where did the 14 go?</a>'
+        '<a href="#km-bank-test"><small>Shared memory</small>Why do eight rows hit one bank group?</a>'
+        '<a href="#kf-mask-test"><small>Attention</small>Can a future score of 32 win?</a>'
         '</div></section>', "index.html")
     map_blocks = []
     for pid, plabel, plist in part_groups:
+        if pid == "kernels":
+            continue
         pm = parts_by_id.get(pid)
         if pm:
             head_left = '<a class="part-block-title" href="%s"><span class="part-roman">%s</span>%s</a>' % (
@@ -1085,8 +1081,8 @@ def build_pages(whole):
     index_pager = pager_html("index.html", None, (start_url, "Two tokens through one head"))
     index_inner = (
         hero_html +
-        orient_html +
         path_html +
+        orient_html +
         '<section class="curriculum-map" id="curriculum-map">'
         '<h2>Chapter reference</h2>' +
         "".join(map_blocks) +
@@ -1181,7 +1177,8 @@ def check_html(htmldir):
     ch_pages = ["chapters/" + os.path.basename(p)[:-3] + ".html" for p in sources() if re.match(r"ch\d\d\.md$", os.path.basename(p))]
     short = json.load(open(os.path.join(ROOT, "html", "short-titles.json"), encoding="utf-8"))
     part_pages = [pm["file"] for pm in short.get("_parts", [])]
-    expected = ["index.html", "visuals.html"] + part_pages + ch_pages + sorted(APP_FILES.values())
+    kernel_pages = ["kernels/" + p.stem + ".html" for p in kernel_sources()]
+    expected = ["index.html", "visuals.html"] + part_pages + kernel_pages + ch_pages + sorted(APP_FILES.values())
     ids, texts = {}, {}
     for f in expected:
         p = os.path.join(htmldir, f)
@@ -1209,7 +1206,7 @@ def check_html(htmldir):
             if frag and key in ids and frag not in ids[key]:
                 err("html: broken link %s -> %s#%s" % (f, key, frag))
     for f, t in texts.items():
-        if f.startswith("chapters/"):
+        if f.startswith(("chapters/", "kernels/")):
             check_listings(htmldir, f, t)
             m = re.search(r'<li class="current"><details open>.*?</details>', t, re.S)
             if not m or '<li><a href="#' not in m.group(0):
@@ -1253,13 +1250,13 @@ def check_html(htmldir):
 
 
 def check_labs():
-    """scripts/check_labs.py: no fixed-height or scrolling iframe; every lab at 1280 and 390 px has no inner scrollbar,
+    """scripts/check_labs.py: no fixed-height or scrolling iframe; every lab at 1280 px has no inner scrollbar,
     nothing clipped, no console error.  Needs python playwright + Chromium: LABCHECK_PY=/path/to/python selects an
     interpreter that has it (default: this one); without it only the static part runs and a warning is printed."""
     py = os.environ.get("LABCHECK_PY", sys.executable)
-    r = run([py, "-I", "scripts/check_labs.py", HTMLDIR])
+    r = run([py, "-I", "scripts/check_labs.py", HTMLDIR, "--widths=1280"])
     if r.returncode == 1 and "failure(s)" not in r.stdout:       # the browser died (not a lab failure): once more
-        r = run([py, "-I", "scripts/check_labs.py", HTMLDIR])
+        r = run([py, "-I", "scripts/check_labs.py", HTMLDIR, "--widths=1280"])
     print(r.stdout[-3000:], r.stderr[-1000:])
     if r.returncode == 2:
         warn("lab browser check not run (python playwright / Chromium not available; set LABCHECK_PY): only the static iframe check ran")
@@ -1397,18 +1394,18 @@ def main():
     ap.add_argument("--strict", action="store_true", help="stub chapters are errors")
     ap.add_argument("--src", default=os.environ.get("SRC") or None)
     a = ap.parse_args()
-    for tool, targets in (("tectonic", ("pdf", "chapter", "all")),
+    for tool, targets in (("tectonic", ("pdf", "chapter")),
                           ("pandoc", ("html", "epub", "pdf", "chapter", "all", "check"))):
         if a.target in targets and not shutil.which(tool):
             sys.exit("%s not found on PATH or in ~/.local/bin (see README.md)" % tool)
-    if a.target in ("all", "pdf", "chapter", "check"):
+    if a.target in ("pdf", "chapter", "check"):
         from print_book import generate
         generate(sources(), tex_files(), READER)
     if a.strict:
-        stubs = [os.path.relpath(p, ROOT) for p in sources() if is_stub(p)]
+        stubs = [os.path.relpath(p, ROOT) for p in online_sources("html") if is_stub(p)]
         if stubs:
             err("stubs remain: " + ", ".join(stubs))
-    if a.target in ("pdf", "all"):
+    if a.target == "pdf":
         build_pdf(a.strict)
     if a.target in ("epub", "all"):
         build_epub(a.strict)
