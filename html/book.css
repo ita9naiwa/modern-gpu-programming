@@ -443,6 +443,12 @@ div.objectives > p:only-child { margin: 0; font-weight: 400; font-size: 15.5px; 
 .trace-body .axis { color: var(--muted); background: none; font-size: 13px; }
 .trace-body .active { background: #12645d; color: white; font-weight: 650; }
 .trace-body .hot { background: #994318; color: white; font-weight: 650; }
+.tmem-map { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 3px; }
+.tmem-map > div { background: var(--paper); border: var(--line); border-top: 4px solid var(--rule); padding: 9px 12px 12px; }
+.tmem-map .changed { background: #e1edff; border-color: #4274b7; }
+.tmem-map small, .tmem-map b { display: block; }
+.tmem-map small { color: var(--muted); }
+.tmem-map span { font: 13px/1.6 var(--font-mono); }
 .trace-prob { display: grid; grid-template-columns: 58px 62px 1fr 80px 72px; background: var(--paper); gap: 8px; align-items: center; padding: 4px; margin-bottom: 2px; }
 .trace-prob > div { height: 13px; background: var(--tint-2); }
 .trace-prob > div div { background: #12645d; height: 100%; }

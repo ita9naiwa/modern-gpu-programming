@@ -51,8 +51,8 @@
     menu.append(group);
   }
   if (short > 0) {
-    section('Short causal forward', 0, short);
-    section('Optional · Blackwell, backward and comparisons', short, steps.length);
+    section('Blackwell forward · Tensor Cores and TMEM', 0, short);
+    section('Optional · Pipelined FA4, backward and comparisons', short, steps.length);
   } else {
     section('Follow the implementation', 0, steps.length);
   }

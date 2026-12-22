@@ -23,7 +23,7 @@ The three [kernel chapters](https://ita9naiwa.github.io/gpu-bible/#kernel-path) 
 |---|---|---|
 | [RMSNorm](kernels/rmsnorm.md) | Why does the 4 change the output for the 3? Which thread reads each value? | [One row](labs/ch01/one_row.py) · [Six GPU stages](labs/ch10/rmsnorm.py) · [Lab guide](labs/ch10/) |
 | [Matmul](kernels/matmul.md) | Where is the 30 when the next 14 arrives? Which copies can overlap? | [Trace](labs/ch07/trace.py) · [Ten steps](labs/ch07/gemm.py) · [Lab guide](labs/ch07/) |
-| [FlashAttention-4](kernels/fa4.md) | Why must key 130 contribute zero to query 129, even with a score of 32? | [Trace](labs/ch11/trace.py) · [Short causal forward](labs/ch11/fa4_simple.py) · [Optimized FA4 and backward](labs/ch11/fa4.py) · [Lab guide](labs/ch11/) |
+| [FlashAttention-4](kernels/fa4.md) | Why must key 130 contribute zero to query 129, even with a score of 32? | [Trace](labs/ch11/trace.py) · [Tensor Cores and TMEM](labs/ch11/fa4_simple.py) · [Optimized FA4 and backward](labs/ch11/fa4.py) · [Lab guide](labs/ch11/) |
 
 From the repository root, try [the two-token example](labs/ch01/#trace-two-tokens) with plain Python.
 

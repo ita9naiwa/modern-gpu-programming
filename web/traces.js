@@ -15,7 +15,8 @@
   // The cells and controls below are all bounded numbers and local labels.
   const kernelQuestions = {
     'rmsnorm-reduce': 'kr-warp-test', 'gemm-start': 'km-dot-test',
-    'gemm-swizzle': 'km-bank-test', 'lane-grid': 'km-lane-test', 'fa4-start': 'kf-mask-test'
+    'gemm-swizzle': 'km-bank-test', 'lane-grid': 'km-lane-test', 'fa4-start': 'kf-mask-test',
+    'fa4-tmem': 'kf-tmem-test'
   };
   function mount(target, title, description, controls, draw) {
     const spot = document.getElementById(kernelQuestions[target]) || document.getElementById('try-' + target);
@@ -159,5 +160,46 @@
         note: future ? 'The future value 9 now dominates. A large score is harmless only when the mask excludes it.'
           : `Key 130 contributes exactly zero. Key 1 carries ${(100*p[4]).toFixed(2)}% of the weight toward its value of 0.5.`
       };
+    });
+
+  mount('fa4-tmem', 'What survives the second tile?',
+    'Follow TMEM lane 1 of block 1. The blue region changes at the selected step. Each box shows the first few entries of a row.',
+    choice('moment', 'Keys 128–255, then keys 0–127', [
+      [1, '1 · QKᵀ'], [2, '2 · Pack'], [3, '3 · PV'],
+      [4, '4 · QKᵀ'], [5, '5 · Pack'], [6, '6 · PV']
+    ], 4) + choice('rise', 'Score at key 1', [[5, '5'], [9, '9']], 5),
+    ({moment, rise}) => {
+      const left = moment >= 4;
+      const next = moment >= 5;
+      const correct = next && rise === 9;
+      const m = correct ? 9 : 3;
+      const alpha = Math.exp(3 - m);
+      // Exact FP16 inputs for the three pairs, from the NumPy example below.
+      const first = [0.1353759765625, 1];
+      const second = rise === 5 ? [0.367919921875, 7.390625] : [0.000911712646484375, 1];
+      const pair = next ? second : first;
+      const u = (first[0] * 2 - first[1]) * alpha +
+        (moment === 6 ? second[0] * 4 + second[1] * 0.5 : 0);
+      const ell = (1 + Math.exp(-2)) * alpha +
+        (next ? Math.exp(2 - m) + Math.exp(rise - m) + 126 * Math.exp(-64 - m) : 0);
+      const region = (label, columns, value, changed) =>
+        `<div class="${changed ? 'changed' : ''}"><small>${columns}</small><b>${label}</b>
+        <span>${value}</span></div>`;
+      const graph = '<div class="tmem-map">' +
+        region('S · FP32', '0–127', left ? `16, ${rise * 8}, −512, …` : '8, 24, 256, …', moment === 1 || moment === 4) +
+        region('P · FP16', '128–191', moment === 1 ? 'Empty' : pair.map(v => +v.toFixed(6)).join(', '), moment === 2 || moment === 5) +
+        region('U · FP32', '192–255', moment < 3 ? 'Empty' : u.toFixed(6), moment === 3 || moment === 6 || (moment === 5 && correct)) + '</div>';
+      const notes = [
+        'Four MMAs produce S. The 256 belongs to the future key. It is still visible in TMEM.',
+        'Thread 1 masks key 130 before computing the maximum. Two packed weights share column 128. The next pair is zero.',
+        'Eight MMAs start U. Key 128 contributes twice its rounded weight, and key 129 contributes −1.',
+        'The new scores replace S. U still holds the first product. The old P is dead and can be overwritten.',
+        correct ? 'The reference jumps to 9. Multiply the old U and the denominator by exp(−6), then form the new weights.'
+          : 'Keeping the reference at 3 leaves U untouched for this row. The second weight rounds to 7.390625.',
+        'The second PV adds to U. Divide by the unrounded weight sum to get the output. Try the other score and revisit step 5.'
+      ];
+      return {graph, values: [['Reference m', moment === 1 ? '—' : m],
+        ['Weight sum ℓ', moment === 1 ? '0' : ell.toFixed(6)],
+        ['Output O[129,0]', moment === 6 ? (u/ell).toFixed(6) : 'Pending']], note: notes[moment - 1]};
     });
 })();

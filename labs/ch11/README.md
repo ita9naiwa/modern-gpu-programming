@@ -18,7 +18,7 @@ out = np.exp(scores - lse) @ v
 print(round(out.item(), 6), round(lse, 6))
 ```
 
-Look for `0.498941` and `5.185182`. The [CPU trace](trace.py) and [upstream FlashAttention-4 driver](fa4.py) use this input. The two shorter labs below isolate the running sums and the shared-memory copies.
+Look for `0.498941` and `5.185182`. The [CPU trace](trace.py), [single-stage Blackwell forward](fa4_simple.py) and [upstream driver](fa4.py) use the same marked keys. Compare the three outputs to see the effect of rounding.
 
 ### Four visible keys in plain Python
 
@@ -57,15 +57,20 @@ Key 128 has probability `exp(1 - 5.185182) ≈ 0.015219`. With a unit output gra
 
 ### Start with the short causal forward pass
 
-Read [fa4_simple.py](fa4_simple.py) with the [kernel chapter](https://ita9naiwa.github.io/gpu-bible/kernels/fa4.html#kf-simple). From the repository root, use the [CuTe environment](../README.md#gpu-setup). This example requires no FlashAttention installation.
+Read [fa4_simple.py](fa4_simple.py) with the [kernel chapter](https://ita9naiwa.github.io/gpu-bible/kernels/fa4.html#kf-simple). This forward pass runs on data-center Blackwell (SM100 or SM103). It uses both Tensor Core products, TMEM for scores, weights and the running numerator, and TMA for the three input tiles. The single-stage schedule makes every handoff visible. No FlashAttention installation is required. Use the [CuTe environment](../README.md#gpu-setup) with DSL 4.9.0. The code uses its NVVM bindings for the `tcgen05` ordering fences.
 
 ```bash
 python3 labs/ch11/fa4_simple.py
+python3 labs/ch11/fa4_simple.py --dump
+grep 'tcgen05.mma' fa4-dump/*.ptx
+nvdisasm fa4-dump/*.cubin | grep -E 'UTCHMMA|LDTM|STTM|UTMALDG'
 ```
 
-One block handles rows 128–130 of the final tile. Its thread 1 owns query 129. On the first trip it sees two valid keys. On the next trip it sees 128. Why must thread 3 still help even though query 131 does not exist? Look at who loads key 3 and where the block synchronizes.
+The fixed driver uses one head with 131 tokens and 64 features, contiguous FP16 inputs and FP32 outputs. The caller passes `v.T` as a view. Starting with query 129, follow the four 16-feature steps of $QK^T$ into TMEM. Why do the weights take only 64 columns for 128 keys? Find the two views of `base + 128`. The second product reads the packed FP16 numbers back in eight 16-key steps. The B300 cubin has four `UTCHMMA` instructions with two descriptor operands and eight with a TMEM left operand in the loop body.
 
-The file keeps a 128-key tile, the reverse order, causal masking and the delayed correction of the FA4 path studied here. It uses scalar arithmetic with one FP16 head of width 64, FP32 state and FP32 outputs. At score 5 the reference stays at 3. At score 9 the kernel rescales its previous sums. Expect outputs `0.498941` and `0.499977`. Both probes and a random input compare the full output and natural-log sum to an FP64 calculation. The [optimized implementation](#run-flashattention-4-on-b300) handles backward and uses the same deliberate test scale on 128 features.
+The score-5 probe returns `0.499056` with LSE `5.185183` on B300. At score 9 the reference jumps from 3 to 9 and the output becomes `0.499976`. [Reproduce the rounding in NumPy](https://ita9naiwa.github.io/gpu-bible/kernels/fa4.html#kf-simple-check). The denominator receives the original FP32 weights. The second product sees their FP16 versions. The driver checks both probes and a random input against dense FP64. Use [the upstream driver](#run-flashattention-4-on-b300) for the pipelined forward and backward.
+
+**Implementation notes.** This exercise extends [the book’s TMEM GEMM](../ch09/cute.py) to two products with a single live query tile. For the underlying APIs and operand layouts see NVIDIA’s [CuTe DSL GEMM](https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/examples/python/CuTeDSL/cute/blackwell/tutorial/tutorial_gemm/fp16_gemm_1.py) and [FMHA](https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/examples/python/CuTeDSL/cute/blackwell/kernel/attention/fmha/fmha.py#L993-L1028) ([BSD-3-Clause](https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/LICENSE.txt)). The reverse traversal, threshold and TMEM operand for PV follow the [FA4 forward implementation](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py) and [row update](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/softmax.py#L378-L396) ([BSD-3-Clause](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/LICENSE)). Here S, P and U have separate TMEM ranges, all warps participate in softmax, and a block waits for each product before moving on.
 
 ### A separate non-causal CuTe forward kernel
 
@@ -99,14 +104,14 @@ python3 labs/ch11/fa4.py --dense --seqlen 513
 python3 labs/ch11/fa4.py --bench
 ```
 
-The driver prints the imported `flash_attn.cute.interface` path, package versions and device. [The package source](https://github.com/Dao-AILab/flash-attention/tree/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute) and [the source revision used for the chapter’s line links](https://github.com/Dao-AILab/flash-attention/tree/f63c472c4dc19237c0635d6a629df065ff64796e/flash_attn/cute) differ. Use the printed path to inspect a local run.
+The driver prints the imported `flash_attn.cute.interface` path, package versions and device. The chapter follows the [source revision listed for the package](https://github.com/Dao-AILab/flash-attention/tree/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute). Use the printed path to inspect a local run.
 
 1. **Probe the mask.** `set_probe` embeds the CPU example in BF16 tensors of shape `(1, 1024, 4, 128)`. Only `dout[0, 129, 0, 0]` is nonzero. The recorded B300 output was 0.498046875 with log sum 5.185182571. Both gradients at key 130 printed zero.
 2. **Check a partial tile.** The dense test has 513 tokens, one past a multiple of 128. Run again at 512 to isolate the effect of the last token. Both use random inputs and the usual scale `1 / sqrt(128)`.
 3. **Check before timing.** `reference` explicitly forms the scores in FP32 and uses PyTorch autograd. `check` compares the output, log sums and all three input gradients. The driver caps length at 4,096 because the reference consumes memory proportional to the square of the length.
 4. **Read the timing boundary.** The default benchmark uses random causal inputs and 1,024 tokens. After warm-up the recorded CUDA event medians were 61.98 µs per forward call and 485.50 µs per backward call. Each median covers eleven intervals of twenty calls each. The backward loop reuses one saved forward graph. These measurements cover the calls on that stream, including any gaps between kernels.
 
-To follow the CuTe implementation, start at [the interface](https://github.com/Dao-AILab/flash-attention/blob/f63c472c4dc19237c0635d6a629df065ff64796e/flash_attn/cute/interface.py#L3745-L3823). Find [the two forward MMAs](https://github.com/Dao-AILab/flash-attention/blob/f63c472c4dc19237c0635d6a629df065ff64796e/flash_attn/cute/flash_fwd_sm100.py#L550-L592) and [the five backward MMAs](https://github.com/Dao-AILab/flash-attention/blob/f63c472c4dc19237c0635d6a629df065ff64796e/flash_attn/cute/flash_bwd_sm100.py#L613-L670). Write down which axis each product sums over. Which gradients need contributions from more than one query?
+To follow the CuTe implementation, start at [the interface](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L4074-L4100). Find [the two forward MMAs](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L675-L731) and [the five backward MMAs](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3205-L3309). Write down which axis each product sums over. Which gradients need contributions from more than one query?
 
 ## Exercises
 

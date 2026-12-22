@@ -1,23 +1,23 @@
 # FlashAttention-4 {#kernel-fa4}
 
 ::: chapterlead
-A future token scores 32. The best visible token scores just 5. Why is the answer 0.498941 instead of 9? Follow one query through a short causal CuTe forward kernel. It keeps the tile order and delayed correction of the FA4 path studied here. We can explain every line before adding Tensor Cores, specialized warps or backward.
+Why does a head that gives 0.498941 in NumPy print 0.499056 on a B300? Follow query 129 through two Tensor Core products in a single CuTe kernel. Between them, four warps turn 128 rows of scores into packed weights in Tensor Memory. Then check the instructions in the compiled kernel.
 :::
 
 ## What does the FA4 call compute for token 129? {#kf-row}
 
 At training time the model can process a whole sentence in parallel. Token 129 has access to its own features and those of tokens 0 through 128. Reading token 130 would let it cheat. A **causal mask** excludes future positions inside attention. To find any leak, give position 130 an enormous score and a distinctive value, 9. All positions here start at zero, and the query and key sequences have equal length.
 
-Start with [one complete Python file](#src-fa4_simple-L89), `labs/ch11/fa4_simple.py`. It takes one sequence of 131 tokens, one attention head and 64 features per token. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) makes a query to ask what matters, a key to match it and a value to contribute to the answer.
+Start with [one complete Python file](#src-fa4_simple-L202), `labs/ch11/fa4_simple.py`. It takes one sequence of 131 tokens, one attention head and 64 features per token. This is a [FlashAttention-4](https://arxiv.org/abs/2603.05451) teaching kernel. It keeps the Blackwell data path and delayed correction, and runs the stages in sequence. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) makes a query to ask what matters, a key to match it and a value to contribute to the answer.
 
 ``` {.python title="Follow the call in main"}
-args = [from_dlpack(x) for x in (q, k, v, out, lse)]
+args = [from_dlpack(x, assumed_align=16) for x in (q, k, v.T, out, lse)]
 run = cute.compile(launch, *args, n)
 # Fill q, k and v with the test case.
 run(*args, n)
 ```
 
-The first three arguments are inputs. The last two buffers will hold `out` with shape `(131, 64)` and `lse` with shape `(131,)`. The call compiles a launcher once, then reuses it for two deliberate tests and one random input. We will predict `out[129, 0]` on paper, follow [the kernel](#kf-simple) and [check all 131 rows](#kf-simple-check). That completes the short version.
+The first three tensors are inputs. The third is a transposed view for the [second product](#kf-products). The last two buffers will hold `out` with shape `(131, 64)` and `lse` with shape `(131,)`. The call compiles a launcher once, then reuses it for two deliberate tests and one random input. We will predict `out[129, 0]` on paper, follow [the kernel](#kf-simple) and [check all 131 rows](#kf-simple-check). That completes the short version.
 
 **Why 129?** The implementation we will read takes keys in groups of 128. Query 127 sees one complete group. Query 128 also sees the first key of a second group. One query later we have two visible keys in that group, enough to compute a weighted average by hand. Put the trap at 130. A kernel that skips whole future groups must still exclude this one key *within* a group it needs.
 
@@ -49,7 +49,7 @@ np.testing.assert_array_equal(scores[0], k[:, 0])
 
 Keys 2 through 127 are legitimate inputs. Giving them score −64 makes their combined contribution to the denominator tiny enough to ignore in a six-decimal hand calculation. The program keeps all 126. Key 130 has the opposite property. Its score is 27 above the largest visible score, so it would get $e^{27}$ times as much weight as that key if admitted.
 
-Compare the arrays with [the loop that writes the GPU inputs](#src-fa4_simple-L104). The GPU code fills in the 63 zero features that our pencil calculation leaves out.
+Compare the arrays with [the loop that writes the GPU inputs](#src-fa4_simple-L225). The GPU code fills in the 63 zero features that our pencil calculation leaves out.
 
 ## Where must the mask act? {#kf-mask}
 
@@ -112,7 +112,7 @@ The answer moves closer to 0.5, from 0.498941 to 0.499977. The new score of 9 ma
 
 When we scale up to 1,024 tokens and four heads, a full FP32 score tensor uses $4\times1024^2\times4=16$ MiB. Make the context eight times longer and it takes 1 GiB. A second full tensor of probabilities at the same precision would cost just as much. FlashAttention [keeps small tiles on chip](#ch09:memory-bound) and reuses the space. The problem is that the fraction we just computed for key 128 depends on a key we might not have read yet.
 
-The [load loop](#src-fa4_simple-L35) starts at the right edge of the allowed range. We see keys 128 and 129 first. Use 3 as the reference. The weights are $e^{-2}$ and 1. With values 2 and −1, the two sums worth keeping are
+The [load loop](#src-fa4_simple-L138) starts at the right edge of the allowed range. We see keys 128 and 129 first. Use 3 as the reference. The weights are $e^{-2}$ and 1. With values 2 and −1, the two sums worth keeping are
 
 $$
 \ell=e^{-2}+1=1.135335,\qquad U=2e^{-2}-1=-0.729329.
@@ -120,7 +120,7 @@ $$
 
 If we stopped now, the answer would be about −0.642391. We have already used the value of key 128. Its old weight $e^{-2}$ can go away. Read the next tile, keys 0 through 127, and discover that the largest score is now 5. How do we turn the discarded weight into $e^{1-5}$?
 
-Write the new weight as $e^{1-3}e^{3-5}$. Every previous term gets the **same multiplier** $\alpha=e^{3-5}$. We can apply it to the totals instead of revisiting the keys. The numerator $U$ is a vector in a real head, so each of its 64 components gets this correction in our small kernel. The denominator $\ell$ needs it once.
+Write the new weight as $e^{1-3}e^{3-5}$. Every previous term gets the **same multiplier** $\alpha=e^{3-5}$. We can apply it to the totals instead of revisiting the keys. In a 64-feature head, switching references requires correcting all 64 components of the numerator $U$. The kernel will sometimes [defer that switch](#kf-delay). The denominator $\ell$ needs it once.
 
 | Moment | Reference in use | Weight sum $\ell$ | Weighted sum $U_0$ |
 |:---|---:|---:|---:|
@@ -168,99 +168,249 @@ python3 labs/ch11/lab.py --tile 4
 
 Two tiles expose the error as **−0.013812**. One tile produces the correct answer even in the broken loop. With all four scores in hand, we use 5 from the beginning. There is no old sum to fix.
 
-## Read the entire causal forward kernel {#kf-simple}
+## Read both Tensor Core products in one kernel {#kf-simple}
 
-The GPU must now do what our four-number loop just did. Open [`fa4_simple.py`](#src-fa4_simple-L89). You can follow the complete call in the reader above, or expand the file here. The driver at the bottom calls `launch`, which assigns a block of threads to `causal_fwd`. The kernel saves the output and the natural logarithm of the normalizer. Leave the backward pass for the [optional Blackwell walkthrough](#kf-blackwell).
+We have a streaming formula. Which parts actually run on Tensor Cores? Open [the two calls](#src-fa4_simple-L157) in `fa4_simple.py`. Between them the program has to turn a row of scores into weights, then make those weights available to the next matrix instruction. That handoff is where Blackwell’s **Tensor Memory** (TMEM) enters the story.
 
-::: {.lab-source file="labs/ch11/fa4_simple.py" lines="1-121" title="The entire program · inputs, causal forward, launch and FP64 checks"}
+```text
+     global Q, K, V
+            │ TMA copies
+            ▼
+   shared Q, K ──► Tensor Cores · QKᵀ ──► S in TMEM
+                                               │ read one row
+                                               ▼
+                                registers · mask, max, exp, sum
+                                  │                  │
+                          correct old U          pack P into TMEM
+                                  │                  │
+                                  ▼                  ▼
+   shared V ─────► Tensor Cores · U ← αU + PV ◄──────┘
+                                  │
+                          U stays in TMEM
+                                  │ after the last tile
+                                  ▼
+                       registers · divide by ℓ ──► global O
+```
+
+The arrows show dependencies. The CUDA threads multiply the old numerator by $\alpha$ **before** the second matrix product. The Tensor Cores add $PV$ to that corrected accumulator. An asynchronous copy or multiply can still be running after it is issued. We wait before consuming each result. Later we will see [what the optimized implementation overlaps](#kf-blackwell).
+
+::: {.lab-source file="labs/ch11/fa4_simple.py" lines="1-243" title="The entire Blackwell forward pass · two MMAs, TMEM, launch and FP64 checks"}
 :::
 
 ### Who owns query 129? {#kf-owner}
 
-Start at [the launch](#src-fa4_simple-L84). In this version a thread owns a whole query. Choosing 128 threads per block lets every thread also bring in one row of a 128-key tile. With 131 queries we launch $\lceil131/128\rceil=2$ blocks.
+[The launch](#src-fa4_simple-L48) assigns a block, also called a CTA, to 128 queries. That height matches the first dimension of both matrix instructions. With 131 tokens, the grid needs $\lceil131/128\rceil=2$ blocks. Each block uses 128 threads, four warps of 32. We chose that count so the four warps together can [read all 128 TMEM lanes](#ch08:access-rule-a-warp-sees-only-its-own). Tile height and thread count agree here for two different reasons.
 
 ```text
-                    block 0                  block 1
-query rows          0 … 127                  128   129   130   —    …    —
-thread IDs          0 … 127                    0     1     2   3    …  127
-valid outputs           128                    3
-key tiles visited       [0]                   [128] then [0]
+                              TMEM row    thread for the softmax
+block 0     queries   0–127    0–127              0–127
+block 1     query       128        0                  0
+            query       129        1                  1   ◄ follow this row
+            query       130        2                  2
+            padding 131–255    3–127              3–127
 ```
 
-We want **block 1, thread 1**. At [the top of the kernel](#src-fa4_simple-L18) the formula is `row = block * TILE + tid`. It gives $128+1=129$. Keep this row fixed. Every time `start` changes, the same thread also has a job as a loader.
+For [the row operations](#src-fa4_simple-L101) pick block 1, thread 1. Its row is $1\times128+1=129$. For the matrix products follow warp 0, which issues work for the **entire tile**. Thread 1 will see the completed row when the warps load it from TMEM. Threads handling padding still participate in warp operations and barriers. Only the [final global stores](#src-fa4_simple-L193) exclude those threads.
 
-[The two shared arrays](#src-fa4_simple-L21) have 128 rows and 64 FP16 features per row. Each occupies $128\times64\times2=16{,}384$ bytes. K and V together need 32 KiB. Every thread keeps its own query `q`, numerator `u`, temporary `scores`, reference `m` and sum `ell`. The private arrays in this straightforward version can put pressure on registers. We use them to make each step visible.
+### Where do the four and eight multiplies come from? {#kf-products}
 
-### The thread with no output still has a job {#kf-load}
+[Look at the two MMA definitions](#src-fa4_simple-L33). An MMA computes a matrix multiply and can add its result to an existing accumulator. Read each shape in $(M,N,K)$ order. The first two numbers are the height and width of the answer. The third counts the terms consumed from each dot product per instruction.
 
-Why do we start with `left = block + 1`? No row of block 1 may look past tile 1. At most two tiles could matter. [Subtract one before each load](#src-fa4_simple-L35) and the tile starts are 128 and 0. Here is what the same three threads do in those two trips.
+| Product | Dot product sums over | Shape of one full update | One `tcgen05.mma` | Instructions per tile |
+|:---|:---|:---|:---|:---|
+| $S=QK^T$ | 64 features | $(128,128,64)$ | $(128,128,16)$ | $64/16=4$ |
+| $U\mathrel{+}=PV$ | 128 keys | $(128,64,128)$ | $(128,64,16)$ | $128/16=8$ |
 
-| Thread in block 1 | Query owned | Load when `start = 128` | Load when `start = 0` |
-|---:|---:|:---|:---|
-| 1 | 129 | K and V for key 129 | K and V for key 1 |
-| 2 | 130 | K and V for key 130 | K and V for key 2 |
-| 3 | none | Skip index 131 | K and V for key 3 |
+Pick one entry of $S$. The first instruction uses features 0–15, the next 16–31, then 32–47 and 48–63. Now pick one entry of $U$. The first instruction uses weights and values for keys 0–15 **within the tile**. Seven more cover the other 112. On the diagonal tile most of those weights are zero for our row. The instructions still operate on full tiles.
 
-There are **two tests** in the code. The [load condition](#src-fa4_simple-L39) asks whether a key exists. The [score condition](#src-fa4_simple-L49) asks whether the current query may use it. Key 130 must be in shared memory for query 130, yet invisible to query 129. Only a real query enters the arithmetic, so `start + j <= row` also guarantees `start + j < n`.
+**Why pass `v.T` if the formula says $PV$?** CuTe describes the right operand as $(N,K)$, where $K$ here names the reduction axis. For $QK^T$ the stored key matrix already has shape `(keys, features)`. For $PV$ the instruction wants `(features, keys)`. [The caller](#src-fa4_simple-L213) changes the view so that `Vt[d,j]` and `V[j,d]` address the same element. In each case element `(j=128,d=1)` sits $128\times64+1=8193$ FP16 elements from the start. No extra transpose kernel runs. The contiguous dimension of this view is the output feature, hence `Major.MN` on the right of the second MMA.
 
-If thread 3 returned immediately, nobody would load key 3 on the second trip. In this particular test its value is zero and the error could escape notice. That is one reason for the random case in the driver. All 128 threads reach both [block barriers](#ch04:step3). The first protects readers from an incomplete load. The second protects them from an early overwrite.
+### Give three tensors a single allocation {#kf-tmem}
 
-### When can we skip the correction? {#kf-delay}
+A [TMEM column](#ch08:tmem) holds one 32-bit word for each of 128 lanes. We need space for one block. Count how many 32-bit words **one row** needs, then stack 128 such rows. Here `P` means the unnormalized weights passed to the second MMA. We divide only once, at the end.
 
-Follow [the dot product](#src-fa4_simple-L48). For thread 1 the first tile supplies scores 1 and 3. The code starts `m` at a very negative finite number. On the first update `exp(m - peak)` rounds to zero, which is safe because both running sums are empty. We now have `m = 3`, `ell = 1.135335` and `u[0] = −0.729329`.
+```text
+             0                             128            192            256
+             ┌───────────────────────────────┬──────────────┬──────────────┐
+one lane     │ S   128 FP32 scores           │ P   128 FP16 │ U    64 FP32 │
+             └───────────────────────────────┴──────────────┴──────────────┘
+all lanes          128 columns · 64 KiB        64 · 32 KiB    64 · 32 KiB
+```
 
-The next key tile contains a 5. Our NumPy loop changed the reference immediately. But the answer is a **ratio**. We can leave both sums in units of $e^3$ and give key 1 weight $e^{5-3}$. That saves a multiplication for every component of the old numerator. It also means the largest weight can exceed one. How large will we let it grow?
+[Allocate 256 columns](#src-fa4_simple-L117). That gives $128\times256\times4=131{,}072$ bytes. A single block uses these same regions for every key tile. It can replace $S$ and $P$ on each trip. $U$ must survive. The two scalars $m$ and $\ell$ stay with the thread responsible for the row. The allocator uses a named barrier to share the base pointer. [Releasing the allocation permit](#ch08:allocation-rules-one-warp-a-power-of) lets another allocation proceed. The column storage remains ours until `free`.
 
-The [FA4 implementation we study](#kf-threshold) uses a threshold of eight **base-two** units on this path. In the teaching kernel `score` already includes the $1/8$ attention scale. Multiplying the gap by $\log_2 e$ converts it to a number of doublings. Eight doublings correspond to $2^8=256$. This threshold is a choice made by the implementation. It is independent of the head width.
+Two lines answer a useful debugging question. **How does the second MMA know where the threads wrote the weights?**
 
-| Change at key 1 | Gap in doublings | [Correction branch](#src-fa4_simple-L59) | Reference after the branch |
-|:---|---:|:---|---:|
-| 3 to 5 | $2\log_2 e \approx 2.89$ | Keep both sums as they are | 3 |
-| 3 to 9 | $6\log_2 e \approx 8.66$ | Multiply both by $e^{-6}$ | 9 |
+``` {.python title="Two views of the same TMEM columns"}
+packed = cute.make_tensor(base + 128, numerator.layout)
+P = cute.make_tensor(cute.recast_ptr(base + 128, dtype=Float16), p_fragment.layout)
+```
 
-In the first case `m` is now **smaller** than the maximum score seen. It still names the common reference. In the second case the new reference is 9. Forgetting the correction would mix weights computed in two different units.
+In [the file](#src-fa4_simple-L128), `packed` has the same 128-by-64 **word layout** as the numerator, at a different address. The store sees 64 words per lane. The multiply sees 128 halves. We add 128 to the FP32 pointer **before** changing its type. The fragment tells the instruction how to index its operand. Binding the right pointer tells it which data to use. If those views disagree, the softmax can produce a perfect log sum while the output is completely wrong.
 
-Follow [the second loop over the tile](#src-fa4_simple-L67). Its guard matches the first loop, which also means the thread never reads an unwritten score. The same `w` enters `ell` once and the vector `u` through every component of V. Finally [two stores](#src-fa4_simple-L75) return `u / ell` and `m + log(ell)`. The latter uses a natural logarithm. The conversion to base two was only for the branch.
+### Why does the first copy wait for 49,152 bytes? {#kf-load}
+
+[The Tensor Memory Accelerator](#ch07:tma), abbreviated TMA, moves rectangles between global and shared memory. TMEM holds the matrix operands and results described above. Distinguish the copy engine from the storage by following a single key. TMA brings key 130 to shared memory. That key’s dot product will later occupy a slot in TMEM.
+
+The launcher [chooses each operand layout and builds three copy descriptors](#src-fa4_simple-L39). Each descriptor gives TMA the global extent and strides, tile size and [shared-memory swizzle](#ch06:tma-modes). Only Q, K and V get [shared allocations](#src-fa4_simple-L105). The fourth layout helper, `make_smem_layout_a` for P, provides a shape for the MMA fragment. We never allocate `sP` or copy P from global memory.
+
+Each input tile contains $128\times64$ FP16 elements, or 16,384 bytes. The [reverse loop](#src-fa4_simple-L138) begins at `left = block + 1` and subtracts one before each trip. In block 1 the first key tile starts at 128. All later tiles are farther to the left. The query tile stays put.
+
+| Trip | Keys requested | What TMA copies | Bytes expected by `ready` | Phase to wait on |
+|---:|:---|:---|---:|---:|
+| 1 | 128–255 | Q, K, V | $3\times16{,}384=49{,}152$ | 0 |
+| 2 | 0–127 | K, V | $2\times16{,}384=32{,}768$ | 1 |
+
+[One elected thread](#src-fa4_simple-L144) announces the total to an [`mbarrier`](#ch07:mbarrier). The [`fetch` helper](#src-fa4_simple-L53) groups the operand’s tile modes, partitions a source and destination for one CTA and issues the copy into stage 0. `ready` tracks completed bytes. Even the first trip uses the full tile sizes. [Out-of-bounds entries are zero-filled](#tma-box-constraints). To measure the bytes actually read from DRAM, we would need a memory counter.
+
+Would zero fill alone make the tail safe? A padded key has dot product zero. Its unmasked exponential would still be positive. Also, key 130 exists and must be loaded for query 130. Only the per-row mask can exclude it for query 129.
+
+### The first product writes a 256 that must disappear {#kf-score}
+
+Follow [`multiply(qk, …)`](#src-fa4_simple-L157) for query 129. Its first three raw dot products against keys 128–130 are 8, 24 and **256**. Warp 0 issues the four pieces of $QK^T$. The [`ACCUMULATE` flag](#ch08:tcgen05) in [`multiply`](#src-fa4_simple-L61) starts false on every new score tile. It turns true for the remaining three feature slices. Reusing the old score tile would add unrelated keys together.
+
+The instructions return before the matrix result is ready. [`tcgen05.commit`](#ch08:commit) arranges a signal on the `done` barrier when the issued work completes. All four warps wait. The fence after the wait orders later TMEM accesses. See the [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/) examples in §9.7.18.6.4 for the ordering between different threads. There are two matrix completions per trip, so the phase of `done` is always 0 for $QK^T$ and 1 for $PV$. The input barrier `ready` changes phase only once per trip.
+
+[`read_rows`](#src-fa4_simple-L75) uses `Ld32x32bOp` with repetition 16. One warp reads 16 consecutive 32-bit words from each of its 32 lanes per instruction. Eight such loads cover a 128-score row. `get_slice(tid)` assigns the register view. The identity tensor supplies coordinates so we can size that view without reading any extra data.
+
+For thread 1 the scale $1/8$ turns 8 and 24 into 1 and 3. The third key fails [`left * TILE + j <= row`](#src-fa4_simple-L161). We substitute $-\infty$ before the maximum. The 256 in TMEM never becomes an eligible 32. If the mask worked, the first reference is 3.
+
+### Which rows need their old numerator back? {#kf-delay}
+
+The [correction branch](#src-fa4_simple-L165) starts with an empty denominator and a very negative reference. On the first trip, `exp(m - peak)` rounds to zero. There is no old numerator to fetch. On the next trip we may have to read and rewrite 64 FP32 words per lane. Can we leave them alone?
+
+Our pencil calculation raised the reference from 3 to 5 immediately. But the result is a ratio. Keeping 3 for **both** tiles also works. In those units the largest weight is $e^{5-3}=7.389056$. Unnormalized weights can exceed one. We need to bound how much larger they may become before storing them in FP16.
+
+The [FA4 path we study](#kf-threshold) allows eight doublings. Here the scores already include the attention scale. Multiplication by $\log_2 e$ converts the gap into base-two units. Eight doublings allow a weight as large as $2^8=256$. The threshold is independent of the head width. Its numerical value happens to match the denominator in the scale $1/8$.
+
+| Score at key 1 | Rise from 3 in doublings | New reference | What to do with $\ell$ and $U$ |
+|---:|---:|---:|:---|
+| 5 | $2\log_2 e \approx 2.89$ | 3 | Keep both |
+| 9 | $6\log_2 e \approx 8.66$ | 9 | Multiply both by $e^{-6}$ |
+
+`ell` is a scalar in the thread. The old $U$ is in TMEM, whose load and store instructions involve a whole warp. [`vote_any_sync`](#src-fa4_simple-L172) lets the warp skip the trip if no lane needs a correction. If even one lane needs it, every lane reads, multiplies and writes its own row. Neighbors with unchanged references multiply by one. This is why you see a per-thread condition for `ell` and a warp vote for $U$.
 
 :::: {#kf-shift-test .checkpoint}
 What if every visible score rises by 2?
 
-Add 2 to all the visible scores of query 129. Predict its first output, the new logsumexp and whether the 3-to-5 case now needs correction.
+Add 2 to all the visible scores of query 129. Predict the output, log sum and correction branch for the original score-5 case.
 
 ::: solution
-Every unnormalized weight grows by $e^2$, so the output stays near 0.498941. The log sum grows by 2 to about 7.185182. The peaks become 5 and 7. Their difference stays 2, so the decision stays the same.
+The raw exponential weights grow by $e^2$. The unrounded answer stays near 0.498941 and the natural log sum grows by 2 to about 7.185182. The peaks move from 3 and 5 to 5 and 7. Their difference stays 2. The stored weights relative to the reference also stay the same, so our FP16 path still gives about 0.499056.
 :::
 ::::
 
-## Check two branches and a partial tile {#kf-simple-check}
+### The second product reads the weights out of TMEM {#kf-packing}
 
-From the repository root, try the [CPU trace](#src-trace-L35) with NumPy. The trace prints the update after each tile. Look for the reference in the run with threshold 8. In the first command it stays at 3. In the second it moves to 9.
+[Trace one weight](#src-fa4_simple-L177). Key 128 contributes $e^{-2}=0.13533528\ldots$ to `ell` in FP32. Converting the same number to FP16 gives 0.1353759765625. Its neighbor has weight 1. The [store helper](#src-fa4_simple-L88) writes those two halves into the first 32-bit word of the P region in TMEM lane 1.
+
+```text
+key within tile          0              1             2              3
+FP16 value             0.135376        1.0           0.0            0.0
+32-bit store            └── column 128 ──┘            └── column 129 ──┘
+reason                                              future         padding
+```
+
+`Float16(w)` changes the value by rounding. `recast_tensor(weights, Float32)` only changes how the same bits are grouped for the store. Four groups of 16 words cover 64 columns. The TMEM store wait, ordering fence and CTA barrier let warp 0 issue the second product after all four warps have supplied their rows.
+
+[`multiply(pv, …)`](#src-fa4_simple-L189) reads P directly from TMEM and V from shared memory. The first tile starts a fresh $U$. The first component becomes $2\times0.1353759765625-1=-0.729248046875$. On every subsequent tile, `not first` is true. That single flag keeps the old, possibly corrected $U$ in the first MMA of the next tile. Resetting the accumulator here loses the whole contribution of keys 128 and 129.
+
+:::: {#kf-tmem-test .checkpoint}
+When the next score arrives, what can we overwrite?
+
+Stop just after the second $QK^T$. Which old values must still exist for the result to be right? Can we replace the previous weights even if the maximum rises?
+
+::: solution
+Only the numerator in columns 192–255 and the two scalars $m$ and $\ell$ still matter. The first value product has consumed the old P. On the score-9 path the previous numerator must become $e^{-6}$ times its old value. Its individual weights are already gone.
+:::
+::::
+
+[The final load](#src-fa4_simple-L192) reads 64 words per lane. For a real row, divide all 64 components by the same `ell` and save $m+\ln\ell$. The final block barrier keeps the allocation alive until the readers are done. The last call releases all 256 columns.
+
+## Why does the GPU print 0.499056? {#kf-simple-check}
+
+We predicted 0.498941. Did we lose a key? Look at the log sum first. It should still be about 5.185182. If that agrees, investigate the path that uses the rounded weights. In the score-5 case the second pair $[e^{-1},e^2]$ becomes $[0.367919921875, 7.390625]$ in FP16. The denominator still uses the original FP32 weights.
+
+Try both products in NumPy. We keep all 64 features to show the shape of the dot product, the four consequential keys and the future key to test the mask. The 126 keys with score −64 cannot change the displayed digits. Only feature 0 of V is needed for this calculation.
+
+``` {.python numpy="kf_packed_weights" title="Round the weights on only one side of the division"}
+import numpy as np
+
+def two_tiles(score):
+    q = np.zeros(64, dtype=np.float32)
+    q[0] = 8
+    m, ell, u = -np.inf, 0., 0.
+    for start, keys, values in [(128, [1, 3, 32], [2, -1, 9]),
+                                (0, [2, score], [4, .5])]:
+        k = np.zeros((len(keys), 64), dtype=np.float32)
+        k[:, 0] = keys
+        s = (q @ k.T) / 8
+        s[start + np.arange(len(keys)) > 129] = -np.inf
+        peak = float(s.max())
+        if (peak - m) * np.log2(np.e) > 8:
+            alpha = np.exp(m - peak)
+            ell, u, m = ell * alpha, u * alpha, peak
+        w = np.exp(s - m)
+        p = w.astype(np.float16).astype(np.float32)
+        ell += float(w.sum())
+        u += float(p @ np.array(values, dtype=np.float32))
+        print(start, m, p, ell, u, u / ell)
+    return u / ell
+
+assert round(two_tiles(5), 6) == 0.499056
+assert round(two_tiles(9), 6) == 0.499976
+```
+
+The conversion back to FP32 lets NumPy multiply the already rounded halves with FP32 accumulation. It cannot restore the missing bits. For score 5 we obtain $U_0=4.43774414$ and $\ell\approx8.892271$. Their ratio gives **0.499056**. The original [unrounded calculation](#kf-mask) still gives 0.498941. The higher precision scalars in this small simulation make it useful for explaining the conversion. It does not emulate every GPU rounding step.
+
+### Run the same head on Blackwell {#kf-run}
+
+From the repository root, start with the [CPU trace](#src-trace-L35) if you have NumPy. At threshold 8 the reference stays at 3 for score 5 and jumps to 9 for score 9. Then run the single-file teaching kernel with CUDA, PyTorch and [CuTe DSL 4.9.0](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup). It uses the DSL’s NVVM bindings for the ordering fences and requires a [data-center Blackwell GPU](#ch08:sm103) with compute capability 10.0 or 10.3. No FlashAttention package is required.
 
 ``` {.bash}
 python3 labs/ch11/trace.py
 python3 labs/ch11/trace.py --score 9
-```
-
-With CUDA, PyTorch and the [CuTe environment](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup), run the complete teaching file. It does not import the FlashAttention package.
-
-``` {.bash}
 python3 labs/ch11/fa4_simple.py
 ```
 
-The [driver](#src-fa4_simple-L97) runs the two probes and a seeded random case. Before each launch it fills the output and log sum with NaNs so that a missing store fails the check. The [independent reference](#src-fa4_simple-L111) forms the entire score matrix in FP64 and masks its upper triangle. It checks every feature of every row and each log sum with absolute and relative tolerances of $10^{-5}$ after casting the reference to FP32.
-
-These are the two probe results from a B300 with PyTorch 2.11.0, CUDA 13.0 and `nvidia-cutlass-dsl` 4.9.0. A small difference in the last digit of the log sum is expected when moving from NumPy FP64 to the FP32 running sums.
+[The driver](#src-fa4_simple-L218) reuses the compiled kernel for both probes and a seeded random input. Before each launch, it fills the destinations with NaNs. Otherwise an unwritten entry could happen to contain the correct number from a previous launch. Here is the output on a B300 with PyTorch 2.11.0 and CUDA 13.0.
 
 ```text
-score=5  O[129,0]=0.498941  LSE=5.185183  PASS
-score=9  O[129,0]=0.499977  LSE=9.003719  PASS
+score=5  O[129,0]=0.499056  LSE=5.185183  PASS
+score=9  O[129,0]=0.499976  LSE=9.003719  PASS
+random  O[129,0]=-0.009579  LSE=5.396596  PASS
 ```
 
-**Where can you stop?** If you can explain why thread 3 cannot leave the block, why the 32 never enters `peak` for query 129, and why the final reference can still be 3, you have followed the entire teaching forward pass. [Try a new boundary case](#path-attention-test) or compare this kernel with the implementation below. The teaching file uses scalar dot products and ordinary block barriers. It makes no claim about the throughput of the optimized FA4 kernel.
+A single printed entry can hide an error. [The check](#src-fa4_simple-L232) builds a dense FP64 reference, masks the upper triangle and casts the results to FP32. Every element of O must pass with absolute and relative tolerances of $10^{-3}$. Each natural-log sum must pass with both tolerances at $10^{-5}$. Only the numerator took the FP16 detour. These are checks for these inputs.
+
+**What would expose a broken tail?** Try lengths 127, 128 and 129 in a separate driver. The first leaves one invalid row, the second fills one block exactly and the third adds a block with just one real query. The fixed probe itself needs at least 131 entries. In additional B300 checks we compared all rows at lengths 1, 127, 128, 129, 131, 257, 384 and 513. We also changed key 130’s score from 32 to 175 and its value from 9 to −55 where the key existed. Query 129’s entire output row and log sum stayed bitwise identical.
+
+### Verify both instructions in the compiled kernel {#kf-instructions}
+
+Run [the dump option](#src-fa4_simple-L214) in a clean working directory with the CUDA toolkit available. PTX is the virtual instruction text. The cubin contains the machine code for the selected GPU.
+
+``` {.bash}
+python3 labs/ch11/fa4_simple.py --dump
+grep -E 'tcgen05\.(mma|ld\.|st\.|commit|fence)' fa4-dump/*.ptx
+nvdisasm fa4-dump/*.cubin | grep -E 'UTCHMMA|LDTM|STTM|UTMALDG'
+```
+
+In the B300 binary, find the first operand after `UTCHMMA`. The two groups of instructions correspond exactly to the [two reduction lengths](#kf-products).
+
+| In the compiled loop body | Count | What to look for |
+|:---|---:|:---|
+| `UTCHMMA gdesc[…], gdesc[…]` | 4 | Q and K are both described by shared-memory descriptors. |
+| `UTCHMMA tmem[…], gdesc[…]` | 8 | P comes from TMEM, V from shared memory. |
+| `LDTM.x16`, `STTM.x16` | 16 loads, 8 stores | Read scores and the numerator, write packed weights and corrected rows. |
+| `UTMALDG.2D` | 3 | The copy sites for Q, K and V. |
+
+These are static counts in one build. For instance, a branch may skip the correction loads, and only the first trip loads Q. The program is a single-stage teaching implementation. We have verified its answers and instruction paths. The [timing results below](#kf-checks) belong to the upstream implementation.
+
+If you can explain why P starts at column 128, why $U$ survives the next $QK^T$, and why only $O$ shifts after we round P, you have traced both products all the way through. [Try the boundary problem](#path-attention-test) or continue with the optimized kernel.
 
 ## Optional deep dive · The optimized FA4 call {#kf-blackwell}
 
-The small kernel gives one thread a whole row. To use fast matrix instructions on Blackwell, the optimized kernel divides that row among many threads. It also overlaps work on different tiles. Keep the same query and ask who now owns each of the three variables `m`, `ell` and `u`.
+Both versions use TMA, two Tensor Core products and TMEM. What can we start while the first product is still running? The optimized implementation assigns dedicated warps to copies, matrix instructions, softmax and corrections. It pipelines two query stages and reuses the score storage for weights. Keep the same query and ask who now owns each of the three variables `m`, `ell` and `U`.
 
 Switch from `fa4_simple.py` to `labs/ch11/fa4.py` for this part. This program calls the upstream FA4 package and uses a BF16 input with 128 features. It sets the probe scale to $1/8$ explicitly so that the exact same scores still appear. The usual default for 128 features would be $1/\sqrt{128}$. It also supplies a gradient of one for the output feature we have been following.
 
@@ -346,7 +496,7 @@ Warp 15 is spare in this configuration. To see why our row belongs to the second
 
 ## Follow a score through both matrix products {#kf-rescale}
 
-**Load right to left.** [TMA](#ch07:tma) copies a rectangular tile using a descriptor and coordinates. Follow [`load_K`, `load_Q` and `load_V`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2171-L2212). The last query of this work item is 255, so `n_block_max` is 2, an exclusive bound. The first K load uses block $2-1=1$, keys 128–255. The next uses block 0. The CPU trace stops its first tile at 130. All the extra positions on the GPU lie beyond our query’s causal boundary.
+**Load right to left.** [TMA](#ch07:tma) copies a rectangular tile using a descriptor and coordinates. Follow [`load_K`, `load_Q` and `load_V`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2171-L2212). The last query of this work item is 255, so `n_block_max` is 2, an exclusive bound. The first K load uses block $2-1=1$, keys 128–255. The next uses block 0. The small kernel zero-fills positions 131–255. Here they are real keys. They all lie beyond our query’s causal boundary.
 
 **Produce the raw score.** In [`mma`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2526-L2565), `pipeline_q` and `pipeline_kv` protect the inputs. After the waits, `gemm_Si[stage]` issues a [Blackwell `tcgen05` multiply](#ch08:tcgen05). One stage produces a $128\times128$ FP32 tile in [Tensor Memory](#ch08:tmem), or TMEM, the on-chip storage for the accumulators. Our row begins with **8, 24, 256**. The kernel carries the scale into softmax. The corresponding scaled scores are 1, 3 and 32.
 
