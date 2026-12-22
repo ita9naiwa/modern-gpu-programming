@@ -97,7 +97,7 @@ local function heading(h, st)
   if h.level == 1 then
     local label
     kernel_lab = labs[h.identifier]
-    if h.identifier:match('^kernel%-') then st.k = st.k + 1; label = 'Kernel ' .. st.k
+    if h.identifier:match('^kernel%-') then st.k = st.k + 1; label = 'K' .. st.k
     elseif h.identifier:match('^app:') then st.a = st.a + 1; label = 'Appendix ' .. letter(st.a)
     else st.c = st.c + 1; label = 'Chapter ' .. st.c end
     st.s, st.u, st.practice = 0, 0, 0

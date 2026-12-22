@@ -1,7 +1,7 @@
 # RMSNorm {#kernel-rmsnorm}
 
 ::: chapterlead
-In `fused_add_rmsnorm_cute` a decoder adds 1 and 2 and gets 3. It needs to save that 3 for the next residual connection and send a normalized copy to a matrix multiply. The thread holding the 3 can do the first job immediately. To do the second it has to learn about a 4 thousands of columns away. How much information has to travel between threads?
+In `fused_add_rmsnorm_cute`, a thread can save the residual sum $1+2=3$ immediately. Why must it learn about a 4 thousands of columns away before it can normalize the 3?
 :::
 
 ## Inside a decoder call to `fused_add_rmsnorm_cute` {#kr-row}

@@ -1,7 +1,7 @@
 # Exercises and Practice Sets {#app:exercises}
 
 ::: chapterlead
-A kernel gets the expected 44. Could its indexing still be wrong? With two products you can design a second test that answers this question.
+A kernel returns 44 as expected. Can you change one input to expose an indexing error?
 :::
 
 Try [one new case per kernel](#kernel-exercises) after the walkthrough. When you come back, [mix three problems](#return-practice) before reopening the chapter. For a particular topic, use the [map of problem sets](#map-of-the-sets).
@@ -114,45 +114,45 @@ The lower rates, launch times and profiler counters in the exercises are inputs 
 
 ## Map of the sets {#map-of-the-sets .unnumbered}
 
-- [ex01 · Roofline, arithmetic intensity, occupancy](#ex01-roofline-arithmetic-intensity-occupancy) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch01) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex01_roofline_occupancy.md)
+- [ex01 · Roofline, arithmetic intensity and occupancy](#ex01-roofline-arithmetic-intensity-occupancy) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch01) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex01_roofline_occupancy.md)
 
 - [ex02 · CuTe layout algebra](#ex05-cute-layout-algebra) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch02) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex02_cute_layout.md)
 
-- [ex03 · Coalescing, shuffle reduction, scan](#ex02-coalescing-shuffle-reduction-scan) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch03) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex03_coalescing_reduction.md)
+- [ex03 · Coalescing, vector copies and warp collectives](#ex02-coalescing-shuffle-reduction-scan) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch03) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex03_coalescing_reduction.md)
 
-- [ex04 · PTX state spaces, reading SASS, proxy fence](#ex03-ptx-state-spaces-reading-sass-proxy-fence) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch04) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex04_ptx_proxy.md)
+- [ex04 · PTX state spaces, machine code and proxy fences](#ex03-ptx-state-spaces-reading-sass-proxy-fence) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch04) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex04_ptx_proxy.md)
 
-- [ex05 · Profiling and determinism](#ex11-ncu-metric-triage-and-a-determinism-audit) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch05) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex05_ncu_triage.md)
+- [ex05 · Profiling kernels and checking repeatability](#ex11-ncu-metric-triage-and-a-determinism-audit) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch05) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex05_ncu_triage.md)
 
-- [ex06 · SMEM bank conflicts, padding vs swizzle](#ex06-smem-bank-conflicts-padding-vs-swizzle) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch06) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex06_swizzle_banks.md)
+- [ex06 · Shared memory banks, padding and swizzles](#ex06-smem-bank-conflicts-padding-vs-swizzle) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch06) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex06_swizzle_banks.md)
 
-- [ex07 · GEMM tiling: SMEM, registers, intensity](#ex04-gemm-tiling-smem-registers-ai) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch07) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex07_gemm_tiling.md)
+- [ex07 · GEMM tiles, shared memory and registers](#ex04-gemm-tiling-smem-registers-ai) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch07) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex07_gemm_tiling.md)
 
-- [ex08 · mbarrier pipelines: stage, phase, deadlock](#ex07-mbarrier-pipelines-stage-phase-deadlock) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch08) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex08_mbarrier_pipeline.md)
+- [ex08 · Pipeline stages, barrier phases and deadlocks](#ex07-mbarrier-pipelines-stage-phase-deadlock) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch08) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex08_mbarrier_pipeline.md)
 
-- [ex09 · MXFP4 and NVFP4 quantization, TMEM size, WGMMA vs tcgen05](#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch09) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex09_nvfp4_tmem.md)
+- [ex09 · Blackwell Tensor Cores, quantization and tensor memory](#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch09) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex09_nvfp4_tmem.md)
 
-- [ex10 · HBM traffic of kernel fusion](#ex10-hbm-traffic-of-kernel-fusion) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch10) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex10_fusion_traffic.md)
+- [ex10 · What fusion saves in memory traffic](#ex10-hbm-traffic-of-kernel-fusion) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch10) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex10_fusion_traffic.md)
 
 - [ex11 · Online softmax and FlashAttention](#ex09-online-softmax-and-flashattention) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch11) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex11_online_softmax.md)
 
-- [ex12 · CuTe DSL in Python](#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch12) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex12_cute_dsl_python.md)
+- [ex12 · CuTe Python layouts, memory budgets and profiler reports](#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch12) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex12_cute_dsl_python.md)
 
-- [ex13 · Warp reductions and occupancy](#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch13) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex13_python_native_cuda.md)
+- [ex13 · Modeling GPU kernels in Python](#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch13) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex13_python_native_cuda.md)
 
-- [ex14 · TP, PP, ZeRO memory budgets and communication overlap](#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch14) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex14_parallelism_sizing.md)
+- [ex14 · Multi-GPU memory, communication and overlap](#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch14) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex14_parallelism_sizing.md)
 
-- [ex15 · MoE routing, padding bounds, dual-level NVFP4, SM103 grouped GEMM](#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch15) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex15_moe_nvfp4_grouped_gemm.md)
+- [ex15 · Routing and grouped GEMM for mixture-of-experts models](#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch15) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex15_moe_nvfp4_grouped_gemm.md)
 
-- [ex16 · Blackwell CLC work stealing, Stream-K, L2 release-acquire, megakernels](#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch16) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex16_megakernels_persistent_scheduling.md)
+- [ex16 · Persistent scheduling, Stream-K and megakernels](#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch16) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex16_megakernels_persistent_scheduling.md)
 
-- [ex17 · GF(2) layouts, NVPTX address spaces, register spills and SASS scoreboards](#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch17) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex17_gpu_compiler_internals.md)
+- [ex17 · Inside GPU compilers](#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch17) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex17_gpu_compiler_internals.md)
 
 ## Key problems and solutions, set by set {#key-problems-and-solutions-set-by-set .unnumbered}
 
 The worked examples show how to check intermediate results. Stars mark difficulty. The practice links take you to the problems in each chapter. Their numbers can differ from those in the separate problem file.
 
-## ex01 · Roofline · Arithmetic Intensity · Occupancy {#ex01-roofline-arithmetic-intensity-occupancy}
+## ex01 · Roofline, arithmetic intensity and occupancy {#ex01-roofline-arithmetic-intensity-occupancy}
 
 ::: mininote
 [Chapter 1](#ch01) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch01) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex01_roofline_occupancy.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex01_roofline_occupancy.py)
@@ -738,7 +738,7 @@ A pitch of 64, 72 or 80 elements advances by 8, 9 or 10 groups respectively. Mod
 
 Each solution follows its problem above. Check the six results with `python3 -m pytest -q exercises/test_practice_ch02_extra.py`.
 
-## ex03 · Coalescing · Shuffle Reduction · Scan {#ex02-coalescing-shuffle-reduction-scan}
+## ex03 · Coalescing, vector copies and warp collectives {#ex02-coalescing-shuffle-reduction-scan}
 
 ::: mininote
 [Chapter 3](#ch02) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch03) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex03_coalescing_reduction.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex03_coalescing_reduction.py)
@@ -895,7 +895,7 @@ Treat the profiler excerpts as examples. Derive the sector counts before reading
 6.  [Compact selected elements with one atomic per warp](#ch02:p06){.withpage} ★★★★
 7.  [Explain why three sums differ by 15%](#ch02:p07){.withpage} ★★★★
 
-## ex04 · PTX State Spaces · Reading SASS · Proxy Fence {#ex03-ptx-state-spaces-reading-sass-proxy-fence}
+## ex04 · PTX state spaces, machine code and proxy fences {#ex03-ptx-state-spaces-reading-sass-proxy-fence}
 
 ::: mininote
 [Chapter 4](#ch03) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch04) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex04_ptx_proxy.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex04_ptx_proxy.py)
@@ -1045,7 +1045,7 @@ Explain in two sentences why `REQUIRED[(A_ST, G_LD)] == {MBAR_TX}`. What makes t
 6.  [Trace a stalled TMA transfer at M = 1000](#ch03:p06){.withpage} ★★★★
 7.  [Size a double-buffered epilogue](#ch03:p07){.withpage} ★★★★★
 
-## ex05 · Profiling and a determinism audit {#ex11-ncu-metric-triage-and-a-determinism-audit}
+## ex05 · Profiling kernels and checking repeatability {#ex11-ncu-metric-triage-and-a-determinism-audit}
 
 ::: mininote
 [Chapter 5](#ch11) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch05) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex05_ncu_triage.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex05_ncu_triage.py)
@@ -1196,7 +1196,7 @@ The launch costs in the timing problems are assumptions.
 6.  [Reproduce a change in loss with a fixed seed](#ch11:practice-p6){.withpage} ★★★★
 7.  [Find the error a passing CI run missed](#ch11:p07){.withpage} ★★★★
 
-## ex06 · SMEM bank conflicts, padding vs swizzle {#ex06-smem-bank-conflicts-padding-vs-swizzle}
+## ex06 · Shared memory banks, padding and swizzles {#ex06-smem-bank-conflicts-padding-vs-swizzle}
 
 ::: mininote
 [Chapter 6](#ch06) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch06) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex06_swizzle_banks.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex06_swizzle_banks.py)
@@ -1635,7 +1635,7 @@ Implementation: `gemm_time_lower_bound_us`, which returns the ridge point as `ri
 6.  [Check alignment and the tail for K = 4100](#ch04:p06){.withpage} ★★★★
 7.  [Audit a comparison with cuBLAS](#ch04:p07){.withpage} ★★★★
 
-## ex08 · Pipeline stages and barrier phases {#ex07-mbarrier-pipelines-stage-phase-deadlock}
+## ex08 · Pipeline stages, barrier phases and deadlocks {#ex07-mbarrier-pipelines-stage-phase-deadlock}
 
 ::: mininote
 [Chapter 8](#ch07) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch08) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex08_mbarrier_pipeline.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex08_mbarrier_pipeline.py)
@@ -1757,7 +1757,7 @@ For six tiles, calculate the end time with two stages and with eight. For 100 ti
 7.  [Size a persistent grid and its clusters](#ch07:p07){.withpage} ★★★★★
 8.  [Convert copy throughput to bytes per SM](#ch07:p08){.withpage} ★★★
 
-## ex09 · Block scales, rounding and TMEM {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
+## ex09 · Blackwell Tensor Cores, quantization and tensor memory {#ex08-mxfp8-and-nvfp4-quantization-tmem-size-wgmma-vs-tcgen05}
 
 ::: mininote
 [Chapter 9](#ch08) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch09) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex09_nvfp4_tmem.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex09_nvfp4_tmem.py)
@@ -1880,7 +1880,7 @@ For each nonzero block choose $6\times2^{-6}\le\mathrm{amax}\le1{,}344$. Verify 
 6.  [Choose compilation targets for B200 and B300](#ch08:p06){.withpage} ★★★★
 7.  [Compare shared memory and barrier counts for one and two CTAs](#ch08:p07){.withpage} ★★★★★
 
-## ex10 · How much traffic does fusion save? {#ex10-hbm-traffic-of-kernel-fusion}
+## ex10 · What fusion saves in memory traffic {#ex10-hbm-traffic-of-kernel-fusion}
 
 ::: mininote
 [Chapter 10](#ch10) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch10) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex10_fusion_traffic.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex10_fusion_traffic.py)
@@ -2158,7 +2158,7 @@ These profiles and bug reports are teaching examples. You can work through them 
 6.  [Handle empty rows in a causal mask](#ch09:p06){.withpage} ★★★★
 7.  [Budget one training layer at 32k context](#ch09:p07){.withpage} ★★★★★
 
-## ex12 · CuTe layouts, banks and shared memory {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
+## ex12 · CuTe Python layouts, memory budgets and profiler reports {#ex13-cute-dsl-in-python-layouts-swizzle-banks-and-smem-budget}
 
 ::: mininote
 [Chapter 12](#ch13) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch12) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex12_cute_dsl_python.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex12_cute_dsl_python.py)
@@ -2569,7 +2569,7 @@ Each 16-byte chunk spans four banks. Without a swizzle the rows start at word $3
 Choose **`S<3,3,3>`**. All three row bits now select the chunk. The first banks are 0, 4, 8, 12, 16, 20, 24 and 28. Each thread uses four consecutive banks, so **one wavefront** serves all 128 bytes.
 :::
 
-## ex13 · Python kernels in the profiler {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
+## ex13 · Modeling GPU kernels in Python {#ex14-python-native-cuda-cutile-cuda.core-helion-and-tilelang}
 
 ::: mininote
 [Chapter 13](#ch14) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch13) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex13_python_native_cuda.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex13_python_native_cuda.py)
@@ -2692,7 +2692,7 @@ For the tile in Problem 2, divide $2B_MB_NB_K$ FLOP by the BF16 input bytes per 
 12.  [Find the wait and read for an asynchronous load](#ch14:p12){.withpage} ★★★
 13.  [Trace columns across a warp boundary](#ch14:p13){.withpage} ★★★
 
-## ex14 · Training state, communication and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
+## ex14 · Multi-GPU memory, communication and overlap {#ex12-memory-and-communication-sizing-for-tp-pp-and-fsdp-and-overlap}
 
 ::: mininote
 [Chapter 14](#ch12) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch14) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex14_parallelism_sizing.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex14_parallelism_sizing.py)
@@ -2821,7 +2821,7 @@ Check two cases by hand. Why does `(8,1,8)` fit at 63.4 GiB while `(1,1,64)` nee
 6.  [Find where a training job stopped](#ch12:p06){.withpage} ★★★★
 7.  [Budget one step of a 70B model on 64 GPUs](#ch12:p07){.withpage} ★★★★
 
-## ex15 · MoE weights, padding and grouped GEMM {#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm}
+## ex15 · Routing and grouped GEMM for mixture-of-experts models {#ex15-mixture-of-experts-dual-level-nvfp4-sm103-grouped-gemm}
 
 ::: mininote
 [Chapter 15](#ch15) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch15) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex15_moe_nvfp4_grouped_gemm.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex15_moe_nvfp4_grouped_gemm.py)
@@ -2885,7 +2885,7 @@ for moved in (0, 1):
 
 The pairs are `1536 2040` and `1664 2040`. The busy expert still needs four tiles. The newly active expert needs its first tile, so the padded count grows by 128. The graph reservation stays fixed because it already allows for any routing of the batch. Run `python3 -m pytest -q exercises/test_practice_ch15.py` to check this set.
 
-## ex16 · Scheduling, cancellation and residency {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
+## ex16 · Persistent scheduling, Stream-K and megakernels {#ex16-megakernels-blackwell-clc-stream-k-l2-release-acquire}
 
 ::: mininote
 [Chapter 16](#ch16) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch16) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex16_megakernels_persistent_scheduling.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex16_megakernels_persistent_scheduling.py)
@@ -2956,7 +2956,7 @@ for flag in (1, 0):
 
 The second response must give `None` and zero CTAs. A decoder that returns the previous coordinates on failure could schedule the same tile twice. Run `python3 -m pytest -q exercises/test_practice_ch16.py` to check the decoder and scheduling models.
 
-## ex17 · TMEM addresses, register limits and SASS {#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards}
+## ex17 · Inside GPU compilers {#ex17-gpu-compiler-internals-gf2-layouts-nvptx-sass-scoreboards}
 
 ::: mininote
 [Chapter 17](#ch17) · [Lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch17) · [Problems](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/problems/ex17_gpu_compiler_internals.md) · [Solutions](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/exercises/solutions/ex17_gpu_compiler_internals.py)

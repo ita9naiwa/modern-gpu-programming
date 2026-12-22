@@ -1,7 +1,7 @@
 # FlashAttention-4 {#kernel-fa4}
 
 ::: chapterlead
-Why does a head that gives 0.498941 in NumPy print 0.499056 on a B300? Follow query 129 through two Tensor Core products in a single CuTe kernel. Between them, four warps turn 128 rows of scores into packed weights in Tensor Memory. Then check the instructions in the compiled kernel.
+Why does query 129 give 0.498941 in NumPy and 0.499056 on a B300? Follow the scores and weights through Tensor Memory between two Tensor Core products.
 :::
 
 ## What does the FA4 call compute for token 129? {#kf-row}

@@ -121,6 +121,7 @@
   var activeCat = 'all';
   function apply() {
     var q = (inp ? inp.value : '').toLowerCase().trim();
+    var byChapter = q.match(/^ch(?:apter)?\s*0?(\d{1,2})$/);
     var shown = 0;
     for (var g = 0; g < groups.length; g++) {
       var grp = groups[g], gcat = grp.getAttribute('data-ref-cat') || '';
@@ -128,7 +129,9 @@
       for (var i = 0; i < cards.length; i++) {
         var c = cards[i];
         var catOk = (activeCat === 'all') || (gcat === activeCat);
-        var txtOk = !q || (c.textContent.toLowerCase().indexOf(q) !== -1);
+        var txtOk = byChapter
+          ? !!c.querySelector('.ref-cited-in a[href="chapters/ch' + byChapter[1].padStart(2, '0') + '.html"]')
+          : !q || (c.textContent.toLowerCase().indexOf(q) !== -1);
         var vis = catOk && txtOk;
         c.style.display = vis ? '' : 'none';
         if (vis) { gshown++; shown++; }

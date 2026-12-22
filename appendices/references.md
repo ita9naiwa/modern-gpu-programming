@@ -1,7 +1,7 @@
-# References & Reading Order {#app:references}
+# References and Reading Order {#app:references}
 
 ::: chapterlead
-Change a 5 to −5 in the second token. The two outputs change from `[3.13049, 2.68328]` to `[3.13049, 0.44721]`. Why is the first number unchanged? [Follow the three kernels](#kernel-guide) inside the attention head. Use the [chapter list](#app:reading-order) to find a starting point for a topic. To look up an instruction, kernel or paper, search this appendix by name. Each [chapter lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) pairs a Python model with CuTe Python code for the GPU. The [exercises](#app:exercises) give you calculations to check against both.
+[Follow one attention head](#kernel-guide) or [choose a chapter](#app:reading-order). Use the [labs](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) to compare Python predictions with GPU results and the [exercises](#app:exercises) to check your reasoning.
 :::
 
 ## Reading by kernel {#kernel-guide .unnumbered}
@@ -45,7 +45,7 @@ Several CUTLASS examples below link to specific commits. Use the source at the l
 
 ## Sources by topic {#app:ref-library}
 
-### GPU Architecture, Hardware Specifications & Roofline {#gpu-architecture-hardware-specifications-roofline}
+### GPU Architecture, Hardware and Roofline {#gpu-architecture-hardware-specifications-roofline}
 
 ::::: refcards
 ::: refentry
@@ -415,7 +415,7 @@ Measures latency, cache behavior and instruction throughput on Volta.
 :::
 :::::
 
-### PTX, SASS, Memory Model, Profilers & Sanitizer {#ptx-sass-memory-model-profilers-sanitizer}
+### PTX, SASS, Memory Models and Profiling {#ptx-sass-memory-model-profilers-sanitizer}
 
 ::::: refcards
 ::: refentry
@@ -671,7 +671,7 @@ Scott Gray's archived Maxwell assembler shows how scheduling fields were tuned b
 :::
 :::::
 
-### CuTe Python DSL, Layout Algebra & CUTLASS {#cute-python-dsl-layout-algebra-cutlass}
+### CuTe Layouts and CUTLASS {#cute-python-dsl-layout-algebra-cutlass}
 
 ::::: refcards
 ::: refentry
@@ -909,7 +909,7 @@ An introduction to the algebra behind layout operations. Use the versioned CuTe 
 :::
 :::::
 
-### Shared Memory Swizzling, GEMM, TMA & Blackwell `tcgen05` / `NVFP4` {#shared-memory-swizzling-gemm-tma-blackwell-tcgen05-nvfp4}
+### Swizzling, GEMM, TMA and Blackwell {#shared-memory-swizzling-gemm-tma-blackwell-tcgen05-nvfp4}
 
 ::::: refcards
 ::: refentry
@@ -1231,7 +1231,7 @@ Guides for block-scaled `tcgen05` GEMMs, `Sm1xxBlockScaledBasicChunk`, and `Sm10
 :::
 :::::
 
-### Kernel Fusion, Triton, `torch.compile` & Tile Compilers {#kernel-fusion-triton-torch.compile-tile-compilers}
+### Kernel Fusion, Triton and PyTorch Compilation {#kernel-fusion-triton-torch.compile-tile-compilers}
 
 ::::: refcards
 ::: refentry
@@ -1463,7 +1463,7 @@ Specifies the base alignment and stride restrictions for tensor descriptors.
 :::
 :::::
 
-### FlashAttention, Distributed Scaling, Serving & MoE {#flashattention-distributed-scaling-serving-moe}
+### FlashAttention, Distributed Training, Serving and MoE {#flashattention-distributed-scaling-serving-moe}
 
 ::::: refcards
 ::: refentry
@@ -1791,7 +1791,7 @@ Inspect the NVFP4 grouped kernel, the Swap-AB path for small batches and the str
 :::
 :::::
 
-### Megakernels, Persistent Scheduling, Compiler Internals & Courses {#megakernels-persistent-scheduling-compiler-internals-courses}
+### Megakernels, Scheduling, Compilers and Courses {#megakernels-persistent-scheduling-compiler-internals-courses}
 
 ::::: refcards
 ::: refentry
@@ -1890,21 +1890,21 @@ Sources of the B300 numbers
 ::: {.tablewrap widths="0,27,0,50"}
 | **Order** | **Chapter** | **Cited** | **Suggested reading** |
 |:-|:---|-:|:---|
-| 1 | CH01 · GPU Execution, Occupancy and the Roofline Model | 10 | [Roofline](https://modal.com/gpu-glossary/perf/roofline-model) · [Plot measurements](https://docs.nersc.gov/tools/performance/roofline/) · [Programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html) · [Optional DSL setup](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/quick_start.html) |
-| 2 | CH02 · CuTe Layout Algebra and Tensor Views | 11 | [Quickstart](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/00_quickstart.md) · [Coordinate order](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/01_layout.md) · [Layout algebra](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/02_layout_algebra.md) · [Worked derivations](https://research.colfax-intl.com/a-note-on-the-algebra-of-cute-layouts/) |
-| 3 | CH03 · Memory Coalescing, Warp Collectives and Atomics | 10 | [Warps](https://modal.com/gpu-glossary/device-software/warp) · [Coalescing](https://modal.com/gpu-glossary/perf/memory-coalescing) · [Code generation](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_code_generation.html) · [Reductions](https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf) |
-| 4 | CH04 · CuTe Python Compilation and Asynchronous Copies | 9 | [PTX](https://modal.com/gpu-glossary/device-software/parallel-thread-execution) · [ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [SASS](https://modal.com/gpu-glossary/device-software/streaming-assembler) · [Binary tools](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) |
-| 5 | CH05 · Kernel Profiling, Debugging and Determinism | 8 | [Latency hiding](https://modal.com/gpu-glossary/perf/latency-hiding) · [Sanitizers](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html) · [Timeline](https://docs.nvidia.com/nsight-systems/UserGuide/index.html) · [Warp stalls](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) |
-| 6 | CH06 · Shared Memory Banks and XOR Swizzles | 10 | [Bank conflicts](https://modal.com/gpu-glossary/perf/bank-conflict) · [Padding](https://leimao.github.io/blog/CUDA-Shared-Memory-Bank/) · [XOR swizzles](https://leimao.github.io/blog/CuTe-Swizzle/) · [Transpose](https://developer.nvidia.com/blog/efficient-matrix-transpose-cuda-cc/) |
-| 7 | CH07 · GEMM Tiling and Tensor Core Optimization | 10 | [Tensor Cores](https://www.nvidia.com/en-us/data-center/tensor-cores/) · [GEMM ladder](https://siboehm.com/articles/22/CUDA-MMM) · [CuTe GEMM](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py) · [Persistent kernels](https://research.colfax-intl.com/cutlass-tutorial-persistent-kernels-and-stream-k/) |
-| 8 | CH08 · Asynchronous Pipelines with TMA and Warp Specialization | 10 | [Barriers](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-barriers.html) · [TMA](https://research.colfax-intl.com/tutorial-hopper-tma/) · [WGMMA](https://research.colfax-intl.com/cutlass-tutorial-wgmma-hopper/) · [FA3 pipeline](https://research.colfax-intl.com/flashattention-3-fast-and-accurate-attention-with-asynchrony-and-low-precision/) |
-| 9 | CH09 · Blackwell Tensor Cores, TMEM and tcgen05 | 10 | [NVFP4](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/) · [DSL setup](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/quick_start.html) · [TMEM](https://research.colfax-intl.com/cutlass-tutorial-writing-gemm-kernels-using-tensor-memory-for-nvidia-blackwell-gpus/) · [MMA guide](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/mma/tcgen05_programming.html) |
-| 10 | CH10 · Kernel Fusion and RMSNorm in CuTe Python | 7 | [CuTe DSL](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html) · [PyTorch integration](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/framework_integration.html) · [Graph compilation](https://docs.pytorch.org/tutorials/intermediate/torch_compile_tutorial.html) · [Custom operators](https://docs.pytorch.org/tutorials/advanced/python_custom_ops.html) |
-| 11 | CH11 · Online Softmax and FlashAttention | 9 | [Online softmax](https://arxiv.org/abs/1805.02867) · [FA1](https://arxiv.org/abs/2205.14135) · [FA2](https://arxiv.org/abs/2307.08691) · [FA3](https://tridao.me/blog/2024/flash3/) · [FA4](https://arxiv.org/abs/2603.05451) |
-| 12 | CH12 · CuTe DSL Compilation and PyTorch Integration | 11 | [Code generation](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_code_generation.html) · [Runtime](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_api/cute_runtime.html) · [Blackwell GEMM](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py) · [Debugging](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/debugging.html) |
-| 13 | CH13 · Python GPU Programming with Threads and Tiles | 4 | [Programming model](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html) · [CuTe DSL](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html) · [Warp reductions](https://developer.nvidia.com/blog/faster-parallel-reductions-kepler/) · [PyTorch integration](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/framework_integration.html) |
-| 14 | CH14 · Multi-GPU Parallelism and LLM Serving | 10 | [Scaling](https://jax-ml.github.io/scaling-book/) · [NCCL](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/overview.html) · [FSDP](https://docs.pytorch.org/docs/stable/fsdp.html) · [KV paging](https://arxiv.org/abs/2309.06180) |
-| 15 | CH15 · MoE Routing and NVFP4 Grouped GEMM | 6 | [DeepSeek-V3](https://arxiv.org/abs/2412.19437) · [NVFP4](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/) · [Grouped GEMM](https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/examples/python/CuTeDSL/cute/blackwell/kernel/blockscaled_grouped_gemm/sm103_grouped_blockscaled_gemm.py) · [Swap-AB](https://github.com/flashinfer-ai/flashinfer) |
-| 16 | CH16 · Scheduling Persistent Megakernels with CLC and Stream-K | 6 | [Cluster launch control](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cluster-launch-control.html) · [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [Stream-K](https://arxiv.org/abs/2301.03598) · [Llama](https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles) · [Mirage](https://github.com/mirage-project/mirage/tree/mpk) |
-| 17 | CH17 · GPU Compiler Lowering from MLIR to SASS | 6 | [MLIR](https://mlir.llvm.org/docs/LangRef/) · [NVPTX](https://llvm.org/docs/NVPTXUsage.html) · [Disassembly](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) · [Triton IR](https://www.eecs.harvard.edu/~htk/publication/2019-mapl-tillet-kung-cox.pdf) |
+| 1 | Chapter 1 · GPU Execution, Occupancy and the Roofline Model | 10 | [Roofline](https://modal.com/gpu-glossary/perf/roofline-model) · [Plot measurements](https://docs.nersc.gov/tools/performance/roofline/) · [Programming guide](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html) · [Optional DSL setup](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/quick_start.html) |
+| 2 | Chapter 2 · CuTe Layout Algebra and Tensor Views | 11 | [Quickstart](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/00_quickstart.md) · [Coordinate order](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/01_layout.md) · [Layout algebra](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cpp/cute/02_layout_algebra.md) · [Worked derivations](https://research.colfax-intl.com/a-note-on-the-algebra-of-cute-layouts/) |
+| 3 | Chapter 3 · Memory Coalescing, Warp Collectives and Atomics | 10 | [Warps](https://modal.com/gpu-glossary/device-software/warp) · [Coalescing](https://modal.com/gpu-glossary/perf/memory-coalescing) · [Code generation](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_code_generation.html) · [Reductions](https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf) |
+| 4 | Chapter 4 · CuTe Python Compilation and Asynchronous Copies | 9 | [PTX](https://modal.com/gpu-glossary/device-software/parallel-thread-execution) · [ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [SASS](https://modal.com/gpu-glossary/device-software/streaming-assembler) · [Binary tools](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) |
+| 5 | Chapter 5 · Kernel Profiling, Debugging and Determinism | 8 | [Latency hiding](https://modal.com/gpu-glossary/perf/latency-hiding) · [Sanitizers](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html) · [Timeline](https://docs.nvidia.com/nsight-systems/UserGuide/index.html) · [Warp stalls](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html) |
+| 6 | Chapter 6 · Shared Memory Banks and XOR Swizzles | 11 | [Bank conflicts](https://modal.com/gpu-glossary/perf/bank-conflict) · [Padding](https://leimao.github.io/blog/CUDA-Shared-Memory-Bank/) · [XOR swizzles](https://leimao.github.io/blog/CuTe-Swizzle/) · [Transpose](https://developer.nvidia.com/blog/efficient-matrix-transpose-cuda-cc/) |
+| 7 | Chapter 7 · GEMM Tiling and Tensor Core Optimization | 10 | [Tensor Cores](https://www.nvidia.com/en-us/data-center/tensor-cores/) · [GEMM ladder](https://siboehm.com/articles/22/CUDA-MMM) · [CuTe GEMM](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py) · [Persistent kernels](https://research.colfax-intl.com/cutlass-tutorial-persistent-kernels-and-stream-k/) |
+| 8 | Chapter 8 · Asynchronous Pipelines with TMA and Warp Specialization | 10 | [Barriers](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-barriers.html) · [TMA](https://research.colfax-intl.com/tutorial-hopper-tma/) · [WGMMA](https://research.colfax-intl.com/cutlass-tutorial-wgmma-hopper/) · [FA3 pipeline](https://research.colfax-intl.com/flashattention-3-fast-and-accurate-attention-with-asynchrony-and-low-precision/) |
+| 9 | Chapter 9 · Blackwell Tensor Cores, TMEM and tcgen05 | 10 | [NVFP4](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/) · [DSL setup](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/quick_start.html) · [TMEM](https://research.colfax-intl.com/cutlass-tutorial-writing-gemm-kernels-using-tensor-memory-for-nvidia-blackwell-gpus/) · [MMA guide](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/mma/tcgen05_programming.html) |
+| 10 | Chapter 10 · Kernel Fusion and RMSNorm in CuTe Python | 7 | [CuTe DSL](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html) · [PyTorch integration](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/framework_integration.html) · [Graph compilation](https://docs.pytorch.org/tutorials/intermediate/torch_compile_tutorial.html) · [Custom operators](https://docs.pytorch.org/tutorials/advanced/python_custom_ops.html) |
+| 11 | Chapter 11 · Online Softmax and FlashAttention | 9 | [Online softmax](https://arxiv.org/abs/1805.02867) · [FA1](https://arxiv.org/abs/2205.14135) · [FA2](https://arxiv.org/abs/2307.08691) · [FA3](https://tridao.me/blog/2024/flash3/) · [FA4](https://arxiv.org/abs/2603.05451) |
+| 12 | Chapter 12 · CuTe DSL Compilation and PyTorch Integration | 11 | [Code generation](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_code_generation.html) · [Runtime](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_api/cute_runtime.html) · [Blackwell GEMM](https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/python/CuTeDSL/cute/blackwell/kernel/dense_gemm/dense_gemm.py) · [Debugging](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/debugging.html) |
+| 13 | Chapter 13 · Python GPU Programming with Threads and Tiles | 4 | [Programming model](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html) · [CuTe DSL](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/overview.html) · [Warp reductions](https://developer.nvidia.com/blog/faster-parallel-reductions-kepler/) · [PyTorch integration](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/guides/framework_integration.html) |
+| 14 | Chapter 14 · Multi-GPU Parallelism and LLM Serving | 10 | [Scaling](https://jax-ml.github.io/scaling-book/) · [NCCL](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/overview.html) · [FSDP](https://docs.pytorch.org/docs/stable/fsdp.html) · [KV paging](https://arxiv.org/abs/2309.06180) |
+| 15 | Chapter 15 · MoE Routing and NVFP4 Grouped GEMM | 6 | [DeepSeek-V3](https://arxiv.org/abs/2412.19437) · [NVFP4](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/) · [Grouped GEMM](https://github.com/NVIDIA/cutlass/blob/b2f249acd20392beeb16f5e5a31f4f1a4e38b3bd/examples/python/CuTeDSL/cute/blackwell/kernel/blockscaled_grouped_gemm/sm103_grouped_blockscaled_gemm.py) · [Swap-AB](https://github.com/flashinfer-ai/flashinfer) |
+| 16 | Chapter 16 · Scheduling Persistent Megakernels with CLC and Stream-K | 6 | [Cluster launch control](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cluster-launch-control.html) · [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [Stream-K](https://arxiv.org/abs/2301.03598) · [Llama](https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles) · [Mirage](https://github.com/mirage-project/mirage/tree/mpk) |
+| 17 | Chapter 17 · GPU Compiler Lowering from MLIR to SASS | 6 | [MLIR](https://mlir.llvm.org/docs/LangRef/) · [NVPTX](https://llvm.org/docs/NVPTXUsage.html) · [Disassembly](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) · [Triton IR](https://www.eecs.harvard.edu/~htk/publication/2019-mapl-tillet-kung-cox.pdf) |
 :::

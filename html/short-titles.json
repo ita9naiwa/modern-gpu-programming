@@ -242,7 +242,7 @@
   "summary": "Trace a change in the generated instructions back to the compiler pass that made it."
  },
  "cheatsheet": {
-  "title": "GPU programming cheat sheet",
+  "title": "GPU Programming Cheat Sheet",
   "part": "Appendices",
   "part_id": "appendices",
   "badge": "A",
@@ -250,7 +250,7 @@
   "summary": "Look up the formulas, units and hardware limits used in the examples."
  },
  "references": {
-  "title": "References & Reading Order",
+  "title": "References and Reading Order",
   "part": "Appendices",
   "part_id": "appendices",
   "badge": "B",
@@ -258,7 +258,7 @@
   "summary": "Find the specifications, papers and code examples behind each chapter."
  },
  "exercises": {
-  "title": "Exercises & Practice Sets",
+  "title": "Exercises and Practice Sets",
   "part": "Appendices",
   "part_id": "appendices",
   "badge": "C",

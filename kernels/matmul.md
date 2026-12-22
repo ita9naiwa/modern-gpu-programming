@@ -1,7 +1,7 @@
-# Matrix multiplication (GEMM) {#kernel-matmul}
+# Matmul (GEMM) {#kernel-matmul}
 
 ::: chapterlead
-A projection should return 44 at row 17, column 2. A faster kernel returns 14. The second multiply worked. Did the first two numbers ever meet? If they did, where did the kernel keep their 30 while it waited for the 14?
+A projection returns 14 instead of 44 at `C[17,2]`. The second product survived. Where should the kernel have kept the first 30?
 :::
 
 ## Plant two products in a projection {#km-probe}

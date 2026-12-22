@@ -357,13 +357,13 @@ def short_title(t):
 
 
 REF_CATEGORIES = [
-    ("hw", "1.1 GPU Architecture, Hardware Specs & Roofline"),
-    ("isa", "1.2 PTX, SASS, Memory Model, Profilers & Sanitizer"),
-    ("cute", "1.3 CuTe Python DSL, Layout Algebra & CUTLASS"),
-    ("gemm", "1.4 Shared Memory Swizzling, GEMM, TMA & Blackwell tcgen05 / NVFP4"),
-    ("compilers", "1.5 Kernel Fusion and PyTorch Integration"),
-    ("systems", "1.6 FlashAttention, Distributed Scaling, Serving & MoE"),
-    ("megakernels", "1.7 Megakernels, Persistent Scheduling, Compiler Internals & Courses"),
+    ("hw", "1.1 GPU Architecture, Hardware and Roofline"),
+    ("isa", "1.2 PTX, SASS, Memory Models and Profiling"),
+    ("cute", "1.3 CuTe Layouts and CUTLASS"),
+    ("gemm", "1.4 Swizzling, GEMM, TMA and Blackwell"),
+    ("compilers", "1.5 Kernel Fusion, Triton and PyTorch Compilation"),
+    ("systems", "1.6 FlashAttention, Distributed Training, Serving and MoE"),
+    ("megakernels", "1.7 Megakernels, Scheduling, Compilers and Courses"),
 ]
 
 REF_CHIPS = [
@@ -506,7 +506,7 @@ def enhance_references_and_citations(pages, rel):
         if cites:
             for badge, _ in cites:
                 counts_by_chapter[badge] = counts_by_chapter.get(badge, 0) + 1
-            links = ", ".join('<a href="%s">Ch %s</a>' % (rel("references.html", cf), cb) for cb, cf in cites)
+            links = ", ".join('<a href="%s">Chapter %s</a>' % (rel("references.html", cf), int(cb)) for cb, cf in cites)
             cite_html = '<span class="ref-cited-in"><span class="ref-sep">&middot;</span>Cited in %s</span>' % links
             inner = re.sub(r"</p>", cite_html + "</p>", inner, count=1)
         grouped[cat].append('<div class="refentry" id="%s">%s</div>' % (rid, inner.strip()))
@@ -519,7 +519,7 @@ def enhance_references_and_citations(pages, rel):
     toolbar_html = (
         '<div class="ref-toolbar" id="ref-toolbar">'
         '<div class="ref-search-row">'
-        '<input type="search" class="ref-search-input" placeholder="Filter by title, author, topic, arXiv ID, or Ch NN…" aria-label="Filter sources">'
+        '<input type="search" class="ref-search-input" placeholder="Filter by title, author, topic, arXiv ID, or Chapter 6…" aria-label="Filter sources">'
         '<span class="ref-count">Showing %d of %d sources</span>'
         '</div>'
         '<div class="ref-chips">%s</div>'
@@ -567,11 +567,16 @@ def enhance_references_and_citations(pages, rel):
         )
     else:
         rhtml = re.sub(r'<div class="refcards">.*?</div>\s*(?=</section>)', lambda _: replacement_library + "\n", rhtml, count=1, flags=re.S)
-    # Link CH01..CH17 in the reading-order table directly to chapters/ch01.html..ch17.html and wire data-ref-filter on the Sources count cell
+    # Keep the static reading order in the EPUB in sync with the web filters.
+    with open(os.path.join(ROOT, "appendices/references.md"), encoding="utf-8") as source:
+        printed = re.findall(r"Chapter (\d+) · [^|]+\| (\d+) \|", source.read())
+    for number, count in printed:
+        if counts_by_chapter.get(number.zfill(2), 0) != int(count):
+            raise ValueError(f"Update the Chapter {number} source count in references.md")
     rhtml = re.sub(
-        r"(?:CH(\d\d)\s*(?:&middot;|·)\s*([^<]+))(</td>\s*<td[^>]*>)\s*(\d+)\s*(</td>)",
-        lambda m: '<a href="chapters/ch%s.html"><strong>Ch %s · %s</strong></a>%s<a href="#ref-toolbar" data-ref-filter="Ch %s" title="Filter sources cited in Ch %s">%s</a>%s' % (
-            m.group(1), m.group(1), m.group(2).strip(), m.group(3), m.group(1), m.group(1), counts_by_chapter.get(m.group(1), 0), m.group(5)
+        r"(?:Chapter (\d{1,2})\s*(?:&middot;|·)\s*([^<]+))(</td>\s*<td[^>]*>)\s*(\d+)\s*(</td>)",
+        lambda m: '<a href="chapters/ch%s.html"><strong>Chapter %s · %s</strong></a>%s<a href="#ref-toolbar" data-ref-filter="Chapter %s" title="Filter sources cited in Chapter %s">%s</a>%s' % (
+            m.group(1).zfill(2), m.group(1), m.group(2).strip(), m.group(3), m.group(1), m.group(1), counts_by_chapter.get(m.group(1).zfill(2), 0), m.group(5)
         ),
         rhtml,
     )
@@ -625,7 +630,7 @@ def kernel_index(kernels):
     for k in kernels:
         cards.append(
             f'<a class="kernel-link" href="{k["file"]}">'
-            f'<span class="kernel-no">Kernel {k["num"][1:]} <span aria-hidden="true">&rarr;</span></span>'
+            f'<span class="kernel-no">{k["num"]} <span aria-hidden="true">&rarr;</span></span>'
             f'<strong>{htmlmod.escape(k["short"])}</strong>'
             f'<span>{htmlmod.escape(k["summary"])}</span>'
             f'<span class="kernel-trace">{htmlmod.escape(k["trace"])} &rarr; '
@@ -805,6 +810,11 @@ def build_pages(whole):
     bundle_kernel_labs()
     path_html = kernel_index(kernels)
     link_concepts(pages, kernels, where)
+    def page_label(page):
+        badge = page["badge"]
+        prefix = f"Chapter {int(badge)}" if badge.isdigit() else badge
+        return f'{prefix} · {page["short"]}' if prefix else page["short"]
+
     start_url = where["one-head"] + "#one-head"
     pages = kernels + [p for p in pages if p["id"] not in kernel_meta]
 
@@ -825,7 +835,7 @@ def build_pages(whole):
             % (" current-page" if cur_file == "index.html" else "", up)
         ]
         items.append(fix(
-            '<li class="overview-item"><a href="#one-head"><span class="num">0</span>'
+            '<li class="overview-item"><a href="#one-head"><span class="num">&rarr;</span>'
             '<span class="t">Two tokens through one head</span></a></li>', cur_file))
         for pid, plabel, plist in part_groups:
             pm = parts_by_id.get(pid)
@@ -941,8 +951,8 @@ def build_pages(whole):
 
     # 1. Write chapter & appendix pages
     for i, p in enumerate(pages):
-        prev_pair = (pages[i - 1]["file"], pages[i - 1]["short"]) if i > 0 else ("index.html", "Book overview")
-        next_pair = (pages[i + 1]["file"], pages[i + 1]["short"]) if i + 1 < len(pages) else None
+        prev_pair = (pages[i - 1]["file"], page_label(pages[i - 1])) if i > 0 else ("index.html", "Book overview")
+        next_pair = (pages[i + 1]["file"], page_label(pages[i + 1])) if i + 1 < len(pages) else None
         if p is kernels[0]:
             prev_pair = (start_url, "Two tokens through one head")
         if p is kernels[-1]:
@@ -962,8 +972,8 @@ def build_pages(whole):
         pid, pfile = pm["id"], pm["file"]
         plist = seen_pids.get(pid, [])
         first_idx = pages.index(plist[0]) if plist else 0
-        prev_pair = (pages[first_idx - 1]["file"], pages[first_idx - 1]["short"]) if first_idx > len(kernels) else ("index.html", "Book overview")
-        next_pair = (plist[0]["file"], "Ch %s · %s" % (plist[0]["badge"], plist[0]["short"])) if plist else None
+        prev_pair = (pages[first_idx - 1]["file"], page_label(pages[first_idx - 1])) if first_idx > len(kernels) else ("index.html", "Book overview")
+        next_pair = (plist[0]["file"], page_label(plist[0])) if plist else None
         pn = pager_html(pfile, prev_pair, next_pair)
         cards = []
         for p in plist:
@@ -976,7 +986,7 @@ def build_pages(whole):
                 '<p class="part-ch-desc">%s</p>'
                 '%s'
                 '</article>' % (
-                    htmlmod.escape(p["badge"]),
+                    str(int(p["badge"])),
                     ch_href + "#recall-" + p["badge"],
                     ch_href,
                     htmlmod.escape(p["short"]),

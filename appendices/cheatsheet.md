@@ -1,7 +1,7 @@
-# GPU programming cheat sheet {#app:cheatsheet}
+# GPU Programming Cheat Sheet {#app:cheatsheet}
 
 ::: chapterlead
-The new kernel is faster, but `C[17,2]` fell from 44 to 14. Find the missing $6 × 5$ before interpreting a timer. Use these three checks to locate the first wrong value, then use the hardware table to estimate what a correct implementation could do.
+A faster kernel returns 14 instead of 44 at `C[17,2]`. Find the missing $6 × 5$ before interpreting the timing.
 :::
 
 - **[Normalize a row](#rmsnorm-start).** For `[3, 0, 0, 0, 4]`, unit weights and epsilon $10^{-6}$, the sum of squares is $9+16=25$. Expect $3/\sqrt{25/5+10^{-6}}≈1.34164$ at column 0, or 1.34375 after BF16 rounding. An answer near 2.23607 suggests a missing 16. Try [a longer row](#rmsnorm-audit) that puts the 4 in a different warp.
