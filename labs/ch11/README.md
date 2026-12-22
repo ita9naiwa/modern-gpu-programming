@@ -55,7 +55,17 @@ Key 128 has probability `exp(1 - 5.185182) ≈ 0.015219`. With a unit output gra
 
 ## CuTe Python
 
-To check the causal mask on a GPU, go to the [FlashAttention-4 probe](#run-flashattention-4-on-b300). To see how the two sums fit in a short kernel, start with the teaching implementation.
+### Start with the short causal forward pass
+
+Read [fa4_simple.py](fa4_simple.py) with the [kernel chapter](https://ita9naiwa.github.io/gpu-bible/kernels/fa4.html#kf-simple). From the repository root, use the [CuTe environment](../README.md#gpu-setup). This example requires no FlashAttention installation.
+
+```bash
+python3 labs/ch11/fa4_simple.py
+```
+
+One block handles rows 128–130 of the final tile. Its thread 1 owns query 129. On the first trip it sees two valid keys. On the next trip it sees 128. Why must thread 3 still help even though query 131 does not exist? Look at who loads key 3 and where the block synchronizes.
+
+The file keeps a 128-key tile, the reverse order, causal masking and the delayed correction of the FA4 path studied here. It uses scalar arithmetic with one FP16 head of width 64, FP32 state and FP32 outputs. At score 5 the reference stays at 3. At score 9 the kernel rescales its previous sums. Expect outputs `0.498941` and `0.499977`. Both probes and a random input compare the full output and natural-log sum to an FP64 calculation. The [optimized implementation](#run-flashattention-4-on-b300) handles backward and uses the same deliberate test scale on 128 features.
 
 ### A separate non-causal CuTe forward kernel
 

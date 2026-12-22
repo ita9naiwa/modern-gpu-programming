@@ -1,8 +1,18 @@
 {
   "upstream": ["interface", "config", "flash_fwd_sm100", "softmax", "flash_bwd_preprocess", "flash_bwd_sm100"],
   "steps": [
-    ["fa4", 138, 153, "kf-row", "Follow one causal training example", "The tensors have shape B, S, H, D. Follow head 0 of query 129 into forward. The two saved results feed backward. Only one output coordinate has a nonzero upstream derivative in the probe."],
-    ["fa4", 14, 28, "kf-mask", "Build the adversarial input", "A single nonzero feature makes the scores readable. Key 130 would win by a huge margin if we let it in. The permitted output is close to 0.499."],
+    ["fa4_simple", 89, 96, "kf-row", "Start with one head and 131 tokens", "Read main first. The inputs have 64 features. The kernel returns a vector and a log sum per query. Store both in FP32 so you can compare their values before output rounding."],
+    ["fa4_simple", 97, 110, "kf-mask", "Plant a leak that would return 9", "Set feature 0 of query 129 to 8. With scale 1/8 the scores match the values planted in K. If key 130 participates, it overwhelms every legitimate term. We want 0.498941 on the first pass."],
+    ["fa4_simple", 81, 86, "kf-owner", "Launch two blocks", "One thread owns a query. The ceiling division rounds 131 rows up to two 128-thread blocks. Query 129 belongs to thread 1 of the second block."],
+    ["fa4_simple", 18, 32, "kf-simple", "Give each sum a home", "Every thread keeps q, the vector u, a tile of scores, the scalar m and the weight sum ell. Only K and V are shared across the block. Their two FP16 tiles occupy 32 KiB together."],
+    ["fa4_simple", 34, 43, "kf-load", "Load the rightmost visible tile", "For block 1, left starts at 2. Decrement first to visit keys starting at 128, then 0. Thread 3 has no output here but it will have to fetch key 3 on the second trip."],
+    ["fa4_simple", 45, 56, "kf-mask", "Reject the future key before the maximum", "For query 129, j = 2 would be key 130 in the first tile. The guard excludes its 32 before either the maximum or any sum can change. Query 130 can still use that key."],
+    ["fa4_simple", 58, 64, "kf-delay", "Decide whether to rescale", "The first tile sets m to 3. A rise from 3 to 5 is less than eight doublings. A rise to 9 crosses the threshold, so both old sums must be multiplied by exp(−6)."],
+    ["fa4_simple", 66, 73, "kf-online", "Give V the same weights as the denominator", "The causal guard matches the score loop. Each w enters ell once and also scales every component of V. The barrier stops the next tile from overwriting inputs while any thread is reading."],
+    ["fa4_simple", 75, 78, "kf-simple-check", "Store a vector and a log sum", "Divide once, after all tiles. The log sum uses the natural logarithm. It remains correct even if m stayed at 3 when a larger score of 5 arrived."],
+    ["fa4_simple", 111, 117, "kf-simple-check", "Check all rows independently", "Here the reference can afford the full score matrix in FP64. Compare every output vector and log sum, including the random case. You have finished the causal forward pass."],
+    ["fa4", 138, 153, "kf-blackwell", "Optional · Follow the optimized call", "The tensors have shape B, S, H, D. Follow head 0 of query 129 into forward. The two saved results feed backward. Only one output coordinate has a nonzero upstream derivative in the probe."],
+    ["fa4", 14, 28, "kf-blackwell", "Build the adversarial input", "A single nonzero feature makes the scores readable. Key 130 would win by a huge margin if we let it in. The permitted output is close to 0.499."],
     ["fa4", 49, 58, "kf-blackwell", "Call the installed FA4 package", "The public API receives the scale, causal flag and a request for the log sum. Follow the next steps into the exact source revision linked below. Those files require GitHub access."],
     ["interface", 4074, 4100, "kf-blackwell", "Enter flash_attn_func", "Read the API arguments against the call in fa4.py. The autograd entry point connects this forward pass to the gradients requested later."],
     ["interface", 3688, 3743, "kf-blackwell", "See what forward saves", "Locate the low-level call and the tensors saved for backward. The result and log sum are much smaller than a matrix of all query-key probabilities."],
@@ -23,6 +33,7 @@
     ["flash_bwd_sm100", 4943, 4983, "kf-backward", "Combine partial query gradients", "A partial dQ from one key range is insufficient. Follow its destination and the synchronization needed before the final conversion."],
     ["fa4", 31, 46, "kf-checks", "Build an independent reference", "This small check deliberately materializes scores, masks the future and asks PyTorch to differentiate the result. It can catch a wrong kernel without sharing its online update."],
     ["fa4", 68, 82, "kf-checks", "Check all five outputs", "Compare O, the log sum and all three derivatives independently. A correct output alone cannot certify the backward pass."],
-    ["cute", 29, 60, "kf-online", "Compare the small noncausal kernel", "This separate teaching implementation puts one query in one thread. Follow the maximum, exponential sum and output vector through a tile. It does not implement the causal probe."]
+    ["cute", 29, 60, "kf-online", "Compare the small noncausal kernel", "This separate teaching implementation puts one query in one thread. Follow the maximum, exponential sum and output vector through a tile. It does not implement the causal probe."],
+    ["trace", 35, 52, "kf-simple-check", "CPU · Print the tile state", "Run this loop with thresholds 0 and 8 to compare immediate and delayed corrections. The CPU keeps just the active feature of query 129."]
   ]
 }

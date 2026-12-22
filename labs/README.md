@@ -12,7 +12,8 @@ Run from the repository root. The first two kernels have CPU examples that use o
 |---|---|---|
 | [RMSNorm](ch01/#change-one-number) | `python3 labs/ch01/one_row.py` | `python3 labs/ch10/rmsnorm.py` |
 | [GEMM](ch07/) | `python3 labs/ch07/trace.py --k 128` | `python3 labs/ch07/gemm.py --probe` |
-| [FlashAttention-4](ch11/) | `python3 labs/ch11/trace.py --score 9` | `python3 labs/ch11/fa4.py --probe` |
+| [Short causal forward](ch11/#start-with-the-short-causal-forward-pass) | `python3 labs/ch11/trace.py --score 9` | `python3 labs/ch11/fa4_simple.py` |
+| [Optimized FA4 and backward](ch11/#run-flashattention-4-on-b300) | `python3 labs/ch11/trace.py` | `python3 labs/ch11/fa4.py --probe` |
 
 1. For RMSNorm, compare the first output with and without the 4. Then use the [six-stage lab](ch10/) to see how the work moves between threads at width 33.
 2. For `C = A @ B`, find `C[17,2] = 30 + 14`. Remove `--k 128`. In the faulty version the third tile replaces 14 with 0. The correct sum stays at 44. Use `--size 2048 --bench` in the GPU driver for the matched FP32 outputs.

@@ -39,9 +39,23 @@
   for (const [key, file] of Object.entries(files)) {
     pick.add(new Option(key + '.py' + (file.local ? '' : ' · GitHub'), key));
   }
-  steps.forEach(([file, , , , title], i) => {
-    menu.add(new Option((i + 1) + ' / ' + steps.length + '   ' + title + (files[file].local ? '' : ' · GitHub'), i));
-  });
+  const short = steps[0][0] === 'fa4_simple' ? steps.findIndex(s => s[0] !== 'fa4_simple') : -1;
+  function section(label, start, stop) {
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (let i = start; i < stop; i++) {
+      const [file, , , , title] = steps[i];
+      const n = (i - start + 1) + ' / ' + (stop - start);
+      group.append(new Option(n + '   ' + title + (files[file].local ? '' : ' · GitHub'), i));
+    }
+    menu.append(group);
+  }
+  if (short > 0) {
+    section('Short causal forward', 0, short);
+    section('Optional · Blackwell, backward and comparisons', short, steps.length);
+  } else {
+    section('Follow the implementation', 0, steps.length);
+  }
 
   // Local files are the same bytes used by Download. External files load
   // only on a reader action, using the pinned upstream URL in the book.
@@ -112,6 +126,7 @@
     const file = files[key];
     menu.value = i; pick.value = key;
     prev.disabled = i === 0; next.disabled = i === steps.length - 1;
+    next.textContent = i === short - 1 ? 'Optional →' : '→';
     note.textContent = explanation;
     more.textContent = 'Read the reasoning ↓';
     more.href = '#' + anchor;
@@ -196,5 +211,26 @@
       choose(i, {first, last});
     };
   });
+  // Keep the longer FA4 implementation one click away from the short path.
+  // In the script-free page all sections remain expanded.
+  const extra = document.getElementById('kf-blackwell');
+  if (extra) {
+    const details = document.createElement('details');
+    details.className = 'advanced-fa4';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Optional · Open the optimized FA4 implementation and backward pass';
+    details.append(summary);
+    extra.before(details);
+    while (details.nextSibling) details.append(details.nextSibling);
+    const reveal = hash => {
+      if (hash && details.contains(document.getElementById(hash.slice(1)))) details.open = true;
+    };
+    reveal(location.hash);
+    window.addEventListener('hashchange', () => reveal(location.hash));
+    document.addEventListener('click', e => {
+      const a = e.target.closest('a[href^="#"]');
+      if (a) reveal(a.hash);
+    }, true);
+  }
   choose(0);
 })();

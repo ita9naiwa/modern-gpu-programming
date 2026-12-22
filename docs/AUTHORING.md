@@ -1,18 +1,20 @@
 # Editing Modern GPU Programming
 
-Edit a chapter in `chapters/ch01.md` through `chapters/ch17.md` or a reference page in `appendices/`. Run `make html` from the repository root and open `dist/html/index.html` in a browser. The site works offline. Rebuild before checking a change.
+Edit a kernel chapter in `kernels/`, a numbered reference chapter in `chapters/` or an appendix in `appendices/`. Run `make html` from the repository root and open `dist/html/index.html` in a browser. The site works offline. Rebuild before checking a change.
 
 ## Writing the first example
 
 Start with a question a kernel author could ask about an actual result. Give the expected output, derive the numbers that expose the mistake, then follow one value through the implementation. Try a second input on which the mistake is harder to see. [Learning design](LEARNING_DESIGN.md) walks through an example and the research behind these choices.
 
-The first-pass links point to sections in the chapter. A `.checkpoint` with ID `try-<step>` ends a step in the kernel path, with a nested `solution` and a link to the next section. Use the part of the section ID after any colon for `<step>`. Keep a `.revisit` with ID `recall-NN` at the start of the self-check. Give the reader enough information to answer on paper. The desktop controls in `web/traces.js` supplement the worked explanation.
+For a kernel chapter, start with the real call, track one output through every live buffer and return to the correctness test. Link the necessary concepts at their first use. Use `[the call](#src-fa4_simple-L96)` to open the source in that chapter’s reader. In the adjacent JSON file each step specifies the Python file stem, first and last line (inclusive), section ID, title and explanation. Match every step to a real source range. Update these ranges and the `.lab-source` blocks together whenever a file changes.
+
+Use a `.checkpoint` with a nested `solution` where a reader can change an input. The numbered chapters also include first-pass links. Keep a `.revisit` with ID `recall-NN` at the start of the self-check. Give the reader enough information to answer on paper. The desktop controls in `web/traces.js` supplement the worked explanation.
 
 ## Where each edition comes from
 
 Pandoc reads the chapters and appendices in one pass so links can cross chapter boundaries. The HTML and EPUB editions use `scripts/pandoc_filter.lua`. The web build splits the result into pages and installs the labs, animations and fonts. The page descriptions and reading routes live in `html/short-titles.json`.
 
-For print, `scripts/print_book.py` turns the same Pandoc document into TeX under `dist/print/`. Tectonic typesets the result with `book.tex` and `preamble.tex`. The print introduction lives in `preface.md`. The build checks that the PDF template includes every chapter and appendix in order.
+The optional legacy print targets use the reference chapters and appendices only. `scripts/print_book.py` converts those sources to TeX under `dist/print/`. Tectonic typesets the result with `book.tex` and `preamble.tex`. The print introduction lives in `preface.md`. The build checks that the PDF template includes every chapter and appendix in order.
 
 ## Headings and links
 
@@ -117,7 +119,6 @@ Run `python3 scripts/check_figures.py` after changing assets. `make figures` reg
 
 ## Before sharing a change
 
-- `make chapter CH=11` builds a single chapter for print review. Check cross-chapter links in the complete book.
-- `make all` builds HTML, EPUB and PDF in `dist/`. Look at the affected passages in each format.
-- `make check` validates print commands, chapter problems, solutions, interactive figures and the built site's links. With Playwright and Chromium it opens labs at 1280 and 390 pixels.
+- `make all` builds HTML and EPUB in `dist/`. Open the affected chapters, follow source links and try the downloads.
+- `make check` validates print commands, chapter problems, solutions, interactive figures and the built site's links. With Playwright and Chromium it opens labs at 1280 pixels.
 - `SRC` is only for comparing an old HTML manuscript with its conversion. The normal check reports when that optional comparison is skipped.

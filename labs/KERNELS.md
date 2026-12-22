@@ -81,13 +81,20 @@ python3 -m pytest -q exercises/test_rmsnorm_path.py exercises/test_gemm_path.py 
 
 ## Compare the CuTe implementations on B300
 
-Can the GPU preserve the 44 and the two zeros? The probe checks those entries alongside the full reference comparisons. Keep each GPU driver beside its own `cute.py`. Use a Linux environment with CUDA 13, its toolkit and Python bindings, and a CUDA-enabled PyTorch build. The book used PyTorch 2.11.0+cu130. The two `fa4.py` checks and the optional attention benchmark call the upstream FlashAttention-4 package. The smaller forward kernel in `labs/ch11/cute.py` is a separate teaching example.
+Can the GPU preserve the 44 and the two zeros? The probe checks those entries alongside the full reference comparisons. Keep each GPU driver beside its own `cute.py`. Use a Linux environment with CUDA 13, its toolkit and Python bindings, and a CUDA-enabled PyTorch build. The book used PyTorch 2.11.0+cu130. The two `fa4.py` checks and the optional attention benchmark call the upstream FlashAttention-4 package. Start with `fa4_simple.py` to read a complete causal forward pass without installing FlashAttention. It visits the last tile first. The separate `cute.py` kernel in that directory is noncausal.
 
 ```bash
-python3 -m pip install 'nvidia-cutlass-dsl[cu13]==4.9.0' apache-tvm-ffi 'flash-attn-4==4.0.0b44'
+python3 -m pip install 'nvidia-cutlass-dsl[cu13]==4.9.0' apache-tvm-ffi
 python3 labs/ch10/rmsnorm.py --stage naive --shape 7 5 --check-only
 python3 labs/ch10/rmsnorm.py
 python3 labs/ch07/gemm.py --probe
+python3 labs/ch11/fa4_simple.py
+```
+
+Expect `0.498941` at score 5 and `0.499977` at score 9. Both checks compare the entire output and each row’s log sum against FP64. Next compare the optimized implementation and its gradients.
+
+```bash
+python3 -m pip install 'flash-attn-4==4.0.0b44'
 python3 labs/ch11/fa4.py --probe
 python3 labs/ch11/fa4.py --dense --seqlen 513
 ```

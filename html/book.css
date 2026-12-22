@@ -93,6 +93,7 @@ section:target > .kernel-return {
 aside.sidebar details[data-part="kernels"] summary.part-summary,
 aside.sidebar details[data-part="kernels"] > ul > li > a { color: var(--ink); font-weight: 600; }
 aside.sidebar li.current a[aria-current="location"] { color: var(--accent); box-shadow: -2px 0 var(--accent); background: var(--tint); }
+.advanced-fa4 > summary { padding: 15px 19px; font-weight: 600; background: var(--tint); color: var(--accent); border-block: var(--line); cursor: pointer; }
 .read-line { text-decoration: underline dotted; text-underline-offset: 3px; }
 .code-guide { margin-block: 25px 36px; }
 .guide-heading, .guide-controls, .code-bar { display: flex; align-items: center; gap: 9px; }

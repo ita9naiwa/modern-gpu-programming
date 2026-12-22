@@ -143,6 +143,11 @@ def render(node):
         return label(c[0][0]) + inline(c[1])
     if t == "Link":
         target = c[2][0]
+        # The optional print edition omits the three online walkthroughs.
+        for prefix, slug in (("#kr-", "rmsnorm"), ("#km-", "matmul"), ("#kf-", "fa4")):
+            if target == "#kernel-" + slug or target.startswith(prefix):
+                target = "https://ita9naiwa.github.io/gpu-bible/kernels/" + slug + ".html" + target
+                break
         if target.startswith("#"):
             if not c[1]:
                 return r"\ref{" + target[1:] + "}"

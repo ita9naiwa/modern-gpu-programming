@@ -1,5 +1,4 @@
 """Connect each kernel chapter to complete source files and a call-order walkthrough."""
-import html
 import json
 from pathlib import Path
 import re
@@ -16,6 +15,8 @@ def attach_reader(body, meta):
     files = {Path(f).stem: {"local": f, "url": BOOK + f} for f in meta["files"]}
     if slug == "fa4":
         for name in guide["upstream"]:
+            if name in files:
+                raise ValueError(f"Duplicate upstream and local file in {slug}: {name}")
             files[name] = {"url": FA4 + name + ".py"}
     limits = {Path(f).stem: len((ROOT / f).read_bytes().splitlines()) for f in meta["files"]}
     for name, first, last, section, title, note in guide["steps"]:
@@ -32,12 +33,14 @@ def attach_reader(body, meta):
     downloads = " ".join(
         f'<a class="lab-file" href="web/listings/{f}.txt" download="{Path(f).name}">{Path(f).name}</a>'
         for f in meta["files"])
+    if set(files) != {step[0] for step in guide["steps"]}:
+        raise ValueError(f"Every source file in {slug} needs a reading step")
     data = json.dumps({"files": files, "steps": guide["steps"]}, ensure_ascii=False).replace("<", r"\u003c")
     origin = ""
     if slug == "fa4":
-        origin = (' The FA4 implementation opens from GitHub at the '
+        origin = ('<span>Only the optional upstream steps need GitHub. We use the '
                   '<a href="https://pypi.org/project/flash-attn-4/4.0.0b44/">4.0.0b44 source revision</a>. '
-                  'The driver and teaching kernel are available offline.')
+                  'The driver and teaching kernel are available offline.</span>')
     reader = (
         f'<div class="code-guide" id="{slug}-code">'
         '<div class="guide-heading"><strong>Read the implementation</strong>'

@@ -18,7 +18,7 @@
   },
   {
    "slug": "fa4",
-   "files": ["labs/ch11/fa4.py", "labs/ch11/cute.py"],
+   "files": ["labs/ch11/fa4_simple.py", "labs/ch11/trace.py", "labs/ch11/fa4.py", "labs/ch11/cute.py"],
    "name": "FlashAttention-4",
    "question": "The highest score belongs to a future key. How does query 129 ignore it and still combine two tiles of visible keys?",
    "trace": "query 129",

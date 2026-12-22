@@ -1,48 +1,35 @@
 # FlashAttention-4 {#kernel-fa4}
 
 ::: chapterlead
-Open [the two calls in the FA4 driver](#src-fa4-L145). The forward pass must ignore a future token. The backward pass must keep its gradient from leaking through the same mask. Follow one output through the CuTe kernels on Blackwell, then explain how saving it in BF16 can nearly double a different token’s gradient.
+A future token scores 32. The best visible token scores just 5. Why is the answer 0.498941 instead of 9? Follow one query through a short causal CuTe forward kernel. It keeps the tile order and delayed correction of the FA4 path studied here. We can explain every line before adding Tensor Cores, specialized warps or backward.
 :::
 
 ## What does the FA4 call compute for token 129? {#kf-row}
 
 At training time the model can process a whole sentence in parallel. Token 129 has access to its own features and those of tokens 0 through 128. Reading token 130 would let it cheat. A **causal mask** excludes future positions inside attention. To find any leak, give position 130 an enormous score and a distinctive value, 9. All positions here start at zero, and the query and key sequences have equal length.
 
-Here is the call we will take apart. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) of each token supplies a query $Q_i$ for asking which tokens matter, a key $K_i$ for matching that query and a value $V_i$ for contributing to the answer. The call operates on several such heads independently.
+Start with [one complete Python file](#src-fa4_simple-L89), `labs/ch11/fa4_simple.py`. It takes one sequence of 131 tokens, one attention head and 64 features per token. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) makes a query to ask what matters, a key to match it and a value to contribute to the answer.
 
-``` {.python title="The two calls in labs/ch11/fa4.py"}
-out, lse = forward(q, k, v, causal, scale)
-dq, dk, dv = backward(out, q, k, v, dout)
+``` {.python title="Follow the call in main"}
+args = [from_dlpack(x) for x in (q, k, v, out, lse)]
+run = cute.compile(launch, *args, n)
+# Fill q, k and v with the test case.
+run(*args, n)
 ```
 
-Start in [`main`](#src-fa4-L114) in `labs/ch11/fa4.py`. The `--probe` switch calls [`set_probe`](#src-fa4-L14) to replace random data with a case we can solve by hand. The driver enables gradients for `q`, `k` and `v`. Its [two wrappers](#src-fa4-L49) call `flash_attn_func` and then PyTorch autograd. In the first wrapper, `num_splits=1` lets one owner finish each query without a [merge across groups of keys](#ch09:split-kv). `return_lse=True` exposes one saved number per query. We will need it when the scores are gone.
-
-::: {.lab-source file="labs/ch11/fa4.py" lines="49-65" title="Call the upstream CuTe forward path and request the three input gradients"}
-:::
-
-Use the files in this order. If you want to follow the code straight through, the section links take you to the same values in the implementation.
-
-| Start here | Follow this value |
-|:---|:---|
-| [`fa4.py`](#src-fa4-L14) | The three indices 128, 129 and 130 in the probe become three neighboring scores. |
-| [`interface.py` and `config.py`](#kf-launch) | The shape and `causal=True` select a tile layout and a compiled function. |
-| [`flash_fwd_sm100.py`](#kf-warp) and [`softmax.py`](#kf-threshold) | A raw dot product becomes a weight. A correction may have to reach the old output before the next multiply. |
-| [`flash_bwd_preprocess.py`](#kf-preprocess) and [`flash_bwd_sm100.py`](#kf-pair) | The saved output and log sum suffice, together with the inputs and upstream gradient, to reconstruct the three derivatives. |
-| [`fa4.py` again](#kf-checks) | Compare those values with a full PyTorch calculation on the same inputs. |
-
-The GPU test uses tensors with shape `(1, 1024, 4, 128)`. That gives us one sequence of 1,024 tokens, four heads and 128 features per head. We want to explain `out[0, 129, 0, 0]`. The CPU reference gives **0.498941**. A recorded B300 run gives **0.498046875**. They look close. One of the gradients in those same runs differs by almost a factor of two. We will use the forward calculation to explain why.
+The first three arguments are inputs. The last two buffers will hold `out` with shape `(131, 64)` and `lse` with shape `(131,)`. The call compiles a launcher once, then reuses it for two deliberate tests and one random input. We will predict `out[129, 0]` on paper, follow [the kernel](#kf-simple) and [check all 131 rows](#kf-simple-check). That completes the short version.
 
 **Why 129?** The implementation we will read takes keys in groups of 128. Query 127 sees one complete group. Query 128 also sees the first key of a second group. One query later we have two visible keys in that group, enough to compute a weighted average by hand. Put the trap at 130. A kernel that skips whole future groups must still exclude this one key *within* a group it needs.
 
 ```text
-Key index     0    1       2 ... 127  | 128  129   130 ... 255 | 256 ...
-Query 127     yes  yes     yes        |  ·    ·     ·           |  ·
-Query 128     yes  yes     yes        | yes   ·     ·           |  ·
-Query 129     yes  yes     yes        | yes  yes    ·           |  ·
-                                       └─ first tile visited ──┘
+Key index     0    1       2 ... 127  | 128  129   130   padding
+Query 127     yes  yes     yes        |  ·    ·     ·      ·
+Query 128     yes  yes     yes        | yes   ·     ·      ·
+Query 129     yes  yes     yes        | yes  yes    ·      ·
+                                       └─ first tile ─┘
 ```
 
-**How can we check a 128-feature dot product by hand?** Set only feature 0 of the query to 8. Set the other 127 features to zero. A score is $s_j=c\,Q_{129}\cdot K_j$. A typical choice of scale is $c=1/\sqrt{128}$, about 0.0884. For this test we deliberately pass $c=1/8$. Now each score equals the number we put in feature 0 of that key. We can drop the zero features on the CPU and keep the same scale. We also drop keys after 130, all of which are outside the visible prefix.
+**How can we check a 64-feature dot product by hand?** The usual scale is $1/\sqrt{D}$. Choosing $D=64$ makes it $1/8$. Set feature 0 of the query to 8 and all other features to zero. Then $s_j=Q_{129}\cdot K_j/8=K_{j,0}$. We can choose a score by writing it directly into the key. NumPy below keeps just the one active feature, with the same scale.
 
 The first [matrix multiplication](#gemm-start) takes a dot product over **features**. For one query, transposing the key matrix turns its 131 rows into 131 columns. The result contains one score per key. The examples run on a CPU. Install NumPy once with `python3 -m pip install numpy` if needed.
 
@@ -62,8 +49,7 @@ np.testing.assert_array_equal(scores[0], k[:, 0])
 
 Keys 2 through 127 are legitimate inputs. Giving them score −64 makes their combined contribution to the denominator tiny enough to ignore in a six-decimal hand calculation. The program keeps all 126. Key 130 has the opposite property. Its score is 27 above the largest visible score, so it would get $e^{27}$ times as much weight as that key if admitted.
 
-::: {.lab-source file="labs/ch11/fa4.py" lines="14-28" title="Embed the five marked positions in the GPU inputs and select a single output to differentiate"}
-:::
+Compare the arrays with [the loop that writes the GPU inputs](#src-fa4_simple-L104). The GPU code fills in the 63 zero features that our pencil calculation leaves out.
 
 ## Where must the mask act? {#kf-mask}
 
@@ -124,9 +110,9 @@ The answer moves closer to 0.5, from 0.498941 to 0.499977. The new score of 9 ma
 
 ## How can we discard scores before the last key arrives? {#kf-online}
 
-With 1,024 tokens and four heads, a full FP32 score tensor uses $4\times1024^2\times4=16$ MiB. Make the context eight times longer and it takes 1 GiB. A second full tensor of probabilities at the same precision would cost just as much. FlashAttention [keeps small tiles on chip](#ch09:memory-bound) and reuses the space. The problem is that the fraction we just computed for key 128 depends on a key we might not have read yet.
+When we scale up to 1,024 tokens and four heads, a full FP32 score tensor uses $4\times1024^2\times4=16$ MiB. Make the context eight times longer and it takes 1 GiB. A second full tensor of probabilities at the same precision would cost just as much. FlashAttention [keeps small tiles on chip](#ch09:memory-bound) and reuses the space. The problem is that the fraction we just computed for key 128 depends on a key we might not have read yet.
 
-The [load loop](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2171-L2200) starts at the right edge of the allowed range. We see keys 128 and 129 first. Use 3 as the reference. The weights are $e^{-2}$ and 1. With values 2 and −1, the two sums worth keeping are
+The [load loop](#src-fa4_simple-L35) starts at the right edge of the allowed range. We see keys 128 and 129 first. Use 3 as the reference. The weights are $e^{-2}$ and 1. With values 2 and −1, the two sums worth keeping are
 
 $$
 \ell=e^{-2}+1=1.135335,\qquad U=2e^{-2}-1=-0.729329.
@@ -134,7 +120,7 @@ $$
 
 If we stopped now, the answer would be about −0.642391. We have already used the value of key 128. Its old weight $e^{-2}$ can go away. Read the next tile, keys 0 through 127, and discover that the largest score is now 5. How do we turn the discarded weight into $e^{1-5}$?
 
-Write the new weight as $e^{1-3}e^{3-5}$. Every previous term gets the **same multiplier** $\alpha=e^{3-5}$. We can apply it to the totals instead of revisiting the keys. The numerator $U$ is a vector in a real head, so each of its 128 components gets this correction. The denominator $\ell$ needs it once.
+Write the new weight as $e^{1-3}e^{3-5}$. Every previous term gets the **same multiplier** $\alpha=e^{3-5}$. We can apply it to the totals instead of revisiting the keys. The numerator $U$ is a vector in a real head, so each of its 64 components gets this correction in our small kernel. The denominator $\ell$ needs it once.
 
 | Moment | Reference in use | Weight sum $\ell$ | Weighted sum $U_0$ |
 |:---|---:|---:|---:|
@@ -182,14 +168,130 @@ python3 labs/ch11/lab.py --tile 4
 
 Two tiles expose the error as **−0.013812**. One tile produces the correct answer even in the broken loop. With all four scores in hand, we use 5 from the beginning. There is no old sum to fix.
 
-## From the Python call to the Blackwell kernel {#kf-blackwell}
+## Read the entire causal forward kernel {#kf-simple}
+
+The GPU must now do what our four-number loop just did. Open [`fa4_simple.py`](#src-fa4_simple-L89). You can follow the complete call in the reader above, or expand the file here. The driver at the bottom calls `launch`, which assigns a block of threads to `causal_fwd`. The kernel saves the output and the natural logarithm of the normalizer. Leave the backward pass for the [optional Blackwell walkthrough](#kf-blackwell).
+
+::: {.lab-source file="labs/ch11/fa4_simple.py" lines="1-121" title="The entire program · inputs, causal forward, launch and FP64 checks"}
+:::
+
+### Who owns query 129? {#kf-owner}
+
+Start at [the launch](#src-fa4_simple-L84). In this version a thread owns a whole query. Choosing 128 threads per block lets every thread also bring in one row of a 128-key tile. With 131 queries we launch $\lceil131/128\rceil=2$ blocks.
+
+```text
+                    block 0                  block 1
+query rows          0 … 127                  128   129   130   —    …    —
+thread IDs          0 … 127                    0     1     2   3    …  127
+valid outputs           128                    3
+key tiles visited       [0]                   [128] then [0]
+```
+
+We want **block 1, thread 1**. At [the top of the kernel](#src-fa4_simple-L18) the formula is `row = block * TILE + tid`. It gives $128+1=129$. Keep this row fixed. Every time `start` changes, the same thread also has a job as a loader.
+
+[The two shared arrays](#src-fa4_simple-L21) have 128 rows and 64 FP16 features per row. Each occupies $128\times64\times2=16{,}384$ bytes. K and V together need 32 KiB. Every thread keeps its own query `q`, numerator `u`, temporary `scores`, reference `m` and sum `ell`. The private arrays in this straightforward version can put pressure on registers. We use them to make each step visible.
+
+### The thread with no output still has a job {#kf-load}
+
+Why do we start with `left = block + 1`? No row of block 1 may look past tile 1. At most two tiles could matter. [Subtract one before each load](#src-fa4_simple-L35) and the tile starts are 128 and 0. Here is what the same three threads do in those two trips.
+
+| Thread in block 1 | Query owned | Load when `start = 128` | Load when `start = 0` |
+|---:|---:|:---|:---|
+| 1 | 129 | K and V for key 129 | K and V for key 1 |
+| 2 | 130 | K and V for key 130 | K and V for key 2 |
+| 3 | none | Skip index 131 | K and V for key 3 |
+
+There are **two tests** in the code. The [load condition](#src-fa4_simple-L39) asks whether a key exists. The [score condition](#src-fa4_simple-L49) asks whether the current query may use it. Key 130 must be in shared memory for query 130, yet invisible to query 129. Only a real query enters the arithmetic, so `start + j <= row` also guarantees `start + j < n`.
+
+If thread 3 returned immediately, nobody would load key 3 on the second trip. In this particular test its value is zero and the error could escape notice. That is one reason for the random case in the driver. All 128 threads reach both [block barriers](#ch04:step3). The first protects readers from an incomplete load. The second protects them from an early overwrite.
+
+### When can we skip the correction? {#kf-delay}
+
+Follow [the dot product](#src-fa4_simple-L48). For thread 1 the first tile supplies scores 1 and 3. The code starts `m` at a very negative finite number. On the first update `exp(m - peak)` rounds to zero, which is safe because both running sums are empty. We now have `m = 3`, `ell = 1.135335` and `u[0] = −0.729329`.
+
+The next key tile contains a 5. Our NumPy loop changed the reference immediately. But the answer is a **ratio**. We can leave both sums in units of $e^3$ and give key 1 weight $e^{5-3}$. That saves a multiplication for every component of the old numerator. It also means the largest weight can exceed one. How large will we let it grow?
+
+The [FA4 implementation we study](#kf-threshold) uses a threshold of eight **base-two** units on this path. In the teaching kernel `score` already includes the $1/8$ attention scale. Multiplying the gap by $\log_2 e$ converts it to a number of doublings. Eight doublings correspond to $2^8=256$. This threshold is a choice made by the implementation. It is independent of the head width.
+
+| Change at key 1 | Gap in doublings | [Correction branch](#src-fa4_simple-L59) | Reference after the branch |
+|:---|---:|:---|---:|
+| 3 to 5 | $2\log_2 e \approx 2.89$ | Keep both sums as they are | 3 |
+| 3 to 9 | $6\log_2 e \approx 8.66$ | Multiply both by $e^{-6}$ | 9 |
+
+In the first case `m` is now **smaller** than the maximum score seen. It still names the common reference. In the second case the new reference is 9. Forgetting the correction would mix weights computed in two different units.
+
+Follow [the second loop over the tile](#src-fa4_simple-L67). Its guard matches the first loop, which also means the thread never reads an unwritten score. The same `w` enters `ell` once and the vector `u` through every component of V. Finally [two stores](#src-fa4_simple-L75) return `u / ell` and `m + log(ell)`. The latter uses a natural logarithm. The conversion to base two was only for the branch.
+
+:::: {#kf-shift-test .checkpoint}
+What if every visible score rises by 2?
+
+Add 2 to all the visible scores of query 129. Predict its first output, the new logsumexp and whether the 3-to-5 case now needs correction.
+
+::: solution
+Every unnormalized weight grows by $e^2$, so the output stays near 0.498941. The log sum grows by 2 to about 7.185182. The peaks become 5 and 7. Their difference stays 2, so the decision stays the same.
+:::
+::::
+
+## Check two branches and a partial tile {#kf-simple-check}
+
+From the repository root, try the [CPU trace](#src-trace-L35) with NumPy. The trace prints the update after each tile. Look for the reference in the run with threshold 8. In the first command it stays at 3. In the second it moves to 9.
+
+``` {.bash}
+python3 labs/ch11/trace.py
+python3 labs/ch11/trace.py --score 9
+```
+
+With CUDA, PyTorch and the [CuTe environment](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup), run the complete teaching file. It does not import the FlashAttention package.
+
+``` {.bash}
+python3 labs/ch11/fa4_simple.py
+```
+
+The [driver](#src-fa4_simple-L97) runs the two probes and a seeded random case. Before each launch it fills the output and log sum with NaNs so that a missing store fails the check. The [independent reference](#src-fa4_simple-L111) forms the entire score matrix in FP64 and masks its upper triangle. It checks every feature of every row and each log sum with absolute and relative tolerances of $10^{-5}$ after casting the reference to FP32.
+
+These are the two probe results from a B300 with PyTorch 2.11.0, CUDA 13.0 and `nvidia-cutlass-dsl` 4.9.0. A small difference in the last digit of the log sum is expected when moving from NumPy FP64 to the FP32 running sums.
+
+```text
+score=5  O[129,0]=0.498941  LSE=5.185183  PASS
+score=9  O[129,0]=0.499977  LSE=9.003719  PASS
+```
+
+**Where can you stop?** If you can explain why thread 3 cannot leave the block, why the 32 never enters `peak` for query 129, and why the final reference can still be 3, you have followed the entire teaching forward pass. [Try a new boundary case](#path-attention-test) or compare this kernel with the implementation below. The teaching file uses scalar dot products and ordinary block barriers. It makes no claim about the throughput of the optimized FA4 kernel.
+
+## Optional deep dive · The optimized FA4 call {#kf-blackwell}
+
+The small kernel gives one thread a whole row. To use fast matrix instructions on Blackwell, the optimized kernel divides that row among many threads. It also overlaps work on different tiles. Keep the same query and ask who now owns each of the three variables `m`, `ell` and `u`.
+
+Switch from `fa4_simple.py` to `labs/ch11/fa4.py` for this part. This program calls the upstream FA4 package and uses a BF16 input with 128 features. It sets the probe scale to $1/8$ explicitly so that the exact same scores still appear. The usual default for 128 features would be $1/\sqrt{128}$. It also supplies a gradient of one for the output feature we have been following.
+
+``` {.python title="The two calls in labs/ch11/fa4.py"}
+out, lse = forward(q, k, v, causal, scale)
+dq, dk, dv = backward(out, q, k, v, dout)
+```
+
+Start in [`main`](#src-fa4-L114) in `labs/ch11/fa4.py`. The `--probe` switch calls [`set_probe`](#src-fa4-L14) to replace random data with a case we can solve by hand. The driver enables gradients for `q`, `k` and `v`. Its [two wrappers](#src-fa4-L49) call `flash_attn_func` and then PyTorch autograd. In the first wrapper, `num_splits=1` lets one owner finish each query without a [merge across groups of keys](#ch09:split-kv). `return_lse=True` exposes one saved number per query. We will need it when the scores are gone.
+
+::: {.lab-source file="labs/ch11/fa4.py" lines="49-65" title="Call the upstream CuTe forward path and request the three input gradients"}
+:::
+
+Use the files in this order. If you want to follow the code straight through, the section links take you to the same values in the implementation.
+
+| Start here | Follow this value |
+|:---|:---|
+| [`fa4.py`](#src-fa4-L14) | The three indices 128, 129 and 130 in the probe become three neighboring scores. |
+| [`interface.py` and `config.py`](#kf-launch) | The shape and `causal=True` select a tile layout and a compiled function. |
+| [`flash_fwd_sm100.py`](#kf-warp) and [`softmax.py`](#kf-threshold) | A raw dot product becomes a weight. A correction may have to reach the old output before the next multiply. |
+| [`flash_bwd_preprocess.py`](#kf-preprocess) and [`flash_bwd_sm100.py`](#kf-pair) | The saved output and log sum suffice, together with the inputs and upstream gradient, to reconstruct the three derivatives. |
+| [`fa4.py` again](#kf-checks) | Compare those values with a full PyTorch calculation on the same inputs. |
+
+The GPU test uses tensors with shape `(1, 1024, 4, 128)`. That gives us one sequence of 1,024 tokens, four heads and 128 features per head. We want to explain `out[0, 129, 0, 0]`. The CPU reference gives **0.498941**. A recorded B300 run gives **0.498046875**. They look close. One of the gradients in those same runs differs by almost a factor of two. We will use the forward calculation to explain why.
+
+::: {.lab-source file="labs/ch11/fa4.py" lines="14-28" title="Embed the five marked positions in the GPU inputs and select a single output to differentiate"}
+:::
 
 The two sums explain how [FlashAttention works across generations](#ch09:compare-fa1-4). What does FA4 contribute? Blackwell can finish a matrix product so quickly that the next obstacle can be evaluating the exponentials between two products or moving operands during backward. The [FA4 paper](https://arxiv.org/abs/2603.05451) follows those costs. In the implementation, look for the decision to keep two query tiles in flight, the work that can be skipped when the reference stays fixed, and the pair of thread blocks that cooperates on the gradients.
 
-**Which file actually runs?** The book includes two useful ways to read this code. In [`labs/ch11/cute.py`](#src-cute-L29), one thread works on a whole query. Its `l_i` is our $\ell$ and `rO` holds $U$. Search for `alpha` and find both multiplications from the pencil calculation. That [teaching kernel](#ch09:online-cute) runs forward only, walks left to right and checks sequence bounds without a causal mask. The GPU test in this chapter calls the upstream FA4 package through `labs/ch11/fa4.py`.
-
-::: {.lab-source file="labs/ch11/cute.py" lines="29-137" title="Optional comparison · Find both running sums in the small non-causal CuTe kernel and its launcher"}
-:::
+For a comparison with [the noncausal kernel in Chapter 11](#ch09:online-cute), open [`cute.py`](#src-cute-L29). That earlier teaching example visits tiles left to right and cannot enforce the causal probe.
 
 For the rest of the chapter the source links use commit `a05e3822`, the revision listed in the [4.0.0b44 package provenance](https://pypi.org/project/flash-attn-4/4.0.0b44/). We follow the default BF16 path for the causal, fixed-length probe. Check the imported path printed by the driver before following a different installation. The choices below come from reading this revision. The B300 log records numerical results and times, without tracing the internal schedule.
 
@@ -264,7 +366,7 @@ In the [conversion and store](https://github.com/Dao-AILab/flash-attention/blob/
 
 ### Can the next multiply skip the correction? {#kf-threshold}
 
-Keys 0–127 bring the new peak 5. The earlier loop would change the reference, rescale 128 old output components per query and then add the next product. But keeping 3 as the reference for **both** tiles is also valid. Then the weight at key 1 is $e^{5-3}=7.389056$. A weight can exceed one before the division.
+Keys 0–127 bring the new peak 5. The always-update NumPy loop would change the reference, rescale 128 old output components per query and then add the next product. But keeping 3 as the reference for **both** tiles is also valid. Then the weight at key 1 is $e^{5-3}=7.389056$. A weight can exceed one before the division.
 
 The [BF16 setup](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2953-L2972) gives [`SoftmaxSm100.update_row_max`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/softmax.py#L378-L403) a threshold of eight in base-two units. Why base two? The implementation evaluates $e^x=2^{x\log_2 e}$. It combines the score scale and $\log_2 e$ into `scale_log2`. With raw maxima 24 and 40, the proposed increase is
 

@@ -321,6 +321,8 @@ def test_kernel_lab_download():
     assert 'href="web/kernel-labs.zip" download' in home.read_text(encoding="utf-8")
     with zipfile.ZipFile(BOOK / "web/kernel-labs.zip") as archive:
         names = set(archive.namelist())
+        simple = "labs/ch11/fa4_simple.py"
+        assert archive.read(simple) == (HERE.parent / simple).read_bytes()
         for chapter, driver in (("ch10", "rmsnorm"), ("ch07", "gemm"), ("ch11", "fa4")):
             for module in ("trace", "cute", driver):
                 assert f"labs/{chapter}/{module}.py" in names

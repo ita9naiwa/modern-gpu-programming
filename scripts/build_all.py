@@ -606,7 +606,7 @@ def bundle_kernel_labs():
         "labs/ch06": ("model",),
         "labs/ch07": ("trace", "gemm", "cute", "cute_blackwell_dense_gemm", "lab"),
         "labs/ch10": ("trace", "rmsnorm", "cute", "lab"),
-        "labs/ch11": ("trace", "fa4", "cute", "lab", "model"),
+        "labs/ch11": ("trace", "fa4_simple", "fa4", "cute", "lab", "model"),
         "labs/ch13": ("lab", "cute"),
         "exercises": ("test_rmsnorm_path", "test_gemm_path", "test_fa4_path"),
     }
@@ -648,11 +648,10 @@ def link_concepts(pages, kernels, where):
     """
     returns = {}
     for k in kernels:
-        for anchor, section in split_sections(k["html"], 1):
-            for sid, block in split_sections(section[section.index(">")+1:section.rindex("</section>")], 2):
-                for target in re.findall(r'href="#([^"]+)"', block):
-                    if where.get(target, "").startswith("chapters/"):
-                        returns.setdefault(target, {})[sid] = k
+        for sid, block in k["sections"]:
+            for target in re.findall(r'href="#([^"]+)"', block):
+                if where.get(target, "").startswith("chapters/"):
+                    returns.setdefault(target, {})[sid] = k
     titles = {sid: label for k in kernels for sid, label in k["subs"]}
 
     def add_links(m):
@@ -778,7 +777,8 @@ def build_pages(whole):
     for p in pages:
         subs = []
         inner = p["html"][p["html"].index(">") + 1:p["html"].rindex("</section>")]
-        for sid2, h2 in split_sections(inner, 2):
+        p["sections"] = split_sections(inner, 2)
+        for sid2, h2 in p["sections"]:
             tt = re.sub(r"<[^>]+>", "", re.sub(r"<annotation.*?</annotation>", "", re.search(r"<h2[^>]*>(.*?)</h2>", h2, re.S).group(1), flags=re.S))
             subs.append((sid2, re.sub(r"\s+", " ", htmlmod.unescape(tt)).strip()))
         p["subs"] = subs

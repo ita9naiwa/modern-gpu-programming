@@ -17,7 +17,7 @@ print([round(y, 5) for y in one_head(x)])
 
 The first row becomes `[1.34164, 0, 0, 0, 1.78885]` to five places. The projection adds its first and last entries to make the first value, 3.13049. The first query can see only that value. Change `x[1][4]` to −5 and the first result must still be 3.13049. The last entry of the second row normalizes to −2.23607, which is also its new value after projection. The second query is zero, so it gives equal weight to both values. Its new result is about $(3.13049-2.23607)/2=0.44721$.
 
-Each route below isolates one operation and gives it inputs chosen to expose mistakes. Follow the links in order. Use the [lab guides](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) for the corresponding commands from the repository root.
+For a complete implementation, choose [RMSNorm](#kernel-rmsnorm), [Matmul](#kernel-matmul) or [FlashAttention-4](#kernel-fa4). The last one starts with a causal forward pass in a single CuTe file. The links below locate supporting material in the 17 reference chapters. Use the [lab guides](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) for the corresponding commands from the repository root.
 
 **RMSNorm.** Start with one row in the CPU model. The fused calculation adds `x = [3,0,0,0,0]` and `r = [0,0,0,0,4]`, rounds the sum to BF16 and saves it for the next layer. With unit weights, the first normalized value before output rounding is $3/\sqrt{25/5+10^{-6}}$. Expect **1.34375** after rounding. On the GPU, the [one-pass kernel](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/ch10/cute.py) uses the same rule on wider rows. Each thread keeps its rounded sums in registers while eight warps combine their sums of squares.
 
@@ -29,7 +29,7 @@ In [the Chapter 7 lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/
 
 **FlashAttention-4.** Query 129 sees keys 0 through 129. Give keys 0, 1, 128 and 129 scores `[2,5,1,3]` and values `[4,0.5,2,-1]`. Give the other visible keys score −64 and value zero. Mask key 130 even though it scores 32. The softmax-weighted average is about **0.498941** in the CPU trace. The optimized forward pass keeps two sums on chip, then divides and saves a logsumexp. Backward uses it to recover probabilities a tile at a time.
 
-In [the Chapter 11 lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch11) trace [the causal mask](#fa4-start), [two running sums](#fa4-forward) and [three gradients](#fa4-backward). The small `cute.py` forward kernel is noncausal. To test the mask, [run the upstream CuTe kernel](#fa4-run) through `fa4.py` and compare with the explicit reference. With a unit gradient on this one output, key 130 must have zero key and value gradients.
+In [the Chapter 11 lab](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs/ch11) trace [the causal mask](#fa4-start), [two running sums](#fa4-forward) and [three gradients](#fa4-backward). The [short causal forward pass](#kf-simple) in `fa4_simple.py` lets you test the mask directly. The earlier `cute.py` example is noncausal. For the full forward and backward passes, [run the upstream CuTe kernel](#fa4-run) through `fa4.py` and compare with the explicit reference. With a unit gradient on this one output, key 130 must have zero key and value gradients.
 
 The [CPU checks](#kernel-exercises) give you a short experiment for each kernel. For the rest of the book, continue by [chapter](#app:reading-order).
 
