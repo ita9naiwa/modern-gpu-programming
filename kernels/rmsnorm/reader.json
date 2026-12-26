@@ -1,0 +1,23 @@
+{
+  "steps": [
+    ["fused", 269, 278, "kr-row", "Start with the three outputs", "Follow a decoder call with 4,096 features. The next projection needs y, the skip connection needs h and backward needs one FP32 scale per row. Find all three allocations before following fn."],
+    ["trace", 39, 51, "kr-row", "Check which warp sees the 4", "Each thread adds the squares of its own values. One subtotal per warp determines the scale for the entire row."],
+    ["fused", 245, 266, "kr-entry", "Compile for this row width", "num_tiles counts 2,048-column trips. It enters the compilation key together with shape and type. The view w2 gives the weight vector a row axis. Check the alignment promise before trying a slice."],
+    ["fused", 279, 294, "kr-entry", "Pass real buffers to the compiled function", "Match each argument to the compilation call. The tile count specialized the code. The current stream still travels with the call. No intermediate tensor comes back from fn."],
+    ["fused", 153, 160, "kr-entry", "Turn eight values into a thread’s job", "One block gets a row. The two layouts assign 256 threads eight adjacent BF16 values each. Their product covers 2,048 columns, so a thread must remember two groups across the reduction."],
+    ["fused", 43, 65, "kr-fusion", "Give each live value a home", "sWarp needs one FP32 slot per warp. rH_cache has a tile axis as well as a position within the pack. If the second trip reused the first slot, the scale could be right while the first output was wrong."],
+    ["fused", 68, 83, "kr-fusion", "Save exactly what gets squared", "Put 1 and 2 in column 0 of x and r. The sum becomes the BF16 value hq. Follow its three uses into the saved residual, the private cache and the local FP32 sum of squares."],
+    ["fused", 85, 99, "kr-tail", "Handle the last incomplete tile", "The identity tensor supplies coordinates. A storage slot beyond D must neither add a square nor receive a store. Keep the true row width when computing the mean."],
+    ["fused", 101, 113, "kr-block", "Change what slot zero means", "The first barrier makes eight subtotals visible. Warp 0 combines them, and its first lane replaces the first subtotal with the inverse RMS. The second barrier lets every warp read that new value."],
+    ["fused", 115, 136, "kr-loops", "Spend the saved 3", "Read the weight and the cached sum for the same feature. At unit weight and D = 4,096 the saved 3 becomes 38.5 in BF16 if a 4 elsewhere also contributed. No second read of x or r is needed."],
+    ["fused", 297, 314, "kr-training", "Connect the kernel to PyTorch", "The fake implementation reports shapes and dtypes for tracing. The autograd wrapper runs the real operation, exposes y and h, and keeps h, rstd and w for backward."],
+    ["fused", 315, 327, "kr-training", "Account for both gradient paths", "The dot product couples features through the scale. gh adds the gradient arriving directly through the residual. Since both inputs entered the same add, they receive the same derivative."],
+    ["rmsnorm", 200, 231, "kr-timing", "Find the same launch in the experiment", "The comparison driver prepares aligned views and compiles the fused JIT directly. For split it binds the future contents of h, then fills h inside the measured call. Trace that extra write and read."],
+    ["rmsnorm", 26, 47, "kr-thread", "Remove every communication step", "The naive kernel lets one thread finish the entire row. Find the second walk over x. It pays for having waited to learn the scale."],
+    ["rmsnorm", 50, 73, "kr-warp", "Give the same row to 32 lanes", "Read the loop from lane 0. With D = 33 it meets columns 0 and 32, while lane 31 stops after its first load. All lanes participate in the sum."],
+    ["rmsnorm", 76, 107, "kr-warp-test", "Find who owns column 32 now", "In block, thread 32 contributes through warp 1. In block_scale, thread 1 reads that contribution. The same lane number no longer identifies the same role."],
+    ["rmsnorm", 119, 150, "kr-vector", "Predict what vectorization changes", "Column 32 goes to thread 4. A test that used to need two warps can now pass with just the first warp. Move the second number farther along the row and predict its new owner."],
+    ["interleaved", 17, 57, "kr-audit", "Match the read and write of column 257", "The first loop keeps each residual sum in a private register. The second must use the same column for that slot, even though every thread has the same scale."],
+    ["rmsnorm", 252, 267, "kr-timing", "Check more than y", "The scale check can catch the wrong divisor even when BF16 tolerances let y through. Compare h exactly for the residual variants and keep the sentinel in every padding slot."]
+  ]
+}

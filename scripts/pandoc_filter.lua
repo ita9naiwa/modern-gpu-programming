@@ -28,8 +28,7 @@ do
   end
 end
 local cur_ch = 0
-local kernel_lab
-local labs = { ['kernel-rmsnorm'] = 'ch10', ['kernel-matmul'] = 'ch07', ['kernel-fa4'] = 'ch11' }
+local kernel_slug
 local function norm_title(t) return (t:lower():gsub('[^a-z0-9]+', ' '):gsub('^ +', ''):gsub(' +$', '')) end
 local function callout_kind(title)
   local n = norm_title(title)
@@ -96,7 +95,7 @@ local function heading(h, st)
   local unnum = h.classes:includes('unnumbered')
   if h.level == 1 then
     local label
-    kernel_lab = labs[h.identifier]
+    kernel_slug = h.identifier:match('^kernel%-([a-z0-9_]+)$')
     if h.identifier:match('^kernel%-') then st.k = st.k + 1; label = 'K' .. st.k
     elseif h.identifier:match('^app:') then st.a = st.a + 1; label = 'Appendix ' .. letter(st.a)
     else st.c = st.c + 1; label = 'Chapter ' .. st.c end
@@ -131,9 +130,9 @@ end
 F.Link = function(l)
   -- Preserve a real source link in EPUB and when scripting is disabled.
   local file, line = l.target:match('^#src%-([%w_]+)%-L(%d+)$')
-  if file and kernel_lab then
-    l.target = 'https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/' ..
-      kernel_lab .. '/' .. file .. '.py#L' .. line
+  if file and kernel_slug then
+    l.target = 'https://github.com/ita9naiwa/modern-gpu-programming/blob/main/kernels/' ..
+      kernel_slug .. '/' .. file .. '.py#L' .. line
     return l
   end
   if #l.content == 0 and l.target:sub(1, 1) == '#' then
@@ -202,7 +201,8 @@ end
 local function lab_source(d)
   local file, range, title = d.attributes.file, d.attributes.lines, d.attributes.title
   assert(#d.content == 0 and title and file and range, 'Expected an empty, titled lab-source')
-  assert(file:match('^labs/ch%d%d/[%w_]+%.py$') and not file:find('..', 1, true), 'Bad lab path ' .. file)
+  assert(file:match('^labs/ch%d%d/[%w_]+%.py$') or
+         file:match('^kernels/[a-z0-9_]+/[%w_]+%.py$'), 'Bad source path ' .. file)
   local start, stop = range:match('^(%d+)%-(%d+)$')
   local first, last = tonumber(start), tonumber(stop)
   assert(first and first >= 1 and first <= last, 'Bad source range ' .. range)

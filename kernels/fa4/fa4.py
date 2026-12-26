@@ -1,7 +1,7 @@
 """Run upstream FlashAttention-4 forward and backward on Blackwell.
 
-From the book root run python3 labs/ch11/fa4.py --probe.
-See labs/ch11/README.md for the pinned CuTe implementation and setup.
+From the book root run python3 kernels/fa4/fa4.py --probe.
+See kernels/fa4/README.md for the pinned CuTe implementation and setup.
 """
 
 import argparse
@@ -125,7 +125,7 @@ def main():
     import torch
 
     if not torch.cuda.is_available():
-        parser.error("CUDA required. For the CPU exercise run python3 labs/ch11/trace.py")
+        parser.error("CUDA required. For the CPU exercise run python3 kernels/fa4/trace.py")
     import flash_attn.cute.interface as interface
 
     print(torch.cuda.get_device_name(), torch.cuda.get_device_capability(),

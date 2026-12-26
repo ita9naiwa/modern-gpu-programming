@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Read the kernels in order. Run this file beside Chapter 10's cute.py.
+"""Read the kernels in order. Keep fused.py beside this file.
 
-python3 labs/ch10/rmsnorm.py --stage naive --shape 7 5
-python3 labs/ch10/rmsnorm.py --stage vector --shape 4096 4096 --dump-dir /tmp/rms
-python3 labs/ch10/rmsnorm.py
+python3 kernels/rmsnorm/rmsnorm.py --stage naive --shape 7 5
+python3 kernels/rmsnorm/rmsnorm.py --stage vector --shape 4096 4096 --dump-dir /tmp/rms
+python3 kernels/rmsnorm/rmsnorm.py
 """
 import argparse
 from pathlib import Path
@@ -14,7 +14,7 @@ import cutlass.cute as cute
 from cutlass.cute.runtime import from_dlpack
 import torch
 
-from cute import _fused_add_rmsnorm_1pass_jit, bench_us
+from fused import _fused_add_rmsnorm_1pass_jit, bench_us
 
 THREADS = 256
 VEC = 8

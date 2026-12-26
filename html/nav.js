@@ -234,24 +234,23 @@ document.querySelectorAll('details.implementation').forEach(panel => {
 
 // Attach the complete, runnable program to its first block. Keep the
 // individual steps next to the paragraphs that explain them.
-const numpyExamples = new Map();
-document.querySelectorAll('[data-numpy]').forEach(block => {
-  const name = block.dataset.numpy;
-  if (!numpyExamples.has(name)) numpyExamples.set(name, []);
-  numpyExamples.get(name).push(block);
+const workedExamples = new Map();
+document.querySelectorAll('[data-example]').forEach(block => {
+  const name = block.dataset.example;
+  if (!workedExamples.has(name)) workedExamples.set(name, []);
+  workedExamples.get(name).push(block);
 });
-numpyExamples.forEach((blocks, name) => {
+workedExamples.forEach((blocks, name) => {
   const codes = blocks.map(block => block.querySelector('code'));
   const source = codes.map(code => code.textContent).join('\n\n') + '\n';
   const first = blocks[0].closest('.code-block') || blocks[0];
   const bar = document.createElement('div');
-  bar.className = 'code-actions numpy-actions';
+  bar.className = 'code-actions example-actions';
   const link = document.createElement('a');
   link.download = name + '.py';
   link.href = 'data:application/octet-stream;charset=utf-8,' + encodeURIComponent(source);
   link.textContent = 'Download ' + link.download;
-  const badge = blocks.length > 1 ? 'NumPy · ' + blocks.length + ' steps' : 'NumPy';
-  bar.append(badge, link);
+  bar.append('Python', link);
   copyButton(bar, source, 'Copy example', () => {
     if (codes.length === 1) return codes[0];
     let pre = first.querySelector('pre.copy-fallback');

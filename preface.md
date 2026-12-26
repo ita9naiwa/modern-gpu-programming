@@ -24,15 +24,13 @@ Now give the 3 and the 4 to different threads. The thread holding the 3 can squa
 
 ## Follow three kernels {.unnumbered}
 
-On a first reading, follow the three kernels below. When you need a particular tool or instruction, use the chapter numbers. Each stop follows a value through a working CuTe Python function. Read the short loop, predict a value, then check it with the lab. You can work through all three calculations on a CPU.
+Choose any of the three chapters. Each one starts with an input and an output you can check by hand. Run its `trace.py` to follow the calculation and `check.py` to test what happens at a boundary. Both use standard Python.
 
-**1. RMSNorm.** In the fused kernel we add two rows, keep the rounded sum for the next layer and normalize that same sum. With one row ending in 0 and the other adding just the 4, the calculation above tells us what to expect before the final rounding. Give [one thread a row](#rmsnorm-start){.withpage}, then share it across [one warp](#rmsnorm-layout){.withpage} and [eight warps](#rmsnorm-reduce){.withpage}. Keep [eight values per load](#rmsnorm-vector){.withpage}. Inspect [the machine code](#rmsnorm-sass){.withpage}, [time the four kernels](#rmsnorm-measure){.withpage} and [fuse a residual addition](#rmsnorm-fused){.withpage}. For an extra check, [make one warp miss the 4](#rmsnorm-audit){.withpage}.
+**[RMSNorm](#kernel-rmsnorm).** The 3 and 4 can land in different warps. Which threads have to exchange their partial sums before either can write an output?
 
-**2. Matrix multiplication.** For `C = A @ B`, one entry must keep both $6 × 5$ and $2 × 7$ even if they arrive at different times. Expect 44. Plant [two products](#gemm-start){.withpage} in one dot product. Follow [a warp’s requests](#ch04:step1-2){.withpage}, [shared inputs](#ch04:step3){.withpage}, [register tiles](#ch04:step4-5){.withpage}, [vector copies](#ch04:step6){.withpage} and [warp tiles](#ch04:step7){.withpage}. Return to the vector copy to [overlap two buffers](#ch04:step8){.withpage}. Place [16-byte chunks](#gemm-swizzle){.withpage} where the warp can [load its fragments](#gemm-mma){.withpage} and [multiply them](#gemm-tiled-mma){.withpage}. Decide [when to refill a buffer](#gemm-pipeline){.withpage}, [follow the sum on Blackwell](#gemm-blackwell){.withpage} and [compare the ten steps](#gemm-results){.withpage}.
+**[Matmul](#kernel-matmul).** Two products contribute to one output. The first tile gives $6 × 5 = 30$ and the second gives $2 × 7 = 14$. Where does the 30 wait while the second tile loads?
 
-**3. FlashAttention-4.** Each query scores the keys, discards future keys and uses the remaining scores to take a weighted average of the values. Key 130 must have no influence on query 129, even with a score of 32. Start with [one causal query](#fa4-start){.withpage}. In [the forward pass](#fa4-forward){.withpage} two matrix products share a row reduction. In [the backward pass](#fa4-backward){.withpage} reconstruct the weights that the forward pass discarded. [Check both passes](#fa4-run){.withpage} against PyTorch.
-
-To try the whole head with plain Python, run `python3 labs/ch01/one_head.py` from the repository root. To isolate the normalization step, run `python3 labs/ch01/one_row.py`. The [reading guide](#kernel-guide) links the later labs and CPU tests.
+**[FlashAttention-4](#kernel-fa4).** Key 130 has the highest score, but query 129 cannot see it. At which point in the calculation do we have to exclude that score?
 
 ## Using a chapter as a reference {.unnumbered}
 
@@ -42,13 +40,11 @@ Pick one thread and write down the address it reads. Do the same for the other 3
 
 ## Working through an example {.unnumbered}
 
-Start with the whole array in NumPy. For example, `C = A @ B` gives 44 in one cell. Cut the dot product into 64-element pieces and ask which two supply the 30 and the 14. Keep the reference result as you change the way the GPU assigns work. A check on just the 44 could miss a second thread writing to the wrong column, so compare the rest of the tile too.
-
-In the web edition, **Copy example** collects the successive NumPy steps into one program. You can also download the Python file beside an example or the complete ZIP from the book home page. Install NumPy once with `python3 -m pip install numpy`. Each example runs on a CPU without CuTe or a GPU.
+In the web edition, **Copy example** collects the steps of a calculation into one Python program. Use **Download chapter** to keep a kernel chapter with all its local files.
 
 Where does a number like 13 come from? A thread takes four values two slots apart. Threads 0 and 1 use the even and odd slots in the first eight positions. Threads 2 and 3 do the same in the next eight. Thread 3 therefore reads slots 9, 11, 13 and 15. If each thread now takes four consecutive values, where does thread 3 get its third value? Each lab points to the calculation that explains the result. In Chapter 2, for instance, changing how far a thread steps between loads changes where the next thread must start. The [complement](#ch05:complement) gives those starting positions.
 
-From the repository root, run `python3 labs/ch02/lab.py`, then try `python3 labs/ch02/lab.py --stride 1`. Look for `Thread 3, position 2`. The first run gives $9 + 2 × 2 = 13$. In the second, three threads have taken the first 12 slots, so the answer is $12 + 2 = 14$. Every chapter includes a `lab.py` that needs only Python 3.9 or later. On a B300, follow the [GPU setup](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup) and run `python3 labs/ch02/cute.py` to check the mapping on the GPU.
+From the repository root, run `python3 labs/ch02/lab.py`, then try `python3 labs/ch02/lab.py --stride 1`. Look for `Thread 3, position 2`. The first run gives $9 + 2 × 2 = 13$. In the second, three threads have taken the first 12 slots, so the answer is $12 + 2 = 14$. Every numbered chapter includes a `lab.py` that needs only Python 3.9 or later. On a B300, follow the [GPU setup](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup) and run `python3 labs/ch02/cute.py` to check the mapping on the GPU.
 
 You’ll need some Python, PyTorch indexing and matrix multiplication. We write kernels in CuTe Python (`cutlass.cute`) and turn to PTX and SASS when we need to see which instructions the compiler chose.
 

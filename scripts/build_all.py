@@ -13,8 +13,8 @@ except the first tectonic run, which downloads its TeX bundle into ~/.cache/Tect
 """
 import argparse, glob, hashlib, html as htmlmod, json, os, re, shutil, subprocess, sys
 
-from kernel_reader import attach_reader
-from numpy_examples import kernel_sources, write_archive
+from kernel_reader import attach_reader, bundle_chapters
+from worked_examples import kernel_sources, write_archive
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist")
@@ -601,29 +601,6 @@ def enhance_references_and_citations(pages, rel):
         p["html"] = REFENTRY_RE.sub(link_ch_card, p["html"])
 
 
-def bundle_kernel_labs():
-    """Keep sibling imports and the CPU tests runnable away from the checkout."""
-    import zipfile
-
-    files = {
-        "labs/ch01": ("one_head", "one_row"),
-        "labs/ch02": ("model",),
-        "labs/ch06": ("model",),
-        "labs/ch07": ("trace", "gemm", "cute", "cute_blackwell_dense_gemm", "lab"),
-        "labs/ch10": ("trace", "rmsnorm", "cute", "lab"),
-        "labs/ch11": ("trace", "fa4_simple", "fa4", "cute", "lab", "model"),
-        "labs/ch13": ("lab", "cute"),
-        "exercises": ("test_rmsnorm_path", "test_gemm_path", "test_fa4_path"),
-    }
-    with zipfile.ZipFile(os.path.join(HTMLDIR, "web", "kernel-labs.zip"),
-                         "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.write(os.path.join(ROOT, "labs", "KERNELS.md"), "README.md")
-        for directory, modules in files.items():
-            for module in modules:
-                name = f"{directory}/{module}.py"
-                archive.write(os.path.join(ROOT, name), name)
-
-
 def kernel_index(kernels):
     """Three independent entry points, each with its own examples and implementation."""
     cards = []
@@ -640,8 +617,8 @@ def kernel_index(kernels):
             '<h2 id="path-title">Three kernel chapters</h2>'
             '<nav class="kernel-links" aria-label="Kernel chapters">' + "".join(cards) + '</nav>'
             '<div class="kernel-files">'
-            '<a href="web/numpy-examples.zip" download>Download the NumPy examples (ZIP)</a>'
-            '<a href="web/kernel-labs.zip" download>Download the three labs (ZIP)</a>'
+            '<a href="web/python-examples.zip" download>Python examples (ZIP)</a>'
+            '<a href="web/kernel-labs.zip" download>All three kernel chapters (ZIP)</a>'
             '<a href="exercises.html#kernel-exercises">Try three boundary tests &rarr;</a></div></section>')
 
 
@@ -679,7 +656,7 @@ def offline_downloads(inner):
     """File URLs may open instead of saving. Embed one copy per distinct script."""
     import base64
 
-    names = set(re.findall(r'href="(?:\.\./)?web/listings/(labs/ch\d\d/\w+\.py)\.txt" download=', inner))
+    names = set(re.findall(r'href="(?:\.\./)?web/listings/((?:labs/ch\d\d|kernels/[a-z0-9_]+)/\w+\.py)\.txt" download=', inner))
     if not names:
         return ""
     files = {}
@@ -695,13 +672,14 @@ def build_pages(whole):
     kernel_meta = {"kernel-" + k["slug"]: k for k in short["_kernels"]}
     listing_names = set(re.findall(r'href="web/listings/([^"]+)\.txt"', t))
     for meta in kernel_meta.values():
+        meta["files"] = [f"kernels/{meta['slug']}/{name}" for name in meta["files"]]
         listing_names.update(meta["files"])
     for name in sorted(listing_names):
-        if not re.fullmatch(r"labs/ch\d{2}/\w+\.py", name) or ".." in name:
-            raise ValueError("Invalid lab source path: " + name)
+        if not re.fullmatch(r"(?:labs/ch\d{2}|kernels/[a-z0-9_]+)/\w+\.py", name) or ".." in name:
+            raise ValueError("Invalid source path: " + name)
         source = os.path.realpath(os.path.join(ROOT, name))
-        if not source.startswith(os.path.join(ROOT, "labs", "")):
-            raise ValueError("Lab source outside labs: " + name)
+        if os.path.dirname(source) != os.path.join(ROOT, os.path.dirname(name)):
+            raise ValueError("Source outside the chapter: " + name)
         dest = os.path.join(HTMLDIR, "web", "listings", name + ".txt")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(source, dest)
@@ -806,8 +784,7 @@ def build_pages(whole):
         frag = re.sub(r'\b(src|href|poster)="((?:web|figures)/)', lambda m: '%s="%s%s' % (m.group(1), up, m.group(2)), frag)
         return frag
 
-    write_archive(os.path.join(HTMLDIR, "web", "numpy-examples.zip"))
-    bundle_kernel_labs()
+    write_archive(os.path.join(HTMLDIR, "web", "python-examples.zip"))
     path_html = kernel_index(kernels)
     link_concepts(pages, kernels, where)
     def page_label(page):
@@ -965,6 +942,10 @@ def build_pages(whole):
         out = os.path.join(HTMLDIR, p["file"])
         os.makedirs(os.path.dirname(out), exist_ok=True)
         open(out, "w", encoding="utf-8").write(page(p["file"], "%s | Modern GPU Programming" % p["title"], inner, side))
+
+    bundle_chapters(HTMLDIR, {
+        p["file"]: page(p["file"], p["title"], fix(p["html"], p["file"])) for p in kernels
+    })
 
     # 2. Write Part I-VIII overview pages (parts/part-1.html .. parts/part-8.html)
     os.makedirs(os.path.join(HTMLDIR, "parts"), exist_ok=True)
@@ -1149,7 +1130,10 @@ def write_legacy_chapter_redirects():
 
 def check_listings(htmldir, page, text):
     """Every implementation should open in place, including in the offline book."""
-    with open(os.path.join(ROOT, page[:-5] + ".md"), encoding="utf-8") as f:
+    source = page[:-5] + ".md"
+    if page.startswith("kernels/"):
+        source = os.path.join(page[:-5], os.path.basename(source))
+    with open(os.path.join(ROOT, source), encoding="utf-8") as f:
         expected = len(re.findall(r'^`{3,} *\{[^}\n]*\.full-code\b|^:{3,} *\{\.lab-source\b', f.read(), re.M))
     panels = re.findall(r'<details class="implementation"([^>]*)>(.*?)</details>', text, re.S)
     if len(panels) != expected:
@@ -1159,7 +1143,7 @@ def check_listings(htmldir, page, text):
         if not code or '<summary>' not in panel or ' open' in attrs:
             err("html: malformed code listing in " + page)
             continue
-        source = re.search(r'href="\.\./web/listings/(labs/[\w./-]+)\.txt" download="([^"]+)"', panel)
+        source = re.search(r'href="\.\./web/listings/((?:labs|kernels)/[\w./-]+)\.txt" download="([^"]+)"', panel)
         if not source:
             if 'data-lines' in attrs or 'download=' in panel:
                 err("html: missing lab download in " + page)

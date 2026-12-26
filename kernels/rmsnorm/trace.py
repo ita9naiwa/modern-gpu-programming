@@ -1,9 +1,9 @@
 """Follow a pair of values through the RMSNorm kernels with standard Python.
 
-python3 labs/ch10/trace.py
-python3 labs/ch10/trace.py --width 33
-python3 labs/ch10/trace.py --width 2051 --stage vector
-python3 labs/ch10/trace.py --width 4096 --first 257 --other 32
+python3 kernels/rmsnorm/trace.py
+python3 kernels/rmsnorm/trace.py --width 33
+python3 kernels/rmsnorm/trace.py --width 2051 --stage vector
+python3 kernels/rmsnorm/trace.py --width 4096 --first 257 --other 32
 """
 import argparse
 import math

@@ -16,8 +16,8 @@ RMSNorm · Move just the 4
 Normalize a row of 2,051 numbers. Put a 3 at column 0, a 4 at column 2050 and zeros everywhere else. With unit weights and $\epsilon=10^{-6}$, the first result is $3/\sqrt{25/2051+\epsilon}$, or 27.125 rounded to BF16. Now move the 4 to column 2047. Which thread owns it? Which two warp sums change? Does the first output change?
 
 ``` {.bash}
-python3 labs/ch10/trace.py --stage vector --width 2051
-python3 labs/ch10/trace.py --stage vector --width 2051 --other 2047
+python3 kernels/rmsnorm/trace.py --stage vector --width 2051
+python3 kernels/rmsnorm/trace.py --stage vector --width 2051 --other 2047
 ```
 
 ::: solution
@@ -30,7 +30,7 @@ GEMM · Change which lanes supply the 14
 
 Compute `C[17,2]` as the dot product of row 17 of A and column 2 of B. Of the 128 products, only $6\times5$ at $k=3$ and $2\times7$ at $k=67$ are nonzero. All other inputs in this row and column are zero. Move the 2 and the 7 to $k=68$. Would the final 44 reveal that shift?
 
-Predict the shared-memory slot, the two input lanes, the accumulator and the result of resetting the accumulator at each tile. Check with `python3 labs/ch07/trace.py --k 128 --second 68`.
+Predict the shared-memory slot, the two input lanes, the accumulator and the result of resetting the accumulator at each tile. Check with `python3 kernels/matmul/trace.py --k 128 --second 68`.
 
 ::: solution
 Position 68 is tile 1, local position 4 in slot 1 of [step 9](#gemm-mma). Pair 2 takes the place of pair 1. The A and B lanes move from 5 and 9 to **6 and 10**. The C cell is unchanged, so lane 5 keeps `c0`. Correct accumulation gives 44 and resetting gives 14. Moving both factors together leaves the dot product invariant. To catch an indexing error, move only one factor. Its partner will be zero and the expected result will fall to 30.
@@ -45,21 +45,21 @@ Query 129 takes a weighted average of values at keys 0 through 129. For keys 0, 
 Read from the right in tiles of 128 keys, then try 256. Which run tests the rescaling of old sums? Does a single tile still test the causal mask?
 
 ``` {.bash}
-python3 labs/ch11/trace.py --score 9
-python3 labs/ch11/trace.py --score 9 --width 256
+python3 kernels/fa4/trace.py --score 9
+python3 kernels/fa4/trace.py --score 9 --width 256
 ```
 
 ::: solution
-With 128 keys per tile, the reference rises from 3 to 9. The gap in base-two units is $6\log_2 e\approx8.66$, so even the delayed rule multiplies both old sums by $e^{-6}\approx0.002479$. With width 256 there are no earlier sums to correct. Both runs must still reject the score of 32 at key 130. Check for `O[0]=0.499977` and zero [key and value gradients](#fa4-backward) there.
+With 128 keys per tile, the reference rises from 3 to 9. The gap in base-two units is $6\log_2 e\approx8.66$, so even the delayed rule multiplies both old sums by $e^{-6}\approx0.002479$. With width 256 there are no earlier sums to correct. Both runs must still reject the score of 32 at key 130. Look for `O[0]=0.499977` in both runs. The [backward pass](#fa4-backward) explains why both gradients at the masked key vanish.
 :::
 ::::
 
-Do the reference tests catch the wrong warp sum, a lost partial product and a future key? With NumPy and pytest installed as in the [exercise setup](#how-to-work-through-a-set), check the three CPU models.
+Check all three predictions with standard Python.
 
 ``` {.bash}
-python3 -m pytest -q exercises/test_rmsnorm_path.py
-python3 -m pytest -q exercises/test_gemm_path.py
-python3 -m pytest -q exercises/test_fa4_path.py
+python3 kernels/rmsnorm/check.py
+python3 kernels/matmul/check.py
+python3 kernels/fa4/check.py
 ```
 
 ## Return without the worked example {#return-practice .unnumbered}
@@ -1598,20 +1598,19 @@ Implementation: `num_waves`.
 
 \(a\) For $M=70$, $K=70$, $N=45$ and $B_M=B_N=B_K=32$, which terms does the loop below omit?
 
-``` python
-import numpy as np
+Take a row and a column of ones. Every product contributes 1, so we can spot a missing tile just by counting the terms in one dot product.
 
-M, K, N, BK = 70, 70, 45, 32
-A = np.ones((M, K), dtype=np.int32)
-B = np.ones((K, N), dtype=np.int32)
-acc = np.zeros((M, N), dtype=np.int32)
+``` python
+K, BK = 70, 32
+acc = 0
 for kt in range(K // BK):
-    k0 = kt * BK
-    acc += A[:, k0:k0+BK] @ B[k0:k0+BK, :]
-print(acc[0, 0], (A @ B)[0, 0])
+    start = kt * BK
+    for k in range(start, start + BK):
+        acc += 1
+print(acc, K)
 ```
 
-The integer inputs make every product exactly 1. A printout of `64 70` means that each output is missing six products, even though the loop filled the entire output array.
+The loop visits 0–31 and 32–63. The printout `64 70` shows that every output is missing terms 64–69.
 
 \(b\) Implement `tiled_gemm(A, B, BM, BN, BK)`. NumPy clips slices at the array boundary. Your loop must still visit the last slice. Compare with `buggy_tiled_gemm` and verify the corrected result with `np.allclose` against `A @ B`.
 
@@ -3050,7 +3049,7 @@ Label estimates and measurements separately. For measurements, record the GPU, d
 
 Start with `C = A @ B`. Give one cell a 30 from the first K tile and a 14 from the next. A result of 14 points to an accumulator reset, and 30 suggests a missing tile. Carry this [test](#path-gemm-test) through each change of layout and buffer depth.
 
-Adapt the [Chapter 7 CuTe Python kernel](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/labs/ch07/cute.py) for `sm_103a` using TMA, `mbarrier` and `tcgen05`. Target 80% of cuBLAS throughput on the same B300 at $8192^3$.
+Adapt the [Chapter 7 CuTe Python kernel](https://github.com/ita9naiwa/modern-gpu-programming/blob/main/kernels/matmul/ladder.py) for `sm_103a` using TMA, `mbarrier` and `tcgen05`. Target 80% of cuBLAS throughput on the same B300 at $8192^3$.
 
 Start with [GEMM tiling](#ch04), [thread layouts](#ch05) and [swizzles](#ch06). Use the [pipeline](#ch07) and [TMEM](#ch08) chapters to decide when each input and accumulator buffer can be reused.
 

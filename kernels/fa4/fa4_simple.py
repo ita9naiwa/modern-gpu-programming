@@ -1,6 +1,6 @@
 """One FA4-style causal forward on data-center Blackwell. One CTA, one query tile.
 Both products use tcgen05 MMA. We serialize TMA, MMA and softmax for clarity.
-Based on the Chapter 9 GEMM. See labs/ch11/README.md for CUTLASS and FA4 references.
+Based on the Chapter 9 GEMM. See kernels/fa4/README.md for CUTLASS and FA4 references.
 Run with --dump to keep the PTX and cubin used by the probe.
 """
 import argparse

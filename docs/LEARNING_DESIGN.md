@@ -1,6 +1,6 @@
 # Writing an example a reader can debug
 
-An engineer has a correct NumPy expression, a suspicious GPU result and too many threads to inspect. Give them a reason to select one value. Stay with that value until they can tell which line, lane, buffer or instruction could explain the observation.
+An engineer has a known answer, a suspicious GPU result and too many threads to inspect. Give them a reason to select one value. Stay with that value until they can tell which line, lane, buffer or instruction could explain the observation.
 
 ## A worked editorial example
 

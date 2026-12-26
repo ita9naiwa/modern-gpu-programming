@@ -1,10 +1,10 @@
 """Run a chosen part of the GEMM chapter on one input, with one reference.
 
-python3 labs/ch07/gemm.py --steps 1 2 3 --size 512
-python3 labs/ch07/gemm.py --steps 7 9 10a 10b --probe
-python3 labs/ch07/gemm.py --size 2048 --bench
+python3 kernels/matmul/gemm.py --steps 1 2 3 --size 512
+python3 kernels/matmul/gemm.py --steps 7 9 10a 10b --probe
+python3 kernels/matmul/gemm.py --size 2048 --bench
 
-Keep cute.py and cute_blackwell_dense_gemm.py in this directory.
+Keep ladder.py and cute_blackwell_dense_gemm.py in this directory.
 """
 
 import argparse
@@ -20,7 +20,7 @@ import cutlass.cute.arch as arch
 import cutlass.utils as utils
 from cutlass.cute.runtime import from_dlpack
 
-import cute as ladder  # sibling cute.py, the book's original launchers
+import ladder
 
 
 @cute.kernel

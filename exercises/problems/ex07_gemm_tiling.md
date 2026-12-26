@@ -208,7 +208,7 @@ for k, wait_n, safe in wait_table(lambda k: 2, stages=3, T=8):
 
 (a) Use a table to show whether iteration k makes sure that tile k is done. Then find the risky iterations.
 
-(b) Find the largest safe N for each iteration. Write a function of `k` and check it with `wait_table`. Compare the two-stage drain in [`sgemm_2d_dbuf_kernel`](../../labs/ch07/cute.py).
+(b) Find the largest safe N for each iteration. Write a function of `k` and check it with `wait_table`. Compare the two-stage drain in [`sgemm_2d_dbuf_kernel`](../../kernels/matmul/ladder.py).
 
 (c) Find the stage size, the total shared memory for 3 stages, and the number of CTAs per SM. Count shared memory only.
 

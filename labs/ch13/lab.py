@@ -1,7 +1,7 @@
-"""Trace a row of RMSNorm on the CPU with Python 3.9 or later.
+"""Find which warps contribute to a sum of squares with standard Python.
 
 https://ita9naiwa.github.io/gpu-bible/chapters/ch13.html#ch14:map
-On a B300, see add_rmsnorm_cute_kernel in labs/ch13/cute.py.
+The companion cute.py checks thread indices on a partial vector block.
 
 python3 labs/ch13/lab.py
 python3 labs/ch13/lab.py --layout contiguous

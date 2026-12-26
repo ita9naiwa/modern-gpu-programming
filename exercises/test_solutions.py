@@ -15,6 +15,7 @@ import base64
 import importlib
 import json
 import re
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -58,7 +59,7 @@ import test_b300_constants  # noqa: E402
 import test_fa4_path  # noqa: E402
 import test_gemm_path  # noqa: E402
 import test_book_labels  # noqa: E402
-import test_numpy_examples  # noqa: E402
+import test_worked_examples  # noqa: E402
 import test_rmsnorm_path  # noqa: E402
 import test_part1  # noqa: E402
 import test_part2  # noqa: E402
@@ -85,7 +86,7 @@ import test_practice_ch17  # noqa: E402
 
 REEXPORTED = [
     test_b300_constants, test_part1, test_part2,
-    test_rmsnorm_path, test_gemm_path, test_fa4_path, test_numpy_examples, test_book_labels,
+    test_rmsnorm_path, test_gemm_path, test_fa4_path, test_worked_examples, test_book_labels,
     test_practice_ch01,
     test_practice_ch02,
     test_practice_ch02_extra,
@@ -257,7 +258,8 @@ def test_kernel_path_in_both_directions():
         assert len(re.findall(r'<section [^>]*class="level2', body)) >= 6
         assert len(set(re.findall(r'href="\.\./chapters/ch\d\d.html#[^"]+"', body))) >= 6
         assert 'class="checkpoint"' in body and SUMMARY in body
-        assert 'data-numpy=' in body and 'class="implementation"' in body
+        assert 'class="implementation"' in body
+        assert f'href="../web/{page.stem}.zip" download' in body
         assert "web/reader.js" in text and "web/traces.js" in text
         guide = json.loads(re.search(r'class="guide-data">(.*?)</script>', text, re.S)[1])
         payload = json.loads(re.search(r'id="offline-labs">(.*?)</script>', text, re.S)[1])
@@ -265,6 +267,7 @@ def test_kernel_path_in_both_directions():
         for file in guide["files"].values():
             if "local" in file:
                 name = file["local"]
+                assert Path(name).parent == Path("kernels", page.stem)
                 assert base64.b64decode(payload[name]) == (HERE.parent / name).read_bytes()
 
 
@@ -315,26 +318,32 @@ def test_offline_chapter_downloads_have_whole_files():
             assert base64.b64decode(files[name], validate=True) == (HERE.parent / name).read_bytes()
 
 
-def test_kernel_lab_download():
+@pytest.mark.parametrize("slug", ["rmsnorm", "matmul", "fa4"])
+def test_independent_kernel_download(slug, tmp_path):
     home = BOOK / "index.html"
     if not home.exists():
-        pytest.skip("run make html to check the lab archive")
+        pytest.skip("run make html to check chapter downloads")
     assert 'href="web/kernel-labs.zip" download' in home.read_text(encoding="utf-8")
-    with zipfile.ZipFile(BOOK / "web/kernel-labs.zip") as archive:
-        names = set(archive.namelist())
-        simple = "labs/ch11/fa4_simple.py"
-        assert archive.read(simple) == (HERE.parent / simple).read_bytes()
-        for chapter, driver in (("ch10", "rmsnorm"), ("ch07", "gemm"), ("ch11", "fa4")):
-            for module in ("trace", "cute", driver):
-                assert f"labs/{chapter}/{module}.py" in names
-            assert f"exercises/test_{driver}_path.py" in names
-        assert {"labs/ch01/one_head.py", "labs/ch01/one_row.py",
-                "labs/ch02/model.py",
-                "labs/ch07/cute_blackwell_dense_gemm.py", "labs/ch06/model.py",
-                "labs/ch10/lab.py", "labs/ch13/lab.py", "README.md"} <= names
-        for name in names:
-            source = "labs/KERNELS.md" if name == "README.md" else name
-            assert archive.read(name) == (HERE.parent / source).read_bytes()
+    folder = Path("kernels", slug)
+    with zipfile.ZipFile(BOOK / "web" / f"{slug}.zip") as single, \
+            zipfile.ZipFile(BOOK / "web/kernel-labs.zip") as combined:
+        names = set(single.namelist())
+        assert names == {n for n in combined.namelist() if n.startswith(f"{folder}/")}
+        assert all(".." not in Path(n).parts for n in names)
+        assert {str(folder / name) for name in
+                ("README.md", "index.html", f"{slug}.md", "check.py", "trace.py")} <= names
+        for path in (HERE.parent / folder).glob("*.py"):
+            name = str(folder / path.name)
+            assert single.read(name) == combined.read(name) == path.read_bytes()
+        single.extractall(tmp_path)
+    chapter = tmp_path / folder
+    text = (chapter / "index.html").read_text(encoding="utf-8")
+    assert "labs/ch" not in text
+    for url in re.findall(r'(?:src|href)="([^"]+)"', text):
+        if not url.startswith(("#", "https:", "http:", "data:", "mailto:")):
+            assert (chapter / url.partition("#")[0]).is_file(), url
+    for filename in ("trace.py", "check.py"):
+        subprocess.run([sys.executable, "-E", "-S", folder / filename], cwd=tmp_path, check=True)
 
 
 def test_exercises_html_links_resolve():

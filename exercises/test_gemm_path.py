@@ -6,8 +6,8 @@ import pytest
 
 from labs.ch02.model import L, complement, mma_lane_layouts
 from labs.ch06.model import Swizzle
-from labs.ch07 import trace
-from labs.ch07.trace import (
+from kernels.matmul import trace
+from kernels.matmul.trace import (
     COL, ROW, copy_row, double_buffer, probe, shared_offset, simt_owner,
     updates, warp_operands,
 )

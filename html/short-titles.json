@@ -2,7 +2,7 @@
  "_kernels": [
   {
    "slug": "rmsnorm",
-   "files": ["labs/ch10/cute.py", "labs/ch10/rmsnorm.py"],
+   "files": ["fused.py", "trace.py", "rmsnorm.py", "interleaved.py"],
    "name": "RMSNorm",
    "question": "A 4 at the end of a row changes the first output. What happens when the two values land in different warps?",
    "trace": "3 / √(25/5 + ε)",
@@ -10,7 +10,7 @@
   },
   {
    "slug": "matmul",
-   "files": ["labs/ch07/gemm.py", "labs/ch07/cute.py", "labs/ch07/cute_blackwell_dense_gemm.py"],
+   "files": ["gemm.py", "trace.py", "ladder.py", "cute_blackwell_dense_gemm.py"],
    "name": "Matmul (GEMM)",
    "question": "Two products arrive in different tiles. Where does the first 30 live while the block waits for the next 14?",
    "trace": "6 × 5 + 2 × 7",
@@ -18,7 +18,7 @@
   },
   {
    "slug": "fa4",
-   "files": ["labs/ch11/fa4_simple.py", "labs/ch11/trace.py", "labs/ch11/fa4.py", "labs/ch11/cute.py"],
+   "files": ["fa4_simple.py", "trace.py", "fa4.py", "reference.py"],
    "name": "FlashAttention-4",
    "question": "How does query 129 exclude a future key and pass its weights from one Tensor Core product to the next through TMEM?",
    "trace": "query 129 · FP16 weights",
@@ -28,7 +28,7 @@
  "_landing": {
   "subtitle": "One attention head, three CuTe Python kernels",
   "what": [
-   "Change the second token of a sentence. Can the first output change? Trace two tokens through a causal attention head, then open any kernel and follow one result from NumPy to the GPU."
+   "Change the second token of a sentence. Can the first output change? Trace two tokens through a causal attention head, then open any kernel and follow one result from a hand calculation to the GPU."
   ]
  },
  "_parts": [

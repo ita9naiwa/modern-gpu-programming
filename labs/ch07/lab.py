@@ -1,7 +1,7 @@
 """Count 32-byte sectors for two GEMM thread assignments on the CPU.
 
 Read https://ita9naiwa.github.io/gpu-bible/chapters/ch07.html#ch04:step1-2
-Compare steps 1 and 2 on a B300 with python3 labs/ch07/cute.py.
+Check the two thread mappings on a B300 with python3 labs/ch07/cute.py.
 """
 
 import argparse

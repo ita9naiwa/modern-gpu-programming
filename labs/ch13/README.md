@@ -1,6 +1,6 @@
-# 13 · RMSNorm across warps
+# 13 · Which thread owns an element?
 
-A fused layer saves `h = BF16(x + r)` and uses that same row for RMSNorm. Take 4,096 entries with `h[257] = 3`, `h[32] = 4` and zeros elsewhere. With unit weights and zero epsilon, expect `3 / sqrt((9 + 16) / 4096) = 38.4` before rounding. When can one warp compute that answer by itself?
+A block of 256 threads shares a row of 4,096 elements. Place a 3 at column 257 and a 4 at column 32. Does a single warp see both nonzero values?
 
 ## Python
 
@@ -16,27 +16,26 @@ With interleaved columns, warp 0 sees the 3 in column 257 and warp 1 sees the 4 
 
 ## Audit the eight-value packs
 
-Can the same bug disappear even when the two nonzero entries are 2,048 columns apart? Use the layout from the [RMSNorm lab](../ch10/). Put the two values on opposite sides of a warp boundary. Then put both in thread 32 across two tiles.
+Can the same bug disappear even when the two nonzero entries are 2,048 columns apart? Put the two values on opposite sides of a warp boundary. Then put both in thread 32 across two tiles.
 
 ```bash
 python3 labs/ch13/lab.py --layout vector
 python3 labs/ch13/lab.py --layout vector --other-column 2305
-python3 labs/ch10/trace.py --stage vector --width 4096 --first 257 --other 2305
 ```
 
-For column 257, the first command prints `warp alone 64, whole block 38.4`. The second prints 38.4 for both. This CPU model sets epsilon to zero. The last command uses `1e-6`, so it prints `38.39685466 -> BF16 38.5`. Both models put 25 in shared slot 1 after the move.
+For column 257, the first command prints `warp alone 64, whole block 38.4`. The second prints 38.4 for both. Both values now belong to warp 1.
 
 **Try column 544.** Run `--other-column 544` with each layout. Can the warp holding the 3 see the 4 in any of the three? Check [the three thread assignments](../../chapters/ch13.md#can-a-broken-rmsnorm-reduction-pass-a-test-rmsnorm-audit-unnumbered).
 
 ## CuTe Python
 
-Does changing who owns column 257 change either result? On a B300, follow the [GPU setup](../README.md#gpu-setup) and run [cute.py](cute.py).
+The [vector addition](cute.py) gives each thread just one element. After [GPU setup](../README.md#gpu-setup), run it on two vector lengths.
 
 ```bash
 python3 labs/ch13/cute.py
 ```
 
-In `add_rmsnorm_cute_kernel`, change both column calculations from `k * 256 + t` to `t * 16 + k`. Keep the barrier and all eight `warp_sums` entries. Check that the residual still matches exactly and that the normalized output stays within the BF16 tolerance. Compare the timings with the first-pass sector counts from Python.
+Where does the last active thread land? For 50,000 elements, block 195 starts at 49,920. Thread 79 writes the final sum. The second input has exactly 4,096 full blocks.
 
 ## Exercises
 

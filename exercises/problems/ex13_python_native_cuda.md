@@ -110,7 +110,7 @@ Compute the number of resident blocks per SM and the theoretical occupancy for 7
 
 ### Practice 5 (★★) · The byte model
 
-Consider a training variant of the [CuTe kernel](../../labs/ch13/cute.py) that also saves one FP32 reciprocal RMS per row for backward. It processes 4096 rows of 4096 BF16 elements in 32 µs. Count `x`, `r`, `h` and `y` as in Practice 1, plus one BF16 weight per column and the saved vector.
+Consider a training variant of the [CuTe kernel](../../kernels/rmsnorm/interleaved.py) that also saves one FP32 reciprocal RMS per row for backward. It processes 4096 rows of 4096 BF16 elements in 32 µs. Count `x`, `r`, `h` and `y` as in Practice 1, plus one BF16 weight per column and the saved vector.
 
 (a) What is the byte count per matrix element before adding the two vectors? (b) Compute the total bytes and effective bandwidth in GB/s. (c) Suppose you count only the 4 B per element read from `x` and `r`. Which transfers would you miss by using that number alone?
 

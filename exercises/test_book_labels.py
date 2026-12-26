@@ -11,7 +11,7 @@ def test_chapter_links():
     owners = {anchor: n for n, path in enumerate(CHAPTERS, 1)
               for anchor in re.findall(r"\{#([^\s}]+)", path.read_text())}
     for folder in ("chapters", "kernels", "appendices"):
-        for path in (ROOT / folder).glob("*.md"):
+        for path in (ROOT / folder).rglob("*.md"):
             for number, target in re.findall(
                 r"\[Chapter (\d+)\]\(#([^)]+)\)", path.read_text()
             ):
@@ -23,7 +23,7 @@ def test_navigation_titles():
     for path in [*CHAPTERS, *(ROOT / "appendices").glob("*.md")]:
         assert path.read_text().startswith(f"# {meta[path.stem]['title']} {{#")
     for kernel in meta["_kernels"]:
-        path = ROOT / "kernels" / (kernel["slug"] + ".md")
+        path = ROOT / "kernels" / kernel["slug"] / (kernel["slug"] + ".md")
         assert path.read_text().startswith(f"# {kernel['name']} {{#")
 
 

@@ -1,64 +1,49 @@
 # Matmul (GEMM) {#kernel-matmul}
 
 ::: chapterlead
-A projection returns 14 instead of 44 at `C[17,2]`. The second product survived. Where should the kernel have kept the first 30?
+A projection returns 14 instead of 44 at `C[17,2]`. Only the second product appears in the result. Where did the kernel lose the first 30?
 :::
 
 ## Plant two products in a projection {#km-probe}
 
-A transformer has [normalized](#kernel-rmsnorm) a batch of tokens. Now a learned weight matrix mixes each token’s features into new ones. Pick one output feature of one token. Multiply each input feature by its weight and add the products. That dot product is the entire job for one cell of `C = A @ B`, the form of general matrix multiplication (GEMM) we will implement.
+Once a transformer has [normalized](#kernel-rmsnorm) a batch of tokens, a learned weight matrix mixes each token’s features. To compute one output feature for one token, we multiply each input feature by its weight and sum the products. This dot product gives us one cell of `C = A @ B`, the form of general matrix multiplication (GEMM) we will implement.
 
 Let $M$ count tokens, $K$ input features and $N$ output features. A is $M × K$, B is $K × N$, and C is $M × N$. Token 17 supplies the row `A[17, :]`. Output feature 2 selects the column `B[:, 2]`. Both have length $K$.
 
 $$C[17,2]=\sum_{k=0}^{K-1} A[17,k]\,B[k,2].$$
 
-**Make a failure easy to read.** Dense data gives us hundreds of places to look. Replace it temporarily with four small integers, all exactly representable in the precisions used below. Use 512 for all three dimensions so even the largest output tiles fit evenly. Index from zero.
+**Make a failure easy to read.** Set $M=N=K=512$ so even the largest output tiles fit evenly. Start both matrices at zero and change just four entries. All four values are exactly representable in the precisions used below. Index from zero.
 
-``` {.python numpy="km_projection"}
-import numpy as np
+At $k=3$, put 6 in `A[17,3]` and 5 in `B[3,2]`. At $k=67$, put 2 in `A[17,67]` and 7 in `B[67,2]`. Only `C[17,2]` can be nonzero. Every other dot product has a zero row or a zero column.
 
-A = np.zeros((512, 512), dtype=np.int32)
-B = np.zeros_like(A)
-A[17, 3],  B[3, 2]  = 6, 5
-A[17, 67], B[67, 2] = 2, 7
-C = A @ B
-assert C[17, 2] == 44 and np.count_nonzero(C) == 1
-```
+**Why 3 and 67?** In the final kernel, one block of threads computes a rectangle of 128 rows and 256 columns of C. That is $128 × 256=32{,}768$ dot products. The block takes 64 terms of each dot product at a time. This is the **tile depth**. The first tile covers 0–63. The next starts at 64, so $67=64+3$ puts the 2 exactly where the 6 was within its tile. We can check the position and the tile number separately.
 
-**Why 3 and 67?** In the final kernel, one block of threads computes a rectangle of 128 rows and 256 columns of C. That is $128 × 256=32{,}768$ dot products. To avoid fetching all 512 features at once, the block takes 64 terms of every dot product at a time. This is the **tile depth**. The first tile covers 0–63. The next starts at 64, so $67=64+3$ puts the 2 exactly where the 6 was within its tile. We can check the position and the tile number separately.
+Each trip multiplies a $128 × 64$ slice of A by a $64 × 256$ slice of B and adds the result to the same $128 × 256$ tile of sums. Follow one sum through the $512/64=8$ trips.
 
-Here is that block’s work in NumPy. Each `@` takes a $128 × 64$ slice and a $64 × 256$ slice. The inner 64 disappears into the sum. The output keeps its shape through all eight trips.
+| Tile | Positions along K | Added to `C[17,2]` | Running sum |
+|---:|:---|---:|---:|
+| 0 | 0–63 | $6 × 5=30$ | 30 |
+| 1 | 64–127 | $2 × 7=14$ | 44 |
+| 2–7 | 128–511 | 0 each | 44 |
 
-``` {.python numpy="km_projection"}
-tile = np.zeros((128, 256), dtype=C.dtype)
-history = []
-for k in range(0, 512, 64):
-    update = A[:128, k:k+64] @ B[k:k+64, :256]
-    tile += update
-    history.append((int(update[17, 2]), int(tile[17, 2])))
-assert history == [(30, 30), (14, 44)] + [(0, 44)] * 6
-assert np.array_equal(tile, C[:128, :256])
-print("Added, kept", history)
-```
+The first 30 must live longer than the two inputs that made it. We will move that sum from one thread’s variable into a group of registers and eventually into Blackwell tensor memory. What changes for the 6 and the 5 is how we fetch them. Early versions have many threads load them independently. Later versions share the work among threads and eventually let hardware transfer whole tiles.
 
-The first 30 must live longer than the two inputs that made it. We will move that sum from one thread’s variable into a group of registers and eventually into Blackwell tensor memory. The 6 and the 5 have a different journey. First many threads fetch them separately. Then threads cooperate to move them, and finally hardware moves whole tiles.
-
-The [CuTe Python driver](#km-check) tests this same input in eleven calls, counting two versions of step 10. Steps 1–8 change how threads move data and reuse it. Step 9 gives whole rectangles to a matrix instruction. Step 10 hands the copies and the running sum to dedicated hardware. To read the final implementation first, follow the [host call](#km-program) into [the Blackwell kernel](#km-blackwell). Run the CPU trace from the repository root or the unpacked lab folder. It uses only Python. Keep its output beside the chapter.
+The [CuTe Python driver](#km-check) tests this same input in eleven calls, counting two versions of step 10. Steps 1–8 change how threads move data and reuse it. Step 9 gives whole rectangles to a matrix instruction. Step 10 hands the copies and the running sum to dedicated hardware. To read the final implementation first, follow the [host call](#km-program) into [the Blackwell kernel](#km-blackwell). Run the CPU trace from the repository root or the folder containing `kernels/` after unzipping. It uses only Python. Keep its output beside the chapter.
 
 ``` {.bash}
-python3 labs/ch07/trace.py
+python3 kernels/matmul/trace.py
 ```
 
-Read the eight `step` rows as answers to “Who writes `C[17,2]`?” Later rows distinguish the writer of an input, the lane that receives it and the owner of the sum. The trace predicts indices and values. Timing the GPU needs a separate run.
+Each of the eight `step` rows identifies the thread that writes `C[17,2]`. Later rows distinguish the writer of an input, the lane that receives it and the owner of the sum. The trace predicts indices and values. Timing the GPU needs a separate run.
 
 ### Follow the program from its entry point {#km-program}
 
-On a B300, `python3 labs/ch07/gemm.py --steps 10b --probe` selects just the final version. On a CPU you can read the same call in the files below and use the trace for the arithmetic.
+On a B300, `python3 kernels/matmul/gemm.py --steps 10b --probe` selects just the final version. On a CPU you can read the same call in the files below and use the trace for the arithmetic.
 
-| Open this file in `labs/ch07/` | What to follow |
+| Open this file in `kernels/matmul/` | What to follow |
 |:---|:---|
 | [`gemm.py`](#src-gemm-L131) | `main` makes inputs, chooses a step, gets a callable from [`compile_step`](#src-gemm-L79), runs it and checks `c`. |
-| [`cute.py`](#src-cute-L42) | The [`LAUNCH` table](#src-gemm-L70) selects these kernels for steps 1–6, 8 and 9. Step 7 is [`warp_tile`](#src-gemm-L26) in `gemm.py`. |
+| [`ladder.py`](#src-ladder-L42) | The [`LAUNCH` table](#src-gemm-L70) selects these kernels for steps 1–6, 8 and 9. Step 7 is [`warp_tile`](#src-gemm-L26) in `gemm.py`. |
 | [`cute_blackwell_dense_gemm.py`](#src-cute_blackwell_dense_gemm-L114) | Steps 10a and 10b configure the same class. Follow `DenseGemmKernel.__call__` to `kernel`, then `epilogue_tma_store`. |
 
 Here is the 10b call condensed from the driver. [`inputs(512, True)`](#src-gemm-L119) plants the same four numbers on the GPU. It stores each in BF16, a two-byte floating-point format. Expanding them to FP32 for the reference retains their values. `bnk` gives each weight column its own contiguous row. The reference keeps the original B. We will explain the layout when the first matrix instruction needs it.
@@ -78,7 +63,7 @@ torch.testing.assert_close(c, ref, atol=0, rtol=0)
 
 For a first look inside `run`, choose step 1. [`@cute.jit`](#ch01:jit-launch) marks `launch_naive`, which decides how many groups of threads to launch. `@cute.kernel` marks `sgemm_naive_kernel`, the program each of those threads runs. In later steps, ask the same two questions. Which piece of C does the launcher assign to a block? Which part of that piece does this thread write?
 
-::: {.lab-source file="labs/ch07/gemm.py" lines="70-101" title="Select an operation, adapt the tensor views and compile the call"}
+::: {.lab-source file="kernels/matmul/gemm.py" lines="70-101" title="Select an operation, adapt the tensor views and compile the call"}
 :::
 
 :::: {#km-dot-test .checkpoint}
@@ -93,7 +78,7 @@ At depth 32 the products occupy tiles 0 and 1. At 64 and 128 both fit in tile 0.
 
 ## Steps 1 and 2 · Which direction should a warp read? {#km-warp}
 
-Give a single thread one dot product. This excerpt from [`sgemm_naive_kernel`](#src-cute-L42) is the part that stays the same in both steps.
+Give a single thread one dot product. This excerpt from [`sgemm_naive_kernel`](#src-ladder-L42) is the part that stays the same in both steps.
 
 ``` {.python}
 acc = cutlass.Float32(0.0)
@@ -113,32 +98,22 @@ Stay in block `(0,0)`. Which warp contains our answer?
 | Step 1 | `row = tx`, `col = ty` | 2 | 17 | $32 × 2 + 17 = 81$ |
 | Step 2 | `row = ty`, `col = tx` | 17 | 2 | $32 × 17 + 2 = 546$ |
 
-::: {.lab-source file="labs/ch07/cute.py" lines="42-65" title="Step 1 · Map x to a row in the kernel and its launch"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="42-65" title="Step 1 · Map x to a row in the kernel and its launch"}
 :::
 
-::: {.lab-source file="labs/ch07/cute.py" lines="71-94" title="Step 2 · Map x to a column and swap the grid axes"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="71-94" title="Step 2 · Map x to a column and swap the grid axes"}
 :::
 
 **Why should the other 31 lanes matter?** At $k=3$, lane 17 of warp 2 in step 1 fetches the 6. Its neighbors fetch `A[16,3]` and `A[18,3]`. The warp’s addresses are so far apart that no two share a [32-byte sector](#ch02:transactions), the aligned unit we count for one warp memory instruction. All lanes want the same `B[3,2]`, so that load needs only one sector.
 
-In [step 2](#src-cute-L71) the warp reads in the other direction. All lanes in warp 17 want the 6. For B they ask for `B[3,0:32]`. An aligned sector holds $32/4=8$ floats, so four cover the whole row segment. This grouping of nearby requests is [coalescing](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory).
+In [step 2](#src-ladder-L71) the warp reads in the other direction. All lanes in warp 17 want the 6. For B they ask for `B[3,0:32]`. An aligned sector holds $32/4=8$ floats, so four cover the whole row segment. This grouping of nearby requests is [coalescing](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory).
 
-``` {.python numpy="km_sectors"}
-import numpy as np
+Count FP32 words from the aligned start of each matrix. Divide each word offset by eight and round down to get its sector. In step 1 the A offsets start at 3, 515 and 1,027. Each step down a row skips ahead $512/8=64$ sectors.
 
-lane = np.arange(32)
-def sectors(offsets):
-    return np.unique(offsets // 8).size  # FP32 offsets, aligned bases
-
-def counts(row, col, pitch=512):
-    return (sectors(row * pitch + 3), sectors(3 * pitch + col),
-            sectors(row * pitch + col))
-
-down = counts(lane, np.full(32, 2))
-across = counts(np.full(32, 17), lane)
-assert down == (32, 1, 32) and across == (1, 4, 4)
-print("A load, B load, final C store", down, across)
-```
+| Warp | A load | B load | Final C store |
+|:---|:---|:---|:---|
+| Step 1, warp 2 | 32 sectors, one per row | Word 1,538 in sector 192 | 32 sectors, one per row |
+| Step 2, warp 17 | Word 8,707 in sector 1,088 | Words 1,536–1,567 in sectors 192–195 | Words 8,704–8,735 in sectors 1,088–1,091 |
 
 The input count falls from $32+1=33$ to $1+4=5$ at this step of the loop. Count the C store separately because it happens once after all 512 iterations. These counts describe aligned warp requests. A cache can satisfy a request without fetching it from device memory again.
 
@@ -146,7 +121,7 @@ Now look beyond warp 17. The warp computing row 18 needs the **same** 32 entries
 
 ## Step 3 · Share the 5 across 32 rows {#km-block}
 
-Take the first 32 positions along K. Every result in the block’s $32 × 32$ rectangle needs a piece of one row of A and one column of B. Together the threads need just two $32 × 32$ squares. That is $2 × 32 × 32 × 4=8{,}192$ bytes. Place them in [shared memory](#ch06:intuition), a buffer the threads of this block can all access. Each of 1,024 threads [loads one A and one B](#src-cute-L113).
+Take the first 32 positions along K. Every result in the block’s $32 × 32$ rectangle needs a piece of one row of A and one column of B. Together the threads need just two $32 × 32$ squares. That is $2 × 32 × 32 × 4=8{,}192$ bytes. Place them in [shared memory](#ch06:intuition), a buffer the threads of this block can all access. Each of 1,024 threads [loads one A and one B](#src-ladder-L113).
 
 ``` {.python}
 for bk in range(0, K, 32):
@@ -167,7 +142,7 @@ for bk in range(0, K, 32):
 
 Thread 546 itself loaded `A[17,2]` and `B[17,2]`, both zero. The first [block barrier](#ch04:step3) lets thread 546 consume **other threads’ writes**. The second prevents those writers from starting the next tile while a slow reader still needs this one. A warp-only wait cannot coordinate thread 98 in warp 3 with thread 546 in warp 17.
 
-::: {.lab-source file="labs/ch07/cute.py" lines="100-130" title="Step 3 · Allocate the two squares and protect the readers on both sides"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="100-130" title="Step 3 · Allocate the two squares and protect the readers on both sides"}
 :::
 
 At `bk = 32` the same slots contain zeros. At `bk = 64` they contain 2 and 7. Through both changes, thread 546’s private `acc` keeps the 30. Moving the initialization inside the `bk` loop would make the final answer depend only on the last square.
@@ -176,14 +151,14 @@ The block now fetches each input once per tile. Inside the block each additional
 
 ## Steps 4 and 5 · Get more products from each shared read {#km-registers}
 
-**Step 4 gives the thread a column of eight answers.** At one position along K [read one B value](#src-cute-L161) into `b_val`, then multiply it by eight A values. Keep eight running sums in `res`. These are private [register tiles](#ch04:step4-5). With a $64 × 64$ output tile, the block needs $64 × 64 / 8=512$ threads. Choose a depth of eight so the $64 × 8$ A tile and $8 × 64$ B tile each give those 512 threads exactly one value to copy.
+**Step 4 gives the thread a column of eight answers.** At one position along K [read one B value](#src-ladder-L161) into `b_val`, then multiply it by eight A values. Keep eight running sums in `res`. These are private [register tiles](#ch04:step4-5). With a $64 × 64$ output tile, the block needs $64 × 64 / 8=512$ threads. Choose a depth of eight so the $64 × 8$ A tile and $8 × 64$ B tile each give those 512 threads exactly one value to copy.
 
 Which thread writes row 17? Row group `17 // 8 = 2` covers rows 16–23. Column 2 picks thread $2 × 64 + 2=130$. Within the group, `17 % 8 = 1`. At `dot = 3`, `b_val` is 5. The second of the eight updates adds $6 × 5$ to `res[1]`.
 
-::: {.lab-source file="labs/ch07/cute.py" lines="136-177" title="Step 4 · Load b_val once for eight entries of res"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="136-177" title="Step 4 · Load b_val once for eight entries of res"}
 :::
 
-**Step 5 uses both directions.** Give a thread eight rows and eight columns. At one `dot`, [load eight A values](#src-cute-L211) into `regM` and eight B values into `regN`. Every pair updates one of 64 sums. This is an **outer product**. It uses 16 shared input values for 64 multiply-adds.
+**Step 5 uses both directions.** Give a thread eight rows and eight columns. At one `dot`, [load eight A values](#src-ladder-L211) into `regM` and eight B values into `regN`. Every pair updates one of 64 sums. This is an **outer product**. It uses 16 shared input values for 64 multiply-adds.
 
 ``` {.python}
 for i in cutlass.range_constexpr(8):
@@ -193,26 +168,24 @@ for i in cutlass.range_constexpr(8):
 
 The block now covers $128 × 128$ cells. Sixteen thread groups fit along each edge, giving 256 threads. Group `(17 // 8, 2 // 8) = (2, 0)` picks thread $2 × 16+0=32$. Its outputs are rows 16–23 and columns 0–7. The 44 belongs at `acc[1,2]`.
 
-Would this thread use the 6 again if a neighboring output actually needed it? Turn on row 16 and column 1. Keep just those two rows, two columns and the only two active features. The small arrays below give the relevant entries of the 8-by-8 register tile.
+Would this thread use the 6 again if a neighboring output needed it? Turn on row 16 and column 1. For rows 16–17 and columns 1–2, each active feature supplies a column from A and a row from B.
 
-``` {.python numpy="km_outer"}
-import numpy as np
+$$
+\begin{aligned}
+k=3 &\quad
+\begin{pmatrix}1\\6\end{pmatrix}
+\begin{pmatrix}3&5\end{pmatrix}
+=\begin{pmatrix}3&5\\18&30\end{pmatrix} \\
+k=67 &\quad
+\begin{pmatrix}-2\\2\end{pmatrix}
+\begin{pmatrix}-1&7\end{pmatrix}
+=\begin{pmatrix}2&-14\\-2&14\end{pmatrix}
+\end{aligned}
+$$
 
-# A rows 16,17 at k=3,67. B columns 1,2 at the same k.
-A = np.array([[1, -2], [6, 2]])
-B = np.array([[3, 5], [-1, 7]])
-acc = np.zeros((2, 2), dtype=int)
-for p in range(2):
-    contribution = A[:, p, None] * B[None, p, :]
-    acc += contribution
-    print("Added", contribution, "running", acc)
-assert np.array_equal(acc, A @ B)
-assert acc.tolist() == [[5, -9], [16, 44]]
-```
+The first update uses the 6 in both $6 × 3=18$ and $6 × 5=30$. Add the two matrices entry by entry. Row 16 ends at $(5,-9)$ and row 17 at $(18-2,30+14)=(16,44)$. A bug that swaps the two output columns now leaves a recognizable 16 where we expected 44.
 
-The first update uses the 6 in both $6 × 3=18$ and $6 × 5=30$. The second changes those results to $18-2=16$ and $30+14=44$. A bug that swaps the two output columns now leaves a recognizable 16 where we expected 44.
-
-::: {.lab-source file="labs/ch07/cute.py" lines="183-233" title="Step 5 · Fill the two vectors and update the 8 × 8 register tile"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="183-233" title="Step 5 · Fill the two vectors and update the 8 × 8 register tile"}
 :::
 
 Reset the neighbors to zero for the original probe. The price of reuse is 64 live sums per thread, plus its inputs and addresses. Larger tiles can limit how many blocks [fit on an SM](#ch01:occupancy-b300). There is another opportunity before asking for more sums. A depth of eight gives each block $128 × 8=1{,}024$ A values to copy. Dividing by 256 threads gives **four** per thread. Can we fetch all four together?
@@ -232,7 +205,7 @@ tcA = cute.make_tiled_copy_tv(
 ).get_slice(tid)
 ```
 
-The [atom](#src-cute-L256) describes one copy. The two [thread and value layouts](#ch05:tv) say **where the threads start** and **what each one takes**. The second axis varies fastest in both. Thread 34 is the first of two threads in row `34 // 2 = 17`. It takes columns 0–3. The 6 is its fourth value.
+The [atom](#src-ladder-L256) describes one copy. The two [thread and value layouts](#ch05:tv) say **where the threads start** and **what each one takes**. The second axis varies fastest in both. Thread 34 is the first of two threads in row `34 // 2 = 17`. It takes columns 0–3. The 6 is its fourth value.
 
 Find the tile before assigning the thread. [`zipped_divide`](#ch05:tile-slicing) splits a tensor index into a position inside one tile and a pair of tile numbers. `None` keeps an entire axis. In the first block `by=0`, and `kt` selects the trip along K.
 
@@ -244,9 +217,9 @@ for c in cutlass.range_constexpr(4):
     sA[a_col4 + c, a_row] = rA_vec[c]
 ```
 
-`partition_S` picks the source positions for this thread. Selecting a view moves no data. [`cute.copy`](#src-cute-L285) does. Read the last line carefully. Thread 34 places the 6 in `sA[3,17]`, offset $3 × 128+17=401$ **FP32 elements** from the start of this shared tile. Why reverse the indices? At fixed `dot=3`, thread 32 wants A rows 16–23. Now `sA[3,16:24]` gives it eight adjacent values. B already has adjacent columns. Thread $3 × 32 + 0=96$ copies columns 0–3 of B row 3, including the 5.
+`partition_S` picks the source positions for this thread. Selecting a view moves no data. [`cute.copy`](#src-ladder-L285) does. Read the last line carefully. Thread 34 places the 6 in `sA[3,17]`, offset $3 × 128+17=401$ **FP32 elements** from the start of this shared tile. Why reverse the indices? At fixed `dot=3`, thread 32 wants A rows 16–23. Now `sA[3,16:24]` gives it eight adjacent values. B already has adjacent columns. Thread $3 × 32 + 0=96$ copies columns 0–3 of B row 3, including the 5.
 
-::: {.lab-source file="labs/ch07/cute.py" lines="239-314" title="Step 6 · Find thread 34’s copy and thread 32’s read of offset 401"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="239-314" title="Step 6 · Find thread 34’s copy and thread 32’s read of offset 401"}
 :::
 
 **What if a whole warp owns a square?** Step 7 tries another way to distribute those $128 × 128$ results. Split them into four $64 × 64$ quadrants and assign a warp to each. Each lane now owes $64 × 64 / 32=128$ outputs. Keep eight rows and supply 16 columns per lane.
@@ -261,7 +234,7 @@ column = 16*(j//4) + j%4    0–3       16–19      32–35      48–51
 
 For lane 8, `acc[1,2]` goes to `C[17,2]` and `acc[1,6]` to `C[17,18]`. Using `j` directly for the store would send the second answer to column 6, already assigned to another lane. Look for the same column calculation in the B read and the C write.
 
-::: {.lab-source file="labs/ch07/gemm.py" lines="26-67" title="Step 7 · Find both uses of the strip index in warp_tile"}
+::: {.lab-source file="kernels/matmul/gemm.py" lines="26-67" title="Step 7 · Find both uses of the strip index in warp_tile"}
 :::
 
 Four warps mean 128 threads. Each now copies eight scalar values per operand. [Warp tiling](#ch04:step7) changed the copies and doubled the sums per thread. To try overlapping the copies with arithmetic, step 8 goes back to the 256-thread assignment of step 6.
@@ -272,7 +245,7 @@ So far we load a tile, wait for it, compute and wait again before refilling it. 
 
 The copy now uses `cpasync.CopyG2SOp()`. It asks for an [asynchronous transfer](#ch04:step8) from global to shared memory. In this version four adjacent values go straight to four adjacent slots. A stays in row order. Follow our 6 to `sA0[17,3]`, offset $17 × 8+3=139$. The previous offset 401 belonged to the transposed layout.
 
-First [issue both copies](#src-cute-L363) for tile 0 and commit them as a group per thread. In each iteration, launch the next pair into the opposite slot if another tile exists. Here are selected rows of the schedule for $512/8=64$ tiles.
+First [issue both copies](#src-ladder-L363) for tile 0 and commit them as a group per thread. In each iteration, launch the next pair into the opposite slot if another tile exists. Here are selected rows of the schedule for $512/8=64$ tiles.
 
 | Compute tile | Start copying | Read from | `wait_group` | Running sum after the read and multiply |
 |---:|:---|:---|---:|---:|
@@ -282,26 +255,17 @@ First [issue both copies](#src-cute-L363) for tile 0 and commit them as a group 
 | 8 | 9 into slot 1 | Slot 0 | 1 | 44 |
 | 63 | Nothing | Slot 1 | 0 | 44 |
 
-Why can [the wait argument](#src-cute-L377) be 1? Each thread has committed the copies in order. [Waiting with 1](#async-wait-groups) permits only its newest group to be outstanding. All older groups must be done. The threads meet at a block barrier so each can read what its neighbors copied. On the last trip the newest group is exactly the one we need, so we wait with 0. The second barrier after the multiplies prevents a fast thread from refilling a slot still being read.
+Why can [the wait argument](#src-ladder-L377) be 1? Each thread has committed the copies in order. [Waiting with 1](#async-wait-groups) permits only its newest group to be outstanding. All older groups must be done. The threads meet at a block barrier so each can read what its neighbors copied. On the last trip the newest group is exactly the one we need, so we wait with 0. The second barrier after the multiplies prevents a fast thread from refilling a slot still being read.
 
-::: {.lab-source file="labs/ch07/cute.py" lines="320-414" title="Step 8 · Trace the initial commit, alternate slots and drain the last copy"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="320-414" title="Step 8 · Trace the initial commit, alternate slots and drain the last copy"}
 :::
 
-**Reproduce the 14.** Suppose a reader keeps a view of slot 0 and gets delayed. A writer replaces the 6 with `A[17,19] = 0` from tile 2. Which value will the reader multiply by 5?
+**Reproduce the 14.** Suppose thread 32 in warp 1 has read the 6. It still needs the 5 from `sB0[3,2]`, at offset $3 × 128 + 2=386$. Thread 96 in warp 3 copies that part of B. Without the second barrier, warp 3 could refill slot 0 with tile 2 before warp 1 reads the 5.
 
-``` {.python numpy="km_slot"}
-import numpy as np
-
-a = np.zeros(512, dtype=int)
-a[[3, 67]] = [6, 2]
-slot = a[:8].copy()
-view = slot[:]
-taken = view.copy()
-slot[:] = a[16:24]
-assert taken[3] * 5 + a[67] * 7 == 44
-assert view[3] * 5 + a[67] * 7 == 14
-print("Before and after overwrite", taken[3], view[3])
-```
+| When thread 32 reads offset 386 | Value in `sB0[3,2]` | Final sum |
+|:---|:---|:---|
+| Before the refill | `B[3,2] = 5` | $6 × 5+14=44$ |
+| After the refill | `B[16+3,2] = 0` | $6 × 0+14=14$ |
 
 This is one possible [order of reads and writes](#gemm-pipeline) in broken code. A GPU race can give other outcomes too. The barrier lets the correct kernel reuse slot 0 many times. The 30 is already in thread 32’s `acc[1,2]`, safely outside both slots.
 
@@ -334,24 +298,16 @@ atom_swz = cute.make_composed_layout(
 s_lay = cute.tile_to_shape(atom_swz, (128, 64), (0, 1))
 ```
 
-Read the [swizzle parameters](#ch06:cute-swizzle) from the element offset `64*row + column`. The first 3 counts the bits needed to select eight chunk slots. The second 3 preserves the low bits that select one of eight values inside a chunk. The last 3 shifts the row key from bits 6–8 onto slot bits 3–5. The [composed layout](#ch06:compose) computes a physical offset from a logical coordinate. The [writer’s `partition_D(sA0)`](#src-cute-L478) computes destinations with that rule. The [reader’s `partition_S(sA0)`](#src-cute-L470) computes sources with it. `tile_to_shape` repeats the eight-row pattern sixteen times to cover all 128 rows.
+Read the [swizzle parameters](#ch06:cute-swizzle) from the element offset `64*row + column`. The first 3 counts the bits needed to select eight chunk slots. The second 3 preserves the low bits that select one of eight values inside a chunk. The last 3 shifts the row key from bits 6–8 onto slot bits 3–5. The [composed layout](#ch06:compose) computes a physical offset from a logical coordinate. The [writer’s `partition_D(sA0)`](#src-ladder-L478) computes destinations with that rule. The [reader’s `partition_S(sA0)`](#src-ladder-L470) computes sources with it. `tile_to_shape` repeats the eight-row pattern sixteen times to cover all 128 rows.
 
-``` {.python numpy="km_chunks"}
-import numpy as np
+Follow the 6 within row 17. The row starts at element $17 × 64=1{,}088$ and has key `17 % 8 = 1`. Columns 3 and 11 are both at position 3 in their chunks.
 
-r, k = np.indices((128, 64))
-physical = 64*r + 8*((k // 8) ^ (r % 8)) + k % 8
-logical = np.zeros_like(r)
-logical[17, 3] = 6
-storage = np.empty(logical.size, dtype=int)
-storage[physical] = logical
-assert np.array_equal(storage[physical], logical)
-assert physical[17, 3] == 1099 and storage[1099] == 6
-assert storage[17*64 + 3] == 0
-print("First banks", (physical[16:24, 0] * 2 // 4) % 32)
-```
+| Logical column | Chunk → slot | Physical offset in BF16 elements | Value |
+|---:|:---|:---|---:|
+| 3 | `0 ^ 1 = 1` | $1{,}088 + 8 × 1 + 3=1{,}099$ | 6 |
+| 11 | `1 ^ 1 = 0` | $1{,}088 + 8 × 0 + 3=1{,}091$ | 0 |
 
-Row 17 has key 1. Its first chunk moved to slot 1, so the 6 moved from offset 1,091 to 1,099. A plain read at 1,091 now gets the zero from logical column 11. That would also produce 14. Unlike an early overwrite, this error can happen even in a single buffer with every barrier in place.
+A reader using the plain offset $1{,}088+3=1{,}091$ picks up the zero from column 11. That leaves $0 × 5+2 × 7=14$ even in a single buffer with every barrier in place.
 
 :::: {#km-bank-test .checkpoint}
 Can an efficient write hide a slow read?
@@ -365,7 +321,7 @@ The row write covers all eight groups in both layouts. The column read goes from
 
 ## Step 9 · Find the 30 in a warp’s registers {#km-mma}
 
-The A chunk containing the 6 now starts at byte 2,192, and the corresponding packed B chunk starts at byte 288 in its own buffer. Who takes them from there? In [`bf16_warp_mma_kernel`](#src-cute-L421), `LdMatrix8x8x16bOp(transpose=False, num_matrices=4)` selects a warp load for four $8 × 8$ matrices of 16-bit elements.
+The A chunk containing the 6 starts at byte $2 × (1{,}088+8)=2{,}192$. In packed B, row 2 has key 2, so the chunk containing the 5 starts at byte $2 × (2 × 64+2 × 8)=288$ in its own buffer. Who takes them from there? In [`bf16_warp_mma_kernel`](#src-ladder-L421), `LdMatrix8x8x16bOp(transpose=False, num_matrices=4)` selects a warp load for four $8 × 8$ matrices of 16-bit elements.
 
 For each matrix **eight lanes supply row addresses**. Each 16-byte row becomes four pairs of BF16 values. Four lanes receive one pair each. Across eight rows, **all 32 lanes receive data**. The [PTX register layout for `ldmatrix`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-ldmatrix) repeats for each matrix. The whole load moves $4 × 8 × 8 × 2=512$ bytes.
 
@@ -378,20 +334,9 @@ The 6 came from bank 5 and reached lane 5. Is the lane number just the bank numb
 
 **How can values in different lanes multiply?** The warp collectively issues a matrix multiply-accumulate (MMA). One `mma.sync.m16n8k16` updates 16 rows and eight columns with 16 terms per output. The warp needs $16 × 8=128$ FP32 accumulators, four per lane. To find which four, use the [PTX fragment map for this instruction](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-mma).
 
-``` {.python numpy="km_fragments"}
-import numpy as np
+Divide the lane number by four. The quotient gives the first row and the remainder selects a pair of adjacent columns. Registers `c0` and `c1` hold the pair in that row. Registers `c2` and `c3` hold the same columns eight rows lower.
 
-lane = np.arange(32)[:, None]
-reg = np.arange(4)[None, :]
-row = lane // 4 + 8 * (reg // 2)
-col = 2 * (lane % 4) + reg % 2
-cells = row * 8 + col
-assert np.array_equal(np.sort(cells.ravel()), np.arange(128))
-assert np.argwhere(cells == 1 * 8 + 2).tolist() == [[5, 0]]
-print("Lane 13", list(zip(row[13].tolist(), col[13].tolist())))
-```
-
-The matrix instruction covering our cell starts at row 16, column 0. Subtracting the origin gives local cell `(1,2)`. Row 1 selects lanes 4–7. Column 2 selects the first value of the second pair, lane 5, register `c0`.
+The rectangle containing `C[17,2]` starts at row 16, column 0. Subtracting the origin gives local cell `(1,2)`. Row 1 selects lanes 4–7. Column 2 starts the second pair, so lane $4 × 1 + 1=5$ holds the 30 in `c0`. Its four registers cover `(1,2)`, `(1,3)`, `(9,2)` and `(9,3)`, in that order.
 
 :::: {#km-lane-test .checkpoint}
 Move the dot product to a different lane
@@ -405,7 +350,7 @@ Select lane 13. Which four local cells belong to it? Translate them to the recta
 
 **Put lane 5 back in the block.** The kernel arranges eight warps using `cute.make_layout((4, 2, 1))`. In the first group of output rectangles the four warp rows vary fastest. Our rectangle has tile row 1 and tile column 0, so warp $1+4 × 0=1$ owns it. The 6 reaches thread $32+5=37$, the 5 reaches thread $32+9=41$, and thread 37 keeps the 30.
 
-Read the rest of the [tiled MMA setup](#src-cute-L448) by following that thread. `thr_mma = tiled_mma.get_slice(tid)` selects its share. `tCrC` holds $128 × 128 / 256=64$ sums per thread across all the rectangles. The four registers we just mapped belong to one of its 16 fragments. The kernel initializes the entire collection **once**, before copying any tiles. Follow [the four updates for slot 0](#src-cute-L498).
+Read the rest of the [tiled MMA setup](#src-ladder-L448) by following that thread. `thr_mma = tiled_mma.get_slice(tid)` selects its share. `tCrC` holds $128 × 128 / 256=64$ sums per thread across all the rectangles. The four registers we just mapped belong to one of its 16 fragments. The kernel initializes the entire collection **once**, before copying any tiles. Follow [the four updates for slot 0](#src-ladder-L498).
 
 ``` {.python}
 for kb in cutlass.range_constexpr(4):
@@ -414,12 +359,12 @@ for kb in cutlass.range_constexpr(4):
     cute.gemm(tiled_mma, tCrC, tCrA[None, None, kb], tCrB[None, None, kb], tCrC)
 ```
 
-Why write `tArA` and read `tCrA`? `thr_s2r_A.retile(tCrA)` exposes the same registers in the order needed by the copy. B works the same way. The two appearances of `tCrC` give the destination and the old sums. Four updates of depth 16 consume one tile of depth 64. On the next trip the kernel selects the other shared slot and keeps `tCrC`. In the [store loop](#src-cute-L509), `thr_mma.partition_C(gC_cta)` supplies the output positions for those 64 sums.
+Why write `tArA` and read `tCrA`? `thr_s2r_A.retile(tCrA)` exposes the same registers in the order needed by the copy. B works the same way. The two appearances of `tCrC` give the destination and the old sums. Four updates of depth 16 consume one tile of depth 64. On the next trip the kernel selects the other shared slot and keeps `tCrC`. In the [store loop](#src-ladder-L509), `thr_mma.partition_C(gC_cta)` supplies the output positions for those 64 sums.
 
-::: {.lab-source file="labs/ch07/cute.py" lines="421-521" title="Step 9 · Follow one slot through the copy, register views, MMA and store"}
+::: {.lab-source file="kernels/matmul/ladder.py" lines="421-521" title="Step 9 · Follow one slot through the copy, register views, MMA and store"}
 :::
 
-Try `python3 labs/ch07/trace.py --k 128 --second 68`. Moving the 2 and 7 together by one position now selects pair 2. Look for `(6, 10, 5, 0)`. The two input lanes changed. The output lane and register stayed put.
+Try `python3 kernels/matmul/trace.py --k 128 --second 68`. Moving the 2 and 7 together by one position now selects pair 2. Look for `(6, 10, 5, 0)`. The two input lanes changed. The output lane and register stayed put.
 
 ## Step 10 · Read the complete Blackwell kernel {#km-blackwell}
 
@@ -427,7 +372,7 @@ Double the output width to 256. One CTA now owes $128 × 256=32{,}768$ FP32 sums
 
 ### Choose the cooperating blocks {#km-pair}
 
-Follow the [branch in `compile_step`](#src-gemm-L91). Both variants use NVIDIA’s `DenseGemmKernel` in `labs/ch07/cute_blackwell_dense_gemm.py`.
+Follow the [branch in `compile_step`](#src-gemm-L91). Both variants use NVIDIA’s `DenseGemmKernel` in `kernels/matmul/cute_blackwell_dense_gemm.py`.
 
 ``` {.python}
 pair = step == "10b"
@@ -448,7 +393,7 @@ Why pair the blocks? For the same 256 output rows and 256 columns, two independe
 
 ### From the host call to the first copy {#km-launch}
 
-Open [`DenseGemmKernel.__call__`](#src-cute_blackwell_dense_gemm-L324). Read the data types and strides first. The destination `c` sets `self.c_dtype` to FP32. [`_setup_attributes`](#src-cute_blackwell_dense_gemm-L218) groups four depth-16 BF16 instructions per trip. This is the source of the depth 64 we used in NumPy. [`_compute_stages`](#src-cute_blackwell_dense_gemm-L1121) budgets shared memory for input pairs, output staging and barriers. The number of slots depends on those allocations. We can no longer assume exactly two.
+Open [`DenseGemmKernel.__call__`](#src-cute_blackwell_dense_gemm-L324). Read the data types and strides first. The destination `c` sets `self.c_dtype` to FP32. [`_setup_attributes`](#src-cute_blackwell_dense_gemm-L218) groups four depth-16 BF16 instructions per trip. That gives the [tile depth](#km-probe) of $4 × 16=64$. [`_compute_stages`](#src-cute_blackwell_dense_gemm-L1121) budgets shared memory for input pairs, output staging and barriers. The number of slots depends on those allocations. We can no longer assume exactly two.
 
 The [Tensor Memory Accelerator (TMA)](#ch07:tma) can move a multidimensional tile given its description and coordinates. The host sets up `tma_atom_a`, `tma_atom_b` and `tma_atom_c` for two loads and a store. Look at [`num_tma_load_bytes`](#src-cute_blackwell_dense_gemm-L414). It counts the bytes whose arrival will complete an input stage. For 10b multiply the per-block 32 KiB by two. The leader must wait for 65,536 bytes, even though one block’s share fits in half that space.
 
@@ -476,24 +421,17 @@ consumer_handle.release()
 
 The index stays fixed for four multiplies. The first starts the sum. The [`ACCUMULATE` flag](#ch08:tcgen05) tells every later multiply to include the previous contents of `tCtAcc`. When `kblk_idx` returns to zero in the second tile, the **fifth** multiply adds 14 to 30. Calling `release()` arranges for the [input slot to become reusable](#mma-stage-release) once the asynchronous multiply has finished consuming it. Nothing here clears `tCtAcc`.
 
-``` {.python numpy="km_updates"}
-import numpy as np
+What if we cleared `ACCUMULATE` every time `kblk_idx` returned to zero? Look at the sum after each of the four multiplies in a tile.
 
-a = np.zeros(512, dtype=int)
-b = np.zeros_like(a)
-a[[3, 67]], b[[3, 67]] = [6, 2], [5, 7]
-parts = (a * b).reshape(8, 4, 16).sum(axis=2)
-kept = np.cumsum(parts).reshape(8, 4)
-restarted = np.cumsum(parts, axis=1)
-assert kept[0].tolist() == [30, 30, 30, 30]
-assert kept[1, 0] == kept[-1, -1] == a @ b == 44
-assert restarted[:, -1].tolist() == [30, 14, 0, 0, 0, 0, 0, 0]
-print("After each tile", kept[:, -1], restarted[:, -1])
-```
+| Tile | Positions along K | Start once | Restart each tile |
+|:---|:---|:---|:---|
+| 0 | 0–63 | 30, 30, 30, 30 | 30, 30, 30, 30 |
+| 1 | 64–127 | 44, 44, 44, 44 | 14, 14, 14, 14 |
+| Each of 2–7 | 128–511 | 44, 44, 44, 44 | 0, 0, 0, 0 |
 
-The first two axes are tile and multiply within the tile. Compare the last column with `python3 labs/ch07/trace.py --k 128` and then with the full trace. A reset at every tile leaves 14 at length 128 and **zero** at 512. That distinguishes the reset from losing just the 6, which gave 14 at length 512.
+Run `python3 kernels/matmul/trace.py --k 128` and then the full trace. Restarting the sum gives 14 at length 128 and **zero** at 512. Missing only the first product gives 14 at both lengths.
 
-::: {.lab-source file="labs/ch07/cute_blackwell_dense_gemm.py" lines="455-840" title="Steps 10a and 10b · Follow both pipelines through DenseGemmKernel.kernel"}
+::: {.lab-source file="kernels/matmul/cute_blackwell_dense_gemm.py" lines="455-840" title="Steps 10a and 10b · Follow both pipelines through DenseGemmKernel.kernel"}
 :::
 
 ### Get the 44 back to Python {#km-store}
@@ -502,18 +440,24 @@ After **eight** input releases on the probe, the leader calls [`acc_pipeline.pro
 
 Follow one [output subtile](#src-cute_blackwell_dense_gemm-L1012) through `epilogue_tma_store`. `tTR_tAcc_mn` selects its TMEM source. The copy to `tTR_rAcc` brings the sums into registers. The conversion keeps FP32 and the default `epilogue_op` leaves each value unchanged. `tRS_rC` supplies the copy to shared memory. The [proxy fence and block barrier](#ch03:rules-by-direction) make the threads’ writes visible to the TMA store. Warp 0 issues it to `bSG_gC`. The store pipeline manages reuse of this output buffer and `producer_tail()` drains the stores.
 
-::: {.lab-source file="labs/ch07/cute_blackwell_dense_gemm.py" lines="940-1050" title="Read one output subtile, convert it and issue the TMA store"}
+::: {.lab-source file="kernels/matmul/cute_blackwell_dense_gemm.py" lines="940-1050" title="Read one output subtile, convert it and issue the TMA store"}
 :::
 
 [Back in the kernel](#src-cute_blackwell_dense_gemm-L832), the block synchronizes, frees TMEM and finishes the input pipeline. The destination is still the `c` the Python caller allocated. We can now check that the final store wrote 44 and all 262,143 zeros.
 
 ## Check the whole matrix before timing it {#km-check}
 
-On a B300 with the [lab environment](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup), keep all three Python files together. Start with the exact input, then time the dense problem.
+Move the second product from `k=63` to `k=64`. That one step crosses a tile boundary. The answer stays at 44. If the accumulator resets after 64 terms, the last tile gives 0 in the first case and 14 in the second. The same check also reads each swizzled row back in logical order.
 
 ``` {.bash}
-python3 labs/ch07/gemm.py --probe
-python3 labs/ch07/gemm.py --size 2048 --bench
+python3 kernels/matmul/check.py
+```
+
+On a B300 with the [GPU environment](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/kernels/matmul#gpu-setup), keep the Python files together. Start with the exact input, then time the dense problem.
+
+``` {.bash}
+python3 kernels/matmul/gemm.py --probe
+python3 kernels/matmul/gemm.py --size 2048 --bench
 ```
 
 At [the check in `main`](#src-gemm-L155), `c.fill_(float("nan"))` makes an unwritten zero visible. A cleared buffer would let a kernel that wrote just one number pass the sparse probe. `run()` issues the compiled call. `torch.testing.assert_close` compares **every cell** with `af @ bf`. The probe requires exact equality. A dense input also tests rounding, since 44 alone would survive an accidental BF16 output conversion.

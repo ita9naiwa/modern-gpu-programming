@@ -174,7 +174,7 @@
       const correct = next && rise === 9;
       const m = correct ? 9 : 3;
       const alpha = Math.exp(3 - m);
-      // Exact FP16 inputs for the three pairs, from the NumPy example below.
+      // Exact FP16 inputs for the three pairs, as rounded in trace.py.
       const first = [0.1353759765625, 1];
       const second = rise === 5 ? [0.367919921875, 7.390625] : [0.000911712646484375, 1];
       const pair = next ? second : first;

@@ -9,7 +9,7 @@ import pytest
 from labs.ch01.one_head import one_head, project
 from labs.ch01.one_row import rmsnorm
 from labs.ch10.lab import fused_row
-from labs.ch10.trace import EPS, LAYOUTS, bf16, fused_bf16, split_bf16, trace, visits
+from kernels.rmsnorm.trace import EPS, LAYOUTS, bf16, fused_bf16, split_bf16, trace, visits
 from labs.ch13.lab import TARGET, WIDTH, column_for, first_sectors
 
 
@@ -51,7 +51,7 @@ def test_first_example_stands_alone():
 
 
 def test_naive_trace_follows_the_requested_column():
-    script = Path(__file__).resolve().parents[1] / "labs/ch10/trace.py"
+    script = Path(__file__).resolve().parents[1] / "kernels/rmsnorm/trace.py"
     output = subprocess.check_output(
         [sys.executable, str(script), "--stage", "naive", "--width", "33",
          "--first", "12", "--other", "0"], text=True)
@@ -60,7 +60,7 @@ def test_naive_trace_follows_the_requested_column():
 
 
 def test_warp_trace_reports_the_exact_stored_value():
-    script = Path(__file__).resolve().parents[1] / "labs/ch10/trace.py"
+    script = Path(__file__).resolve().parents[1] / "kernels/rmsnorm/trace.py"
     output = subprocess.check_output(
         [sys.executable, str(script), "--stage", "warp", "--width", "33"], text=True)
     assert "BF16 3.453125" in output

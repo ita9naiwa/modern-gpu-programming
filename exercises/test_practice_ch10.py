@@ -151,6 +151,18 @@ def test_practice_ch10_p7_two_pass_bytes_and_values():
     assert nbytes == 4 * (5 * m * d + d)                                     # float32 is 4 bytes; 5MD + D elements
 
 
+def test_practice_ch10_p7_two_pass_last_chunk():
+    x = np.zeros((1, 32768), dtype=np.float32)
+    r = np.zeros_like(x)
+    w = np.ones(32768, dtype=np.float32)
+    x[0, 0], r[0, 0], x[0, -1] = 1, 2, 4
+    y, h, count = p.rmsnorm_two_pass_sim(x, r, w, block=4096)
+    ref = x.astype(np.float64) + r
+    np.testing.assert_array_equal(h, ref)
+    np.testing.assert_allclose(y, ref / np.sqrt(25 / 32768 + 1e-6), rtol=1e-6)
+    assert count == 786432
+
+
 def test_practice_ch10_p7_two_pass_report():
     r = p.two_pass_report(8192, 32768)
     assert r["unfused_elems"] == 2147532800 and r["store_h_elems"] == 1342210048

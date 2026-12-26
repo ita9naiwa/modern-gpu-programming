@@ -1,8 +1,8 @@
 """Follow C[17,2] from scalar GEMM to Tensor Cores with standard Python.
 
-python3 labs/ch07/trace.py
-python3 labs/ch07/trace.py --k 128
-python3 labs/ch07/trace.py --k 128 --second 63
+python3 kernels/matmul/trace.py
+python3 kernels/matmul/trace.py --k 128
+python3 kernels/matmul/trace.py --k 128 --second 63
 
 The default matches gemm.py --probe. Shorter dot products are CPU experiments.
 Offsets are relative to one operand in one stage, starting at bank zero.

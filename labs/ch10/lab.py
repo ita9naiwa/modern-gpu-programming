@@ -2,7 +2,7 @@
 
 Python 3.9+ with the standard library. Try --width 8 or --last 5.
 Read https://ita9naiwa.github.io/gpu-bible/chapters/ch10.html#ch10:cute-fusion
-On a B300, try the masked final tile in labs/ch10/cute.py.
+For a second example of fusion, see the rotary embedding in cute.py.
 """
 
 import argparse

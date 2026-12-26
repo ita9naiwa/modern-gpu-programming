@@ -2,7 +2,7 @@
 """ex13: Modeling GPU kernels in Python — Chapter 13 solution module (pure Python).
 
 Matches `exercises/problems/ex13_python_native_cuda.md` and Chapter 13 (`chapters/ch13.md`).
-See `labs/ch13/lab.py` and `labs/ch13/cute.py` for the corresponding implementations.
+Trace the thread assignments in `labs/ch13/lab.py` and the fused kernel in `kernels/rmsnorm/interleaved.py`.
 """
 import math
 

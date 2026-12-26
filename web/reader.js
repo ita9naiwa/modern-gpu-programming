@@ -39,7 +39,7 @@
   for (const [key, file] of Object.entries(files)) {
     pick.add(new Option(key + '.py' + (file.local ? '' : ' · GitHub'), key));
   }
-  const short = steps[0][0] === 'fa4_simple' ? steps.findIndex(s => s[0] !== 'fa4_simple') : -1;
+  const short = steps[0][0] === 'fa4_simple' ? steps.findIndex(s => s[3] === 'kf-blackwell') : -1;
   function section(label, start, stop) {
     const group = document.createElement('optgroup');
     group.label = label;
