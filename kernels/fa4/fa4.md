@@ -6,9 +6,9 @@ Why does query 129 give 0.498941 in FP64 and 0.499056 on a B300? Follow the scor
 
 ## What does the FA4 call compute for token 129? {#kf-row}
 
-During training, the model can process a whole sentence in parallel. Token 129 can attend to itself and to tokens 0 through 128. Token 130 must have no influence on the result, which is why we apply a **causal mask**. To make a leak easy to spot, we give position 130 an enormous score and a distinctive value, 9. All positions here start at zero, and the query and key sequences have equal length.
+For query 129, the **causal mask** admits keys 0 through 129. We give key 130 a huge score and a distinctive value, 9, so a mask failure is easy to spot. Query and key positions both start at zero and span the same sequence.
 
-Start with [one complete Python file](#src-fa4_simple-L202), `kernels/fa4/fa4_simple.py`. It takes one sequence of 131 tokens, one attention head and 64 features per token. This is a [FlashAttention-4](https://arxiv.org/abs/2603.05451) teaching kernel. It keeps the Blackwell data path and delayed correction, and runs the stages in sequence. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) makes a query to ask what matters, a key to match it and a value to contribute to the answer.
+Start with [one complete Python file](#src-fa4_simple-L202), `kernels/fa4/fa4_simple.py`. It takes one sequence of 131 tokens, one attention head and 64 features per token. This is a [FlashAttention-4](https://arxiv.org/abs/2603.05451) teaching kernel. It keeps the Blackwell data path and delayed correction, and runs the stages in sequence. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) produces the queries, keys and values.
 
 ``` {.python title="Follow the call in main"}
 args = [from_dlpack(x, assumed_align=16) for x in (q, k, v.T, out, lse)]
@@ -19,7 +19,7 @@ run(*args, n)
 
 Of the three input tensors, the third is a transposed view arranged for the [second product](#kf-products). The last two buffers will hold `out` with shape `(131, 64)` and `lse` with shape `(131,)`. The call compiles a launcher once, then reuses it for two deliberate tests and one random input. We will predict `out[129, 0]` on paper, follow [the kernel](#kf-simple) and [check all 131 rows](#kf-simple-check). That completes the short version.
 
-**Why 129?** The implementation we will read takes keys in groups of 128. Query 127 sees one complete group. Query 128 also sees the first key of a second group. One query later we have two visible keys in that group, enough to compute a weighted average by hand. Put the trap at 130. A kernel that skips whole future groups must still exclude this one key *within* a group it needs.
+With 128 keys per tile, query 127 sees one tile, query 128 sees one extra key and query 129 sees two. Key 130 tests masking *inside* a tile the kernel must read.
 
 ```text
 Key index     0    1       2 ... 127  | 128  129   130   padding
@@ -46,7 +46,7 @@ Keys 2 through 127 are legitimate inputs. Relative to score 5, their combined we
 
 ## Where must the mask act? {#kf-mask}
 
-An attention head turns scores into fractions with [softmax](#ch09:safe-softmax-and-the-problem). Exponentiate each eligible score and divide by the sum of those exponentials. Subtracting the same number $m$ from every score scales numerator and denominator by $e^{-m}$, which cancels. Choosing the largest eligible score keeps the largest exponential at one.
+For stability, [softmax](#ch09:safe-softmax-and-the-problem) subtracts the largest eligible score $m$. The common factor $e^{-m}$ cancels in the ratio.
 
 Set a forbidden score to $-\infty$ before finding that maximum. Its exponential is zero. The second matrix product now sums over **keys**. Each output feature takes the same fractions of a different column of $V$.
 
@@ -131,7 +131,7 @@ Two tiles expose the error as **−0.013812**. One tile produces the correct ans
 
 ## Read both Tensor Core products in one kernel {#kf-simple}
 
-We have a streaming formula. Which parts actually run on Tensor Cores? Open [the two calls](#src-fa4_simple-L157) in `fa4_simple.py`. Between them the program has to turn a row of scores into weights, then make those weights available to the next matrix instruction. That handoff is where Blackwell’s **Tensor Memory** (TMEM) enters the story.
+Between [the two calls](#src-fa4_simple-L157) in `fa4_simple.py`, the kernel converts scores to weights for the next matrix instruction. Blackwell’s **Tensor Memory** (TMEM) holds the intermediates.
 
 ```text
      global Q, K, V
@@ -332,7 +332,7 @@ random  O[129,0]=-0.009579  LSE=5.396596  PASS
 
 A single printed entry can hide an error. [The check](#src-fa4_simple-L232) builds a dense FP64 reference, masks the upper triangle and casts the results to FP32. Every element of O must pass with absolute and relative tolerances of $10^{-3}$. Each natural-log sum must pass with both tolerances at $10^{-5}$. Only the numerator took the FP16 detour. These are checks for these inputs.
 
-**What would expose a broken tail?** Try lengths 127, 128 and 129 in a separate driver. The first leaves one invalid row, the second fills one block exactly and the third adds a block with just one real query. The fixed probe itself needs at least 131 entries. In additional B300 checks we compared all rows at lengths 1, 127, 128, 129, 131, 257, 384 and 513. We also changed key 130’s score from 32 to 175 and its value from 9 to −55 where the key existed. Query 129’s entire output row and log sum stayed bitwise identical.
+Lengths 127, 128 and 129 test a single invalid row, a full block and one live row in a new block. These require a separate driver. The fixed probe itself needs at least 131 entries. In additional B300 checks we compared all rows at lengths 1, 127, 128, 129, 131, 257, 384 and 513. We also changed key 130’s score from 32 to 175 and its value from 9 to −55 where the key existed. Query 129’s entire output row and log sum stayed bitwise identical.
 
 ### Verify both instructions in the compiled kernel {#kf-instructions}
 
@@ -632,7 +632,7 @@ This prediction isolates the rounding of the saved scalar. To evaluate the actua
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="68-81" title="Check shapes and compare all five tensors"}
 :::
 
-**Why run 513 next?** Four full 128-key tiles leave exactly one key in a fifth. Turning off causality lets even query 0 use that last key. A failure here with a pass at 512 points toward a length check. A failure confined to the marked future key points toward the diagonal mask. The [three recorded comparisons](#fa4-run) passed. The quadratic reference limits the driver to 4,096 tokens.
+At 513 keys, a fifth tile contains just one key. Without causality, even query 0 uses it. Passing 512 but failing 513 suggests a length bug. Failure only on the marked future key suggests a diagonal mask bug. The [three recorded comparisons](#fa4-run) passed. The quadratic reference limits the driver to 4,096 tokens.
 
 **What do the timings cover?** The final command restores causal attention with random BF16 inputs of shape `(1, 1024, 4, 128)`, seed 0 and scale $1/\sqrt{128}$. After ten warm-ups, [CUDA events](#ch11:measure) on the current stream bracket twenty calls at a time. The median of eleven such per-call samples was **61.98 µs forward** and **485.50 µs backward**. Backward repeatedly uses one saved graph with `retain_graph=True`. The reference runs outside both intervals. These are call times, including possible gaps between kernels. To explain them, inspect the [stream timeline](#ch11:tools) for the preprocessing, matrix work, reductions and conversion we just followed.
 

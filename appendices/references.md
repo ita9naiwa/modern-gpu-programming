@@ -15,7 +15,7 @@ x = [[3, 0, 0, 0, 4], [0, 0, 0, 0, 5]]
 print([round(y, 5) for y in one_head(x)])
 ```
 
-The first row becomes `[1.34164, 0, 0, 0, 1.78885]` to five places. The projection adds its first and last entries to make the first value, 3.13049. The first query can see only that value. Change `x[1][4]` to −5 and the first result must still be 3.13049. The last entry of the second row normalizes to −2.23607, which is also its new value after projection. The second query is zero, so it gives equal weight to both values. Its new result is about $(3.13049-2.23607)/2=0.44721$.
+Changing `x[1][4]` to −5 leaves the first output at 3.13049. The second query gives both values equal weight, so its output becomes $(3.13049-2.23607)/2=0.44721$ to five places.
 
 For a complete implementation, choose [RMSNorm](#kernel-rmsnorm), [Matmul](#kernel-matmul) or [FlashAttention-4](#kernel-fa4). The last one starts with a causal forward pass in a single CuTe file. The links below locate supporting material in the 17 reference chapters. Use the [lab guides](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs) for the corresponding commands from the repository root.
 
@@ -41,7 +41,7 @@ A URL containing `/latest/`, `/main/` or `/stable/` can change. For questions ab
 Several CUTLASS examples below link to specific commits. Use the source at the linked commit when checking a line number.
 :::
 
-**Which source answers which question?** Suppose the 6 in the [first GEMM tile](#gemm-start) reaches an unexpected register. Check the [shared address](#gemm-swizzle) in the copy code, then the [matrix load](#ch06:ldmatrix) in the PTX instruction specification. The lanes supplying row addresses and the lanes receiving pairs have different jobs. To decide whether the compiler emitted that instruction sequence for your build, [inspect the generated code](#ch17:ptxas-sass). To find out how many extra passes it cost, use the [wavefront count](#ch06:vector-phases) for that instruction and input.
+If the 6 in the [first GEMM tile](#gemm-start) reaches the wrong register, check the writer’s [shared address](#gemm-swizzle) and the [matrix load](#ch06:ldmatrix) map for address suppliers and recipients. [Inspect the generated code](#ch17:ptxas-sass) to confirm the instruction and measure its [wavefront count](#ch06:vector-phases) for that input.
 
 ## Sources by topic {#app:ref-library}
 

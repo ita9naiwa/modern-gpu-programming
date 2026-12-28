@@ -4,11 +4,11 @@
 A kernel returns 44 as expected. Can you change one input to expose an indexing error?
 :::
 
-Try [one new case per kernel](#kernel-exercises) after the walkthrough. When you come back, [mix three problems](#return-practice) before reopening the chapter. For a particular topic, use the [map of problem sets](#map-of-the-sets).
+Try [one new case per kernel](#kernel-exercises), then [mix three problems](#return-practice) on review. Browse by topic in the [map of problem sets](#map-of-the-sets).
 
 ## Three tests that cross a tile boundary {#kernel-exercises .unnumbered}
 
-Each of the [three kernels](#kernel-guide) must preserve its mathematical result when you change how the work is divided. Allow for rounding when the order of addition changes. Pick one output and predict which intermediate values can change. The traces below run on a CPU.
+For each of the [three kernels](#kernel-guide), predict which intermediates change when work moves between threads. Allow for rounding if addition order changes. All traces run on a CPU.
 
 :::: {#path-rmsnorm-test .practiceletter letter="A" stars="2"}
 RMSNorm · Move just the 4

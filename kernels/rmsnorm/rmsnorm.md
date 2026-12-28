@@ -12,31 +12,24 @@ The decoder gets both matrices it needs from a single call to [the PyTorch opera
 y, h, rstd = fused_add_rmsnorm_cute(x, r, w, 1e-6)
 ```
 
-The kernel forms the residual sum `h`, then computes a reciprocal RMS `rstd` for each row. Applying that scale and the feature weights gives `y`. Saving the scale avoids recomputing it during the backward pass. We will follow this call into [the launcher](#kr-entry), work out how threads cooperate, then read [the two loops of the fused kernel](#kr-fusion) and [its backward rule](#kr-training).
+The kernel saves the residual sum `h` and a scale `rstd` per row for backward, and returns the weighted, normalized result `y`. We’ll trace [the launcher](#kr-entry), [the two loops of the fused kernel](#kr-fusion) and [its backward rule](#kr-training).
 
 ### Why does the last feature change the first output? {#kr-feature}
 
-Each row holds the features of one token. `x` is the update from a layer and `r` is the state carried around that layer, called the [residual](#ch14:why-this-kernel). Let $M$ count the rows and $D$ the features per row.
+Each of the $M$ rows holds $D$ features. The kernel adds the update `x` to the [residual](#ch14:why-this-kernel) `r` and uses the same weights `w` for every row.
 
 Take two tokens with five features each. Both start with the same residual `[2, 0, 0, 0, 0]`. The update adds 1 to the first feature of both tokens and 4 to the last feature of token 1 only. Both tokens save $1+2=3$ in column 0 of `h`.
 
-**What should we multiply the 3 by?** Suppose we want the average squared feature to be one. Multiplying every feature in a row by $s$ multiplies that average by $s^2$. The second row has average square $(3^2+4^2)/5=5$, so we need $s^2\times5=1$. The positive solution is $1/\sqrt{5}$. This is the reciprocal of the **root mean square**, hence RMS normalization.
-
-The actual layer adds a small $\epsilon$ inside the square root and learns one weight $w_j$ per feature, shared by all tokens.
+The scale $s$ is shared across the row. The weight $w_j$ is shared down column $j$.
 
 $$
 s=\left(\frac{1}{D}\sum_{j=0}^{D-1}h_j^2+\epsilon\right)^{-1/2},
 \qquad y_j=h_j\,s\,w_j.
 $$
 
-Set every weight to one and $\epsilon=10^{-6}$. Work out the first output of each row before rounding.
+With unit weights and $\epsilon=10^{-6}$, the 4 raises the sum of squares from 9 to 25. The first output drops from 2.23607 to 1.34164 before rounding. A thread can store the 3 immediately, but it needs the row reduction to normalize it.
 
-- **Token 0** saves `[3, 0, 0, 0, 0]`. The five squares sum to $3^2=9$. Divide by five to get $1.8$, so $y_0=3/\sqrt{1.8+10^{-6}}\approx 2.23607$.
-- **Token 1** saves `[3, 0, 0, 0, 4]`. The last feature adds $4^2=16$ to the sum. Now $9+16=25$, the mean square is $25/5=5$ and $y_0=3/\sqrt{5+10^{-6}}\approx 1.34164$.
-
-The 4 changes the scale for **every** feature of token 1. Doubling `w[0]` would double the first output of **both** tokens and leave all other columns alone. An all-zero row gets scale 1,000 and returns zeros. The small addition inside the square root nudges the average square of a normalized nonzero row below one before the weights are applied.
-
-**How can we catch a scale shared across tokens?** Change the 4 to 40. Token 1’s sum of squares jumps to $9+1600=1609$. Token 0 still has a sum of 9 and its first output must stay at 2.23607. A kernel that averages over all ten entries would use $(9+1609)/10=161.8$ for both tokens, driving the first output of token 0 down to about 0.236. A one-row test would miss this bug. Even a perfect [causal mask](#one-head) later in the decoder could never undo the influence of token 1 on token 0 here.
+Change the 4 to 40. Token 0 must still return 2.23607 in column 0. A batch-wide mean would give about 0.236 instead, leaking information across tokens before the [causal mask](#one-head) even runs.
 
 ## From PyTorch buffers to a CuTe launch {#kr-entry}
 
@@ -98,7 +91,7 @@ Scale          = 1 / sqrt(5 + 1e-06) = 0.44721355
 y[0] = 3 * scale = 1.34164065  (BF16: 1.34375)
 ```
 
-**Why are there two answers?** The output uses BF16, a 16-bit floating-point format. Between 1 and 2 its representable values are spaced $1/128$ apart. Multiplying 1.34164065 by 128 gives 171.73 to two decimal places. The nearest grid point is $172/128=1.34375$. The GPU accumulates squares in FP32. The trace uses Python floats and models the final [rounding](#ch11:ulp-measuring-error-as-a-distance-in). For this row all the squares and their sum are exact in both.
+Between 1 and 2, BF16 spacing is $1/128$. Since $1.34164065 × 128\approx171.73$, the nearest value is $172/128=1.34375$. The squares and their sum are exact in both GPU FP32 and Python floats. The trace models final [rounding](#ch11:ulp-measuring-error-as-a-distance-in).
 
 Find these three lines in the kernel. The first lies in a loop over the row, the second between loops and the third in a second loop over the same row.
 
@@ -113,7 +106,7 @@ By the time `rsqrt` computes the reciprocal square root, `v` holds the 4. What h
 ::: {.lab-source file="kernels/rmsnorm/rmsnorm.py" lines="26-47" title="Read the row twice in naive"}
 :::
 
-**What does a neighboring thread read?** A [kernel launch](#ch01:jit-launch) specifies the number of blocks and the number of threads in each block. The [`naive` branch](#src-rmsnorm-L177) chooses 256 threads in each block. Each thread gets row `256 * block + tid`, so 4,096 rows need only 16 blocks. Inside a block, threads execute in [warps of 32](#ch01:sm-warp-simt). A thread’s position in its warp is its **lane**, from 0 to 31.
+The [kernel launch](#ch01:jit-launch) in the [`naive` branch](#src-rmsnorm-L177) assigns row `256 * block + tid` to each thread. At 256 threads per block, 4,096 rows need only 16 blocks. Within each block, threads form [warps of 32](#ch01:sm-warp-simt), with **lane** indices 0–31.
 
 With 4,096 contiguous BF16 values per row, lane 0 begins at byte 0, lane 1 at byte 8,192 and lane 2 at byte 16,384. Each needs two bytes. In the [32-byte sector model](#ch02:transactions) the first load in that warp touches 32 distinct sectors. Give the warp a single row instead. The very same 32 lanes could read bytes 0 through 63 of an aligned row in just two sectors. Now we need a way to add contributions from different threads.
 
@@ -146,7 +139,7 @@ The two runs test different mistakes. A lane that stops after its first trip mis
 
 At width 4,096 the warp kernel visits $4096/32=128$ columns per lane on each pass. Keep the rule that neighbors read neighbors, but put 256 threads on the same row. That gives each thread just 16 columns per pass. These 256 threads form eight warps. Each warp can combine its own numbers. How does warp 0 see warp 1’s total?
 
-Return to the 33-column experiment. With 256 threads, the column loop advances by 256. Column 32 now belongs to **thread 32**, lane 0 of warp 1, on the first trip. The old warp reduction in warp 0 can see only 9.
+In the 33-column test, a stride of 256 puts column 32 in **thread 32**, lane 0 of warp 1, on the first trip. Warp 0 sees only 9.
 
 If warp 0 uses that 9 for the whole row, the first output becomes $3/\sqrt{9/33+10^{-6}}\approx5.745$. To recover the correct 3.447, warp 0 needs the $4^2=16$ from warp 1. Warps 2–7 have no valid columns and contribute zero.
 
@@ -293,7 +286,7 @@ In [the second loop](#src-fused-L116), `tWgW` selects the weights from **row 0**
 
 This explains the name **single-pass** despite the two loops. The first reads `x` and `r` once. The second only needs to fetch `w` from global memory.
 
-**Does the last tile have 2,048 valid positions?** The fused full-tile branch checks `(t + 1) * TILE_COLS <= D` for the entire block. For width 2,051, trip 1 fails that test. The [tail path](#src-fused-L85) uses an [identity tensor](#ch02:identity-tensor-predication) whose entries are their own matrix coordinates. Partitioning those coordinates like the data gives each thread a list it can check before loading a single value. For thread 0 the flags in `pred` are true at positions 0–2 and false at 3–7. Every other thread gets eight false flags. The kernel guards both input copies, the sum, the write to `h` and, in the [output tail](#src-fused-L127), the weights and normalized stores. Thread 1 still participates in the reduction. It may hold eight important values from trip 0.
+At width 2,051, trip 1 fails the block-wide test `(t + 1) * TILE_COLS <= D`. The [tail path](#src-fused-L85) partitions an [identity tensor](#ch02:identity-tensor-predication) like the data to check coordinates before loading. Only positions 0–2 of thread 0’s `pred` are true. The flags guard both inputs, addition, the store to `h` and, in the [output tail](#src-fused-L127), weights and normalized stores. Thread 1 still contributes its eight values from trip 0 to the reduction.
 
 ::: {.lab-source file="kernels/rmsnorm/fused.py" lines="30-160" title="Follow hq into both outputs in the fused kernel and its launcher"}
 :::
@@ -436,7 +429,7 @@ The default run times $4096\times4096$ BF16 matrices. Here are the recorded [pla
 
 The change from `block` to `vector` produced a factor of $22.944/12.506\approx1.83$. Several things changed together. To measure the contribution of keeping inputs, start from `vector`, keep its column mapping and reload the same packs after the reduction. Verify the extra loads in SASS before comparing the times.
 
-**Why does fusion save only 1.716 µs?** Count the large matrices. Each holds $4096^2\times2$ bytes, or 32 MiB. Both versions read `x` and `r` and write `h` and `y`. The split version reads `h` once more. Omitting the common weights and scales, we cut the logical traffic from 160 to 128 MiB, a 20% saving. The median time fell by about 5.6%. A read of a recently written row may hit in cache, and keeping more values live can cost registers. The timer alone cannot distinguish those effects. Check [DRAM traffic](#ch11:ncu) and [register use](#ch01:occupancy-b300) before attributing the difference to either.
+Each $4096^2\times2$-byte matrix occupies 32 MiB. Both kernels read `x` and `r` and write `h` and `y`. Removing the extra read of `h` cuts logical traffic 20%, from 160 to 128 MiB excluding weights and scales. Median time fell only 1.716 µs (5.6%). Check [DRAM traffic](#ch11:ncu) for cache reuse and [register use](#ch01:occupancy-b300) for the cost of keeping sums live.
 
 **When does the row grow too wide to keep?** The [six-stage driver](#src-rmsnorm-L285) limits $D$ to 8,192. A 32,768-feature token would need 16 trips, or 128 saved BF16 values per thread. The [two-pass variant](#src-fused-L167) in `fused.py` chooses to write `h` while accumulating the squares and read it back after the barriers. It still computes both outputs in one kernel. In exchange for the extra read, the number of values each thread keeps across the barriers stays fixed as the row grows.
 

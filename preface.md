@@ -1,10 +1,10 @@
 # How to Read This Book {.unnumbered}
 
-Change the second token in a sentence. Can a language model use that change when predicting what comes after the first token? In [one causal attention head](#one-head){.withpage}, the first answer must stay the same. We will check that rule on two tokens, then open the three operations that produce the answer.
+In [one causal attention head](#one-head){.withpage}, changing the second token must leave the first output unchanged.
 
-First, normalize each token’s features. Next, multiply the resulting matrix by learned weights to form queries, keys and values. Finally, use the queries and keys to decide how much of each visible value to take. The GPU can change how it divides up each operation, but it must preserve which inputs affect which outputs.
+That constraint holds however the GPU divides up normalization, projection and attention.
 
-Try a smaller change. Keep the second token still and edit one number inside the first token. The first line of our attention head sends five numbers into root mean square normalization (RMSNorm) and gets five numbers back. Change just the last input and watch the first output.
+Within a token, even the last feature can affect the first output. Here’s a five-element example of root mean square normalization (RMSNorm).
 
 ```python
 from math import sqrt
@@ -18,7 +18,7 @@ print(round(rmsnorm([3, 0, 0, 0, 0])[0], 5))  # 2.23607
 print(round(rmsnorm([3, 0, 0, 0, 4])[0], 5))  # 1.34164
 ```
 
-Here the model's five weights are all 1. The tiny constant keeps an all-zero row safe to divide by. In the second call the two nonzero squares add to $9+16=25$. All five entries count in the mean, so every output uses the same scale, about $1/\sqrt{5}$. The result is approximately `[1.34164, 0, 0, 0, 1.78885]`.
+With unit weights, the second row uses a scale of about $1/\sqrt{5}$ and returns approximately `[1.34164, 0, 0, 0, 1.78885]`.
 
 Now give the 3 and the 4 to different threads. The thread holding the 3 can square it immediately. Before it can write 1.34164, it needs the contribution of the 4. How do we bring those squares together and get the scale back to both threads?
 
@@ -42,7 +42,7 @@ Pick one thread and write down the address it reads. Do the same for the other 3
 
 In the web edition, **Copy example** collects the steps of a calculation into one Python program. Use **Download chapter** to keep a kernel chapter with all its local files.
 
-Where does a number like 13 come from? A thread takes four values two slots apart. Threads 0 and 1 use the even and odd slots in the first eight positions. Threads 2 and 3 do the same in the next eight. Thread 3 therefore reads slots 9, 11, 13 and 15. If each thread now takes four consecutive values, where does thread 3 get its third value? Each lab points to the calculation that explains the result. In Chapter 2, for instance, changing how far a thread steps between loads changes where the next thread must start. The [complement](#ch05:complement) gives those starting positions.
+Threads 0 and 1 take alternating slots in the first eight positions. Threads 2 and 3 repeat that pattern in the next eight, so thread 3 reads 9, 11, 13 and 15. Switching to four consecutive loads changes where each thread starts. The [complement](#ch05:complement) gives those starting positions.
 
 From the repository root, run `python3 labs/ch02/lab.py`, then try `python3 labs/ch02/lab.py --stride 1`. Look for `Thread 3, position 2`. The first run gives $9 + 2 × 2 = 13$. In the second, three threads have taken the first 12 slots, so the answer is $12 + 2 = 14$. Every numbered chapter includes a `lab.py` that needs only Python 3.9 or later. On a B300, follow the [GPU setup](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/labs#gpu-setup) and run `python3 labs/ch02/cute.py` to check the mapping on the GPU.
 

@@ -6,7 +6,7 @@ A projection returns 14 instead of 44 at `C[17,2]`. Only the second product appe
 
 ## Plant two products in a projection {#km-probe}
 
-Once a transformer has [normalized](#kernel-rmsnorm) a batch of tokens, a learned weight matrix mixes each token’s features. To compute one output feature for one token, we multiply each input feature by its weight and sum the products. This dot product gives us one cell of `C = A @ B`, the form of general matrix multiplication (GEMM) we will implement.
+The projection is a general matrix multiplication (GEMM), `C = A @ B`. Each output is a dot product between a [normalized](#kernel-rmsnorm) token row and a column of weights.
 
 Let $M$ count tokens, $K$ input features and $N$ output features. A is $M × K$, B is $K × N$, and C is $M × N$. Token 17 supplies the row `A[17, :]`. Output feature 2 selects the column `B[:, 2]`. Both have length $K$.
 
@@ -16,7 +16,7 @@ $$C[17,2]=\sum_{k=0}^{K-1} A[17,k]\,B[k,2].$$
 
 At $k=3$, put 6 in `A[17,3]` and 5 in `B[3,2]`. At $k=67$, put 2 in `A[17,67]` and 7 in `B[67,2]`. Only `C[17,2]` can be nonzero. Every other dot product has a zero row or a zero column.
 
-**Why 3 and 67?** In the final kernel, one block of threads computes a rectangle of 128 rows and 256 columns of C. That is $128 × 256=32{,}768$ dot products. The block takes 64 terms of each dot product at a time. This is the **tile depth**. The first tile covers 0–63. The next starts at 64, so $67=64+3$ puts the 2 exactly where the 6 was within its tile. We can check the position and the tile number separately.
+Each block computes $128 × 256=32{,}768$ dot products in chunks of 64 of the 512 features. At this **tile depth**, positions 3 and $67=64+3$ share a local offset in successive tiles, separating tile selection from indexing within a tile.
 
 Each trip multiplies a $128 × 64$ slice of A by a $64 × 256$ slice of B and adds the result to the same $128 × 256$ tile of sums. Follow one sum through the $512/64=8$ trips.
 
@@ -104,7 +104,7 @@ Stay in block `(0,0)`. Which warp contains our answer?
 ::: {.lab-source file="kernels/matmul/ladder.py" lines="71-94" title="Step 2 · Map x to a column and swap the grid axes"}
 :::
 
-**Why should the other 31 lanes matter?** At $k=3$, lane 17 of warp 2 in step 1 fetches the 6. Its neighbors fetch `A[16,3]` and `A[18,3]`. The warp’s addresses are so far apart that no two share a [32-byte sector](#ch02:transactions), the aligned unit we count for one warp memory instruction. All lanes want the same `B[3,2]`, so that load needs only one sector.
+At $k=3$ in step 1, warp 2 lane 17 fetches the 6 between `A[16,3]` and `A[18,3]` in lane order. Each lane needs a distinct [32-byte sector](#ch02:transactions) for A. All 32 read `B[3,2]` from one sector.
 
 In [step 2](#src-ladder-L71) the warp reads in the other direction. All lanes in warp 17 want the 6. For B they ask for `B[3,0:32]`. An aligned sector holds $32/4=8$ floats, so four cover the whole row segment. This grouping of nearby requests is [coalescing](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory).
 
@@ -117,7 +117,7 @@ Count FP32 words from the aligned start of each matrix. Divide each word offset 
 
 The input count falls from $32+1=33$ to $1+4=5$ at this step of the loop. Count the C store separately because it happens once after all 512 iterations. These counts describe aligned warp requests. A cache can satisfy a request without fetching it from device memory again.
 
-Now look beyond warp 17. The warp computing row 18 needs the **same** 32 entries of B. So do the other 30 warps. Could one group of threads fetch them for everybody?
+All 32 warps need the same 32 entries of B. Could they share one fetch?
 
 ## Step 3 · Share the 5 across 32 rows {#km-block}
 
@@ -222,7 +222,7 @@ for c in cutlass.range_constexpr(4):
 ::: {.lab-source file="kernels/matmul/ladder.py" lines="239-314" title="Step 6 · Find thread 34’s copy and thread 32’s read of offset 401"}
 :::
 
-**What if a whole warp owns a square?** Step 7 tries another way to distribute those $128 × 128$ results. Split them into four $64 × 64$ quadrants and assign a warp to each. Each lane now owes $64 × 64 / 32=128$ outputs. Keep eight rows and supply 16 columns per lane.
+Step 7 assigns each $64 × 64$ quadrant of the $128 × 128$ tile to a warp. Each lane owns $64 × 64 / 32=128$ outputs across eight rows and 16 columns.
 
 In [`warp_tile`](#src-gemm-L33) four adjacent lanes share eight rows. Each takes four consecutive columns, covering 16 columns together, then repeats in the next strip of 16. The first group covers rows 0–7, the second 8–15, the third 16–23. The first lane of that third group is lane 8.
 
@@ -332,7 +332,7 @@ For each matrix **eight lanes supply row addresses**. Each 16-byte row becomes f
 
 The 6 came from bank 5 and reached lane 5. Is the lane number just the bank number? Try position **11** of the same row. It is still pair 1 within its eight-value chunk. Logical chunk 1 moves to slot `1 ^ 1 = 0`, so the word comes from bank 1. Lane 5 receives the pair again. [Bank assignments](#gemm-swizzle) describe physical words. [Input fragment assignments](#ch05:input-fragments) describe which values the multiply expects in each lane’s registers.
 
-**How can values in different lanes multiply?** The warp collectively issues a matrix multiply-accumulate (MMA). One `mma.sync.m16n8k16` updates 16 rows and eight columns with 16 terms per output. The warp needs $16 × 8=128$ FP32 accumulators, four per lane. To find which four, use the [PTX fragment map for this instruction](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-mma).
+The warp issues `mma.sync.m16n8k16` collectively. This matrix multiply-accumulate (MMA) adds 16 terms to each of $16 × 8=128$ FP32 accumulators. The [PTX fragment map for this instruction](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-mma) assigns four to each lane.
 
 Divide the lane number by four. The quotient gives the first row and the remainder selects a pair of adjacent columns. Registers `c0` and `c1` hold the pair in that row. Registers `c2` and `c3` hold the same columns eight rows lower.
 
@@ -487,4 +487,4 @@ One call costs $5+24.48=29.48$ µs. Two cost $5+2 × 24.48=53.96$ µs, compared 
 :::
 ::::
 
-One last change turns this projection into an attention score. Imagine the 44 is the score of key 2. A different column might contain a larger score and change how much of value 2 we should use. A dot product finishes when its last feature arrives. A softmax weight can still change when the next **key** arrives. We will carry that changing weight through [FlashAttention-4](#kernel-fa4).
+If 44 is the score for key 2, its dot product is complete but its softmax weight can still change with the next **key**. [FlashAttention-4](#kernel-fa4) handles that dependency across tiles.
