@@ -26,9 +26,9 @@ Each trip multiplies a $128 × 64$ slice of A by a $64 × 256$ slice of B and ad
 | 1 | 64–127 | $2 × 7=14$ | 44 |
 | 2–7 | 128–511 | 0 each | 44 |
 
-The first 30 must live longer than the two inputs that made it. We will move that sum from one thread’s variable into a group of registers and eventually into Blackwell tensor memory. What changes for the 6 and the 5 is how we fetch them. Early versions have many threads load them independently. Later versions share the work among threads and eventually let hardware transfer whole tiles.
+The accumulator must outlive the inputs that produced 30. Track where it lives as the kernel moves from per-thread sums to warp fragments and finally Blackwell tensor memory.
 
-The [CuTe Python driver](#km-check) tests this same input in eleven calls, counting two versions of step 10. Steps 1–8 change how threads move data and reuse it. Step 9 gives whole rectangles to a matrix instruction. Step 10 hands the copies and the running sum to dedicated hardware. To read the final implementation first, follow the [host call](#km-program) into [the Blackwell kernel](#km-blackwell). Run the CPU trace from the repository root or the folder containing `kernels/` after unzipping. It uses only Python. Keep its output beside the chapter.
+The [CuTe Python driver](#km-check) tests data reuse in steps 1–8, warp MMA in step 9 and two Blackwell variants in step 10. To skip ahead, follow the [host call](#km-program) into [the Blackwell kernel](#km-blackwell). Run the CPU trace from the directory containing `kernels/`.
 
 ``` {.bash}
 python3 kernels/matmul/trace.py
@@ -46,7 +46,7 @@ On a B300, `python3 kernels/matmul/gemm.py --steps 10b --probe` selects just the
 | [`ladder.py`](#src-ladder-L42) | The [`LAUNCH` table](#src-gemm-L70) selects these kernels for steps 1–6, 8 and 9. Step 7 is [`warp_tile`](#src-gemm-L26) in `gemm.py`. |
 | [`cute_blackwell_dense_gemm.py`](#src-cute_blackwell_dense_gemm-L114) | Steps 10a and 10b configure the same class. Follow `DenseGemmKernel.__call__` to `kernel`, then `epilogue_tma_store`. |
 
-Here is the 10b call condensed from the driver. [`inputs(512, True)`](#src-gemm-L119) plants the same four numbers on the GPU. It stores each in BF16, a two-byte floating-point format. Expanding them to FP32 for the reference retains their values. `bnk` gives each weight column its own contiguous row. The reference keeps the original B. We will explain the layout when the first matrix instruction needs it.
+In step 10b, [`inputs(512, True)`](#src-gemm-L119) stores the four integers exactly in BF16. The kernel uses `bnk` to make each weight column contiguous. The FP32 reference uses the original B.
 
 ``` {.python title="Inside gemm.py with its imports and helpers"}
 a, b = inputs(512, True)
@@ -61,7 +61,7 @@ torch.testing.assert_close(c, ref, atol=0, rtol=0)
 
 `from_dlpack` gives CuTe a view of each PyTorch tensor. [`cute.compile`](#ch03:pipeline) specializes the operation for these arguments. The returned `run` calls the compiled function with the same buffers. This driver uses square matrices whose side is a positive multiple of 256. That restriction keeps even the paired output tiles full. The 128-term dot products later in the chapter are CPU experiments.
 
-For a first look inside `run`, choose step 1. [`@cute.jit`](#ch01:jit-launch) marks `launch_naive`, which decides how many groups of threads to launch. `@cute.kernel` marks `sgemm_naive_kernel`, the program each of those threads runs. In later steps, ask the same two questions. Which piece of C does the launcher assign to a block? Which part of that piece does this thread write?
+In step 1, [`@cute.jit`](#ch01:jit-launch) marks the grid launcher `launch_naive`. Each thread runs the `@cute.kernel` function `sgemm_naive_kernel`.
 
 ::: {.lab-source file="kernels/matmul/gemm.py" lines="70-101" title="Select an operation, adapt the tensor views and compile the call"}
 :::
@@ -72,7 +72,7 @@ Can a tile boundary change the answer?
 Move the 2 and the 7 together to position 63. Try depths 32, 64 and 128. How many tiles make a nonzero contribution? Now leave the 2 at 67 and move just the 7 to 63. Could a wider tile bring the 14 back?
 
 ::: solution
-At depth 32 the products occupy tiles 0 and 1. At 64 and 128 both fit in tile 0. All three answers are 44. Moving only the 7 gives 30 even at depth 128. The 2 and the 7 now multiply zeros at their respective positions. A tile groups terms for processing. Within it, the two factors of each term must still have the same $k$.
+Depth 32 splits the products across tiles 0 and 1. Depths 64 and 128 put both in tile 0. All give 44. Moving only the 7 breaks the $k$ match and leaves 30 at every depth.
 :::
 ::::
 
@@ -121,7 +121,7 @@ All 32 warps need the same 32 entries of B. Could they share one fetch?
 
 ## Step 3 · Share the 5 across 32 rows {#km-block}
 
-Take the first 32 positions along K. Every result in the block’s $32 × 32$ rectangle needs a piece of one row of A and one column of B. Together the threads need just two $32 × 32$ squares. That is $2 × 32 × 32 × 4=8{,}192$ bytes. Place them in [shared memory](#ch06:intuition), a buffer the threads of this block can all access. Each of 1,024 threads [loads one A and one B](#src-ladder-L113).
+For 32 K positions, a $32 × 32$ block needs two $32 × 32$ input tiles in [shared memory](#ch06:intuition), or $2 × 32 × 32 × 4=8{,}192$ bytes. Each of 1,024 threads [loads one A and one B](#src-ladder-L113).
 
 ``` {.python}
 for bk in range(0, K, 32):
@@ -140,7 +140,7 @@ for bk in range(0, K, 32):
 | `sA[17,3] = 6` | `(17,3)` | 547 | All 32 output columns of row 17 |
 | `sB[3,2] = 5` | `(3,2)` | 98 | All 32 output rows of column 2 |
 
-Thread 546 itself loaded `A[17,2]` and `B[17,2]`, both zero. The first [block barrier](#ch04:step3) lets thread 546 consume **other threads’ writes**. The second prevents those writers from starting the next tile while a slow reader still needs this one. A warp-only wait cannot coordinate thread 98 in warp 3 with thread 546 in warp 17.
+Thread 546 loaded two zeros, `A[17,2]` and `B[17,2]`. The first [block barrier](#ch04:step3) makes thread 98’s write in warp 3 visible to thread 546 in warp 17. The second protects slow readers from the next tile.
 
 ::: {.lab-source file="kernels/matmul/ladder.py" lines="100-130" title="Step 3 · Allocate the two squares and protect the readers on both sides"}
 :::
@@ -188,7 +188,7 @@ The first update uses the 6 in both $6 × 3=18$ and $6 × 5=30$. Add the two mat
 ::: {.lab-source file="kernels/matmul/ladder.py" lines="183-233" title="Step 5 · Fill the two vectors and update the 8 × 8 register tile"}
 :::
 
-Reset the neighbors to zero for the original probe. The price of reuse is 64 live sums per thread, plus its inputs and addresses. Larger tiles can limit how many blocks [fit on an SM](#ch01:occupancy-b300). There is another opportunity before asking for more sums. A depth of eight gives each block $128 × 8=1{,}024$ A values to copy. Dividing by 256 threads gives **four** per thread. Can we fetch all four together?
+Reset the neighbors to zero. Keeping 64 sums plus inputs and addresses can limit [resident blocks per SM](#ch01:occupancy-b300). At depth eight, 256 threads share $128 × 8=1{,}024$ A values, enough for a four-value load each.
 
 ## Steps 6 and 7 · Separate the copy from the result {#km-copies}
 
@@ -281,15 +281,15 @@ At depth eight, `divmod(67, 8)` gives `(8, 3)`. Tile 8 uses slot 0, just like ti
 
 ## Step 9 · Place a tile where the matrix load can read it {#km-address}
 
-Until now each thread has issued scalar multiply-adds. A [Tensor Core](#ch04:step9) instruction can update a whole rectangle of sums for a warp. Its inputs must be in particular registers of particular lanes. We need to plan the shared memory layout for the instruction that will fill those registers.
+A warp’s [Tensor Core](#ch04:step9) instruction expects specific registers in each lane. That constraint determines how to stage the operands in shared memory.
 
-First change the input storage. The driver rounds both inputs to BF16 once. Steps 1–8 use FP32 expansions of those rounded values. Step 9 reads the two-byte BF16 values directly, still accumulating in FP32. To read consecutive features of a weight column together, the driver packs B with `bnk = b.T.contiguous()`. The weight `B[3,2]` becomes `bnk[2,3]`. One row of either stored operand now runs along K.
+The driver rounds both inputs to BF16 once. Steps 1–8 expand them to FP32. Step 9 loads BF16 and accumulates in FP32. Packing `bnk = b.T.contiguous()` maps `B[3,2]` to `bnk[2,3]`, making K contiguous in both operands.
 
 The kernel chooses 64 features per trip. A row takes $64 × 2=128$ bytes. A [16-byte copy](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async) carries eight BF16 values. Eight copy threads fill a row. All 256 threads cover 32 rows, repeated over four strips for 128 rows per operand. In the first strip, thread $17 × 8=136$ copies the chunk containing the 6. Thread $2 × 8=16$ copies the chunk containing the 5 into a separate buffer.
 
 **Why move a perfectly aligned chunk?** The [matrix load](#ch06:ldmatrix-x4) wants eight rows of eight BF16 values for one $8 × 8$ matrix. Consider the first chunk from rows 16–23. In plain storage each row starts 128 bytes after the previous one. That is exactly the repetition period of [32 shared memory banks](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-and-memory-banks), each serving a four-byte word. Every chunk asks banks 0–3 for different words. A single pass could service all $8 × 16=128$ bytes if each chunk used a different group of four banks.
 
-Leave the order within each chunk intact. Move the whole chunk to physical slot `chunk ^ (row % 8)` in its row. Here `^` is bitwise XOR. For logical chunk 0, rows 16–23 now use slots 0–7. In a fixed row XOR with a fixed key is reversible. Across the rows, fixing the chunk makes the row key recoverable too. This [Latin square](#ch06:xor-derivation) gives the writer eight distinct slots across a row and the reader eight distinct slots down a column.
+Move each intact chunk to slot `chunk ^ (row % 8)`. For chunk 0, rows 16–23 use slots 0–7. XOR is reversible in either operand, so the [Latin square](#ch06:xor-derivation) gives eight distinct slots along each row and column.
 
 ``` {.python}
 atom_swz = cute.make_composed_layout(
@@ -330,7 +330,7 @@ For each matrix **eight lanes supply row addresses**. Each 16-byte row becomes f
 | A | $17-16=1$ | Pair 1, positions 2 and 3 | $4 × 1+1=5$ |
 | Packed B | $2-0=2$ | Pair 1, positions 2 and 3 | $4 × 2+1=9$ |
 
-The 6 came from bank 5 and reached lane 5. Is the lane number just the bank number? Try position **11** of the same row. It is still pair 1 within its eight-value chunk. Logical chunk 1 moves to slot `1 ^ 1 = 0`, so the word comes from bank 1. Lane 5 receives the pair again. [Bank assignments](#gemm-swizzle) describe physical words. [Input fragment assignments](#ch05:input-fragments) describe which values the multiply expects in each lane’s registers.
+Bank 5 and lane 5 coincide for the 6. At position **11**, pair 1 still goes to lane 5, but chunk 1 moves to slot `1 ^ 1 = 0`, in bank 1. The [bank map](#gemm-swizzle) locates words and the [fragment map](#ch05:input-fragments) assigns registers.
 
 The warp issues `mma.sync.m16n8k16` collectively. This matrix multiply-accumulate (MMA) adds 16 terms to each of $16 × 8=128$ FP32 accumulators. The [PTX fragment map for this instruction](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-instructions-mma) assigns four to each lane.
 
@@ -368,7 +368,7 @@ Try `python3 kernels/matmul/trace.py --k 128 --second 68`. Moving the 2 and 7 to
 
 ## Step 10 · Read the complete Blackwell kernel {#km-blackwell}
 
-Double the output width to 256. One CTA now owes $128 × 256=32{,}768$ FP32 sums, or 128 KiB. If its 128 threads kept them all in ordinary registers, **each thread would need 256 registers for sums alone**. This exceeds the [per-thread limit](#ch08:why). The Blackwell kernel uses dedicated [tensor memory (TMEM)](#ch08:tmem) for those sums. A `tcgen05.mma` instruction can read the two input tiles from shared memory through descriptors and update TMEM. The warp’s `ldmatrix` transfers from step 9 disappear from this path.
+A $128 × 256$ tile holds 32,768 FP32 sums (128 KiB). Across 128 threads that would require 256 registers each, exceeding the [per-thread limit](#ch08:why). Blackwell’s `tcgen05.mma` uses descriptors to read shared memory directly and accumulates in [tensor memory (TMEM)](#ch08:tmem), eliminating step 9’s `ldmatrix` transfers.
 
 ### Choose the cooperating blocks {#km-pair}
 
@@ -389,7 +389,7 @@ The [constructor](#src-cute_blackwell_dense_gemm-L167) takes the requested FP32 
 | Groups on the 512 probe | $4 × 2=8$ | $2 × 2=4$ |
 | Blocks launched | 8 | 8 |
 
-Why pair the blocks? For the same 256 output rows and 256 columns, two independent blocks each need all 256 packed B rows. Each stages $128 × 64 × 2=16$ KiB of A and $256 × 64 × 2=32$ KiB of B. The two blocks together stage 96 KiB per trip. In [the paired version](#ch08:cta-pair), each contributes 16 KiB of A and 16 KiB of B, 64 KiB together. Both versions perform every term of each dot product. They differ in how they share B.
+For 256 × 256 outputs, independent blocks each stage $128 × 64 × 2=16$ KiB of A and $256 × 64 × 2=32$ KiB of B, totaling 96 KiB per trip. [Paired blocks](#ch08:cta-pair) share B, each staging 16 KiB of each operand for 64 KiB total.
 
 ### From the host call to the first copy {#km-launch}
 
@@ -475,7 +475,7 @@ For the dense run the driver samples with seed 7, scales by 0.1 and rounds the i
 
 [`measure`](#src-gemm-L104) warms up three times and takes the median of nine [CUDA event intervals](#ch11:measure), one call per interval. Output stores count. Compilation, packing B, reference computation and comparison are outside the timer. Successive samples can reuse cached data. For step 10b, counting a multiply-add as two operations gives $2 × 2048^3$ operations in 24.48 µs, about 702 TFLOP/s.
 
-**Which change would you keep?** Among the FP32 scalar kernels, step 6 wins on this measurement. Step 7 also changed the thread count and copies. Step 8 gave up the shared transpose. To isolate double buffering, time one and two slots with the same copy width, layout and output mapping. For the BF16 kernels, pairing blocks reduced staged input bytes from 96 to 64 KiB, yet throughput rose by only $27.71/24.48≈1.13$ times. Staging accounts for just part of the timed work.
+Step 6 led the FP32 kernels. Step 7 also changed thread count and copies, and step 8 dropped the shared transpose. Isolate buffering by fixing copy width, layout and output mapping. BF16 pairing cut staging from 96 to 64 KiB but improved overall throughput only $27.71/24.48≈1.13$ times.
 
 :::: {#km-cost-test .checkpoint}
 Can a faster multiply make a slower layer?

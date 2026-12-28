@@ -8,7 +8,7 @@ Why does query 129 give 0.498941 in FP64 and 0.499056 on a B300? Follow the scor
 
 For query 129, the **causal mask** admits keys 0 through 129. We give key 130 a huge score and a distinctive value, 9, so a mask failure is easy to spot. Query and key positions both start at zero and span the same sequence.
 
-Start with [one complete Python file](#src-fa4_simple-L202), `kernels/fa4/fa4_simple.py`. It takes one sequence of 131 tokens, one attention head and 64 features per token. This is a [FlashAttention-4](https://arxiv.org/abs/2603.05451) teaching kernel. It keeps the Blackwell data path and delayed correction, and runs the stages in sequence. The [two-token head](#one-head) shows where the inputs come from. A [matrix projection](#kernel-matmul) produces the queries, keys and values.
+[`fa4_simple.py`](#src-fa4_simple-L202) in `kernels/fa4/fa4_simple.py` runs [FlashAttention-4](https://arxiv.org/abs/2603.05451) stages sequentially with Blackwell’s data path and delayed correction. As in the [two-token head](#one-head), a [projection](#kernel-matmul) supplies Q, K and V. Here one head spans 131 tokens of width 64.
 
 ``` {.python title="Follow the call in main"}
 args = [from_dlpack(x, assumed_align=16) for x in (q, k, v.T, out, lse)]
@@ -31,7 +31,7 @@ Query 129     yes  yes     yes        | yes  yes    ·      ·
 
 **How can we check a 64-feature dot product by hand?** The usual scale is $1/\sqrt{D}$. Choosing $D=64$ makes it $1/8$. Set feature 0 of the query to 8 and all other features to zero. Then $s_j=Q_{129}\cdot K_j/8=K_{j,0}$. We can choose a score by writing it directly into the key.
 
-The first [matrix multiplication](#gemm-start) takes a dot product over **features**. For one query, transposing the key matrix turns its 131 rows into 131 columns. Multiplying a $1\times64$ query by the $64\times131$ transpose gives one row of 131 scores. Read the scores straight from [the loop that writes the GPU inputs](#src-fa4_simple-L225).
+The first [matrix product](#gemm-start) multiplies a $1\times64$ query by the $64\times131$ key transpose. The [input loop](#src-fa4_simple-L225) makes all 131 scores easy to predict.
 
 | Key $j$ | Score $K_{j,0}$ | Value $V_{j,0}$ | Visible to query 129? |
 |:---|---:|---:|:---|
@@ -42,7 +42,7 @@ The first [matrix multiplication](#gemm-start) takes a dot product over **featur
 | 129 | 3 | −1 | Yes |
 | 130 | 32 | 9 | No |
 
-Keys 2 through 127 are legitimate inputs. Relative to score 5, their combined weight is $126e^{-69}\approx1.36\times10^{-28}$. We can ignore them at six decimal places. Key 130 has the opposite property. Its score is 27 above the largest visible score, so it would get $e^{27}$ times as much weight as that key if admitted.
+Relative to score 5, keys 2–127 contribute only $126e^{-69}\approx1.36\times10^{-28}$. Unmasked, key 130 would outweigh the strongest visible key by $e^{27}$.
 
 ## Where must the mask act? {#kf-mask}
 
@@ -98,7 +98,7 @@ The answer moves closer to 0.5, from 0.498941 to 0.499977. The new score of 9 ma
 
 ## How can we discard scores before the last key arrives? {#kf-online}
 
-When we scale up to 1,024 tokens and four heads, a full FP32 score tensor uses $4\times1024^2\times4=16$ MiB. Make the context eight times longer and it takes 1 GiB. A second full tensor of probabilities at the same precision would cost just as much. FlashAttention [keeps small tiles on chip](#ch09:memory-bound) and reuses the space. The problem is that the fraction we just computed for key 128 depends on a key we might not have read yet.
+Four heads at 1,024 tokens need $4\times1024^2\times4=16$ MiB for FP32 scores and as much for probabilities. At eight times the length each takes 1 GiB. FlashAttention [reuses on-chip tiles](#ch09:memory-bound) before all keys have arrived.
 
 The [load loop](#src-fa4_simple-L138) starts at the right edge of the allowed range. We see keys 128 and 129 first. Use 3 as the reference. The weights are $e^{-2}$ and 1. With values 2 and −1, the two sums worth keeping are
 
@@ -108,7 +108,7 @@ $$
 
 If we stopped now, the answer would be about −0.642391. We have already used the value of key 128. Its old weight $e^{-2}$ can go away. Read the next tile, keys 0 through 127, and discover that the largest score is now 5. How do we turn the discarded weight into $e^{1-5}$?
 
-Write the new weight as $e^{1-3}e^{3-5}$. Every previous term gets the **same multiplier** $\alpha=e^{3-5}$. We can apply it to the totals instead of revisiting the keys. In a 64-feature head, switching references requires correcting all 64 components of the numerator $U$. The kernel will sometimes [defer that switch](#kf-delay). The denominator $\ell$ needs it once.
+Every old term gains the same factor $\alpha=e^{3-5}$. Apply it once to $\ell$ and once per component of $U$. Correcting all 64 components costs enough that the kernel sometimes [defers the switch](#kf-delay).
 
 | Moment | Reference in use | Weight sum $\ell$ | Weighted sum $U_0$ |
 |:---|---:|---:|---:|
@@ -118,7 +118,7 @@ Write the new weight as $e^{1-3}e^{3-5}$. Every previous term gets the **same mu
 
 Divide once. The quotient returns to **0.498941**. This is [online softmax](#ch09:online-softmax). At every tile boundary, the two saved sums describe all eligible keys seen so far in the same units. The reference says which units.
 
-**Why can’t we average the two tile outputs?** Each has two keys with appreciable weight. The first tile owns only $0.153651/1.203438\approx12.8\%$ of the final weight. The two local means are about −0.6424 and 0.6660. Giving them equal votes produces 0.0118. To [merge independently computed tiles](#ch09:the-update-rule-and-the-two-tile-spl), carry their masses along and align their references first.
+The first tile carries only $0.153651/1.203438\approx12.8\%$ of the weight. Averaging −0.6424 and 0.6660 gives 0.0118. To [merge tiles](#ch09:the-update-rule-and-the-two-tile-spl), align their references and weight by mass.
 
 From the repository root, run the same four terms with a deliberate mistake. The broken loop updates $m$ but omits both multiplications by $\alpha$.
 
@@ -153,7 +153,7 @@ Between [the two calls](#src-fa4_simple-L157) in `fa4_simple.py`, the kernel con
                        registers · divide by ℓ ──► global O
 ```
 
-The arrows show dependencies. The CUDA threads multiply the old numerator by $\alpha$ **before** the second matrix product. The Tensor Cores add $PV$ to that corrected accumulator. An asynchronous copy or multiply can still be running after it is issued. We wait before consuming each result. Later we will see [what the optimized implementation overlaps](#kf-blackwell).
+CUDA threads scale the old numerator by $\alpha$ before Tensor Cores add $PV$. This version waits for each asynchronous result before use. The [optimized kernel](#kf-blackwell) overlaps independent work.
 
 ::: {.lab-source file="kernels/fa4/fa4_simple.py" lines="1-243" title="The entire Blackwell forward pass · two MMAs, TMEM, launch and FP64 checks"}
 :::
@@ -182,7 +182,7 @@ For [the row operations](#src-fa4_simple-L101) pick block 1, thread 1. Its row i
 | $S=QK^T$ | 64 features | $(128,128,64)$ | $(128,128,16)$ | $64/16=4$ |
 | $U\mathrel{+}=PV$ | 128 keys | $(128,64,128)$ | $(128,64,16)$ | $128/16=8$ |
 
-Pick one entry of $S$. The first instruction uses features 0–15, the next 16–31, then 32–47 and 48–63. Now pick one entry of $U$. The first instruction uses weights and values for keys 0–15 **within the tile**. Seven more cover the other 112. On the diagonal tile most of those weights are zero for our row. The instructions still operate on full tiles.
+Each $S$ entry takes four instructions over 16 features each. Each $U$ entry takes eight over 16 keys each, even when the diagonal mask zeros most weights.
 
 **Why pass `v.T` if the formula says $PV$?** CuTe describes the right operand as $(N,K)$, where $K$ here names the reduction axis. For $QK^T$ the stored key matrix already has shape `(keys, features)`. For $PV$ the instruction wants `(features, keys)`. [The caller](#src-fa4_simple-L213) changes the view so that `Vt[d,j]` and `V[j,d]` address the same element. In each case element `(j=128,d=1)` sits $128\times64+1=8193$ FP16 elements from the start. No extra transpose kernel runs. The contiguous dimension of this view is the output feature, hence `Major.MN` on the right of the second MMA.
 
@@ -290,7 +290,7 @@ Only the numerator in columns 192–255 and the two scalars $m$ and $\ell$ still
 
 ## Why does the GPU print 0.499056? {#kf-simple-check}
 
-We predicted 0.498941. Did we lose a key? Look at the log sum first. It should still be about 5.185182. If that agrees, investigate the path that uses the rounded weights. In the score-5 case the second pair $[e^{-1},e^2]$ becomes $[0.367919921875, 7.390625]$ in FP16. The denominator still uses the original FP32 weights.
+If the log sum matches 5.185182, check weight rounding. At score 5, $[e^{-1},e^2]$ rounds to $[0.367919921875,7.390625]$ for the FP16 product. The denominator keeps FP32 weights.
 
 Start with the first tile’s [rounded numerator](#kf-packing). Add the two products for keys 0 and 1, keeping 3 as the reference throughout.
 
@@ -359,9 +359,9 @@ If you can explain why P starts at column 128, why $U$ survives the next $QK^T$,
 
 ## Optional deep dive · The optimized FA4 call {#kf-blackwell}
 
-Both versions use TMA, two Tensor Core products and TMEM. What can we start while the first product is still running? The optimized implementation assigns dedicated warps to copies, matrix instructions, softmax and corrections. It pipelines two query stages and reuses the score storage for weights. Keep the same query and ask who now owns each of the three variables `m`, `ell` and `U`.
+The optimized kernel pipelines two query stages, reuses score storage for weights and assigns separate warps to copies, matrix products, softmax and corrections.
 
-Switch from `fa4_simple.py` to `kernels/fa4/fa4.py` for this part. This program calls the upstream FA4 package and uses a BF16 input with 128 features. It sets the probe scale to $1/8$ explicitly so that the exact same scores still appear. The usual default for 128 features would be $1/\sqrt{128}$. It also supplies a gradient of one for the output feature we have been following.
+`kernels/fa4/fa4.py` calls upstream FA4 with 128 BF16 features. It overrides the default $1/\sqrt{128}$ scale with $1/8$ to preserve the probe scores and supplies a unit gradient at the same output feature.
 
 ``` {.python title="The two calls in kernels/fa4/fa4.py"}
 out, lse = forward(q, k, v, causal, scale)
@@ -388,7 +388,7 @@ The GPU test uses tensors with shape `(1, 1024, 4, 128)`. That gives us one sequ
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="14-28" title="Embed the five marked positions in the GPU inputs and select a single output to differentiate"}
 :::
 
-The two sums explain how [FlashAttention works across generations](#ch09:compare-fa1-4). What does FA4 contribute? Blackwell can finish a matrix product so quickly that the next obstacle can be evaluating the exponentials between two products or moving operands during backward. The [FA4 paper](https://arxiv.org/abs/2603.05451) follows those costs. In the implementation, look for the decision to keep two query tiles in flight, the work that can be skipped when the reference stays fixed, and the pair of thread blocks that cooperates on the gradients.
+The [online sums](#ch09:compare-fa1-4) persist across generations. The [FA4 paper](https://arxiv.org/abs/2603.05451) examines two Blackwell bottlenecks, exponentials between matrix products and operand movement during backward.
 
 For the rest of the chapter the source links use commit `a05e3822`, the revision listed in the [4.0.0b44 package provenance](https://pypi.org/project/flash-attn-4/4.0.0b44/). We follow the default BF16 path for the causal, fixed-length probe. Check the imported path printed by the driver before following a different installation. The choices below come from reading this revision. The B300 log records numerical results and times, without tracing the internal schedule.
 
@@ -504,7 +504,7 @@ The numerator still describes the right tile. The left tile’s `gemm_pv` should
 
 The driver sets `dout[0, 129, 0, 0] = 1`. Every other upstream derivative is zero. That asks how changing any input changes this one output. The [`backward` wrapper](#src-fa4-L61) requests gradients of `out` alone. No loss term depends directly on `lse`.
 
-Take key 128. We threw away its fraction when we reused TMEM. We still have the query, the key and $L$. Recompute its score, apply the mask again and recover $p_{128}=e^{1-5.185182}\approx0.015219$. Adding one unit to its **value** changes the output by that fraction. Hence $dV_{128}=0.015219$ for our probe.
+Recompute the masked score for key 128 and use $L$ to recover $p_{128}=e^{1-5.185182}\approx0.015219$. A unit increase in its value changes the output by that amount, so $dV_{128}=0.015219$.
 
 What if we change the **key**? Its score changes, so the share of every value changes. For our one feature, write $O=A/B$ with $A=\sum_j e^{s_j}V_j$ and $B=\sum_j e^{s_j}$. Increasing $s_j$ changes $A$ at rate $e^{s_j}V_j$ and $B$ at rate $e^{s_j}$. Differentiating the quotient gives
 
@@ -514,7 +514,7 @@ $$
 = p_j(V_j-O).
 $$
 
-This makes a useful prediction before we touch the code. Raising the score of a value above the current output must pull the output up. At key 128 the value is 2, so $dS_{128}=0.015219(2-0.498941)\approx0.022845$. Multiplying by $cQ=8/8=1$ gives $dK_{128}$. At key 129 the value is −1, so its key gradient must be negative. At key 130 both gradients must vanish.
+At key 128, $dS_{128}=0.015219(2-0.498941)\approx0.022845$. Since $cQ=8/8=1$, this also gives $dK_{128}$. Key 129’s value of −1 gives a negative key gradient. Both gradients vanish at masked key 130.
 
 For a vector output, take the dot product with the incoming gradient $dO$. The [same derivation](#ch09:softmax-gradient) replaces $V_j$ by $dP_j=dO\cdot V_j$ and $O$ by $\delta=dO\cdot O$. Thus $dS_j=p_j(dP_j-\delta)$. The whole row needs just one $\delta$.
 
@@ -527,7 +527,7 @@ python3 kernels/fa4/reference.py --check-arrays
 ::: {.lab-source file="kernels/fa4/reference.py" lines="154-176" title="Perturb one score at a time and compare the slopes with dK"}
 :::
 
-The two sums give quick checks. Adding a constant to every visible score cannot change any probability, so the score gradients sum to zero. Here $dK=dS$ for the active feature. Adding a constant to every value moves the answer by that constant, so the value gradients sum to one. Both checks would survive an accidental permutation of keys. The individual slope checks catch it.
+A uniform score shift leaves probabilities unchanged, so score gradients sum to zero. Here $dK=dS$ for the active feature. A uniform value shift passes straight through, so value gradients sum to one. Check individual slopes too, since permutations preserve both sums.
 
 ::: {.lab-source file="kernels/fa4/reference.py" lines="55-71" title="Accumulate the two contributions to dQ and write this query’s dK and dV by key"}
 :::
@@ -544,7 +544,7 @@ Why clear `dq_accum`? A single query can get contributions from several key bloc
 
 ### Let a pair of blocks own the keys {#kf-pair}
 
-In forward we finished a set of **queries**. In backward we want to reuse each key across all queries that need it. The [backward configuration](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3676-L3704) enables [two cooperating CTAs](#ch08:cta-pair) for this [128-wide head](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3107-L3114) under the default settings. Together they cover $2\times128=256$ keys. The pair covering keys 0–255 owns both of our visible tiles. With 1,024 keys the full problem has four such groups per head.
+Backward reuses each key across queries. The default [backward configuration](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3676-L3704) pairs [two CTAs](#ch08:cta-pair) for this [128-wide head](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3107-L3114). Each pair covers $2\times128=256$ keys, giving four groups per head at length 1,024. The first pair owns both visible tiles.
 
 Follow the [construction of `FlashAttentionBackwardSm100`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2876-L2902), its [compilation](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2907-L2942) and the [launch in `__call__`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L1452-L1547). In the device [`kernel`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L2091-L2284), warp 13 loads inputs, warp 12 handles matrix instructions, warps 4–11 run `compute_loop` and warps 0–3 reduce $dQ$. Warp 14 coordinates the exchange between blocks.
 
@@ -560,7 +560,7 @@ What should we expect inside `mma`? The source [defines five products](https://g
 
 ### Run all five products on two adjacent queries {#kf-five-products}
 
-The single upstream 1 in our probe makes $dV$ particularly easy to check. It can also hide a bug. A kernel that overwrites a key gradient on the second query might look correct on a test with only one contributing query. Add a second unit gradient at query 130. Its query vector is zero in the original input, so all its scores are zero. Predict what it adds to $dV$ at keys 128 and 130.
+A single upstream 1 can hide an overwrite of a key gradient. Add another at query 130. Its zero query vector makes all scores equal. What does that add to $dV$ at keys 128 and 130?
 
 Query 130 can see all 131 keys. With every score equal, each key contributes a fraction $1/131$ to its output. So `dV[128]` grows from about 0.015219 to 0.022853, and `dV[130]` grows from zero to 0.007634. The new query vector is zero, so it adds nothing to `dK`.
 
@@ -618,7 +618,7 @@ The probe prints these selected entries. For $O$, use `out[0, 129, 0, 0]`. For t
 | $dK$ at key 1 | 0.000880 | 0.001625 |
 | $dK$ and $dV$ at key 130 | 0 | 0 |
 
-**Why does the key 1 gradient move so much?** Look at the subtraction in $dS$. The value at key 1 is 0.5. The exact calculation leaves a difference near 0.001059. Substituting the stored output gives $0.5-0.498046875=0.001953125$. Holding the probability fixed at 0.830953 predicts 0.001623, close to the observed 0.001625. This isolates one effect of rounding. Other operations also round.
+At key 1, rounding the saved output changes the difference in $dS$ from 0.001059 to $0.5-0.498046875=0.001953125$. Holding the probability at 0.830953 predicts 0.001623, close to the observed 0.001625. Other rounding effects remain.
 
 Try an input that makes this especially visible. Add 1 to every value. The probabilities stay fixed. The exact output goes up by 1 and every $V_j-O$ stays the same. What if backward reads the output rounded to BF16? Immediately below 0.5 the spacing is $2^{-9}$, and near 1.5 it is $2^{-7}$. The extra spacing can erase the small difference completely.
 
@@ -642,4 +642,4 @@ At 513 keys, a fifth tile contains just one key. Without causality, even query 0
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="114-158" title="Read the driver from input construction to the two timed calls"}
 :::
 
-When only one number looks wrong, start with the first intermediate that distinguishes the causes. An output near 9 calls for the masked score at key 130. A correct log sum with a negative output calls for the last value multiply. A positive query gradient calls for the missing negative partial sum. And when key 1’s gradient nearly doubles, print the saved output with enough digits to see what backward actually subtracted.
+For output near 9, inspect the mask at key 130. For a correct log sum but negative output, check the last value product. A positive query gradient suggests a missing negative partial. If key 1’s gradient nearly doubles, inspect the saved output at full precision.
