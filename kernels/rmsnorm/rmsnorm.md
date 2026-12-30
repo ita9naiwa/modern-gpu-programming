@@ -1,7 +1,7 @@
 # RMSNorm {#kernel-rmsnorm}
 
 ::: chapterlead
-In `fused_add_rmsnorm_cute`, a thread can save the residual sum $1+2=3$ as soon as it reads both inputs. A 4 thousands of columns away still affects how the kernel normalizes that 3.
+In `fused_add_rmsnorm_cute`, a thread can save the residual sum $1+2=3$ as soon as it reads both inputs. Normalizing that 3 requires the sum of squares across the entire row.
 :::
 
 ## Inside a decoder call to `fused_add_rmsnorm_cute` {#kr-row}
@@ -12,15 +12,13 @@ The decoder gets both matrices it needs from a single call to [the PyTorch opera
 y, h, rstd = fused_add_rmsnorm_cute(x, r, w, 1e-6)
 ```
 
-The kernel saves the residual sum `h` and a scale `rstd` per row for backward, and returns the weighted, normalized result `y`. We’ll trace [the launcher](#kr-entry), [the two loops of the fused kernel](#kr-fusion) and [its backward rule](#kr-training).
+The kernel returns the residual sum `h`, row scale `rstd` and normalized output `y`. See [launch](#kr-entry), [fusion](#kr-fusion) and [backward](#kr-training).
 
 ### Why does the last feature change the first output? {#kr-feature}
 
-Each of the $M$ rows holds $D$ features. The kernel adds the update `x` to the [residual](#ch14:why-this-kernel) `r` and uses the same weights `w` for every row.
+Add the [residual](#ch14:why-this-kernel) to get `h = x + r`. Each of the $M$ rows has its own scale $s$. All rows share the same $D$ weights.
 
-Take two tokens with five features each. Both start with the same residual `[2, 0, 0, 0, 0]`. The update adds 1 to the first feature of both tokens and 4 to the last feature of token 1 only. Both tokens save $1+2=3$ in column 0 of `h`.
-
-The scale $s$ is shared across the row. The weight $w_j$ is shared down column $j$.
+Add `[2, 0, 0, 0, 0]` to `[1, 0, 0, 0, 0]` and to `[1, 0, 0, 0, 4]`. Both rows save 3 in column 0.
 
 $$
 s=\left(\frac{1}{D}\sum_{j=0}^{D-1}h_j^2+\epsilon\right)^{-1/2},
@@ -29,11 +27,15 @@ $$
 
 With unit weights and $\epsilon=10^{-6}$, the 4 raises the sum of squares from 9 to 25. The first output drops from 2.23607 to 1.34164 before rounding. A thread can store the 3 immediately, but it needs the row reduction to normalize it.
 
-Change the 4 to 40. Token 0 must still return 2.23607 in column 0. A batch-wide mean would give about 0.236 instead, leaking information across tokens before the [causal mask](#one-head) even runs.
+Changing the 4 to 40 must leave token 0 at 2.23607. A global mean leaks information before the [causal mask](#one-head) and gives about 0.236.
 
 ## From PyTorch buffers to a CuTe launch {#kr-entry}
 
-For the [B300](#ch13:why-install) timing width of **4,096**, place 3 and 4 in columns 0 and 2,056. The scale $1/\sqrt{25/4096+10^{-6}}\approx12.79895$ gives 38.39685 and 51.19581 before rounding.
+The [B300 call](#src-fused-L270) takes contiguous BF16 inputs on one device.
+
+The [launcher](#src-fused-L245) specializes on the tile count. With 256 threads and eight values per thread, column 2,056 starts thread 1’s second pack. A width of 5,000 needs a third trip.
+
+For the [B300](#ch13:why-install) timing width of **4,096**, place 3 and 4 in columns 0 and 2,056. The scale $1/\sqrt{25/4096+10^{-6}}\approx12.79895$ gives 38.39685 and 51.19581, which round to 38.5 and 51.25 in BF16.
 
 ``` {.python title="Check both outputs of the fused operator on the GPU"}
 import torch
@@ -49,7 +51,7 @@ assert y[0, [0, 2056]].tolist() == [38.5, 51.25]
 assert abs(rstd.item() - 12.79895) < 1e-4
 ```
 
-The [custom operator](#ch10:custom-op) starts by checking shapes, contiguity, devices and types. Use contiguous BF16 tensors on the same CUDA device. The wrapper checks that dtypes agree. The kernel itself uses BF16 for the cached sum. The use of `mutates_args=()` means the operation leaves its input tensors untouched. Follow each allocation into the kernel.
+The [custom operator](#ch10:custom-op) starts by checking shapes, contiguity, devices and types.
 
 | Caller | Shape | CuTe argument | Job |
 |:---|:---|:---|:---|
@@ -58,15 +60,15 @@ The [custom operator](#ch10:custom-op) starts by checking shapes, contiguity, de
 | `y`, `h` | Each $(M,D)$ | `mY`, `mH` | Fresh BF16 output buffers |
 | `rstd` | $(M,)$ | `mRstd` | One FP32 scale per token |
 
-A `w` of length 4,096 becomes a view of shape `(1, 4096)` so the kernel can take a slice of row 0 for **every** output row. The [DLPack conversion](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_api/cute_runtime.html) exposes the tensor storage to CuTe. `assumed_align=16` promises 16-byte alignment. It cannot repair a [misaligned slice](#ch02:the-alignment-contract-and-the-tail). The example allocates fresh tensors and each matrix row occupies 8,192 bytes, a multiple of 16. For tricky widths use the padded driver below.
+A `w` of length 4,096 becomes a view of shape `(1, 4096)` so the kernel can take a slice of row 0 for **every** output row. The [DLPack conversion](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_api/cute_runtime.html) exposes the tensor storage to CuTe. `assumed_align=16` promises 16-byte alignment. It cannot repair a [misaligned slice](#ch02:the-alignment-contract-and-the-tail).
 
 ### What gets compiled and what gets reused? {#kr-compile}
 
 [`_get_1pass_compiled`](#src-fused-L245) uses [256 threads with eight BF16 values each](#src-fused-L21), or 16 bytes per thread and 2,048 columns per tile. Thus `num_tiles = (D + 2047) // 2048` gives two trips at width 4,096 and three at 5,000. Column $2056=2048+8$ starts **thread 1’s second pack**.
 
-On the first call for `(M, D, num_tiles, x.dtype)`, `cute.compile` prepares [`_fused_add_rmsnorm_1pass_jit`](#src-fused-L139). The launcher groups the 256 threads into a **block**, whose members can cooperate on a row. It specifies who copies which values and schedules one block per row on the current [CUDA stream](#ch13-pytorch-streams-and-pointers). A stream orders GPU work. Here `grid=(1, 1, 1)` launches one block. A batch of 4,096 rows launches 4,096 independent blocks.
+On the first call for `(M, D, num_tiles, x.dtype)`, `cute.compile` prepares [`_fused_add_rmsnorm_1pass_jit`](#src-fused-L139). The launcher groups the 256 threads into a **block**, whose members can cooperate on a row. It specifies who copies which values and schedules one block per row on the current [CUDA stream](#ch13-pytorch-streams-and-pointers).
 
-The [call to `fn`](#src-fused-L282) omits `num_tiles` because `NUM_TILES` is a [compile-time constant](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_jit_caching.html). The compiler can unroll loops and size private storage. Calls with the same cache key reuse the compiled code with current buffers and stream.
+The [call to `fn`](#src-fused-L282) omits `num_tiles` because `NUM_TILES` is a [compile-time constant](https://docs.nvidia.com/cutlass/latest/media/docs/pythonDSL/cute_dsl_general/dsl_jit_caching.html). The compiler can unroll loops and size private storage.
 
 ::: {.lab-source file="kernels/rmsnorm/fused.py" lines="245-303" title="Trace the compile key, the six tensor views and the three returned buffers"}
 :::
@@ -77,7 +79,7 @@ The first four kernels in `kernels/rmsnorm/rmsnorm.py` take a ready-made row `x`
 
 ## One thread can do it all, given two passes {#kr-thread}
 
-Follow `[3, 0, 0, 0, 4]` with all weights one. If a thread tried to write the first result as soon as it read 3, it would have to guess which of the two rows above it was processing. Instead, the `naive` kernel finishes the sum first. Here is the CPU trace of its arithmetic.
+The [naive kernel](#src-rmsnorm-L26) accumulates squares in FP32. Once the scale is ready it must reload each original value. The square of 3 cannot tell us whether the input was 3 or −3. With one thread per row, consecutive lanes also start a full row apart.
 
 ``` {.bash}
 python3 kernels/rmsnorm/trace.py --stage naive
@@ -93,28 +95,26 @@ y[0] = 3 * scale = 1.34164065  (BF16: 1.34375)
 
 Between 1 and 2, BF16 spacing is $1/128$. Since $1.34164065 × 128\approx171.73$, the nearest value is $172/128=1.34375$. The squares and their sum are exact in both GPU FP32 and Python floats. The trace models final [rounding](#ch11:ulp-measuring-error-as-a-distance-in).
 
-Find these three lines in the kernel. The first lies in a loop over the row, the second between loops and the third in a second loop over the same row.
-
 ``` {.python}
 total = total + v * v
 scale = cute.math.rsqrt(total / cutlass.Float32(D) + eps)
 y[row, col] = cutlass.BFloat16(v * scale * weight)
 ```
 
-At `rsqrt`, `v` holds 4. The squared sum cannot distinguish 3 from −3, so the [`naive` kernel](#src-rmsnorm-L26) rereads the input. It saves the FP32 scale in `inv[row]`.
+At `rsqrt`, `v` holds 4. The squared sum cannot distinguish 3 from −3, so the [`naive` kernel](#src-rmsnorm-L26) rereads the input.
 
 ::: {.lab-source file="kernels/rmsnorm/rmsnorm.py" lines="26-47" title="Read the row twice in naive"}
 :::
 
 The [kernel launch](#ch01:jit-launch) in the [`naive` branch](#src-rmsnorm-L177) assigns row `256 * block + tid` to each thread. At 256 threads per block, 4,096 rows need only 16 blocks. Within each block, threads form [warps of 32](#ch01:sm-warp-simt), with **lane** indices 0–31.
 
-With 4,096 contiguous BF16 values per row, lane 0 begins at byte 0, lane 1 at byte 8,192 and lane 2 at byte 16,384. Each needs two bytes. In the [32-byte sector model](#ch02:transactions) the first load in that warp touches 32 distinct sectors. Give the warp a single row instead. The very same 32 lanes could read bytes 0 through 63 of an aligned row in just two sectors. Now we need a way to add contributions from different threads.
+With 4,096 contiguous BF16 values per row, lane 0 begins at byte 0, lane 1 at byte 8,192 and lane 2 at byte 16,384. Each needs two bytes. In the [32-byte sector model](#ch02:transactions) the first load in that warp touches 32 distinct sectors.
 
 ## One warp shares a row {#kr-warp}
 
-The [launch for `warp`](#src-rmsnorm-L180) gives each row a block containing exactly 32 threads. Lane $l$ visits columns $l, l+32, l+64,\ldots$ until it reaches the width. This [thread–value layout](#ch05:tv) describes who visits each column. The physical row stays where it was.
+Assign a warp to each row. Lane $l$ reads $l+32t$ and reduces its subtotal with the other lanes. At width 33, columns 0 and 32 now belong to the same lane. This test could pass even with a broken shuffle. Move the 4 to column 31 to exercise the exchange.
 
-Why change the test from five columns to **33**? Five fit in the first trip. So do 32. At 33, one lane has to come back. Keep the 3 at column 0. Place the 4 at 31, then move it to 32 without changing the width.
+The [launch for `warp`](#src-rmsnorm-L180) gives each row a block containing exactly 32 threads. Lane $l$ visits columns $l, l+32, l+64,\ldots$ until it reaches the width. This [thread–value layout](#ch05:tv) describes who visits each column.
 
 ``` {.bash}
 python3 kernels/rmsnorm/trace.py --stage warp --width 33 --other 31
@@ -126,24 +126,22 @@ python3 kernels/rmsnorm/trace.py --stage warp --width 33 --other 32
 | 31 | $9+0$ | $16$ | 25 |
 | 32 | $9+16$ | $0$ | 25 |
 
-Each lane first adds its own squares in `local`. Then `cute.arch.warp_reduction_sum(local)` combines the 32 numbers and returns their sum to every lane. A [warp reduction](#ch02:shuffle) lets lanes exchange partial sums while the original columns stay in place. Even lanes with no valid input join with zero. Only lane 0 needs to write `inv[row]`. All lanes need the scale for their second pass.
+Each lane first adds its own squares in `local`. Then `cute.arch.warp_reduction_sum(local)` combines the 32 numbers and returns their sum to every lane. A [warp reduction](#ch02:shuffle) lets lanes exchange partial sums while the original columns stay in place.
 
 ::: {.lab-source file="kernels/rmsnorm/rmsnorm.py" lines="50-73" title="Follow col from the first stripe to the second in warp"}
 :::
 
-Both runs give $3/\sqrt{25/33+10^{-6}}=3.446735\ldots$, rounded to 3.453125 in BF16. Why did the answer grow from 1.34375? Extending the token with 28 real zeros reduced its mean square. Merely moving the 4 **within** that longer row then left its mean square alone.
-
-The two runs test different mistakes. A lane that stops after its first trip misses the 4 in the second run. A lane that skips the reduction and uses its private subtotal can still get the first output right in that run. Lane 0 collected both numbers!
+Both runs give $3/\sqrt{25/33+10^{-6}}=3.446735\ldots$, rounded to 3.453125 in BF16. Why did the answer grow from 1.34375? Extending the token with 28 real zeros reduced its mean square.
 
 ## Eight warps meet in eight shared slots {#kr-block}
 
 At width 4,096, moving from 32 to 256 threads cuts each lane’s work from 128 to 16 columns per pass. Now eight warp sums must meet.
 
-In the 33-column test, a stride of 256 puts column 32 in **thread 32**, lane 0 of warp 1, on the first trip. Warp 0 sees only 9.
+Return to width 33 with the 4 in column 32. It now belongs to thread 32, lane 0 of warp 1.
 
-If warp 0 uses that 9 for the whole row, the first output becomes $3/\sqrt{9/33+10^{-6}}\approx5.745$. To recover the correct 3.447, warp 0 needs the $4^2=16$ from warp 1. Warps 2–7 have no valid columns and contribute zero.
+Warp 0 alone gives $3/\sqrt{9/33+10^{-6}}\approx5.745$. Including warp 1’s 16 gives 3.447.
 
-Give each warp one FP32 slot. Eight slots take $8\times4=32$ bytes in [shared memory](#ch01:memory-hierarchy), storage all the threads of this block can access. Watch the 16 cross from thread 32 to thread 1.
+Eight FP32 slots in [shared memory](#ch01:memory-hierarchy) carry the subtotals across warps.
 
 ``` {.text}
                   warp 0              warp 1             warps 2–7
@@ -174,13 +172,15 @@ Column 31 leaves 25 in slot 0, enough to get the scale right by accident. Column
 :::
 ::::
 
-In the [block launch](#src-rmsnorm-L183) the grid still contains 4,096 blocks for 4,096 rows. Each thread still reads its inputs twice. With only 16 values per thread, could we just keep them until the scale arrives?
+The [block launch](#src-rmsnorm-L183) still reads each input twice. Caching 16 values per thread can eliminate the second read.
 
 ## Keep two packs of eight values per thread {#kr-vector}
 
-The [`vector` kernel](#src-rmsnorm-L119) requests [128-bit copies](#ch02:vector) on complete packs. That is a choice made by the kernel author. Each BF16 value occupies 16 bits, so one copy carries eight values. With 256 threads we cover $256\times8=2048$ columns at a time. Call that slice of a row a **tile**. Two tiles cover 4,096 features exactly.
+The [vector kernel](#src-rmsnorm-L119) maps pack position $j$ to column $2048t+8\,\mathrm{tid}+j$. At width 4,096 each thread saves two packs. They need distinct storage until the reduction finishes.
 
-How do we hand each thread the right eight? This is the part of the CuTe code that changes the assignment.
+At width 2,051, only thread 0’s first three positions are valid on trip 1. Keep the physical pitch at 2,056 BF16 elements for alignment and divide by 2,051. Check that input padding cannot affect the scale and output padding is untouched.
+
+The [`vector` kernel](#src-rmsnorm-L119) requests [128-bit copies](#ch02:vector) on complete packs. That is a choice made by the kernel author.
 
 ``` {.python}
 atom = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), cutlass.BFloat16,
@@ -195,8 +195,6 @@ The **atom** specifies the copy size and data type. Each [layout](#ch05:make-lay
 $$
 \text{column} = 2048\,t + 8\,\text{tid} + j.
 $$
-
-At tile $t=1$, thread 0 has columns 2,048–2,055 and thread 1 has 2,056–2,063. At the other end, thread 255 has the last entry $2048+8\times255+7=4095$. A thread can find its source values with two calls.
 
 ``` {.python}
 src = part.partition_S(cute.local_tile(x, (1, TILE), (row, t)))
@@ -217,9 +215,7 @@ The five padding positions contain `NaN` on input and `-99` on output. On trip 1
 | 2 | 2,050 | 4 | 4 | Store the scaled, weighted 4 |
 | 3–7 | 2,051–2,055 | `NaN` | 0 | Leave `-99` untouched |
 
-The five zeros in the last line come from the thread’s own initialization. Using the five values in memory would turn the sum of squares into `NaN`. The output loop applies the same guard to weight reads and stores.
-
-Thread 0 still has the 3 from trip 0. Its two packs contribute $3^2+4^2=25$, the entire sum of squares. With unit weight, the first output is $3/\sqrt{25/2051+10^{-6}}\approx27.17167$. Dividing by the pitch would give 27.20476. These round to **27.125** and **27.25** in BF16.
+Thread 0 still has the 3 from trip 0. Its two packs contribute $3^2+4^2=25$, the entire sum of squares.
 
 The output tolerance in the GPU check allows a difference of about $0.008\times27.125=0.217$ here. The incorrect value would pass. The FP32 scale, however, shifts by about 0.12%, far beyond its 0.005% tolerance. That is a reason to check the scale separately. Compare the [CPU trace](#rmsnorm-vector) with `python3 kernels/rmsnorm/trace.py --stage vector --width 2051`.
 
@@ -238,21 +234,21 @@ The sum is 25. On the second trip column 2,048 overwrites the 3 with zero at pos
 
 ### Did the compiler really keep the 3? {#kr-registers}
 
-At width 4,096 thread 0 needs its two packs at relative byte offsets 0 and $2048\times2=4096$, written `0x1000` in hexadecimal. Predict two wide input loads before the scale, two wide weight loads and two wide output stores. A later load by itself would be ambiguous. Is it fetching `x` again or fetching `w` for the first time?
+At width 4,096 thread 0 needs its two packs at relative byte offsets 0 and $2048\times2=4096$, written `0x1000` in hexadecimal. Predict two wide input loads before the scale, two wide weight loads and two wide output stores.
 
-In the [recorded B300 disassembly](#rmsnorm-sass), the first pack arrives in registers `R8` through `R11`. The 3 is widened into `R0` and squared. After both barriers the multiply uses that same `R0` and the scale in `R16`. The later load supplies the weight. This evidence comes from the machine instructions, called [SASS](#ch03:sass), for one build. The code also contains instructions for short packs. An aligned, full tile takes the wide path.
+In the [recorded B300 disassembly](#rmsnorm-sass), the first pack arrives in registers `R8` through `R11`. The 3 is widened into `R0` and squared. After both barriers the multiply uses that same `R0` and the scale in `R16`. The later load supplies the weight. This evidence comes from the machine instructions, called [SASS](#ch03:sass), for one build.
 
 ## Fuse the residual addition without changing the row {#kr-fusion}
 
-In [`split`](#src-rmsnorm-L226), `torch.add(x, r, out=h)` writes the sum before `vector` reads it on the same [CUDA stream](#ch13-pytorch-streams-and-pointers). Fusion saves the read. The residual path still needs the write to `h`.
+In [`split`](#src-rmsnorm-L226), `torch.add(x, r, out=h)` writes the sum before `vector` reads it on the same [CUDA stream](#ch13-pytorch-streams-and-pointers). Fusion saves the read.
 
-Follow the [`fused` branch of `prepare`](#src-rmsnorm-L216) back into [the launcher in `fused.py`](#src-fused-L153). The driver binds the six tensor views to a compiled function directly. The model-facing call goes through the custom operator and its cache. Both paths reach the same `_fused_add_rmsnorm_1pass_kernel`.
+Follow the [`fused` branch of `prepare`](#src-rmsnorm-L216) back into [the launcher in `fused.py`](#src-fused-L153). The driver binds the six tensor views to a compiled function directly.
 
 ### Where does the 4 go on the second trip? {#kr-loops}
 
-Take the [4,096-column GPU example](#kr-entry). The launcher's `thr_layout` and `val_layout` still assign eight neighbors to a thread. This launcher leaves `num_bits_per_copy` unspecified, so the eight-position assignment alone cannot tell us which load width the compiler chose. The [kernel setup](#src-fused-L43) uses `tiled_copy.get_slice(tid)` to recover one thread’s assignment. Its first slice `t0` determines the shapes of five private fragments, one each for the update, residual, weights, normalized output and temporary sum. The extra `rH_cache` has room for **both** trips.
+At [width 4,096](#kr-entry), the [kernel setup](#src-fused-L43) assigns eight neighbors per trip with `tiled_copy.get_slice(tid)`. The launcher leaves `num_bits_per_copy` unspecified.
 
-Read [the first loop](#src-fused-L68) with `row = 0`, `t = 0` and `tid = 0`. The source slices `tXgX` and `tRgR` name columns 0–7 in the two inputs. `tHgH` names those columns in the output `h`. The first two copies bring 1 and 2 into position 0 of `rX` and `rR`. Follow the three uses of their rounded sum `hq`.
+In [the first loop](#src-fused-L68), thread 0 loads columns 0–7. Position 0 holds 1 in `rX` and 2 in `rR`.
 
 ``` {.python}
 hq = cutlass.BFloat16(cutlass.Float32(rX[j]) + cutlass.Float32(rR[j]))
@@ -268,25 +264,19 @@ local_sq = local_sq + hf * hf
 | `rH_cache[t, j]` | A multiply by the final scale and weight | After this trip’s output is computed |
 | `local_sq` as a contribution of 9 | The warp sum, then the row sum | Once the reduction has consumed it |
 
-Trip 1 overwrites the temporary in thread 0 with zeros. Its 3 is safe in `rH_cache[0, 0]`. At the same time thread 1 receives the 4 in `rX[0]` and zero in `rR[0]`. Its own `rH_cache[1, 0]` holds 4. Both integers survive BF16 conversion exactly.
-
-Follow position `j = 0` in each thread. All seven other positions in each pack are zero.
-
 | Thread | `rH_cache[0, 0]` | `rH_cache[1, 0]` | Final `local_sq` |
 |:---|---:|---:|---:|
 | 0 | 3 | 0 | $3^2+0^2=9$ |
 | 1 | 0 | 4 | $0^2+4^2=16$ |
 | 2–255 | 0 | 0 | 0 |
 
-Threads 0 and 1 belong to the same warp. Its subtotal is $9+16=25$ even though the two contributions arrived on different trips.
+Between the [two barriers](#src-fused-L101), warp 0 combines 25 with seven zeros.
 
-Between the [two barriers](#src-fused-L101), warp 0 combines 25 with seven zeros. Thread 0 writes `rstd` to `sWarp[0]` for the block and `mRstd[row]` for the caller.
+In [the second loop](#src-fused-L116), `tWgW` always reads weight row 0. The destination `tYgY` follows the token row. With unit weights the BF16 stores reproduce [38.5 and 51.25](#kr-entry).
 
-In [the second loop](#src-fused-L116), `tWgW` selects the weights from **row 0** while `tYgY` selects the destination in **the current token’s row**. With unit weights and `rstd` about 12.79895, thread 0 recovers the 3 on trip 0 and computes $3\,s\approx38.39685$. Thread 1 recovers the 4 on trip 1 and computes $4\,s\approx51.19581$. The BF16 stores give **38.5** at column 0 and **51.25** at column 2,056, as in [the original call](#kr-entry).
+The two loops make one pass over `x` and `r`. Only the weights need loading in the second loop.
 
-This explains the name **single-pass** despite the two loops. The first reads `x` and `r` once. The second only needs to fetch `w` from global memory.
-
-At width 2,051, trip 1 fails the block-wide test `(t + 1) * TILE_COLS <= D`. The [tail path](#src-fused-L85) partitions an [identity tensor](#ch02:identity-tensor-predication) like the data to check coordinates before loading. Only positions 0–2 of thread 0’s `pred` are true. The flags guard both inputs, addition, the store to `h` and, in the [output tail](#src-fused-L127), weights and normalized stores. Thread 1 still contributes its eight values from trip 0 to the reduction.
+At width 2,051, trip 1 fails the block-wide test `(t + 1) * TILE_COLS <= D`. The [tail path](#src-fused-L85) partitions an [identity tensor](#ch02:identity-tensor-predication) like the data to check coordinates before loading. Only positions 0–2 of thread 0’s `pred` are true. The flags guard both inputs, addition, the store to `h` and, in the [output tail](#src-fused-L127), weights and normalized stores.
 
 ::: {.lab-source file="kernels/rmsnorm/fused.py" lines="30-160" title="Follow hq into both outputs in the fused kernel and its launcher"}
 :::
@@ -295,14 +285,12 @@ At width 2,051, trip 1 fails the block-wide test `(t + 1) * TILE_COLS <= D`. The
 
 To test [when BF16 rounding occurs](#ch14:the-math), replace the exact sum $1+2$ with $1+1/256$. Both inputs are representable, but their sum lies halfway between 1 and $1+1/128$. Ties-to-even rounds it to 1 before normalization in the split kernel.
 
-Use the five-feature row `[a, 0, 0, 0, 1]` with unit weights. For the first output we need $s=1/\sqrt{(a^2+1)/5+10^{-6}}$ and then $a\,s$. Both possible products lie between 1 and 2, where BF16 values are $1/128$ apart. Multiply the product by 128 to see which grid point is closest.
-
 | Value used for $a$ | Scale $s$ | $128\,a\,s$ | Stored first output |
 |:---|---:|---:|---:|
 | Rounded sum $1$ | 1.58113685 | 202.386 | $202/128=1.578125$ |
 | Raw sum $1+1/256$ | 1.57805173 | 202.780 | $203/128=1.5859375$ |
 
-Both kernels must produce **1.578125**. Keeping a little extra precision for the normalization would silently feed the next layer a different row from the one saved for the skip connection. Run the two implementations in the CPU model. The line labeled `unrounded` deliberately makes this mistake.
+Both kernels must produce **1.578125**. Keeping a little extra precision for the normalization would silently feed the next layer a different row from the one saved for the skip connection.
 
 ``` {.bash}
 python3 kernels/rmsnorm/trace.py --stage split
@@ -311,7 +299,7 @@ python3 kernels/rmsnorm/trace.py --stage fused
 
 ### What does a training step save? {#kr-training}
 
-To ask PyTorch for gradients, the driver calls [the training wrapper](#src-fused-L306) with `FusedAddRMSNormCute.apply(x, r, w, eps)`. Its forward method calls the same operator as before, returns `y, h` and saves `h, rstd, w`. The wrapper can recover each scaled feature from those three quantities. It can also account for a loss that uses `h` directly.
+To ask PyTorch for gradients, the driver calls [the training wrapper](#src-fused-L306) with `FusedAddRMSNormCute.apply(x, r, w, eps)`. Its forward method calls the same operator as before, returns `y, h` and saves `h, rstd, w`.
 
 With unit weights and loss `y[0]`, increasing the 4 reduces the scale, so its gradient is **negative**. Let `gy` and `gh` be the incoming gradients. [`backward`](#src-fused-L315) calls $a_j=gy_j\,w_j$ `gw_` and the weight gradient `dw`.
 
@@ -322,8 +310,6 @@ $$
 \qquad
 dh_j = s\,a_j - \frac{s^3}{D}\,h_j\,\mathrm{dot} + gh_j .
 $$
-
-For `y[0]` alone, `dot` is 3 and `gh` is zero. At the far end $a_4=0$, so the only contribution is $-3\times4\times s^3/5$. What if the loss also adds `h[4]`? The forward values stay identical, but the gradient at feature 4 should rise by exactly one. Check both predictions by perturbing the 4 in ordinary floating-point arithmetic.
 
 ``` {.python example="kr_backward"}
 from math import isclose, sqrt
@@ -339,16 +325,16 @@ for direct in (0, 1):
     print("Direct gradient", direct, "total at column 4", round(observed, 5))
 ```
 
-Expect −0.21466 and +0.78534. A perturbation this small could disappear in a BF16 conversion. The wrapper propagates the gradient through the cast and uses FP32 arithmetic for the [backward rule](#ch10:rmsnorm-backward). Both `x` and `r` receive `dh` because each enters the addition with coefficient one. One shared weight serves a whole column, so `dw` adds `gy * h * rstd` down the rows. The fourth result is `None` for the fixed epsilon.
+Expect −0.21466 and +0.78534. A perturbation this small could disappear in a BF16 conversion. The wrapper propagates the gradient through the cast and uses FP32 arithmetic for the [backward rule](#ch10:rmsnorm-backward).
 
 ::: {.lab-source file="kernels/rmsnorm/fused.py" lines="306-325" title="Find the dot product and the direct residual gradient in backward"}
 :::
 
-There are [two separate tests](#src-fused-L443) in `fused.py`. The first puts the custom operator in a compiled forward function. The second supplies **both** `gy` and `gh` to the training wrapper and compares `dx`, `dr` and `dw` individually with an FP64 autograd calculation. It requires a relative norm error below 0.02 for each. A successful forward compilation alone could miss a dropped `gh`.
+There are [two separate tests](#src-fused-L443) in `fused.py`. The first puts the custom operator in a compiled forward function. The second supplies **both** `gy` and `gh` to the training wrapper and compares `dx`, `dr` and `dw` individually with an FP64 autograd calculation.
 
 ## Design a row that keeps exposing the bug {#kr-audit}
 
-Go back to the test that caught the missing warp. Does a 3 in column 0 and a 4 in column 32 still force two warps to cooperate in the vector kernel?
+To force a cross-warp reduction with eight values per thread, put 3 in column 257 and 4 in column 32. Their owners are threads 32 and 4. The first two warp sums should be 16 and 9. A different assignment can produce the same final answer with both values in one warp. Inspect subtotals as well as the final BF16 value.
 
 | Assignment | Who owns column 32? | Can the owner of column 0 see both squares in its warp? |
 |:---|:---|:---|
@@ -356,9 +342,7 @@ Go back to the test that caught the missing warp. Does a 3 in column 0 and a 4 i
 | Eight warps, scalar | Thread 32, warp 1 | No |
 | Eight warps, packs of eight | Thread 4, warp 0 | Yes |
 
-To find a new warp boundary, [invert the layout](#ch14:cute-dsl). Divide the column by 2,048 for the tile, the remainder by eight for the thread, then the thread by 32 for the warp. The last two remainders give the pack position and lane.
-
-Put the 3 at column 257 of a 4,096-column row. Why 257? In the scalar block it belongs to thread 1 on the second trip. In the vector block it is position 1 of thread 32’s very first pack. The same 3 has just switched from warp 0 to warp 1.
+To find a new warp boundary, [invert the layout](#ch14:cute-dsl). Divide the column by 2,048 for the tile, the remainder by eight for the thread, then the thread by 32 for the warp.
 
 :::: {#kr-distance-test .checkpoint}
 Can moving the 4 farther away make a bad reduction look correct?
@@ -375,7 +359,7 @@ python3 kernels/rmsnorm/trace.py --stage vector --width 4096 --first 257 --other
 python3 kernels/rmsnorm/trace.py --stage vector --width 4096 --first 257 --other 2305
 ```
 
-Look for `[16, 9, ...]` and then `[0, 25, ...]`. Both give 38.5 for the stored output. To stress several [assignments](#rmsnorm-audit) with one test, include a third design where each thread takes 16 consecutive columns. One warp of that design covers $32\times16=512$ columns. Put the 4 just into the next group at $512+32=544$. The extra 32 also advances a warp in the scalar block.
+Look for `[16, 9, ...]` and then `[0, 25, ...]`. Both give 38.5 for the stored output. To stress several [assignments](#rmsnorm-audit) with one test, include a third design where each thread takes 16 consecutive columns.
 
 | Assignment | Thread holding 3 at 257 | Thread holding 4 at 544 | Warp pair |
 |:---|---:|---:|:---|
@@ -383,13 +367,11 @@ Look for `[16, 9, ...]` and then `[0, 25, ...]`. Both give 38.5 for the stored o
 | Sixteen consecutive values | 16 | 34 | 0 and 1 |
 | Packs of eight across two tiles | 32 | 68 | 1 and 2 |
 
-The missing 16 changes the answer even before rounding. With $\epsilon=0$, warp 0 alone would give $3/\sqrt{9/4096}=64$ in the first assignment. The full row gives $3/\sqrt{25/4096}=38.4$. Check the two thread numbers and the two warp numbers for all three assignments.
-
 ``` {.bash}
 python3 kernels/rmsnorm/check.py
 ```
 
-The [interleaved kernel](#src-interleaved-L38) implements the first assignment for rows of exactly 4,096 features. Each thread keeps 16 sums in registers. After the barrier, every thread reads all eight warp totals. With `c = k * 256 + t` in both loops, thread 1 reads column 257 on its second visit and writes the normalized result to column 257.
+The [interleaved kernel](#src-interleaved-L38) implements the first assignment for rows of exactly 4,096 features. Each thread keeps 16 sums in registers.
 
 Change only the first loop to `c = t * 16 + k`. Now thread 16 reads column 257 on its second visit, but it still writes that value to column $256 + 16 = 272$. The row total can be right while an individual output goes to the wrong column. The [driver](#src-interleaved-L129) checks the saved sum and the normalized output separately.
 
@@ -406,7 +388,7 @@ python3 kernels/rmsnorm/rmsnorm.py --shape 7 2051 --check-only
 python3 kernels/rmsnorm/rmsnorm.py
 ```
 
-Seven rows cover the hand calculation, an all-zero row and five random rows, leaving most `naive` threads idle. At width 2,051, input padding contains `NaN` and output padding must retain `-99`. Neither detects a discarded read.
+Seven rows cover the hand calculation, an all-zero row and five random rows, leaving most `naive` threads idle. At width 2,051, input padding contains `NaN` and output padding must retain `-99`.
 
 In [`rmsnorm.py`](#src-rmsnorm-L191) the reference rounds the residual sum first and accumulates in FP64. This differs from the [smooth FP64 reference](#src-fused-L331) used by `fused.py`, which adds in double precision and can already differ from the stored sum before normalization. The six-stage driver requires the returned `h` to agree exactly. It allows [small errors](#ch11:numerics) in `y` and the scale because changing the order of FP32 additions can change their rounding. Open [`prepare`](#src-rmsnorm-L200) to see which function is compiled and which tensors it receives, then [`experiment`](#src-rmsnorm-L234) to find the checks that run before the timer starts.
 
@@ -431,6 +413,6 @@ The change from `block` to `vector` produced a factor of $22.944/12.506\approx1.
 
 Each $4096^2\times2$-byte matrix occupies 32 MiB. Both kernels read `x` and `r` and write `h` and `y`. Removing the extra read of `h` cuts logical traffic 20%, from 160 to 128 MiB excluding weights and scales. Median time fell only 1.716 µs (5.6%). Check [DRAM traffic](#ch11:ncu) for cache reuse and [register use](#ch01:occupancy-b300) for the cost of keeping sums live.
 
-The [six-stage driver](#src-rmsnorm-L285) stops at $D=8192$. At 32,768 columns, 16 trips would leave 128 BF16 values live per thread. The [two-pass variant](#src-fused-L167) in `fused.py` writes `h` while accumulating squares and rereads it after the barriers. This keeps live storage fixed as width grows.
+The [six-stage driver](#src-rmsnorm-L285) stops at $D=8192$. At 32,768 columns, 16 trips would leave 128 BF16 values live per thread. The [two-pass variant](#src-fused-L167) in `fused.py` writes `h` while accumulating squares and rereads it after the barriers.
 
 The 3 had to survive until the 4 could affect it. We began by reading the 3 twice. We ended with a copy held by one thread, a single subtotal from each warp and one scale shared by the row. The caller still receives the 3 in `h`. Its normalized copy in `y` is now ready for the projection.

@@ -6,7 +6,7 @@ Why does query 129 give 0.498941 in FP64 and 0.499056 on a B300? Follow the scor
 
 ## What does the FA4 call compute for token 129? {#kf-row}
 
-For query 129, the **causal mask** admits keys 0 through 129. We give key 130 a huge score and a distinctive value, 9, so a mask failure is easy to spot. Query and key positions both start at zero and span the same sequence.
+For query 129, the **causal mask** admits keys 0 through 129. Key 130 has the highest score (32) and a distinctive value (9). Neither should affect the result.
 
 [`fa4_simple.py`](#src-fa4_simple-L202) in `kernels/fa4/fa4_simple.py` runs [FlashAttention-4](https://arxiv.org/abs/2603.05451) stages sequentially with Blackwell’s data path and delayed correction. As in the [two-token head](#one-head), a [projection](#kernel-matmul) supplies Q, K and V. Here one head spans 131 tokens of width 64.
 
@@ -17,7 +17,7 @@ run = cute.compile(launch, *args, n)
 run(*args, n)
 ```
 
-Of the three input tensors, the third is a transposed view arranged for the [second product](#kf-products). The last two buffers will hold `out` with shape `(131, 64)` and `lse` with shape `(131,)`. The call compiles a launcher once, then reuses it for two deliberate tests and one random input. We will predict `out[129, 0]` on paper, follow [the kernel](#kf-simple) and [check all 131 rows](#kf-simple-check). That completes the short version.
+The [second product](#kf-products) uses `v.T`. Trace `out[129, 0]` through [the kernel](#kf-simple), then [check](#kf-simple-check) all 131 outputs and log sums.
 
 With 128 keys per tile, query 127 sees one tile, query 128 sees one extra key and query 129 sees two. Key 130 tests masking *inside* a tile the kernel must read.
 
@@ -29,7 +29,7 @@ Query 129     yes  yes     yes        | yes  yes    ·      ·
                                        └─ first tile ─┘
 ```
 
-**How can we check a 64-feature dot product by hand?** The usual scale is $1/\sqrt{D}$. Choosing $D=64$ makes it $1/8$. Set feature 0 of the query to 8 and all other features to zero. Then $s_j=Q_{129}\cdot K_j/8=K_{j,0}$. We can choose a score by writing it directly into the key.
+For $D=64$, set query feature 0 to 8 and all others to zero. Then $s_j=Q_{129}\cdot K_j/8=K_{j,0}$.
 
 The first [matrix product](#gemm-start) multiplies a $1\times64$ query by the $64\times131$ key transpose. The [input loop](#src-fa4_simple-L225) makes all 131 scores easy to predict.
 
@@ -42,13 +42,11 @@ The first [matrix product](#gemm-start) multiplies a $1\times64$ query by the $6
 | 129 | 3 | −1 | Yes |
 | 130 | 32 | 9 | No |
 
-Relative to score 5, keys 2–127 contribute only $126e^{-69}\approx1.36\times10^{-28}$. Unmasked, key 130 would outweigh the strongest visible key by $e^{27}$.
-
 ## Where must the mask act? {#kf-mask}
 
 For stability, [softmax](#ch09:safe-softmax-and-the-problem) subtracts the largest eligible score $m$. The common factor $e^{-m}$ cancels in the ratio.
 
-Set a forbidden score to $-\infty$ before finding that maximum. Its exponential is zero. The second matrix product now sums over **keys**. Each output feature takes the same fractions of a different column of $V$.
+Set a forbidden score to $-\infty$ before finding that maximum. Its exponential is zero. The second matrix product now sums over **keys**.
 
 For query 129 the largest eligible score is $m=5$. The four largest terms account for almost the entire denominator,
 
@@ -73,18 +71,12 @@ U_0=4e^{-3}+0.5+2e^{-4}-e^{-2}\approx0.600444,\qquad
 O_{129,0}=U_0/\ell\approx0.498941.
 $$
 
-Key 1 supplies most of the weight. The positive contributions of keys 0 and 128 compete with the negative contribution of key 129.
-
-The other result, `lse`, is the **logsumexp** $L=\ln\sum_j e^{s_j}$. Our scaled weights sum to $\ell=\sum_j e^{s_j-m}$, so $L=m+\ln\ell\approx5+\ln(1.203438)\approx5.185182$. Saving this one number will let us recover a particular fraction as $e^{s_j-L}$ during backward.
-
-**Would zeroing the future value work?** With the mask removed, key 130 adds $e^{32-5}=e^{27}$ to the denominator in the same units as before. Setting its value to zero leaves the numerator unchanged. Compare the two ways the missing mask can show up.
+The other result, `lse`, is the **logsumexp** $L=\ln\sum_j e^{s_j}$. Our scaled weights sum to $\ell=\sum_j e^{s_j-m}$, so $L=m+\ln\ell\approx5+\ln(1.203438)\approx5.185182$.
 
 | Value at key 130 | Unmasked output |
 |---:|:---|
 | 0 | $0.600444/(1.203438+e^{27})\approx1.13\times10^{-12}$ |
 | 9 | $(0.600444+9e^{27})/(1.203438+e^{27})\approx9$ |
-
-In both cases the score of 32 takes almost all the probability. Multiplying its share by zero leaves almost nothing for the visible values.
 
 :::: {#kf-mask-test .checkpoint}
 Change one visible score, then admit the future key
@@ -92,7 +84,7 @@ Change one visible score, then admit the future key
 Raise key 1’s score from 5 to 9. Keep its value at 0.5. Which way should the output move? Now allow key 130 as well. Does raising the visible score protect the row against this leak?
 
 ::: solution
-The answer moves closer to 0.5, from 0.498941 to 0.499977. The new score of 9 makes that value more persuasive. Admitting key 130 still brings the output to 9 at six decimals. Its score of 32 wins by 23 even against the improved key. Restore the mask and score 5 for the next calculation.
+The answer moves closer to 0.5, from 0.498941 to 0.499977. The higher score gives key 1 more weight. Admitting key 130 still brings the output to 9 at six decimals. Its score of 32 wins by 23 even against the improved key. Restore the mask and score 5 for the next calculation.
 :::
 ::::
 
@@ -106,7 +98,7 @@ $$
 \ell=e^{-2}+1=1.135335,\qquad U=2e^{-2}-1=-0.729329.
 $$
 
-If we stopped now, the answer would be about −0.642391. We have already used the value of key 128. Its old weight $e^{-2}$ can go away. Read the next tile, keys 0 through 127, and discover that the largest score is now 5. How do we turn the discarded weight into $e^{1-5}$?
+The partial result is −0.642391. Keys 0–127 raise the maximum from 3 to 5. The discarded weight of key 128 must change from $e^{-2}$ to $e^{-4}$.
 
 Every old term gains the same factor $\alpha=e^{3-5}$. Apply it once to $\ell$ and once per component of $U$. Correcting all 64 components costs enough that the kernel sometimes [defers the switch](#kf-delay).
 
@@ -116,22 +108,26 @@ Every old term gains the same factor $\alpha=e^{3-5}$. Apply it once to $\ell$ a
 | Convert old sums to the new reference | 5 | 0.153651 | −0.098704 |
 | Add contributions from keys 0–127 | 5 | 1.203438 | 0.600444 |
 
-Divide once. The quotient returns to **0.498941**. This is [online softmax](#ch09:online-softmax). At every tile boundary, the two saved sums describe all eligible keys seen so far in the same units. The reference says which units.
+Divide once. The quotient returns to **0.498941**. This is [online softmax](#ch09:online-softmax).
 
 The first tile carries only $0.153651/1.203438\approx12.8\%$ of the weight. Averaging −0.6424 and 0.6660 gives 0.0118. To [merge tiles](#ch09:the-update-rule-and-the-two-tile-spl), align their references and weight by mass.
-
-From the repository root, run the same four terms with a deliberate mistake. The broken loop updates $m$ but omits both multiplications by $\alpha$.
 
 ``` {.bash}
 python3 kernels/fa4/trace.py --tile 2
 python3 kernels/fa4/trace.py --tile 4
 ```
 
-Two tiles expose the error as **−0.013812**. One tile produces the correct answer even in the broken loop. With all four scores in hand, we use 5 from the beginning. There is no old sum to fix.
+Two tiles expose the error as **−0.013812**. One tile produces the correct answer even in the broken loop.
 
 ## Read both Tensor Core products in one kernel {#kf-simple}
 
-Between [the two calls](#src-fa4_simple-L157) in `fa4_simple.py`, the kernel converts scores to weights for the next matrix instruction. Blackwell’s **Tensor Memory** (TMEM) holds the intermediates.
+The [teaching kernel](#src-fa4_simple-L157) uses TMA to stage Q, K and V. The first Tensor Core product reduces over 64 features and writes scores to TMEM. After completion, CUDA threads mask the scores and update the row statistics. They pack the weights into FP16 for the second product, which reduces over keys and accumulates into FP32.
+
+At query 129, the raw score of 256 for key 130 must disappear before the maximum. The first visible tile sets reference 3. Raising it to 5 would require rescaling 64 numerator components. The [delayed correction](#kf-delay) keeps 3 because $(5-3)\log_2 e$ is below eight. A score of 9 crosses that threshold.
+
+When the reference changes, rescale both the old numerator and denominator before adding the new tile. Only the product with V uses rounded weights. Finish by dividing each numerator component by the FP32 denominator and saving the log sum.
+
+Between [the two calls](#src-fa4_simple-L157) in `fa4_simple.py`, the kernel converts scores to weights for the next matrix instruction.
 
 ```text
      global Q, K, V
@@ -182,13 +178,11 @@ For [the row operations](#src-fa4_simple-L101) pick block 1, thread 1. Its row i
 | $S=QK^T$ | 64 features | $(128,128,64)$ | $(128,128,16)$ | $64/16=4$ |
 | $U\mathrel{+}=PV$ | 128 keys | $(128,64,128)$ | $(128,64,16)$ | $128/16=8$ |
 
-Each $S$ entry takes four instructions over 16 features each. Each $U$ entry takes eight over 16 keys each, even when the diagonal mask zeros most weights.
-
-**Why pass `v.T` if the formula says $PV$?** CuTe describes the right operand as $(N,K)$, where $K$ here names the reduction axis. For $QK^T$ the stored key matrix already has shape `(keys, features)`. For $PV$ the instruction wants `(features, keys)`. [The caller](#src-fa4_simple-L213) changes the view so that `Vt[d,j]` and `V[j,d]` address the same element. In each case element `(j=128,d=1)` sits $128\times64+1=8193$ FP16 elements from the start. No extra transpose kernel runs. The contiguous dimension of this view is the output feature, hence `Major.MN` on the right of the second MMA.
+**Why pass `v.T` if the formula says $PV$?** CuTe describes the right operand as $(N,K)$, where $K$ here names the reduction axis. For $QK^T$ the stored key matrix already has shape `(keys, features)`. For $PV$ the instruction wants `(features, keys)`. [The caller](#src-fa4_simple-L213) changes the view so that `Vt[d,j]` and `V[j,d]` address the same element.
 
 ### Give three tensors a single allocation {#kf-tmem}
 
-A [TMEM column](#ch08:tmem) holds one 32-bit word for each of 128 lanes. We need space for one block. Count how many 32-bit words **one row** needs, then stack 128 such rows. Here `P` means the unnormalized weights passed to the second MMA. We divide only once, at the end.
+A [TMEM column](#ch08:tmem) holds one 32-bit word for each of 128 lanes. We need space for one block.
 
 ```text
              0                             128            192            256
@@ -213,9 +207,9 @@ In [the file](#src-fa4_simple-L128), `packed` has the same 128-by-64 **word layo
 
 [The Tensor Memory Accelerator](#ch07:tma), abbreviated TMA, moves rectangles between global and shared memory. TMEM holds the matrix operands and results described above. Distinguish the copy engine from the storage by following a single key. TMA brings key 130 to shared memory. That key’s dot product will later occupy a slot in TMEM.
 
-The launcher [chooses each operand layout and builds three copy descriptors](#src-fa4_simple-L39). Each descriptor gives TMA the global extent and strides, tile size and [shared-memory swizzle](#ch06:tma-modes). Only Q, K and V get [shared allocations](#src-fa4_simple-L105). The fourth layout helper, `make_smem_layout_a` for P, provides a shape for the MMA fragment. We never allocate `sP` or copy P from global memory.
+The launcher [chooses each operand layout and builds three copy descriptors](#src-fa4_simple-L39). Each descriptor gives TMA the global extent and strides, tile size and [shared-memory swizzle](#ch06:tma-modes). Only Q, K and V get [shared allocations](#src-fa4_simple-L105).
 
-Each input tile contains $128\times64$ FP16 elements, or 16,384 bytes. The [reverse loop](#src-fa4_simple-L138) begins at `left = block + 1` and subtracts one before each trip. In block 1 the first key tile starts at 128. All later tiles are farther to the left. The query tile stays put.
+Each input tile contains $128\times64$ FP16 elements, or 16,384 bytes. The [reverse loop](#src-fa4_simple-L138) begins at `left = block + 1` and subtracts one before each trip.
 
 | Trip | Keys requested | What TMA copies | Bytes expected by `ready` | Phase to wait on |
 |---:|:---|:---|---:|---:|
@@ -224,32 +218,32 @@ Each input tile contains $128\times64$ FP16 elements, or 16,384 bytes. The [reve
 
 [One elected thread](#src-fa4_simple-L144) announces the total to an [`mbarrier`](#ch07:mbarrier). The [`fetch` helper](#src-fa4_simple-L53) groups the operand’s tile modes, partitions a source and destination for one CTA and issues the copy into stage 0. `ready` tracks completed bytes. Even the first trip uses the full tile sizes. [Out-of-bounds entries are zero-filled](#tma-box-constraints). To measure the bytes actually read from DRAM, we would need a memory counter.
 
-Would zero fill alone make the tail safe? A padded key has dot product zero. Its unmasked exponential would still be positive. Also, key 130 exists and must be loaded for query 130. Only the per-row mask can exclude it for query 129.
+A padded key has dot product zero. Its unmasked exponential would still be positive.
 
 ### The first product writes a 256 that must disappear {#kf-score}
 
-Follow [`multiply(qk, …)`](#src-fa4_simple-L157) for query 129. Its first three raw dot products against keys 128–130 are 8, 24 and **256**. Warp 0 issues the four pieces of $QK^T$. The [`ACCUMULATE` flag](#ch08:tcgen05) in [`multiply`](#src-fa4_simple-L61) starts false on every new score tile. It turns true for the remaining three feature slices. Reusing the old score tile would add unrelated keys together.
+Follow [`multiply(qk, …)`](#src-fa4_simple-L157) for query 129. Its first three raw dot products against keys 128–130 are 8, 24 and **256**. Warp 0 issues the four pieces of $QK^T$. The [`ACCUMULATE` flag](#ch08:tcgen05) in [`multiply`](#src-fa4_simple-L61) starts false on every new score tile.
 
-The instructions return before the matrix result is ready. [`tcgen05.commit`](#ch08:commit) arranges a signal on the `done` barrier when the issued work completes. All four warps wait. The fence after the wait orders later TMEM accesses. See the [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/) examples in §9.7.18.6.4 for the ordering between different threads. There are two matrix completions per trip, so the phase of `done` is always 0 for $QK^T$ and 1 for $PV$. The input barrier `ready` changes phase only once per trip.
+The instructions return before the matrix result is ready. [`tcgen05.commit`](#ch08:commit) arranges a signal on the `done` barrier when the issued work completes. All four warps wait. The fence after the wait orders later TMEM accesses. See the [PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/) examples in §9.7.18.6.4 for the ordering between different threads.
 
 [`read_rows`](#src-fa4_simple-L75) uses `Ld32x32bOp` with repetition 16. One warp reads 16 consecutive 32-bit words from each of its 32 lanes per instruction. Eight such loads cover a 128-score row. `get_slice(tid)` assigns the register view. The identity tensor supplies coordinates so we can size that view without reading any extra data.
 
-For thread 1 the scale $1/8$ turns 8 and 24 into 1 and 3. The third key fails [`left * TILE + j <= row`](#src-fa4_simple-L161). We substitute $-\infty$ before the maximum. The 256 in TMEM never becomes an eligible 32. If the mask worked, the first reference is 3.
+For thread 1 the scale $1/8$ turns 8 and 24 into 1 and 3. The third key fails [`left * TILE + j <= row`](#src-fa4_simple-L161).
 
 ### Which rows need their old numerator back? {#kf-delay}
 
-The [correction branch](#src-fa4_simple-L165) starts with an empty denominator and a very negative reference. On the first trip, `exp(m - peak)` rounds to zero. There is no old numerator to fetch. On the next trip we may have to read and rewrite 64 FP32 words per lane. Can we leave them alone?
+The [correction branch](#src-fa4_simple-L165) starts with an empty denominator and a very negative reference. On the first trip, `exp(m - peak)` rounds to zero.
 
 Our pencil calculation raised the reference from 3 to 5 immediately. But the result is a ratio. Keeping 3 for **both** tiles also works. In those units the largest weight is $e^{5-3}=7.389056$. Unnormalized weights can exceed one. We need to bound how much larger they may become before storing them in FP16.
 
-The [FA4 path we study](#kf-threshold) allows eight doublings. Here the scores already include the attention scale. Multiplication by $\log_2 e$ converts the gap into base-two units. Eight doublings allow a weight as large as $2^8=256$. The threshold is independent of the head width. Its numerical value happens to match the denominator in the scale $1/8$.
+The [FA4 path we study](#kf-threshold) allows eight doublings. Here the scores already include the attention scale.
 
 | Score at key 1 | Rise from 3 in doublings | New reference | What to do with $\ell$ and $U$ |
 |---:|---:|---:|:---|
 | 5 | $2\log_2 e \approx 2.89$ | 3 | Keep both |
 | 9 | $6\log_2 e \approx 8.66$ | 9 | Multiply both by $e^{-6}$ |
 
-`ell` is a scalar in the thread. The old $U$ is in TMEM, whose load and store instructions involve a whole warp. [`vote_any_sync`](#src-fa4_simple-L172) lets the warp skip the trip if no lane needs a correction. If even one lane needs it, every lane reads, multiplies and writes its own row. Neighbors with unchanged references multiply by one. This is why you see a per-thread condition for `ell` and a warp vote for $U$.
+`ell` is a scalar in the thread. The old $U$ is in TMEM, whose load and store instructions involve a whole warp. [`vote_any_sync`](#src-fa4_simple-L172) lets the warp skip the trip if no lane needs a correction.
 
 :::: {#kf-shift-test .checkpoint}
 What if every visible score rises by 2?
@@ -272,7 +266,7 @@ FP16 value             0.135376        1.0           0.0            0.0
 reason                                              future         padding
 ```
 
-`Float16(w)` changes the value by rounding. `recast_tensor(weights, Float32)` only changes how the same bits are grouped for the store. Four groups of 16 words cover 64 columns. The TMEM store wait, ordering fence and CTA barrier let warp 0 issue the second product after all four warps have supplied their rows.
+`Float16(w)` changes the value by rounding. `recast_tensor(weights, Float32)` only changes how the same bits are grouped for the store.
 
 [`multiply(pv, …)`](#src-fa4_simple-L189) reads P directly from TMEM and V from shared memory. The first tile starts a fresh $U$. The first component becomes $2\times0.1353759765625-1=-0.729248046875$. On every subsequent tile, `not first` is true. That single flag keeps the old, possibly corrected $U$ in the first MMA of the next tile. Resetting the accumulator here loses the whole contribution of keys 128 and 129.
 
@@ -290,7 +284,7 @@ Only the numerator in columns 192–255 and the two scalars $m$ and $\ell$ still
 
 ## Why does the GPU print 0.499056? {#kf-simple-check}
 
-If the log sum matches 5.185182, check weight rounding. At score 5, $[e^{-1},e^2]$ rounds to $[0.367919921875,7.390625]$ for the FP16 product. The denominator keeps FP32 weights.
+If the log sum matches 5.185182, check weight rounding. At score 5, $[e^{-1},e^2]$ rounds to $[0.367919921875,7.390625]$ for the FP16 product.
 
 Start with the first tile’s [rounded numerator](#kf-packing). Add the two products for keys 0 and 1, keeping 3 as the reference throughout.
 
@@ -302,9 +296,9 @@ U_0 &= -0.729248046875+4(0.367919921875)+0.5(7.390625)\\
 \end{aligned}
 $$
 
-Their ratio gives **0.499056**. The [unrounded calculation](#kf-mask) gives 0.498941. Rounding the weights on just one side of the division accounts for the difference at six decimal places.
+Their ratio gives **0.499056**. The [unrounded calculation](#kf-mask) gives 0.498941.
 
-Check both [correction branches](#kf-delay) by changing the last score from 5 to 9. In the score-9 case, rescale both old sums by $e^{-6}$. Only the numerator used FP16 weights for the first pair.
+Check both [correction branches](#kf-delay) by changing the last score from 5 to 9. In the score-9 case, rescale both old sums by $e^{-6}$.
 
 The [scalar calculation](#src-trace-L12) keeps the sums in Python floats and rounds only the weights that multiply V. Raising the future score to 1,000 leaves the same six digits. If key 130 reaches the maximum before the mask takes effect, even those first two displayed sums can change.
 
@@ -316,7 +310,7 @@ python3 kernels/fa4/trace.py --score 9
 
 ### Run the same head on Blackwell {#kf-run}
 
-At threshold 8 the reference stays at 3 for score 5 and jumps to 9 for score 9. Then run the single-file teaching kernel with CUDA, PyTorch and [CuTe DSL 4.9.0](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/kernels/fa4#gpu-setup). It uses the DSL’s NVVM bindings for the ordering fences and requires a [data-center Blackwell GPU](#ch08:sm103) with compute capability 10.0 or 10.3. No FlashAttention package is required.
+At threshold 8 the reference stays at 3 for score 5 and jumps to 9 for score 9. Then run the single-file teaching kernel with CUDA, PyTorch and [CuTe DSL 4.9.0](https://github.com/ita9naiwa/modern-gpu-programming/tree/main/kernels/fa4#gpu-setup). It uses the DSL’s NVVM bindings for the ordering fences and requires a [data-center Blackwell GPU](#ch08:sm103) with compute capability 10.0 or 10.3.
 
 ``` {.bash}
 python3 kernels/fa4/fa4_simple.py
@@ -330,13 +324,13 @@ score=9  O[129,0]=0.499976  LSE=9.003719  PASS
 random  O[129,0]=-0.009579  LSE=5.396596  PASS
 ```
 
-A single printed entry can hide an error. [The check](#src-fa4_simple-L232) builds a dense FP64 reference, masks the upper triangle and casts the results to FP32. Every element of O must pass with absolute and relative tolerances of $10^{-3}$. Each natural-log sum must pass with both tolerances at $10^{-5}$. Only the numerator took the FP16 detour. These are checks for these inputs.
+A single printed entry can hide an error. [The check](#src-fa4_simple-L232) builds a dense FP64 reference, masks the upper triangle and casts the results to FP32.
 
-Lengths 127, 128 and 129 test a single invalid row, a full block and one live row in a new block. These require a separate driver. The fixed probe itself needs at least 131 entries. In additional B300 checks we compared all rows at lengths 1, 127, 128, 129, 131, 257, 384 and 513. We also changed key 130’s score from 32 to 175 and its value from 9 to −55 where the key existed. Query 129’s entire output row and log sum stayed bitwise identical.
+Lengths 127, 128 and 129 test a single invalid row, a full block and one live row in a new block. These require a separate driver.
 
 ### Verify both instructions in the compiled kernel {#kf-instructions}
 
-Run [the dump option](#src-fa4_simple-L214) in a clean working directory with the CUDA toolkit available. PTX is the virtual instruction text. The cubin contains the machine code for the selected GPU.
+Run [the dump option](#src-fa4_simple-L214) in a clean working directory with the CUDA toolkit available. PTX is the virtual instruction text.
 
 ``` {.bash}
 python3 kernels/fa4/fa4_simple.py --dump
@@ -359,7 +353,9 @@ If you can explain why P starts at column 128, why $U$ survives the next $QK^T$,
 
 ## Optional deep dive · The optimized FA4 call {#kf-blackwell}
 
-The optimized kernel pipelines two query stages, reuses score storage for weights and assigns separate warps to copies, matrix products, softmax and corrections.
+The [upstream driver](#src-fa4-L114) uses BF16 tensors of shape `(1, 1024, 4, 128)` and fixes the scale at $1/8$ to preserve the original scores. With two 128-row query stages, query 129 is row 1 of stage 1. Separate warps handle transfers, MMA, softmax and correction.
+
+The recorded B300 result is 0.498046875. Keep it distinct from the teaching kernel’s 0.499056. Backward uses the saved output, so this rounding difference matters.
 
 `kernels/fa4/fa4.py` calls upstream FA4 with 128 BF16 features. It overrides the default $1/\sqrt{128}$ scale with $1/8$ to preserve the probe scores and supplies a unit gradient at the same output feature.
 
@@ -368,12 +364,10 @@ out, lse = forward(q, k, v, causal, scale)
 dq, dk, dv = backward(out, q, k, v, dout)
 ```
 
-Start in [`main`](#src-fa4-L114) in `kernels/fa4/fa4.py`. The `--probe` switch calls [`set_probe`](#src-fa4-L14) to replace random data with a case we can solve by hand. The driver enables gradients for `q`, `k` and `v`. Its [two wrappers](#src-fa4-L49) call `flash_attn_func` and then PyTorch autograd. In the first wrapper, `num_splits=1` lets one owner finish each query without a [merge across groups of keys](#ch09:split-kv). `return_lse=True` exposes one saved number per query. We will need it when the scores are gone.
+Start in [`main`](#src-fa4-L114) in `kernels/fa4/fa4.py`. The `--probe` switch calls [`set_probe`](#src-fa4-L14) to replace random data with a case we can solve by hand. The driver enables gradients for `q`, `k` and `v`. Its [two wrappers](#src-fa4-L49) call `flash_attn_func` and then PyTorch autograd. In the first wrapper, `num_splits=1` lets one owner finish each query without a [merge across groups of keys](#ch09:split-kv).
 
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="49-65" title="Call the upstream CuTe forward path and request the three input gradients"}
 :::
-
-Use the files in this order. If you want to follow the code straight through, the section links take you to the same values in the implementation.
 
 | Start here | Follow this value |
 |:---|:---|
@@ -383,14 +377,14 @@ Use the files in this order. If you want to follow the code straight through, th
 | [`flash_bwd_preprocess.py`](#kf-preprocess) and [`flash_bwd_sm100.py`](#kf-pair) | The saved output and log sum suffice, together with the inputs and upstream gradient, to reconstruct the three derivatives. |
 | [`fa4.py` again](#kf-checks) | Compare those values with a full PyTorch calculation on the same inputs. |
 
-The GPU test uses tensors with shape `(1, 1024, 4, 128)`. That gives us one sequence of 1,024 tokens, four heads and 128 features per head. We want to explain `out[0, 129, 0, 0]`. The CPU reference gives **0.498941**. A recorded B300 run gives **0.498046875**. They look close. One of the gradients in those same runs differs by almost a factor of two. We will use the forward calculation to explain why.
+The GPU test uses tensors with shape `(1, 1024, 4, 128)`. That gives us one sequence of 1,024 tokens, four heads and 128 features per head. We want to explain `out[0, 129, 0, 0]`. The CPU reference gives **0.498941**. A recorded B300 run gives **0.498046875**.
 
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="14-28" title="Embed the five marked positions in the GPU inputs and select a single output to differentiate"}
 :::
 
 The [online sums](#ch09:compare-fa1-4) persist across generations. The [FA4 paper](https://arxiv.org/abs/2603.05451) examines two Blackwell bottlenecks, exponentials between matrix products and operand movement during backward.
 
-For the rest of the chapter the source links use commit `a05e3822`, the revision listed in the [4.0.0b44 package provenance](https://pypi.org/project/flash-attn-4/4.0.0b44/). We follow the default BF16 path for the causal, fixed-length probe. Check the imported path printed by the driver before following a different installation. The choices below come from reading this revision. The B300 log records numerical results and times, without tracing the internal schedule.
+For the rest of the chapter the source links use commit `a05e3822`, the revision listed in the [4.0.0b44 package provenance](https://pypi.org/project/flash-attn-4/4.0.0b44/). We follow the default BF16 path for the causal, fixed-length probe.
 
 ### Which branches survive this call? {#kf-launch}
 
@@ -398,7 +392,7 @@ For the rest of the chapter the source links use commit `a05e3822`, the revision
 2. [`_flash_attn_fwd`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L939-L1003) selects a configuration. The [initial tile](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L849-L865) has 128 queries by 128 keys. There are more than 128 queries and the value width is 128, so [`q_stage` becomes 2](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L1982-L2018). For this width, [causality rules out a pair of blocks for forward](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L1008-L1040). One thread block, also called a CTA, handles both stages. No paging, sparse mask or split reduction is needed.
 3. On a [compilation cache](#ch13:compile-cache) miss, the interface [builds CuTe tensor views](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L1363-L1402), constructs [`FlashAttentionForwardSm100`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L1596-L1626) and [compiles it](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L1727-L1780). The [call through the cache](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L1864-L1921) passes the actual buffers. `Sm100` names the kernel family here. This path also serves the B300 (SM103).
 
-Open [`FlashAttentionForwardSm100.__call__`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L555-L634). This [CuTe host function](#ch13:decorators) sets up the device launch. The first surprise is `mV`. It starts with exactly the same shape as `mK`, yet the device sees the axes in a different order.
+Open [`FlashAttentionForwardSm100.__call__`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L555-L634). This [CuTe host function](#ch13:decorators) sets up the device launch.
 
 | Buffer | Caller’s axes | Device view before tiling | Coordinate of interest |
 |:---|:---|:---|:---|
@@ -407,9 +401,7 @@ Open [`FlashAttentionForwardSm100.__call__`](https://github.com/Dao-AILab/flash-
 | `mV` | batch, token, head, feature | feature, key, head, batch | `(0, 128, 0, 0)` |
 | `mLSE` | batch, head, token | query, head, batch | `(129, 0, 0)` |
 
-Why swap those axes? The [two matrix multiply-accumulate operations](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L325-L337) each expect the second operand in the order (output column, reduction coordinate). A score column is a **key**, and that dot product sums over features. An output column is a **feature**, and the weighted average sums over keys. Calling `cute.select` on a [layout](#ch05:tensor) changes which index selects the original slot.
-
-Trace feature 1 of value 128 in head 0. Each BF16 feature takes two bytes, so each token occupies $4\times128\times2=1024$ bytes. When the indices swap, their strides travel with them.
+The [two matrix multiply-accumulate operations](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L325-L337) each expect the second operand in the order (output column, reduction coordinate). A score column is a **key**, and that dot product sums over features. An output column is a **feature**, and the weighted average sums over keys. Calling `cute.select` on a [layout](#ch05:tensor) changes which index selects the original slot.
 
 | View | Coordinate | Byte offset |
 |:---|:---|:---|
@@ -420,7 +412,7 @@ Now [`__call__` constructs the two MMAs](https://github.com/Dao-AILab/flash-atte
 
 ### Which warp sees the forbidden 32? {#kf-warp}
 
-Find the [warp assignments](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L449-L467). A [warp has 32 threads](#ch01:sm-warp-simt). Sixteen warps make 512 threads in this block. Instead of executing the entire loop independently, they [divide the jobs](#ch07:warp-spec). Read the following rows in data order. The warp numbers tell you which branch of `kernel` to open.
+Find the [warp assignments](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L449-L467). A [warp has 32 threads](#ch01:sm-warp-simt). Sixteen warps make 512 threads in this block. Instead of executing the entire loop independently, they [divide the jobs](#ch07:warp-spec).
 
 | Warps | Job | What happens to our row |
 |:---|:---|:---|
@@ -430,17 +422,21 @@ Find the [warp assignments](https://github.com/Dao-AILab/flash-attention/blob/a0
 | 8–11 | [`correction_loop`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L1855-L1878) | Rescale old partial outputs when necessary and normalize the final result. |
 | 13 | [`epilogue_s2g`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L1786-L1801) | Write finished outputs from shared memory to global memory. |
 
-Warp 15 is spare in this configuration. To see why our row belongs to the second softmax group, set `work_m=0` in [`work_q_block`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L108-L137). With one CTA, stage 0 takes query block 0 and stage 1 takes block 1. Within stage 1 our row is $129-128=1$. This work item has two query stages irrespective of how many key tiles it visits. For 1,024 queries there are four 256-row work items per head.
+Warp 15 is spare in this configuration. To see why our row belongs to the second softmax group, set `work_m=0` in [`work_q_block`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L108-L137).
 
 ## Follow a score through both matrix products {#kf-rescale}
 
-**Load right to left.** [TMA](#ch07:tma) copies a rectangular tile using a descriptor and coordinates. Follow [`load_K`, `load_Q` and `load_V`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2171-L2212). The last query of this work item is 255, so `n_block_max` is 2, an exclusive bound. The first K load uses block $2-1=1$, keys 128–255. The next uses block 0. The small kernel zero-fills positions 131–255. Here they are real keys. They all lie beyond our query’s causal boundary.
+Process keys 128–255 first, masking all keys above 129. The two surviving scores are 1 and 3. The kernel can reuse score storage for weights once the softmax readers have consumed it. Keys 0–127 then raise the peak to 5.
 
-**Produce the raw score.** In [`mma`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2526-L2565), `pipeline_q` and `pipeline_kv` protect the inputs. After the waits, `gemm_Si[stage]` issues a [Blackwell `tcgen05` multiply](#ch08:tcgen05). One stage produces a $128\times128$ FP32 tile in [Tensor Memory](#ch08:tmem), or TMEM, the on-chip storage for the accumulators. Our row begins with **8, 24, 256**. The kernel carries the scale into softmax. The corresponding scaled scores are 1, 3 and 32.
+With reference 3 retained, the old numerator stays in place. The new weights may exceed one. Check that the correction signal and the next value product agree on the reference before interpreting the contents of TMEM.
 
-**Find the exact place where 256 disappears.** The MMA warp signals `pipeline_s_p_o`. In [`softmax_step`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3257-L3288), the softmax threads wait on that stage and copy the scores from TMEM into registers. On this diagonal tile, [`mask_fn` runs before `update_row_max`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3332-L3357). The post-mask raw maximum is 24. A maximum taken before masking would include 256. The masked branch computes the maximum from the eligible entries in registers. Multiplying 24 by $1/8$ gives our reference 3.
+**Load right to left.** [TMA](#ch07:tma) copies a rectangular tile using a descriptor and coordinates. Follow [`load_K`, `load_Q` and `load_V`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2171-L2212).
 
-**Give the same space a second job.** The [TMEM offsets](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L519-L545) are in 32-bit columns. Stage 1 starts at column 128. Two BF16 weights fit in the space of one FP32 score, so 128 weights per row need 64 columns. They fit in the upper half of the old scores. The last two regions keep the two FP32 output accumulators.
+**Produce the raw score.** In [`mma`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2526-L2565), `pipeline_q` and `pipeline_kv` protect the inputs. After the waits, `gemm_Si[stage]` issues a [Blackwell `tcgen05` multiply](#ch08:tcgen05). One stage produces a $128\times128$ FP32 tile in [Tensor Memory](#ch08:tmem), or TMEM, the on-chip storage for the accumulators.
+
+**Find the exact place where 256 disappears.** The MMA warp signals `pipeline_s_p_o`. In [`softmax_step`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3257-L3288), the softmax threads wait on that stage and copy the scores from TMEM into registers. On this diagonal tile, [`mask_fn` runs before `update_row_max`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3332-L3357).
+
+**Give the same space a second job.** The [TMEM offsets](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L519-L545) are in 32-bit columns. Stage 1 starts at column 128.
 
 ```text
 TMEM columns        0 ... 127     128 ... 255     256 ... 383   384 ... 511
@@ -450,7 +446,7 @@ After softmax       64..127 W0    192..255 W1     U for Q0      U for Q1
                            Our weights                  Our numerator
 ```
 
-In the [conversion and store](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3364-L3400), `tSrP_r2t` carries those weights back into TMEM. The kernel calls them `P`. At this point they are $W_j=e^{s_j-m}$, still **unnormalized**. The denominator continues separately through [`update_row_sum`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3429-L3437). After the weight handoff, the MMA warp [calls `gemm_pv`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2570-L2592) with `O_should_accumulate` initially false. It computes the first numerator. Our FP64 prediction for feature 0 is −0.729329.
+In the [conversion and store](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3364-L3400), `tSrP_r2t` carries those weights back into TMEM. The kernel calls them `P`. At this point they are $W_j=e^{s_j-m}$, still **unnormalized**. The denominator continues separately through [`update_row_sum`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3429-L3437). After the weight handoff, the MMA warp [calls `gemm_pv`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2570-L2592) with `O_should_accumulate` initially false.
 
 ### Can the next multiply skip the correction? {#kf-threshold}
 
@@ -464,7 +460,7 @@ $$
 
 This fits within eight. Keep 24 as the raw reference and set `acc_scale` to one. The threshold is a policy for deciding when to pay for correction. It does not change the visibility rule. [Polynomial evaluation of exponentials](#ch09:fa4-b300) is a separate choice. For this causal BF16 configuration on SM103 the [tuning entry](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L387-L399) sets [`ex2_emu_freq`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L704-L735) to zero.
 
-The optional [array reference](#src-reference-L35) checks the complete probability row and the gradients. It needs NumPy. Change the tile width to put all 131 keys in the same tile.
+The optional [array reference](#src-reference-L35) checks the complete probability row and the gradients. It needs NumPy.
 
 ``` {.bash}
 python3 kernels/fa4/reference.py
@@ -472,7 +468,7 @@ python3 kernels/fa4/reference.py --score 9
 python3 kernels/fa4/reference.py --score 9 --width 256
 ```
 
-Read the last update of each run. The CPU model keeps $m$ in scaled units and converts the **gap** to base two. The first command tries both rules. The table gives FP64 calculations rounded for display.
+Read the last update of each run. The CPU model keeps $m$ in scaled units and converts the **gap** to base two.
 
 | Score at key 1 | Rule | Final $m$ | Last $\alpha$ | $\ell$ | $U_0$ | Output |
 |---:|:---|---:|---:|---:|---:|---:|
@@ -481,12 +477,10 @@ Read the last update of each run. The CPU model keeps $m$ in scaled units and co
 | 9 | Either, two tiles | 9 | 0.002479 | 1.003726 | 0.501840 | 0.499977 |
 | 9 | Either, one tile | 9 | 0 | 1.003726 | 0.501840 | 0.499977 |
 
-The second line multiplies *both* sums in the first by $e^2$. Their ratio survives. With score 9 the gap is $6\log_2 e\approx8.656$, so even the delayed rule rescales by $e^{-6}$. With a single tile there is no previous output. Both rules start directly at 9.
-
 ::: {.lab-source file="kernels/fa4/reference.py" lines="13-52" title="Match each number to the CPU loop, from the first key index through the log sum"}
 :::
 
-On the GPU the row’s correction factor travels through [`sScale`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3342-L3351). Each [correction warp votes](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3587-L3614) on whether any of its rows has a scale below one. If so, [`correction_rescale`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3860-L3908) updates the old output before the next addition. Even if our own scale equals one, another row can send the whole warp through the correction branch.
+On the GPU the row’s correction factor travels through [`sScale`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3342-L3351). Each [correction warp votes](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3587-L3614) on whether any of its rows has a scale below one. If so, [`correction_rescale`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3860-L3908) updates the old output before the next addition.
 
 [`O_should_accumulate` becomes true](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L2634-L2675). The final `gemm_pv` uses the corrected old numerator and adds the last tile’s contribution. At the end, softmax can finish counting the weights while that multiply is still running. The [correction loop waits for the last output](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3659-L3719), multiplies by the reciprocal of the row sum and [converts into shared memory](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3990-L4008). The [store warp](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L4116-L4129) sends the finished tile to global memory. The [log sum](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_fwd_sm100.py#L3787-L3816) returns to natural units. Both versions give $L=5.185182$ for the original probe.
 
@@ -502,9 +496,9 @@ The numerator still describes the right tile. The left tile’s `gemm_pv` should
 
 ## Recover the gradients from a single log sum {#kf-gradients}
 
-The driver sets `dout[0, 129, 0, 0] = 1`. Every other upstream derivative is zero. That asks how changing any input changes this one output. The [`backward` wrapper](#src-fa4-L61) requests gradients of `out` alone. No loss term depends directly on `lse`.
+The driver sets `dout[0, 129, 0, 0] = 1`. Every other upstream derivative is zero. That asks how changing any input changes this one output. The [`backward` wrapper](#src-fa4-L61) requests gradients of `out` alone.
 
-Recompute the masked score for key 128 and use $L$ to recover $p_{128}=e^{1-5.185182}\approx0.015219$. A unit increase in its value changes the output by that amount, so $dV_{128}=0.015219$.
+Recompute the masked score for key 128 and use $L$ to recover $p_{128}=e^{1-5.185182}\approx0.015219$.
 
 What if we change the **key**? Its score changes, so the share of every value changes. For our one feature, write $O=A/B$ with $A=\sum_j e^{s_j}V_j$ and $B=\sum_j e^{s_j}$. Increasing $s_j$ changes $A$ at rate $e^{s_j}V_j$ and $B$ at rate $e^{s_j}$. Differentiating the quotient gives
 
@@ -514,11 +508,11 @@ $$
 = p_j(V_j-O).
 $$
 
-At key 128, $dS_{128}=0.015219(2-0.498941)\approx0.022845$. Since $cQ=8/8=1$, this also gives $dK_{128}$. Key 129’s value of −1 gives a negative key gradient. Both gradients vanish at masked key 130.
+At key 128, $dS_{128}=0.015219(2-0.498941)\approx0.022845$. Since $cQ=8/8=1$, this also gives $dK_{128}$.
 
-For a vector output, take the dot product with the incoming gradient $dO$. The [same derivation](#ch09:softmax-gradient) replaces $V_j$ by $dP_j=dO\cdot V_j$ and $O$ by $\delta=dO\cdot O$. Thus $dS_j=p_j(dP_j-\delta)$. The whole row needs just one $\delta$.
+For a vector output, take the dot product with the incoming gradient $dO$. The [same derivation](#ch09:softmax-gradient) replaces $V_j$ by $dP_j=dO\cdot V_j$ and $O$ by $\delta=dO\cdot O$.
 
-A second way to check the sign is to change just one key. Raise its score by $10^{-5}$, lower it by the same amount, and divide the difference in outputs by $2\times10^{-5}$. For key 128 this gives 0.022845. For key 130 both calls give exactly the same output.
+A second way to check the sign is to change just one key. Raise its score by $10^{-5}$, lower it by the same amount, and divide the difference in outputs by $2\times10^{-5}$.
 
 ``` {.bash title="Optional full-array checks with NumPy"}
 python3 kernels/fa4/reference.py --check-arrays
@@ -527,28 +521,28 @@ python3 kernels/fa4/reference.py --check-arrays
 ::: {.lab-source file="kernels/fa4/reference.py" lines="154-176" title="Perturb one score at a time and compare the slopes with dK"}
 :::
 
-A uniform score shift leaves probabilities unchanged, so score gradients sum to zero. Here $dK=dS$ for the active feature. A uniform value shift passes straight through, so value gradients sum to one. Check individual slopes too, since permutations preserve both sums.
-
 ::: {.lab-source file="kernels/fa4/reference.py" lines="55-71" title="Accumulate the two contributions to dQ and write this query’s dK and dV by key"}
 :::
 
 ## Read the three parts of the CuTe backward pass {#kf-backward}
 
-Return to [`FlashAttnFunc.backward`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L3768-L3833). Retrieve the saved tensors and take the ordinary `_flash_attn_bwd` branch. There are three places to look for an error in the gradient of query 129.
+Preprocessing computes $\delta_i=dO_i\cdot O_i$ from the saved output. The main kernel reconstructs probabilities from scores and log sums, then accumulates contributions to $dK$ and $dV$ across queries. In this configuration a CTA pair covers 256 keys. Contributions to $dQ$ from different key ranges must meet before the final cast.
+
+A single nonzero output gradient can hide an overwrite. Add a second unit gradient at query 130. Its zero query vector gives equal weights to 131 visible keys, adding $1/131$ to each corresponding value gradient.
+
+Return to [`FlashAttnFunc.backward`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L3768-L3833). Retrieve the saved tensors and take the ordinary `_flash_attn_bwd` branch.
 
 ### Prepare the row and clear the accumulator {#kf-preprocess}
 
-The interface [calls `_bwd_preprocess`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2674-L2689) before the large matrix operations. Find the [reduction of `O` times `dO`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_preprocess.py#L452-L465). Its result `dpsum` is our $\delta$. For a one-hot `dout`, it is just the saved feature 0. The same kernel [clears the FP32 query-gradient buffer and converts the log sum](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_preprocess.py#L503-L549) to base two. A probability can now be rebuilt with `exp2` using $s_j\log_2 e-L\log_2 e$.
-
-Why clear `dq_accum`? A single query can get contributions from several key blocks. A partial result from one block tells us nothing about which block arrived first.
+The interface [calls `_bwd_preprocess`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2674-L2689) before the large matrix operations. Find the [reduction of `O` times `dO`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_preprocess.py#L452-L465). Its result `dpsum` is our $\delta$. For a one-hot `dout`, it is just the saved feature 0. The same kernel [clears the FP32 query-gradient buffer and converts the log sum](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_preprocess.py#L503-L549) to base two.
 
 ### Let a pair of blocks own the keys {#kf-pair}
 
-Backward reuses each key across queries. The default [backward configuration](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3676-L3704) pairs [two CTAs](#ch08:cta-pair) for this [128-wide head](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3107-L3114). Each pair covers $2\times128=256$ keys, giving four groups per head at length 1,024. The first pair owns both visible tiles.
+Backward reuses each key across queries. The default [backward configuration](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3676-L3704) pairs [two CTAs](#ch08:cta-pair) for this [128-wide head](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/config.py#L3107-L3114).
 
-Follow the [construction of `FlashAttentionBackwardSm100`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2876-L2902), its [compilation](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2907-L2942) and the [launch in `__call__`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L1452-L1547). In the device [`kernel`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L2091-L2284), warp 13 loads inputs, warp 12 handles matrix instructions, warps 4–11 run `compute_loop` and warps 0–3 reduce $dQ$. Warp 14 coordinates the exchange between blocks.
+Follow the [construction of `FlashAttentionBackwardSm100`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2876-L2902), its [compilation](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2907-L2942) and the [launch in `__call__`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L1452-L1547). In the device [`kernel`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L2091-L2284), warp 13 loads inputs, warp 12 handles matrix instructions, warps 4–11 run `compute_loop` and warps 0–3 reduce $dQ$.
 
-What should we expect inside `mma`? The source [defines five products](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3205-L3309). Read the names against the coordinates of the output. The first two produce key-by-query tiles, transposed relative to the usual equations.
+The source [defines five products](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3205-L3309). Read the names against the coordinates of the output.
 
 | Call | Mathematical result including any final scale | Axis summed over |
 |:---|:---|:---|
@@ -560,18 +554,18 @@ What should we expect inside `mma`? The source [defines five products](https://g
 
 ### Run all five products on two adjacent queries {#kf-five-products}
 
-A single upstream 1 can hide an overwrite of a key gradient. Add another at query 130. Its zero query vector makes all scores equal. What does that add to $dV$ at keys 128 and 130?
+A single upstream 1 can hide an overwrite of a key gradient. Add another at query 130.
 
-Query 130 can see all 131 keys. With every score equal, each key contributes a fraction $1/131$ to its output. So `dV[128]` grows from about 0.015219 to 0.022853, and `dV[130]` grows from zero to 0.007634. The new query vector is zero, so it adds nothing to `dK`.
+Query 130 can see all 131 keys. With every score equal, each key contributes a fraction $1/131$ to its output.
 
 ::: {.lab-source file="kernels/fa4/reference.py" lines="178-202" title="Run the five backward products and check both queries"}
 :::
 
-The first two products produce shape `(131, 2)`. At `ST[130, 0]` the future key is forbidden. Its neighbor `ST[130, 1]` sits on the diagonal and must stay finite. The final product sums over the 131 keys and returns two query gradients. Keep these axis labels when reading the 128-wide tiles in the source.
+The first two products produce shape `(131, 2)`. At `ST[130, 0]` the future key is forbidden.
 
 ### Overlap adjacent tiles without losing the last product {#kf-overlap}
 
-The two-CTA branch for this width uses a [pipelined schedule](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L281-L297). In its [first iteration](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3439-L3470), find the calls for scores, $dP$ and $dV$. Where did $P$ come from between those calls? The compute warps [reapply the mask and exponentiate the reconstructed scores](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L4482-L4558), then [subtract `dpsum` and multiply by the fraction](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L4617-L4641) to get $dS$. The matrix warp can issue the next tile’s score product while work on the current tile continues.
+The two-CTA branch for this width uses a [pipelined schedule](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L281-L297). In its [first iteration](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3439-L3470), find the calls for scores, $dP$ and $dV$. Where did $P$ come from between those calls? The compute warps [reapply the mask and exponentiate the reconstructed scores](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L4482-L4558), then [subtract `dpsum` and multiply by the fraction](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L4617-L4641) to get $dS$.
 
 To form $dQ$, the two 128-key halves must meet. The compute warps [send half a tile of score gradients to the peer](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L4734-L4753) through [distributed shared memory](#ch07:cluster). The [relay warp](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L2323-L2333) waits for the copy and signals the leader. Look for the [wait before `mma_dsk_fn`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3506-L3526). Without that dependency, the multiply could read the previous tile’s data. After the loop the [last $dK$ and $dQ$ products](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L3535-L3554) still have to run.
 
@@ -579,7 +573,7 @@ To form $dQ$, the two 128-key halves must meet. The compute warps [send half a t
 
 For this call, the [key and value stores](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L4787-L4825) apply the score scale to $dK$ alone. The [`dQacc_reduce` path](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/flash_bwd_sm100.py#L5173-L5195) adds FP32 contributions into `dq_accum`. Back in [`interface.py`](https://github.com/Dao-AILab/flash-attention/blob/a05e38220c1c16196c5995aae4bb91fe2b7e3bbd/flash_attn/cute/interface.py#L2980-L2998), `_bwd_postprocess_convert` applies the scale once and converts the query gradient to its output type.
 
-Check that result on the CPU. The right tile contributes **−0.060357** to $dQ$ and the left contributes **+0.036760**. Adding before rounding gives **−0.023596**. Replacing `dq += part` with `dq = part` in the trace would flip the sign. The CPU shows each term separately. In the two-CTA product those same keys can contribute to a single partial result.
+Check that result on the CPU. The right tile contributes **−0.060357** to $dQ$ and the left contributes **+0.036760**.
 
 :::: {#kf-gradient-test .checkpoint}
 Can a missing query hide in the key gradients?
@@ -607,8 +601,6 @@ python3 kernels/fa4/fa4.py --dense --seqlen 513
 python3 kernels/fa4/fa4.py --bench
 ```
 
-The probe prints these selected entries. For $O$, use `out[0, 129, 0, 0]`. For the log sum, use `lse[0, 0, 129]`. Only the latter has token as its last index.
-
 | Quantity | NumPy in FP64 | Recorded B300 probe |
 |:---|---:|---:|
 | Output feature 0 | 0.498941 | 0.498046875 |
@@ -618,13 +610,11 @@ The probe prints these selected entries. For $O$, use `out[0, 129, 0, 0]`. For t
 | $dK$ at key 1 | 0.000880 | 0.001625 |
 | $dK$ and $dV$ at key 130 | 0 | 0 |
 
-At key 1, rounding the saved output changes the difference in $dS$ from 0.001059 to $0.5-0.498046875=0.001953125$. Holding the probability at 0.830953 predicts 0.001623, close to the observed 0.001625. Other rounding effects remain.
+At key 1, rounding the saved output changes the difference in $dS$ from 0.001059 to $0.5-0.498046875=0.001953125$. Holding the probability at 0.830953 predicts 0.001623, close to the observed 0.001625.
 
-Try an input that makes this especially visible. Add 1 to every value. The probabilities stay fixed. The exact output goes up by 1 and every $V_j-O$ stays the same. What if backward reads the output rounded to BF16? Immediately below 0.5 the spacing is $2^{-9}$, and near 1.5 it is $2^{-7}$. The extra spacing can erase the small difference completely.
+The shifted output is about 1.498941. Its distance from 1.5 is 0.001059, less than half the BF16 spacing, $2^{-8}=0.00390625$.
 
-The shifted output is about 1.498941. Its distance from 1.5 is 0.001059, less than half the BF16 spacing, $2^{-8}=0.00390625$. It therefore rounds to 1.5, exactly the new value at key 1. With the probabilities fixed, the estimated gradient drops from 0.001623 to $0.830953(1.5-1.5)=0$.
-
-This prediction isolates the rounding of the saved scalar. To evaluate the actual implementation, [`reference`](#src-fa4-L31) starts from the same BF16 inputs, builds the full score matrix in FP32 and lets PyTorch differentiate it. [`check`](#src-fa4-L68) compares every element of $O,L,dQ,dK,dV$. The check allows absolute error $10^{-3}$ for $L$. Each other tensor must pass both an elementwise test with absolute and relative tolerances of 0.02 and a relative L2 error limit of 2.5%. The probe’s largest relative L2 error among the three gradients was 1.191% for $dQ$.
+This prediction isolates the rounding of the saved scalar. To evaluate the actual implementation, [`reference`](#src-fa4-L31) starts from the same BF16 inputs, builds the full score matrix in FP32 and lets PyTorch differentiate it. [`check`](#src-fa4-L68) compares every element of $O,L,dQ,dK,dV$.
 
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="31-46" title="Build the full FP32 reference from the original rounded inputs"}
 :::
@@ -634,7 +624,7 @@ This prediction isolates the rounding of the saved scalar. To evaluate the actua
 
 At 513 keys, a fifth tile contains just one key. Without causality, even query 0 uses it. Passing 512 but failing 513 suggests a length bug. Failure only on the marked future key suggests a diagonal mask bug. The [three recorded comparisons](#fa4-run) passed. The quadratic reference limits the driver to 4,096 tokens.
 
-**What do the timings cover?** The final command restores causal attention with random BF16 inputs of shape `(1, 1024, 4, 128)`, seed 0 and scale $1/\sqrt{128}$. After ten warm-ups, [CUDA events](#ch11:measure) on the current stream bracket twenty calls at a time. The median of eleven such per-call samples was **61.98 µs forward** and **485.50 µs backward**. Backward repeatedly uses one saved graph with `retain_graph=True`. The reference runs outside both intervals. These are call times, including possible gaps between kernels. To explain them, inspect the [stream timeline](#ch11:tools) for the preprocessing, matrix work, reductions and conversion we just followed.
+The final command restores causal attention with random BF16 inputs of shape `(1, 1024, 4, 128)`, seed 0 and scale $1/\sqrt{128}$. After ten warm-ups, [CUDA events](#ch11:measure) on the current stream bracket twenty calls at a time. The median of eleven such per-call samples was **61.98 µs forward** and **485.50 µs backward**. To explain them, inspect the [stream timeline](#ch11:tools) for the preprocessing, matrix work, reductions and conversion we just followed.
 
 ::: {.lab-source file="kernels/fa4/fa4.py" lines="84-101" title="Time one callable after warm-up with stream events"}
 :::
